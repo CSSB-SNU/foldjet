@@ -1,0 +1,28 @@
+== 7ur2-assembly1
+  single E vs R(fp32): rms(d)/rms(ref) 1.712e-02
+  single P vs R(fp32): rms(d)/rms(ref) 1.700e-02
+  pair   E vs R(fp32): rms(d)/rms(ref) 1.751e-02
+  pair   P vs R(fp32): rms(d)/rms(ref) 1.747e-02
+  coords E vs R per-sample RMSD (superposed): 0.37 0.88 0.28 0.18 0.29
+  coords P vs R per-sample RMSD (superposed): 0.48 0.39 1.16 0.25 0.39
+  coords E vs P per-sample RMSD (superposed): 0.28 0.94 1.12 0.37 0.25
+  R sample-vs-sample (different samples, same run): median 4.35
+== 8fny-assembly1
+  single E vs R(fp32): rms(d)/rms(ref) 1.740e-02
+  single P vs R(fp32): rms(d)/rms(ref) 1.766e-02
+  pair   E vs R(fp32): rms(d)/rms(ref) 1.713e-02
+  pair   P vs R(fp32): rms(d)/rms(ref) 1.707e-02
+  coords E vs R per-sample RMSD (superposed): 0.51 0.11 0.10 0.25 0.19
+  coords P vs R per-sample RMSD (superposed): 0.55 0.23 0.21 0.21 0.39
+  coords E vs P per-sample RMSD (superposed): 0.17 0.20 0.19 0.29 0.31
+  R sample-vs-sample (different samples, same run): median 2.70
+== 7qrj-assembly1
+  single E vs R(fp32): rms(d)/rms(ref) 2.108e-02
+  single P vs R(fp32): rms(d)/rms(ref) 2.094e-02
+  pair   E vs R(fp32): rms(d)/rms(ref) 1.720e-02
+  pair   P vs R(fp32): rms(d)/rms(ref) 1.729e-02
+  coords E vs R per-sample RMSD (superposed): 5.60 5.80 4.18 5.10 6.43
+  coords P vs R per-sample RMSD (superposed): 7.29 6.29 8.46 7.08 6.23
+  coords E vs P per-sample RMSD (superposed): 6.62 8.33 7.66 8.10 7.88
+  R sample-vs-sample (different samples, same run): median 2.98
+END
