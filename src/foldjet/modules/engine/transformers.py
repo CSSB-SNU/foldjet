@@ -105,6 +105,9 @@ class TokenDiTStack(nn.Module):
         engine keeps its hoisted pair bias under."""
         self._pair_source = self._pair_engine = None
 
+    # Outside the compiled diffusion step: traced, dynamo guards on `_pair_source is None`, so the first call of every shape compiled, filled the
+    # cache and the second recompiled (and `_version` broke the graph): 9-11 s of extra compile per size bucket > 512 tokens. Same outputs.
+    @torch.compiler.disable
     def _engine_pair(self, pair_cond: Tensor) -> Tensor:
         """``pair_cond[None]`` in the engine's activation dtype, the SAME tensor object for every call that gets the same ``pair_cond``
         (one fold: every block of every step): the engine hoists the pair bias (pair LayerNorm + bias GEMM) once per pair object, so a fresh

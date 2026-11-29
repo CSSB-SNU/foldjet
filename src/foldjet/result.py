@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -86,3 +88,24 @@ class PredictionResult:
             within_runs=False,
         )
         return replace(self, report=report, output_dir=path)
+
+
+class DeferredFinish:
+    """The CPU end of one sample (decode -> PredictionResult), run off the GPU thread.
+
+    Returned by the staged entries (`Predictor.sample_diffusion`,
+    `Predictor.sample_diffusion_group`) under ``execution.deferred_finish``: the
+    sample's GPU work is queued, its outputs are copied and an event is recorded.
+    """
+
+    def __init__(
+        self, fn: Callable[[], PredictionResult], event: torch.cuda.Event
+    ) -> None:
+        self._fn = fn
+        self._event = event
+
+    def result(self) -> PredictionResult:
+        """Wait for the sample's GPU work (polling: the GIL stays free), then decode."""
+        while not self._event.query():
+            time.sleep(0.001)
+        return self._fn()

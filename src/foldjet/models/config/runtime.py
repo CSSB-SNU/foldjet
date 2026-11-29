@@ -163,6 +163,14 @@ class ExecutionConfig(BaseModel):
     # snapshot call crashed with heap corruption (segfault in whichever Python code
     # ran next).
     graph_pool_snapshot: bool = False
+    # Overlap the CPU end of a sample with the next GPU work (runners with a finishing
+    # thread, e.g. the FoldBench worker): no host synchronize around a single trunk /
+    # sampler forward (benchmark_repeats=0; the "model_seconds" then time the launch),
+    # and the staged entries (`sample_diffusion`, `sample_diffusion_group`) return a
+    # `DeferredFinish` instead of a PredictionResult: CUDA outputs copied on the
+    # current stream plus an event; ``.result()`` waits for that event and decodes.
+    # Same outputs as off (FoldBench: byte-identical CIFs and rankings).
+    deferred_finish: bool = False
 
     @model_validator(mode="after")
     def graph_boundary(self) -> ExecutionConfig:

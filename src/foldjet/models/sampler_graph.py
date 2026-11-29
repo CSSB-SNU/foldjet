@@ -297,7 +297,11 @@ class _CapturedStep:
             reserved = torch.cuda.memory_reserved()
             # a cuBLAS workspace of its own: a cached graph outlives the graphs captured
             # before it (see ``own_cublas_workspace``)
-            with own_cublas_workspace(), torch.cuda.graph(self.graph):
+            # thread_local: see `execution._Graph` (a finishing thread may use CUDA)
+            with (
+                own_cublas_workspace(),
+                torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
+            ):
                 self.out = step(self.coords, self.sigma, self.sigma_next, self.row)
                 self.coords.copy_(self.out)
             torch.cuda.synchronize()

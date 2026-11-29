@@ -1,7 +1,9 @@
 # F1 addendum: where the GPU idles in a FoldBench run, and what compile changes (2026-11-28)
 
 Measured on the F1 ablation code (FoldForge 671be49 + the `--order input` patch, worktree `wt-idle`; engine 3.0.10; H100, node01), AF3 bf16,
-11 trunk passes, 200 steps. The code changes tried here live in that worktree behind environment flags (`FB_*`) and are NOT in this repository yet.
+11 trunk passes, 200 steps. The code changes were tried in that worktree behind environment flags (`FB_*`); the ones of the full-run "C"
+configuration (section 4) are in this repository since 2026-11-29, as the default: `ExecutionConfig.deferred_finish` (set by the FoldBench
+worker), `--release-graphs never`, thread_local graph capture, `_engine_pair` outside the compiled step. `--no-overlap` restores the earlier runner.
 Run directories: `~/foldforge-scratch/paper/F1/h100/gpu_idle/`.
 
 ## 1. GPU idle
@@ -55,6 +57,38 @@ The 2026-11-17 protocol (`~/foldforge-scratch/ln_acc/dump.py`: PyTorch fp32 refe
 7qrj 4.2-6.4 A for the engine and 6.2-8.5 A for PyTorch bf16 vs fp32: 7qrj is sensitive to bf16 rounding itself, not to the engine. Consistent with F5
 (27 targets, engine vs PyTorch eager, AF3 median Ca RMSD 0.36 A, p90 3.1 A; scores vs experiment within PyTorch's own s.d. for 92 %).
 
+## 4. Full FoldBench with the overlap ("C"), compile on (2026-11-29)
+
+C = graphs kept across residue buckets (`--release-graphs never`) + `FB_ASYNC=1 FB_DEFER_FINISH=1` + the `_engine_pair` and thread_local
+fixes. First tried on 78 targets of 600-1,100 tokens (node01, three arms side by side): A (release per bucket, as F1) 2,180 s, B (never)
+2,161 s (−0.9 %), C 2,052 s (−5.9 %); utilisation 88.2 → 93.9 %; B and C outputs byte-identical to A (1,950 / 1,950 CIFs, 78 / 78 rankings).
+
+Full runs: all 1,522 targets, multi launch, 2 GPUs, node02 (as the F1 numbers), jobs 68550 / 68551; GPU-h = 2 × wall.
+
+| Precision | no overlap (F1 until 2026-11-28) | compile off (node01) | **C** | C vs no overlap |
+|---|---|---|---|---|
+| bf16 | 17,939 s / 9.97 GPU-h | 17,973 s / 9.99 | **16,986 s / 9.44** | **−5.3 %** |
+| FP8 | 14,835 s / 8.24 GPU-h | 14,566 s / 8.09 | **13,965 s / 7.76** | **−5.9 %** |
+
+0 failures in all; out-of-memory retries (same settings, all passed): bf16 3 (no overlap 2), FP8 4 (4).
+
+Per target size, time from start to done of the same targets (> 512 tokens; ≤ 512 targets share a GPU 3 ways, so per-target times do not
+add up to throughput: there the wall time of the final stretch with only small targets left is used):
+
+| Range | bf16 | FP8 |
+|---|---|---|
+| 513-1,024 (397) | −8.4 % | −6.9 % |
+| 1,025-1,536 (85) | −4.0 % | −3.0 % |
+| > 1,536 (63) | −1.7 % | −0.4 % |
+| final ≤ 512 stretch, s per target | 3.36 → 3.03 (−10 %) | 3.56 → 2.98 (−16 %) |
+
+FP8 gains less on the largest targets. nsys of two FP8 targets of the 1,920-token bucket (8oja first, 8ic7 steady; A vs C side by side,
+`nsys_fp8C/`, the worker's `os._exit` patched to flush the trace): steady 8ic7 169.5 → 165.4 s (−2.4 %, under nsys); idle gaps of
+0.1-1 s 25 (5.96 s) → 9 (1.72 s); host synchronize 22.4 → 0.9 s; steady windows 99-100 % busy; the decode thread made 6,446 CUDA calls
+(1.6 s) and the GPU thread's launches were unchanged, so the decode thread does not slow the GPU thread. The smaller FP8 sum at > 1,536
+tokens comes from a few targets 8-11 s slower in C (the first target of a bucket, and the 2,304-token bucket, where out-of-memory retries
+happen: kept graphs make the allocator unmap at a bucket change). Removing every such loss would save ≤ 0.2 % of the run; not pursued.
+
 ## Files
 
 | File | Content |
@@ -62,5 +96,6 @@ The 2026-11-17 protocol (`~/foldforge-scratch/ln_acc/dump.py`: PyTorch fp32 refe
 | `scripts/seed_nsys.py`, `scripts/nsys_ranges.py` | one target the way the worker runs it, NVTX per phase; per-range busy / idle and largest gaps from the nsys sqlite (include `CUPTI_ACTIVITY_KIND_GRAPH_TRACE`) |
 | `scripts/idle_analyze.py` | union of kernel / memcpy intervals from an nsys sqlite |
 | `scripts/compare_coords.py`, `scripts/perm_rmsd.py`, `scripts/recon_compare.py` | coordinate comparisons (file order; best chain permutation; vs the fp32 reference) |
+| `scripts/nsys_fp8C.sbatch`, `scripts/nsys_ab_analyze.py`, `scripts/nsys_exit_flush_sitecustomize.py` | section 4 nsys A vs C (job 68642; the sbatch ran on the `wt-idle-fp8` worktree with the sitecustomize as `ENGINE_OVERLAY`) |
 | `scripts/viewer_prep.py` | data of the 7qrj overlay viewer (ground truth + samples, superposed) |
 | `data/` | 7qrj per-sample evaluator tables, the re-run of the 2026-11-17 protocol |

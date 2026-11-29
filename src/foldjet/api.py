@@ -23,7 +23,7 @@ from foldjet.lifecycle import PROCESS_LOCK, CallGuard
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.config import Config
 from foldjet.models.execution import Execution
-from foldjet.result import PredictionResult
+from foldjet.result import DeferredFinish, PredictionResult
 from foldjet.stages import TrunkState
 
 if TYPE_CHECKING:
@@ -465,8 +465,12 @@ class Predictor:
         steps: int | None = None,
         seed: int | None = None,
         out: str | Path | None = None,
-    ) -> PredictionResult:
-        """Sample fresh diffusion trajectories and heads without rerunning a trunk."""
+    ) -> PredictionResult | DeferredFinish:
+        """Sample fresh diffusion trajectories and heads without rerunning a trunk.
+
+        A `DeferredFinish` (``.result()`` -> the PredictionResult) under
+        ``execution.deferred_finish``.
+        """
         from foldjet.data.inputs.validation import validate_inference_seed
         from foldjet.models.io.paths import output_directory
         from foldjet.models.io.runtime import sample_diffusion
@@ -508,7 +512,7 @@ class Predictor:
         steps: int | None = None,
         seed: int | None = None,
         atoms_grouped: bool = True,
-    ) -> list[PredictionResult]:
+    ) -> list[PredictionResult | DeferredFinish]:
         """Sample several retained trunks in ONE sampler run.
 
         The trunks are the trunk_seeds of one input; one result per trunk, in order.

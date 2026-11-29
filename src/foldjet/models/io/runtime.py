@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import importlib
 import json
 import time
@@ -20,7 +21,7 @@ from foldjet.models.execution import Execution, measured_forward
 from foldjet.models.io.output import Decoded, cpu_tree, json_value
 from foldjet.models.msa_policy import RECORD
 from foldjet.models.sampling import bind_sampling_seed
-from foldjet.result import PredictionResult
+from foldjet.result import DeferredFinish, PredictionResult
 from foldjet.utils.seed import RNGState, seed_all, seed_context
 
 if TYPE_CHECKING:
@@ -191,8 +192,70 @@ def finish_case(
     *,
     extra: dict[str, Any] | None = None,
     require_compile: bool = True,
+    defer: bool = False,
+) -> PredictionResult | DeferredFinish:
+    """Decode/validate the same result contract for whole and staged inference.
+
+    ``defer`` (the staged entries under ``ExecutionConfig.deferred_finish``): the GPU
+    may still be computing ``output``. Its CUDA tensors are copied on the current
+    stream (a captured graph reuses its buffers for the next seed), an event is
+    recorded after them, and a `DeferredFinish` is returned; its ``result()`` (on the
+    caller's finishing thread) waits for the event and decodes exactly as here.
+    """
+    if defer:
+        report = _execution_report(execution, require_compile=require_compile)
+        context = contextvars.copy_context()  # the active CCD database (a ContextVar)
+        output = tree_map(
+            lambda t: t.clone() if isinstance(t, torch.Tensor) and t.is_cuda else t,
+            output,
+        )
+        event = torch.cuda.Event()
+        event.record()
+        return DeferredFinish(
+            lambda: context.run(
+                _finish_case,
+                case,
+                output,
+                measurements,
+                request,
+                extra=extra,
+                execution_report=report,
+            ),
+            event,
+        )
+    return _finish_case(
+        case,
+        output,
+        measurements,
+        request,
+        extra=extra,
+        execution_report=_execution_report(execution, require_compile=require_compile),
+    )
+
+
+def _no_host_wait(request: Request) -> dict[str, bool]:
+    # `measured_forward` keyword under deferred_finish only: the call stays the one
+    # every caller / test double already knows otherwise
+    return {"sync": False} if request.execution.deferred_finish else {}
+
+
+def _execution_report(execution: Execution, *, require_compile: bool) -> dict[str, Any]:
+    # the default keeps the call every caller / test double already knows; only the
+    # grouped path relaxes the compiled-graph requirement
+    if require_compile:
+        return execution.report()
+    return execution.report(require_compile=False)
+
+
+def _finish_case(
+    case: Case,
+    output: Any,
+    measurements: dict[str, Any],
+    request: Request,
+    *,
+    extra: dict[str, Any] | None,
+    execution_report: dict[str, Any],
 ) -> PredictionResult:
-    """Decode/validate the same result contract for whole and staged inference."""
     decoded = case.decode(output, measurements)
     decoded.report = {
         **decoded.report,
@@ -208,13 +271,7 @@ def finish_case(
         "trunk_passes": request.recycles,
         "recycles": request.recycles,
         "autocast": False,
-        # the default keeps the call every caller / test double already knows; only the
-        # grouped path relaxes the compiled-graph requirement
-        **(
-            execution.report()
-            if require_compile
-            else execution.report(require_compile=False)
-        ),
+        **execution_report,
         **measurements,
         **(extra or {}),
     }
@@ -289,9 +346,12 @@ def run_trunk(
             context = torch.inference_mode if case.inference_mode else torch.no_grad
             with context():
                 value, measurements = measured_forward(
-                    case.run_trunk, request.execution.benchmark_repeats
+                    case.run_trunk,
+                    request.execution.benchmark_repeats,
+                    **_no_host_wait(request),
                 )
-            torch.cuda.synchronize()
+            if not request.execution.deferred_finish:
+                torch.cuda.synchronize()
             rng = RNGState.capture()
             elapsed = time.monotonic() - start
             report = {
@@ -311,8 +371,11 @@ def run_trunk(
 
 def sample_diffusion(
     record: TrunkRecord, request: Request, *, model: AlphaFold3, execution: Execution
-) -> PredictionResult:
-    """Resample a retained trunk with independent diffusion randomness and heads."""
+) -> PredictionResult | DeferredFinish:
+    """Resample a retained trunk with independent diffusion randomness and heads.
+
+    A `DeferredFinish` under ``request.execution.deferred_finish``.
+    """
     start = time.monotonic()
     sample = record.case.sample_diffusion
     if sample is None:
@@ -331,8 +394,10 @@ def sample_diffusion(
             output, measurements = measured_forward(
                 lambda: sample(record.value),
                 request.execution.benchmark_repeats,
+                **_no_host_wait(request),
             )
-        torch.cuda.synchronize()
+        if not request.execution.deferred_finish:
+            torch.cuda.synchronize()
         elapsed = time.monotonic() - start
         return finish_case(
             record.case,
@@ -349,6 +414,7 @@ def sample_diffusion(
                 "elapsed_seconds": record.elapsed_seconds + elapsed,
                 "trunk_passes": request.recycles,
             },
+            defer=request.execution.deferred_finish,
         )
 
 
@@ -368,7 +434,7 @@ def sample_diffusion_group(
     model: AlphaFold3,
     execution: Execution,
     atoms_grouped: bool = True,
-) -> list[PredictionResult]:
+) -> list[PredictionResult | DeferredFinish]:
     """Sample NT retained trunks TOGETHER (trunk_seed x diffusion_seed batching).
 
     See ``models.grouped``; one result per trunk, built like `sample_diffusion`'s.
@@ -404,7 +470,9 @@ def sample_diffusion_group(
         with torch.no_grad(), activation_autocast(model):
             nt, a = len(records), request.samples
             positions = sampler.sample([r.value for r in records], a)
-            torch.cuda.synchronize()
+            defer = request.execution.deferred_finish
+            if not defer:
+                torch.cuda.synchronize()
             view = positions.view(a, nt, *positions.shape[1:])
             outputs = []
             for b, rec in enumerate(records):
@@ -419,7 +487,8 @@ def sample_diffusion_group(
                 outputs.append(
                     model._predict_heads(tr.batch, tr.embeddings, samples)  # noqa: SLF001 - staged entry reuses the model's head step
                 )
-            torch.cuda.synchronize()
+            if not defer:
+                torch.cuda.synchronize()
         elapsed = time.monotonic() - start
         return [
             finish_case(
@@ -441,6 +510,7 @@ def sample_diffusion_group(
                 # the grouped denoiser replaces the compiled per-fold step, so "a
                 # compiled graph executed" cannot be required
                 require_compile=False,
+                defer=defer,
             )
             for rec, output in zip(records, outputs, strict=True)
         ]

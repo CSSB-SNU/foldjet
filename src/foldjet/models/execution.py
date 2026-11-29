@@ -218,7 +218,13 @@ class _Graph:
             torch.cuda.current_stream().wait_stream(stream)
             torch.cuda.synchronize()
             self.graph = torch.cuda.CUDAGraph()
-            with own_cublas_workspace(), torch.cuda.graph(self.graph):
+            # thread_local: another thread of the process (a finishing thread decoding
+            # the previous sample, ExecutionConfig.deferred_finish) may use CUDA while
+            # this graph is captured; the default "global" mode fails that capture
+            with (
+                own_cublas_workspace(),
+                torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
+            ):
                 self.output = fn(*self.args, **self.kwargs)
             torch.cuda.synchronize()
         # Freed capture temporaries remain reserved in this private pool. Live
@@ -703,9 +709,13 @@ class Execution:
 
 
 def measured_forward[Result](
-    fn: Callable[[], Result], repeats: int
+    fn: Callable[[], Result], repeats: int, *, sync: bool = True
 ) -> tuple[Result, dict[str, Any]]:
-    """Time complete model forwards, preserving identical per-call random state."""
+    """Time complete model forwards, preserving identical per-call random state.
+
+    ``sync=False`` (``ExecutionConfig.deferred_finish``) with ``repeats=0``: no host
+    wait around the forward; the timing is then its launch time.
+    """
     if not 0 <= repeats <= MAX_BENCHMARK_REPEATS:
         message = f"benchmark_repeats must be in [0,{MAX_BENCHMARK_REPEATS}]"
         raise ValueError(message)
@@ -718,10 +728,13 @@ def measured_forward[Result](
             # Do not inflate peak memory by retaining the previous full prediction.
             del result
         rng_state.restore()
-        torch.cuda.synchronize()
+        wait = sync or repeats > 0
+        if wait:
+            torch.cuda.synchronize()
         start = time.perf_counter()
         result = fn()
-        torch.cuda.synchronize()
+        if wait:
+            torch.cuda.synchronize()
         timings.append(time.perf_counter() - start)
     # repeats + 1 always executes at least once after the range check.
     return cast("Result", result), {

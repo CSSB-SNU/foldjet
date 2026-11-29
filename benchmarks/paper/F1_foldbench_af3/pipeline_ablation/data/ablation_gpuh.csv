@@ -1,5 +1,8 @@
-run,node,shard0_wall_s,shard1_wall_s,retry_s,gpu_h,done,failed_final
-baseline_multi_3010,node02,,,,9.97,1522,0
-af3_bf16_abl1_noconc,node01,18663.4,18671.8,0,10.37,1522,0
-af3_bf16_abl2_noconc_nogroup,node01,18736.7,18749.3,0,10.41,1522,0
-af3_bf16_abl3_noconc_nogroup_nosort,node01,19841.6,20370.8,2006.5,11.73,1522,0
+run,node,shard0_wall_s,shard1_wall_s,retry_s,gpu_h,done,failed_final,overlap
+af3_bf16_multi_3010_C,node02,,,,9.44,1522,0,on
+af3_bf16_multi_3010,node02,,,,9.97,1522,0,off
+af3_bf16_abl1_noconc,node01,18663.4,18671.8,0,10.37,1522,0,off
+af3_bf16_abl2_noconc_nogroup,node01,18736.7,18749.3,0,10.41,1522,0,off
+af3_bf16_abl3_noconc_nogroup_nosort,node01,19841.6,20370.8,2006.5,11.73,1522,0,off
+af3_fp8_multi_3010_C,node02,,,,7.76,1522,0,on
+af3_fp8_multi_3010,node02,,,,8.24,1522,0,off

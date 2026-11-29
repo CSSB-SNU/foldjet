@@ -49,7 +49,17 @@ p.add_argument(
 )
 p.add_argument("--exec-extra", default="{}")
 p.add_argument(
-    "--release-graphs", default="bucket", choices=("never", "bucket", "target")
+    "--release-graphs",
+    default=None,
+    choices=("never", "bucket", "target"),
+    help="drop the captured graphs at every residue-bucket change (bucket) or target (target); default never (the per-callable LRU "
+    "bounds them), bucket with --no-overlap",
+)
+p.add_argument(
+    "--no-overlap",
+    action="store_true",
+    help="the GPU thread waits for every trunk / sampler and decodes, ranks and hands over each seed itself, and graphs are released per "
+    "residue bucket: the runner before 2026-11-29 (FoldBench F1 9.97 bf16 / 8.24 FP8 H100 GPU-h vs 9.44 / 7.76 overlapped)",
 )
 p.add_argument("--eager", action="store_true")
 p.add_argument("--group", type=int, default=5)
@@ -88,6 +98,8 @@ p.add_argument(
     help="1: ranking.csv ranking_score = AlphaFold3 ranking (pTM/ipTM + 0.5 fraction_disordered - 100 has_clash, computed in the writer processes); 0: pTM/ipTM only",
 )
 args = p.parse_args()
+if args.release_graphs is None:
+    args.release_graphs = "bucket" if args.no_overlap else "never"
 seeds = [int(x) for x in args.seeds.split(",")]
 WID = args.wid
 out = Path(args.out)
@@ -101,6 +113,7 @@ import fb_io
 
 import foldjet as ff
 from foldjet.models.grouped import GroupedUnsupported
+from foldjet.models.io.runtime import DeferredFinish
 from foldjet.models.io import dense_atoms
 
 
@@ -181,6 +194,49 @@ def _spawn_features():
 
 _spawn_features()
 writer = _ForkPool(args.writers)
+# Overlap (default; --no-overlap = off): the staged entries return a DeferredFinish (ExecutionConfig.deferred_finish), and this thread decodes,
+# ranks and hands each seed to the writers while the GPU thread launches the next seed. With the per-seed host waits gone, the GPU is 99-100 %
+# busy in the steady state of a large target (nsys, 2026-11-29). Outputs are byte-identical to --no-overlap.
+decoder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mw-decode")
+_decode_stream: list[torch.cuda.Stream] = []
+
+
+def _score(res):
+    """-> (scores, extra write_seed args, ranking basis) of one seed's PredictionResult."""
+    pr = res.prediction
+    if pr.ptm is not None:
+        ptm = pr.ptm.float().cpu().numpy()
+        iptm = None if pr.iptm is None else pr.iptm.float().cpu().numpy()
+        basis = "ptm/iptm"
+    else:
+        ptm = pr.plddt.float().mean(-1).cpu().numpy()
+        iptm = None
+        basis = "mean pLDDT (the model returned no pTM)"
+    scores = [float(ptm[k]) if iptm is None else float(0.8 * iptm[k] + 0.2 * ptm[k]) for k in range(len(res.cifs))]
+    extra = (
+        ([float(x) for x in ptm], None if iptm is None else [float(x) for x in iptm])
+        if args.af3_ranking and basis == "ptm/iptm"
+        else ()
+    )
+    return scores, extra, basis
+
+
+def _write_seed(res, d, t, s, new_names, rb):
+    """Rank one seed and hand its CIFs to the writers -> the writer's future; the ranking basis goes to rb["v"]."""
+    scores, extra, rb["v"] = _score(res)
+    return writer.submit(fb_io.write_seed, d, t, s, list(res.cifs), scores, new_names, *extra)
+
+
+def _finish_deferred(res, d, t, s, new_names, rb):
+    """On the decode thread: wait for the seed's GPU work, decode it (own stream: the GPU thread's stream keeps running), rank, write
+    -> its ranking rows."""
+    if not _decode_stream:
+        _decode_stream.append(torch.cuda.Stream())
+    with torch.cuda.stream(_decode_stream[0]):
+        r = res.result()
+    return _write_seed(r, d, t, s, new_names, rb).result()
+
+
 loader = ThreadPoolExecutor(
     max_workers=args.loader_threads, thread_name_prefix="mw-load"
 )
@@ -320,6 +376,7 @@ if not args.eager:
         "bucketing": True,
         "scope": args.scope,
         "max_graphs": args.max_graphs,
+        "deferred_finish": not args.no_overlap,
         **json.loads(args.exec_extra),
     }
 if args.recycles:
@@ -424,18 +481,23 @@ with ff.load_model(args.model, config=config, checkpoint=args.checkpoint, device
                 )
             )
             timings = meta["timings"]
+            rank_basis = meta["rank_basis"].get("v")  # every seed is ranked once its future is done
+            if args.af3_ranking and rank_basis == "ptm/iptm":
+                rank_basis = "af3: ptm_iptm + 0.5 fraction_disordered - 100 has_clash (foldjet.eval.af3_ranking)"
             (d / "run.json").write_text(
                 json.dumps(
                     {
                         "model": args.model,
                         "backend": args.backend,
                         "chains": meta["chains"],
-                        "ranking": meta["rank_basis"],
+                        "ranking": rank_basis,
                         "timings_s": timings,
                         "total_s": round(meta["gpu_s"] + meta["load_wait_s"], 1),
                         "gpu_s": round(meta["gpu_s"], 1),
                         "load_wait_s": round(meta["load_wait_s"], 2),
                         "overlap": True,
+                        "deferred_finish": not (args.no_overlap or args.eager),
+                        "release_graphs": args.release_graphs,
                         "stages": meta["stages"],
                         "peak_alloc_gib": meta.get("peak_alloc_gib"),
                         "peak_reserved_gib": meta.get("peak_reserved_gib"),
@@ -525,7 +587,7 @@ with ff.load_model(args.model, config=config, checkpoint=args.checkpoint, device
             futs, timings, stages = [], [], []
             fetched = set()
             si = 0
-            rank_basis = None
+            rb: dict = {}  # the ranking basis {"v": ...}, set when a seed is ranked
             fp8_info = {"checks": 0, "saturated": 0, "redo": 0, "unresolved": 0}
             if fp8_mod is not None:
                 fp8_mod.check()  # clear a flag left by loading or the previous target
@@ -620,42 +682,10 @@ with ff.load_model(args.model, config=config, checkpoint=args.checkpoint, device
                 for (s, _trunk, t_trunk, wait_loader), res in zip(
                     recs, results_, strict=True
                 ):
-                    pr = res.prediction
-                    if pr.ptm is not None:
-                        ptm = pr.ptm.float().cpu().numpy()
-                        iptm = (
-                            None if pr.iptm is None else pr.iptm.float().cpu().numpy()
-                        )
-                        rank_basis = "ptm/iptm"
+                    if isinstance(res, DeferredFinish):  # overlap: decode, rank and write on the decode thread
+                        futs.append(decoder.submit(_finish_deferred, res, str(d), t, s, new_names, rb))
                     else:
-                        ptm = pr.plddt.float().mean(-1).cpu().numpy()
-                        iptm = None
-                        rank_basis = "mean pLDDT (the model returned no pTM)"
-                    scores = [
-                        float(ptm[k])
-                        if iptm is None
-                        else float(0.8 * iptm[k] + 0.2 * ptm[k])
-                        for k in range(len(res.cifs))
-                    ]
-                    futs.append(
-                        writer.submit(
-                            fb_io.write_seed,
-                            str(d),
-                            t,
-                            s,
-                            list(res.cifs),
-                            scores,
-                            new_names,
-                            *(
-                                (
-                                    [float(x) for x in ptm],
-                                    None if iptm is None else [float(x) for x in iptm],
-                                )
-                                if args.af3_ranking and rank_basis == "ptm/iptm"
-                                else ()
-                            ),
-                        )
-                    )
+                        futs.append(_write_seed(res, str(d), t, s, new_names, rb))
                     timings.append((s, round(t_trunk, 2), round(t_trunk + t_diff, 2)))
                     stages.append(
                         {
@@ -686,11 +716,7 @@ with ff.load_model(args.model, config=config, checkpoint=args.checkpoint, device
                         {
                             "timings": timings,
                             "chains": len(new_names),
-                            "rank_basis": (
-                                "af3: ptm_iptm + 0.5 fraction_disordered - 100 has_clash (foldjet.eval.af3_ranking)"
-                                if args.af3_ranking and rank_basis == "ptm/iptm"
-                                else rank_basis
-                            ),
+                            "rank_basis": rb,  # filled by _write_seed (maybe on the decode thread); read in finish()
                             "gpu_s": gpu_s,
                             "load_wait_s": load_wait,
                             "stages": stages,
@@ -755,6 +781,7 @@ with ff.load_model(args.model, config=config, checkpoint=args.checkpoint, device
     send("bye", round(busy_s, 1), exit_code)
 for _ in fprocs:
     jobq.put(None)
+decoder.shutdown(wait=True)  # its last seeds before the writers stop
 writer.shutdown()
 loader.shutdown(wait=False, cancel_futures=True)
 log(

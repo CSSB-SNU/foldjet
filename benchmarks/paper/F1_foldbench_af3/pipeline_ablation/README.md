@@ -9,13 +9,31 @@ All runs: H100 80GB, AlphaFold3 weights, bf16, `--recycles 11`, the FoldBench ru
 
 | Feature | Runner flag (production value) | What it does |
 |---|---|---|
+| CPU/GPU overlap (default since 2026-11-29) | on; `--no-overlap` = off | the GPU thread does not wait for the trunk / sampler: decode, ranking and CIF hand-off of each seed run on a decode thread (`ExecutionConfig.deferred_finish`); captured graphs are kept across residue buckets (`--release-graphs never`; off: released per bucket) |
 | Small-target concurrency | `--small-concurrency 3` + CUDA MPS | up to 3 worker processes per GPU while targets ≤ 512 tokens run |
 | Seed grouping | `--group 5 --group-max-tokens 512` | the diffusion of the 5 trunk seeds of a target ≤ 512 tokens in ONE sampler run (batch 25); trunks stay one by one |
 | Size-bucket ordering | `--order total` | targets sorted by (token bucket, atom bucket), largest first; CUDA graphs kept per bucket |
 
 Both sides keep feature prefetch and asynchronous CIF writing (the kit has them too), so they count on the engine side.
 
-## 1. Cumulative ablation, full FoldBench (`data/ablation_gpuh.csv`)
+## 0. Summary with the overlap (FoldJet default since 2026-11-29)
+
+The overlap was measured after sections 1-3 (`../gpu_idle/README.md` section 4): the full run with every feature, overlap on vs off, same node
+(node02), same code otherwise. The other features were ablated with the overlap off (section 1); their steps are read on top of that.
+
+| Run | Features on | bf16 GPU-h | Step | FP8 GPU-h |
+|---|---|---|---|---|
+| Anthropic kit (F1) | — | 14.50 | | |
+| ③ | none | 11.73 | engine (kernels, compile/graphs): −2.77 | |
+| ② | ordering | 10.41 | size-bucket ordering: −1.32 | |
+| ① | ordering + grouping | 10.37 | seed grouping: −0.04 | |
+| no overlap (`af3_*_multi_3010`, the F1 number until 2026-11-28) | ordering + grouping + concurrency | 9.97 | concurrency + MPS: −0.40 | 8.24 |
+| **FoldJet (`af3_*_multi_3010_C`)** | all, overlap on | **9.44** | CPU/GPU overlap: **−0.53** | **7.76** (−0.48) |
+
+bf16 saving 14.50 → 9.44 = 5.06 GPU-h: engine 2.77 (55 %) + pipeline 2.29 (45 %: ordering 1.32, overlap 0.53, concurrency 0.40,
+grouping 0.04).
+
+## 1. Cumulative ablation, full FoldBench, overlap off (`data/ablation_gpuh.csv`)
 
 Each run: all 1,522 targets, two shards on two GPUs (`run_ff.sbatch` LAUNCH=shard; the baseline LAUNCH=multi); GPU-h = sum of the shard walls.
 
@@ -25,9 +43,10 @@ Each run: all 1,522 targets, two shards on two GPUs (`run_ff.sbatch` LAUNCH=shar
 | ③ `af3_bf16_abl3_noconc_nogroup_nosort` | none (alphabetical order, as the kit) | **11.73** | 14.50 → 11.73 | engine (kernels, compile/graphs): **−2.77** (61 %) |
 | ② `af3_bf16_abl2_noconc_nogroup` | ordering | **10.41** | −1.32 | size-bucket ordering: **−1.32** |
 | ① `af3_bf16_abl1_noconc` | ordering + grouping | **10.37** | −0.04 | seed grouping: **−0.04** |
-| baseline `af3_bf16_multi_3010` | all three | **9.97** | −0.40 | concurrency + MPS: **−0.40** |
+| no overlap `af3_bf16_multi_3010` | all three | **9.97** | −0.40 | concurrency + MPS: **−0.40** |
 
-Total saving 4.53 GPU-h = engine 2.77 (61 %) + pipeline 1.76 (39 %: ordering 1.32, concurrency 0.40, grouping 0.04).
+Without the overlap: total saving 4.53 GPU-h = engine 2.77 (61 %) + pipeline 1.76 (39 %: ordering 1.32, concurrency 0.40, grouping 0.04).
+With it (section 0): 9.44 GPU-h, pipeline 2.29 (45 %).
 
 - ③ lost 6 targets to CUDA out-of-memory (8oqr, 8oqo, 8tbs, 8xc1, 8xw8, 8z85: 2,194-2,408 tokens; all fine in the baseline): without
   ordering, the largest targets arrive between small ones, after graphs and caches of other buckets. They were run again with the same
