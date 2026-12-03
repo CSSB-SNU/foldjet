@@ -21,7 +21,8 @@ replaces it (bucket sort, one scheduler for all GPUs, no OOM-with-graphs tail, s
 | `fast_sort.py` | size + bucket of every target (`BucketShape.select(tokens, atoms, 1)`); `fast_sort.py build CCD_LMDB OUT_TSV` makes the CCD table |
 | `fb_data.py`, `fb_io.py` | featurisation of one (target, trunk_seed); CIF chain renaming + writing |
 | `foldbench_targets.txt` | the 1,522 targets |
-| `foldbench_af3_sizes.tsv` | AF3 tokens / atoms of every target (FoldJet featurisation, computed once) |
+| `foldbench_af3_sizes.tsv` | AF3 tokens / atoms of every target (FoldJet featurisation through the runner's own path, `fb_sizes.py`; recomputed 2026-12-03: the earlier table held estimates, atoms = 9 x tokens, for its 20 largest rows, e.g. 7yvb 2,271 instead of 2,502 tokens, 8ff9 2,421 instead of 2,313, and 126 other rows 1-168 tokens off) |
+| `fb_sizes.py` | recomputes `foldbench_af3_sizes.tsv` (CPU) |
 | `ccd_heavy_atoms.tsv` | CCD code -> heavy atoms, to count a target missing from the size table from its spec files |
 | `foldbench_cost_s.tsv` | measured seconds per target (1,492 targets, the 2026-11-16/17 runs): the cost estimate of the scheduler |
 | `run_py.sh` | the env's python directly (`FFENV`, never `pixi run`), this checkout's `src`, caches under `CACHE_ROOT` |
