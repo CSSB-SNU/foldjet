@@ -422,16 +422,24 @@ class SingleTemplateEmbedding(nn.Module):
         over all slots, and the output norm and coverage mask are applied per slot. Slot ``i`` of
         the result is the result of ``forward`` on slot ``i``.
         """
-        acts, coverage = [], []
+        # Each slot's input is written straight into the batch: a list of the slots followed by
+        # torch.stack held every slot twice (the list stays alive until return) while the pair
+        # stack ran on the batch.
+        act: torch.Tensor | None = None
+        coverage = []
         for index in range(count):
-            acts.append(
-                self.construct_input(
-                    query_embedding, templates[index], multichain_mask_2d
-                )
+            slot = self.construct_input(
+                query_embedding, templates[index], multichain_mask_2d
             )
+            if act is None:
+                act = slot.new_empty((count, *slot.shape))
+            act[index] = slot
+            del slot
             if self.spec.template_coverage_mask:
                 coverage.append(self._coverage_2d)
-        act = torch.stack(acts)
+        if act is None:
+            message = "forward_batch needs at least one template slot"
+            raise ValueError(message)
         for pairformer_block in self.template_embedding_iteration:
             act = engine_graph.run_block(pairformer_block, act, padding_mask_2d)
         act = self.output_layer_norm(act)
