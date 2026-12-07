@@ -188,7 +188,7 @@ All documentation: [docs/README.md](docs/README.md).
 
 ## Licence
 
-`MIT AND Apache-2.0`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
-of Transformers, and a few data tables taken from the Apache-2.0 AlphaFold 3 code, are Apache-2.0. No AlphaFold 3 code is carried
-or imported. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
+`MIT AND Apache-2.0 AND BSD-2-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
+of Transformers, and a few data tables taken from the Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause).
+No AlphaFold 3 code is carried or imported. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).

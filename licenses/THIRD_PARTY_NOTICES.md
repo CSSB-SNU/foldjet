@@ -1,11 +1,12 @@
 # Third-party notices
 
-The package licence expression of `foldjet` is `MIT AND Apache-2.0`:
+The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND BSD-2-Clause`:
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
 - **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, and the data tables taken from the Apache-2.0 AlphaFold 3
   code below.
+- **BSD-2-Clause**: the DSSP surface calculation in the sample ranking (below).
 
 No AlphaFold 3 code is carried, vendored or imported by the package. Model weights are not part of this repository; each model's
 weights follow the terms of its release ([docs/guides/LICENSES.md](../docs/guides/LICENSES.md)).
@@ -18,8 +19,8 @@ Earlier FoldJet versions carried code of AlphaFold 3 v3.0.1 (https://github.com/
 
 - The input featurisation (`src/foldjet/data/featurise/`: input JSON, structure assembly, tokenisation, MSA, templates, reference
   conformers, bonds, frames, mmCIF reading and writing, CCD parsing) and the sample ranking (`src/foldjet/eval/ranking.py`) are
-  written for FoldJet (MIT) and checked against AlphaFold 3's outputs (the features identical; the ranking terms within the
-  agreement `benchmarks/foldbench/verify_ranking.py` reports); no AlphaFold 3 source was copied into them. The
+  written for FoldJet (MIT) and checked against AlphaFold 3's outputs (the features identical; the ranking terms identical on
+  FoldBench, `benchmarks/foldbench/verify_ranking.py`); no AlphaFold 3 source was copied into them. The
   mmCIF writer keeps AlphaFold 3's `_software` record value (`DeepMind Structure Class`) because downstream readers key on it.
 - The model code, through xfold (https://github.com/Shenggan/xfold, revision
   `22bdeedfa309ef4ff6f9199910d8403915de69d6`; repository licence Apache-2.0, its AF3-derived files carry DeepMind's CC BY-NC-SA
@@ -61,6 +62,39 @@ data; the checkpoints' MSA query rows follow it and it is not the CCD's own `one
 
 `src/foldjet/models/config/fourier.py`: the fixed Fourier-embedding constants of `alphafold3/model/network/noise_level_embeddings.py`
 (Apache-2.0 AlphaFold 3, google-deepmind/alphafold3 `1540398`), values unchanged; they are needed to read the AF3 checkpoints.
+
+## DSSP (BSD-2-Clause)
+
+`src/foldjet/eval/ranking.py` (the solvent-accessibility part: `residue_accessibility`) ports the surface calculation of DSSP
+4.4.7 (https://github.com/PDB-REDO/dssp, commit `57560472`), and `src/foldjet/eval/_dssp_dots.py` holds the 401 surface dots
+of the compiled DSSP, so that the ranking reproduces AlphaFold 3's, which reads DSSP's accessibility. Licence of DSSP:
+
+```text
+BSD-2-Clause License
+
+Copyright (c) 2020 NKI/AVL, Netherlands Cancer Institute
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## ESM-C modelling code (Apache-2.0)
 

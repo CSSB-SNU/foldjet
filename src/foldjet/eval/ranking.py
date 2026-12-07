@@ -9,17 +9,23 @@ relative solvent accessibility, windowed over 25 residues, exceeds 0.581
 (AlphaFold-RSA); ``has_clash`` flags a polymer chain with more than 100 atoms, or
 more than half of its atoms, within 1.1 A of another polymer atom.
 
-The solvent accessibility follows DSSP's own surface calculation (Kabsch & Sander
-1983; the DSSP 4 constants): probe 1.4 A, radii N 1.65, CA 1.87, C 1.76, O 1.4 and
-1.8 for every other heavy atom, 401 golden-spiral dots per atom, per chain. It is
-computed here, not by running DSSP; the ranking agreement with DSSP is recorded in
-the release notes.
+The solvent accessibility is DSSP's surface calculation (Kabsch & Sander 1983), as
+DSSP 4.4.7 computes it (https://github.com/PDB-REDO/dssp, BSD-2-Clause, Copyright (c)
+2020 NKI/AVL, Netherlands Cancer Institute; this part is a port of it, notice in
+licenses/THIRD_PARTY_NOTICES.md): probe 1.4 A, radii N 1.65, CA 1.87,
+C 1.76, O 1.4 and 1.8 for every other non-hydrogen atom, 401 golden-spiral dots per
+atom, one chain at a time, in single precision with DSSP's order of operations, so
+the whole-A^2 accessibility is DSSP's own. As AlphaFold 3 reads DSSP's output, a
+non-standard residue takes alanine's maximum area. AlphaFold 3 stores the coordinates
+in single precision and gives DSSP no ``disulf`` bond (its bonds are all ``covale``),
+so this module reads them in single precision and ignores ``_struct_conn``.
 
 Only the ranking changes: no coordinate, pLDDT, PAE or pTM / ipTM value is touched.
 """
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import logging
 import math
@@ -30,6 +36,7 @@ from scipy import spatial
 
 from foldjet.data.constants import residue_names
 from foldjet.data.featurise import cif as cif_text
+from foldjet.eval import _dssp_dots
 
 _LOG = logging.getLogger(__name__)
 
@@ -68,27 +75,39 @@ _POLYMERS_FOR_CLASHES = frozenset(
     {PROTEIN, "polyribonucleotide", "polydeoxyribonucleotide"}
 )
 
-#: DSSP's atom radii and probe.
-_BACKBONE_RADIUS = {"N": 1.65, "CA": 1.87, "C": 1.76, "O": 1.4}
-_SIDE_RADIUS = 1.8
-_WATER_RADIUS = 1.4
+_F32 = np.float32
+
+#: DSSP's atom radii and probe (single precision, as DSSP declares them). The
+#: backbone atoms are summed in this order, then the side chain in file order.
+_BACKBONE = ("N", "CA", "C", "O")
+_BACKBONE_RADIUS = {
+    "N": _F32(1.65),
+    "CA": _F32(1.87),
+    "C": _F32(1.76),
+    "O": _F32(1.4),
+}
+_SIDE_RADIUS = _F32(1.8)
+_WATER_RADIUS = _F32(1.4)
 _DOTS_N = 200
 
 
-def _surface_dots(n: int = _DOTS_N) -> tuple[np.ndarray, float]:
-    """DSSP's golden-section spiral of 2n + 1 unit vectors, and each dot's weight."""
+def _surface_dots(n: int = _DOTS_N) -> tuple[np.ndarray, np.ndarray]:
+    """DSSP's golden-section spiral of 2n + 1 unit vectors (float32, `_dssp_dots`).
+
+    Also returns the running single-precision sum of the dot weight: entry k is
+    DSSP's surface accumulator after k free dots.
+    """
     count = 2 * n + 1
-    golden = (1 + math.sqrt(5.0)) / 2
-    i = np.arange(-n, n + 1, dtype=np.float64)
-    lat = np.arcsin(2.0 * i / count)
-    lon = np.fmod(i, golden) * 2 * math.pi / golden
-    dots = np.stack(
-        [np.sin(lon) * np.cos(lat), np.cos(lon) * np.cos(lat), np.sin(lat)], axis=-1
+    raw = base64.b64decode("".join(_dssp_dots.DOTS_FLOAT32_LE_BASE64))
+    dots = np.frombuffer(raw, dtype="<f4").astype(_F32).reshape(count, 3)
+    weight = _F32(4 * math.pi / count)
+    running = np.add.accumulate(
+        np.concatenate([[_F32(0)], np.full(count, weight, dtype=_F32)])
     )
-    return dots, 4 * math.pi / count
+    return dots, running
 
 
-_DOTS, _DOT_WEIGHT = _surface_dots()
+_DOTS, _SURFACE_AFTER = _surface_dots()
 
 
 @dataclass(frozen=True)
@@ -100,7 +119,7 @@ class SampleAtoms:
     res_name: np.ndarray
     atom_name: np.ndarray
     element: np.ndarray
-    coords: np.ndarray  # (n, 3)
+    coords: np.ndarray  # (n, 3) float32, as AlphaFold 3 stores them
     chain_types: dict[str, str]  # label_asym_id -> entity_poly.type / entity.type
     sequences: dict[str, list[str]]  # polymer label_asym_id -> residue names
 
@@ -144,7 +163,7 @@ def read_sample(text: str) -> SampleAtoms:
     seq = column("label_seq_id")
     res_id = np.array([0 if s in (".", "?") else int(s) for s in seq], dtype=np.int64)
     coords = np.stack(
-        [column(f"Cartn_{axis}").astype(np.float64) for axis in "xyz"], axis=-1
+        [column(f"Cartn_{axis}").astype(np.float32) for axis in "xyz"], axis=-1
     )
     asym_entity = dict(
         zip(
@@ -191,53 +210,121 @@ def read_sample(text: str) -> SampleAtoms:
     )
 
 
-def residue_accessibility(atoms: SampleAtoms) -> tuple[list[str], np.ndarray]:
-    """Return DSSP-style accessible surface (A^2) of each complete protein residue.
+def _complete_residues(
+    atoms: SampleAtoms,
+) -> tuple[
+    list[str],
+    list[int],
+    list[np.ndarray],
+    list[np.ndarray],
+    list[tuple[np.ndarray, np.ndarray]],
+]:
+    """DSSP's residues of one chain: names, numbers, atoms, radii and search boxes.
+
+    Atoms of element H are dropped; a residue without N, CA, C and O is skipped. The
+    atoms of a residue are N, CA, C, O, then the side chain in file order; its box
+    spans every atom (incomplete residues' too) widened by radius + 2 probe radii.
+    """
+    atoms = atoms.select(np.array([e != "H" for e in atoms.element], dtype=bool))
+    xyz = atoms.coords.astype(_F32)
+    two_water = _F32(_F32(2) * _WATER_RADIUS)
+    names: list[str] = []
+    numbers: list[int] = []
+    parts: list[np.ndarray] = []
+    radii: list[np.ndarray] = []
+    boxes: list[tuple[np.ndarray, np.ndarray]] = []
+    for res in sorted(set(atoms.res_id.tolist())):
+        idx = np.flatnonzero(atoms.res_id == res)
+        backbone: dict[str, int] = {}
+        side: list[int] = []
+        r = np.array(
+            [_BACKBONE_RADIUS.get(n, _SIDE_RADIUS) for n in atoms.atom_name[idx]],
+            dtype=_F32,
+        )
+        pad = (r + two_water)[:, None]
+        lo, hi = (xyz[idx] - pad).min(0), (xyz[idx] + pad).max(0)
+        for i, n in zip(idx.tolist(), atoms.atom_name[idx].tolist(), strict=True):
+            if n in _BACKBONE_RADIUS:
+                backbone[n] = i  # a repeated name keeps the last, as in DSSP
+            else:
+                side.append(i)
+        if len(backbone) < len(_BACKBONE):
+            continue
+        names.append(str(atoms.res_name[idx[0]]))
+        numbers.append(int(res))
+        parts.append(xyz[[backbone[n] for n in _BACKBONE] + side])
+        radii.append(
+            np.array(
+                [_BACKBONE_RADIUS[n] for n in _BACKBONE] + [_SIDE_RADIUS] * len(side),
+                dtype=_F32,
+            )
+        )
+        boxes.append((lo, hi))
+    return names, numbers, parts, radii, boxes
+
+
+def residue_accessibility(
+    atoms: SampleAtoms,
+) -> tuple[list[str], np.ndarray, list[int]]:
+    """Return DSSP's accessible surface (A^2, float32) of each complete residue.
 
     ``atoms`` is one protein chain. A residue counts only with its N, CA, C and O,
-    as in DSSP; hydrogens are ignored. Returns the residue names and the areas, in
-    chain order.
+    as in DSSP; atoms of element H are ignored. Returns the residue names, the
+    areas and the residue numbers (label_seq_id), in chain order.
     """
-    heavy = np.array([e not in ("H", "D") for e in atoms.element], dtype=bool)
-    atoms = atoms.select(heavy)
-    residues: list[tuple[str, np.ndarray]] = []
-    order = dict.fromkeys(atoms.res_id.tolist())
-    for res in order:
-        idx = np.flatnonzero(atoms.res_id == res)
-        names = atoms.atom_name[idx].tolist()
-        if all(b in names for b in _BACKBONE_RADIUS):
-            residues.append((str(atoms.res_name[idx[0]]), idx))
-    if not residues:
-        return [], np.zeros(0)
-    idx = np.concatenate([i for _, i in residues])
-    owner = np.concatenate([np.full(len(i), k) for k, (_, i) in enumerate(residues)])
-    xyz = atoms.coords[idx]
-    radius = (
-        np.array([_BACKBONE_RADIUS.get(n, _SIDE_RADIUS) for n in atoms.atom_name[idx]])
-        + _WATER_RADIUS
-    )
-    tree = spatial.cKDTree(xyz)
-    reach = radius.max()
-    area = np.zeros(len(residues))
-    for a in range(len(xyz)):
-        near = np.asarray(tree.query_ball_point(xyz[a], radius[a] + reach), dtype=int)
-        offset = xyz[near] - xyz[a]
-        distance = np.einsum("ij,ij->i", offset, offset)
-        hit = (distance < (radius[a] + radius[near]) ** 2) & (distance > 1e-4)
-        offset, others = offset[hit], radius[near][hit] ** 2
-        dots = _DOTS * radius[a]
-        gap = ((dots[:, None, :] - offset[None, :, :]) ** 2).sum(-1)
-        free = ~(others[None, :] > gap).any(axis=1)
-        area[owner[a]] += free.sum() * _DOT_WEIGHT * radius[a] ** 2
-    return [name for name, _ in residues], area
+    names, numbers, parts, radii, boxes = _complete_residues(atoms)
+    if not names:
+        return [], np.zeros(0, dtype=_F32), []
+    lo = np.stack([b[0] for b in boxes])
+    hi = np.stack([b[1] for b in boxes])
+    size = hi - lo
+    extent = np.maximum(np.maximum(size[:, 0], size[:, 1]), size[:, 2])
+    center = (lo + hi) / _F32(2)
+    every = np.concatenate(parts)
+    every_rw = np.concatenate(radii).astype(np.float64) + float(_WATER_RADIUS)
+    start = np.concatenate([[0], np.cumsum([len(p) for p in parts])])
+    area = np.zeros(len(names), dtype=_F32)
+    for k in range(len(names)):
+        reach = extent[k] + extent
+        others = np.flatnonzero(_sq3(center[k][None, :] - center) < reach * reach)
+        total = _F32(0)
+        for point, radius in zip(parts[k], radii[k], strict=True):
+            boxed = others[
+                ((point + radius >= lo[others]) & (point - radius <= hi[others])).all(1)
+            ]
+            pick = np.concatenate([np.arange(start[j], start[j + 1]) for j in boxed])
+            d = float(radius) + float(_WATER_RADIUS)
+            distance = _sq3(point[None, :] - every[pick]).astype(np.float64)
+            hit = (distance < (d + every_rw[pick]) ** 2) & (distance > 0.0001)
+            location = every[pick[hit]] - point[None, :]
+            limit = every_rw[pick[hit]] ** 2
+            probe = _F32(radius + _WATER_RADIUS)
+            dots = _DOTS * probe
+            free = (
+                limit[None, :]
+                < _sq3(dots[:, None, :] - location[None, :, :]).astype(np.float64)
+            ).all(1)
+            surface = _SURFACE_AFTER[int(free.sum())]
+            total = _F32(total + _F32(_F32(surface * probe) * probe))
+        area[k] = total
+    return names, area, numbers
+
+
+def _sq3(v: np.ndarray) -> np.ndarray:
+    """Squared length of float32 vectors, summed x, y, z in that order (as DSSP)."""
+    return (v[..., 0] * v[..., 0] + v[..., 1] * v[..., 1]) + v[..., 2] * v[..., 2]
 
 
 def windowed_solvent_accessible_area(
     atoms: SampleAtoms, window: int = 25
 ) -> np.ndarray:
-    """AlphaFold-RSA: per-residue relative ASA of one protein chain, windowed."""
-    names, area = residue_accessibility(atoms)
-    accessible = np.floor(area + 0.5)  # DSSP reports whole square angstroms
+    """AlphaFold-RSA: per-residue relative ASA of one protein chain, windowed.
+
+    The maximum area is a standard residue's own and alanine's for any other residue,
+    as AlphaFold 3 maps DSSP's residue letter.
+    """
+    names, area, _ = residue_accessibility(atoms)
+    accessible = np.floor(area.astype(np.float64) + 0.5)  # DSSP's whole A^2
     rasa = [
         min(acc / MAX_ACCESSIBLE_SURFACE_AREA.get(name, _DEFAULT_MAX_AREA), 1.0)
         for name, acc in zip(names, accessible, strict=True)
