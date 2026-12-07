@@ -1,8 +1,9 @@
 # Downloading and installing model weights
 
 Prepare the weights once, before inference. The command is **`foldjet weights download`**; it takes several models at once and
-does the whole chain: download the release files -> convert to FoldJet's format -> check SHA-256. `ff.load_model()` never starts a
-download by itself.
+does the whole chain: download the release files -> convert to FoldJet's checkpoint container -> check SHA-256. Inference then needs one
+more offline step per model, `foldjet weights convert <model>` ([below](#the-miniworld-format-after-the-download)).
+`ff.load_model()` never starts a download by itself.
 
 ## Quick start
 
@@ -19,7 +20,7 @@ export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
 foldjet weights download boltz2 opendde            # several models at once
 foldjet weights list                               # supported models and whether each installs automatically
 foldjet weights download --all-public --dry-run    # the plan and the release-file sizes, no download
-foldjet weights download --all-public              # every model that installs automatically
+foldjet weights download --all-public              # every model that installs automatically, AF3 included (needs access)
 foldjet weights download --all                     # every model, local-only ones included
 ```
 

@@ -55,6 +55,25 @@ Worked inputs, each loadable with `foldjet.load_inputs`:
 | [5i28-msa/](../examples/inference/5i28-msa/5i28-msa.yaml) | one protein with an A3M alignment |
 | [3ptb/](../examples/inference/3ptb/3ptb.yaml) | protein + calcium ion + ligand (benzamidine) |
 | [1a1k/](../examples/inference/1a1k/1a1k.yaml) | two DNA strands + protein + three zinc ions |
+| [3ptb/3ptb-smiles.json](../examples/inference/3ptb/3ptb-smiles.json) | a ligand given as SMILES (AF3 JSON input; see below) |
+
+### A ligand without a CCD code (SMILES)
+
+The YAML / FASTA input names ligands by CCD code. For a molecule that has none, use AlphaFold 3's JSON input format, whose
+`ligand` entries take `smiles` (or `ccdCodes`), through the Python API:
+
+```python
+import foldjet as ff
+with ff.load_model("boltz2", device="cuda:0") as model:
+    result = model(ff.load_inputs("docs/examples/inference/3ptb/3ptb-smiles.json"), samples=5)
+    result.save("results/3ptb-smiles")
+```
+
+```json
+{"name": "3ptb-smiles", "dialect": "alphafold3", "version": 2, "modelSeeds": [0],
+ "sequences": [{"protein": {"id": "A", "sequence": "IVGGYTCG..."}},
+               {"ligand":  {"id": "B", "smiles": "NC(=N)c1ccccc1"}}]}
+```
 
 ## MSAs and templates
 
@@ -64,19 +83,20 @@ up to 16,384 rows and embeds a fresh random 1,024 per trunk pass (the AF3 rule).
 which usually costs accuracy for the models trained with MSAs.
 
 Large collections can be kept in MiniWorld MSA / template LMDBs instead of files (`msa_db` / `msa`, `template_db` / `template`);
-templates come only from a template LMDB. Format, key rules and which models read which inputs: [MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
+templates come only from a template LMDB in that format, and FoldJet ships no tool that builds one: outside the MiniWorld data
+pipeline a fold runs without templates. Format, key rules and which models read which inputs: [MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
 
 ## Running
 
 ```bash
-foldjet fold boltz2 --spec 3ptb/3ptb.yaml --out boltz2-3ptb                 # CLI
-foldjet fold boltz2 --spec 3ptb/3ptb.yaml --config my-config.yaml --out ...  # recycles, steps, precision, compile ...
+foldjet fold boltz2 --spec docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb      # CLI
+foldjet fold boltz2 --spec my/input.yaml --config my-config.yaml --out ...                # recycles, steps, precision ...
 ```
 
 ```python
 import foldjet as ff
 with ff.load_model("boltz2", device="cuda:0") as model:
-    result = model(ff.load_inputs("3ptb/3ptb.yaml"))
+    result = model(ff.load_inputs("docs/examples/inference/3ptb/3ptb.yaml"))
     result.save("results/3ptb")
 ```
 
@@ -85,16 +105,17 @@ Config keys (`mode`, `precision`, recycles, steps, `engine.*`): [CONFIG.md](CONF
 ## Outputs
 
 `--out NAME` writes to `$FOLDJET_RUNS/NAME` (default `$FOLDJET_HOME/runs/NAME`; no `--out`: `<runs>/<model>/<timestamp-id>/`).
-`result.save(dir)` writes the prediction files to `dir`. With `name: 3ptb` and five samples:
+`result.save(dir)` writes the prediction files to `dir`. Files are named `<name>-seed<trunk seed>`; with `name: 3ptb`, seed 0 and five
+samples:
 
 | file | contents |
 |---|---|
-| `3ptb-0.cif` .. `3ptb-4.cif` | one mmCIF per sample; the B-factor column is pLDDT on 0..100 (one sample may be written as `3ptb.cif`) |
-| `3ptb.json` | the run report: confidence units, the CIF paths, `af3_ranking` (AF3's sample ranking: pTM / ipTM + 0.5 fraction disordered - 100 has_clash; `best_sample`, `best_cif`) where the model has a pTM head, seeds, recycles, steps, token / atom / MSA buckets, the checkpoint and its resolved spec, the CCD hashes, precision, compile and CUDA-graph settings as actually run |
-| `3ptb.prediction.pt` | the raw outputs as a dict of tensors (`torch.load`; no FoldJet class needed): `coords` `[samples, atoms, 3]`, `plddt` `[samples, tokens]` 0..1, `pae` / `pde` `[samples, tokens, tokens]` in angstrom, `ptm` / `iptm` `[samples]`, `distogram_logits`; a head the model lacks is `None` |
-| `3ptb.npz`, `3ptb.pt` | model-specific extra arrays, where the model emits them |
+| `3ptb-seed0-0.cif` .. `3ptb-seed0-4.cif` | one mmCIF per sample; the B-factor column is pLDDT on 0..100 |
+| `3ptb-seed0.json` | the run report: confidence units, the CIF paths, `af3_ranking` (AF3's sample ranking: pTM / ipTM + 0.5 fraction disordered - 100 has_clash; `best_sample`, `best_cif`) where the model has a pTM head, seeds, recycles, steps, token / atom / MSA buckets, the checkpoint and its resolved spec, the CCD hashes, precision, compile and CUDA-graph settings as actually run |
+| `3ptb-seed0.prediction.pt` | the raw outputs as a dict of tensors (`torch.load`; no FoldJet class needed): `coords` `[samples, atoms, 3]`, `plddt` `[samples, tokens]` 0..1, `pae` / `pde` `[samples, tokens, tokens]` in angstrom, `ptm` / `iptm` `[samples]`, `distogram_logits`; a head the model lacks is `None` |
+| `3ptb-seed0.npz` (and `.pt`) | model-specific extra arrays, where the model emits them |
 | `chain-map.json` | chain index -> output chain ID -> FASTA letter (output chain IDs are unique even for homomers) |
 | `input.spec.json`, `input.resources.json`, `input.adapter.json`, `model.config.json` | the resolved input, its files and hashes, the per-model input as fed to the network, the config used (CLI runs) |
-| `prepared-msa/`, `msa-species-aliases.json` | the MSA as cropped / paired for the run (CLI runs with an MSA) |
+| `prepared-msa/`, `msa-species-aliases.json` | the MSA as cropped / paired for the run (CLI runs) |
 
 To pick one structure, use `af3_ranking.best_cif` in the report where present, else the sample with the highest mean pLDDT.

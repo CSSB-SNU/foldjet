@@ -2,7 +2,7 @@
 
 **Many structure predictors, one environment, one set of kernels.**
 
-FoldJet runs eleven AlphaFold3-family structure predictors through one PyTorch graph on one GPU engine,
+FoldJet runs twelve released AlphaFold3-family structure predictors through one PyTorch graph on one GPU engine,
 [foldjet-engine](https://github.com/CSSB-SNU/foldjet-engine) (fused kernels and the modules that wrap them). Every
 predictor reads the same MiniWorld-format inputs and one CCD database; a predictor is a `DenseSpec` row stating where its
 release differs from AF3 (equations, checkpoint layout, confidence head), not a second implementation. The repository also
@@ -34,8 +34,10 @@ Against each release's own code, 37 of 38 family x condition rows pass in both m
 
 ## Install
 
-Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), and [pixi](https://pixi.sh). One environment, Python 3.12:
-torch 2.13.0+cu129, foldjet-engine 1.0.0 with its prebuilt kernels, cuEquivariance 0.12, FlashAttention-4.
+Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), [pixi](https://pixi.sh), `git`, and a C++20 host compiler on `PATH` or in
+`CC` / `CXX` (the AF3 data component, `third_party/af3-data`, is built from source during the install and fetches its C++
+dependencies from GitHub; GCC 12 works, the GCC 8 of RHEL 8 is too old). One environment, Python 3.12: torch 2.13.0+cu129,
+foldjet-engine 1.0.0 with its prebuilt kernels, cuEquivariance 0.12, FlashAttention-4. About 11 GB for the environment.
 
 ```bash
 git clone https://github.com/CSSB-SNU/foldjet.git
@@ -55,7 +57,7 @@ Without pixi (Python 3.12 and a C++20 toolchain; the native AF3 data component i
 
 ```bash
 python -m pip install ./third_party/af3-data
-python -m pip install '.[language]'          # `language`: Transformers for the ESM-C tower
+python -m pip install '.[weights,language]'  # `weights`: download / conversion; `language`: Transformers for ESM-C
 ```
 
 **Engine pin.** `pyproject.toml` pins `foldjet-engine==1.0.0` (Python package `foldjet_engine`); the committed `pixi.lock` records it
@@ -64,10 +66,11 @@ re-run the tests.
 
 ## Quick start
 
-Weights (download the released blob, then convert it once, offline, to the miniworld checkpoint format):
+Weights of one model (download the release, then convert it once, offline, to the miniworld checkpoint format; every model,
+disk space and the AF3 terms: [WEIGHTS.md](docs/guides/WEIGHTS.md)):
 
 ```bash
-foldjet weights download --all-public          # or: foldjet weights download <model>
+foldjet weights download boltz2
 foldjet weights convert boltz2                 # writes $FOLDJET_HOME/checkpoints/boltz2/boltz2.miniworld.pt
 ```
 
@@ -85,7 +88,8 @@ foldjet fold boltz2 --spec docs/examples/inference/1ubq.yaml --out boltz2-1ubq
 ```
 
 More inputs: [3ptb](docs/examples/inference/3ptb/3ptb.yaml) (protein + ion + ligand by CCD code),
-[1a1k](docs/examples/inference/1a1k/1a1k.yaml) (protein + DNA + ions), [5i28-msa](docs/examples/inference/5i28-msa/5i28-msa.yaml) (with an MSA).
+[1a1k](docs/examples/inference/1a1k/1a1k.yaml) (protein + DNA + ions), [5i28-msa](docs/examples/inference/5i28-msa/5i28-msa.yaml) (with an MSA),
+[3ptb-smiles](docs/examples/inference/3ptb/3ptb-smiles.json) (a ligand as SMILES).
 Writing inputs, MSAs, and every output file: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md).
 
 From Python:
@@ -93,8 +97,8 @@ From Python:
 ```python
 import foldjet as ff
 
-inputs = ff.load_inputs("input.yaml")
-with ff.load_model("boltz2", config="config.yaml", device="cuda:0") as model:
+inputs = ff.load_inputs("docs/examples/inference/3ptb/3ptb.yaml")
+with ff.load_model("boltz2", device="cuda:0") as model:          # config=: a YAML / dict of CONFIG.md keys
     model(inputs).save("./results/my-run")
     # test-time scaling: keep the trunk, sample diffusion repeatedly
     with model.run_trunk(inputs, recycles=10, seed=0) as trunk:
@@ -108,7 +112,7 @@ the runs tree `$FOLDJET_RUNS` (default `$FOLDJET_HOME/runs`): `--out NAME` is `<
 directory you give it. API details: [PYTHON-API.md](docs/guides/PYTHON-API.md).
 
 Other commands: `foldjet ccd prepare|verify` (the CCD LMDB), `foldjet checkpoints` (verify converted blobs against
-`checkpoints.lock`), `foldjet validate` (judge a run against the release references). `foldjet` is the same command.
+`checkpoints.lock`), `foldjet validate` (judge a run against the release references). `foldforge` is the same command (old name).
 
 ## Backends, precision, modes
 

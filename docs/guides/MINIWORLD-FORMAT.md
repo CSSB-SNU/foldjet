@@ -66,8 +66,8 @@ and records the mapping in `chain-map.json`. MiniWorld's typed FASTA headers sup
 protein, RNA, DNA and CCD ligands. No model chooses another CCD release implicitly.
 
 `--config` is a nested Pydantic `Config` with `trunk` and `diffusion` sections.
-The default is native BF16 learned parameters with FP32 normalization parameters,
-explicit checkpoint-specific FP32 calculations, and no autocast. A null recycle
+The default precision is `bf16`: fp32 parameters, bf16 activations under autocast
+(the engine's `master`; see [CONFIG.md](CONFIG.md#precision)). A null recycle
 or step setting means 10 recycles and 200 steps, for every family: the
 per-family defaults left with the sequence layout, and ESMFold2's own 3/14 is
 now something a config asks for rather than something it gets by omission.
