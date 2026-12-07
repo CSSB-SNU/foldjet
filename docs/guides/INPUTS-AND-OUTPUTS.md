@@ -1,7 +1,8 @@
 # Inputs and outputs
 
-What a fold needs, how to write the input, and what a run leaves behind. Every model takes the same input; the full format
-(MSA / template LMDBs, species pairing, MiniWorld options) is in [MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
+What a fold needs, how to write the input, and what a run leaves behind. Every model takes the same input; this page is enough
+for ordinary folds. The full format (MSA / template LMDBs, species pairing, every option) is the advanced reference
+[MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
 
 ## Before the first fold
 

@@ -9,6 +9,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 |---|---|
 | [guides/INPUTS-AND-OUTPUTS.md](guides/INPUTS-AND-OUTPUTS.md) | **start here**: the CCD database, the input YAML and FASTA types, MSAs, every output file |
 | [guides/WEIGHTS.md](guides/WEIGHTS.md) | downloading, converting and verifying weights for every model; language models; offline import |
+| [guides/LICENSES.md](guides/LICENSES.md) | licences and terms of use: FoldJet code (no licence file yet), the CC BY-NC-SA AF3 feature code, model weights, CCD data |
 | [guides/CLUSTER.md](guides/CLUSTER.md) | a Slurm cluster: install on a compute node, `tools/activate_env.sh` in a job, host compiler, a fold as a batch job |
 | [guides/CHECKPOINT-FORMAT.md](guides/CHECKPOINT-FORMAT.md) | the miniworld checkpoint format (fp32 engine-key `state_dict`), where the default file is found, the one-time `foldjet weights convert` |
 | [guides/CHECKPOINTS.md](guides/CHECKPOINTS.md) | from a release file to a blob pinned in `checkpoints.lock`; which conversions reproduce the lock bit for bit |

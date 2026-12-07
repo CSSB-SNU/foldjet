@@ -4,8 +4,9 @@
 
 FoldJet runs twelve released AlphaFold3-family structure predictors through one PyTorch graph on one GPU engine,
 [foldjet-engine](https://github.com/CSSB-SNU/foldjet-engine) (fused kernels and the modules that wrap them). Every
-predictor reads the same MiniWorld-format inputs and one CCD database; a predictor is a `DenseSpec` row stating where its
-release differs from AF3 (equations, checkpoint layout, confidence head), not a second implementation. The repository also
+predictor reads the same input file (YAML, FASTA or AF3 JSON; [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md)) and
+one CCD database. Each predictor is one entry in a table of its differences from AF3 (equations, checkpoint layout, confidence
+head; `DenseSpec` in the code), not a second implementation. The repository also
 holds the benchmark harness of the paper (`benchmarks/paper/F1`..`F11`).
 
 Inference uses PyTorch; input preparation uses NumPy. No JAX, Haiku or Chex at inference, input preparation or weight conversion.
@@ -153,3 +154,8 @@ Code ownership and where a change goes: [CODE-STRUCTURE.md](docs/guides/CODE-STR
   Lint and types: `bash tools/check_quality.sh` ([CODE-QUALITY.md](docs/guides/CODE-QUALITY.md)).
 
 All documentation: [docs/README.md](docs/README.md).
+
+## Licence
+
+FoldJet's own code has no licence file yet; the AF3 feature code in `third_party/af3-data` is CC BY-NC-SA 4.0 (non-commercial),
+and each model's weights follow the terms of their release. Details: [LICENSES.md](docs/guides/LICENSES.md).
