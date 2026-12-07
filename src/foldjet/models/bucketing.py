@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
@@ -131,7 +132,7 @@ def _index_map(source: dict, target: dict) -> dict:
     }
 
 
-def _carry(gather: dict, values, extent: int) -> dict:
+def _carry(gather: dict, values: Any, extent: int) -> dict:
     """Move a per-token-atom array along a token-atom gather, masked."""
     import numpy as np  # noqa: PLC0415
 
@@ -143,8 +144,8 @@ def _carry(gather: dict, values, extent: int) -> dict:
     }
 
 
-def _cross_attention_gathers(token_atoms, num_tokens: int, num_atoms: int) -> dict:
-    """The flat-atom gathers of the atom cross-attention for padded shapes.
+def _cross_attention_gathers(token_atoms: Any, num_tokens: int, num_atoms: int) -> dict:
+    """Build the flat-atom gathers of the atom cross-attention for padded shapes.
 
     ``token_atoms`` is the featuriser's [tokens, 24] atom layout (anything with
     ``atom_name`` / ``res_id`` / ``chain_id`` arrays). Real atoms are flattened in
@@ -154,10 +155,10 @@ def _cross_attention_gathers(token_atoms, num_tokens: int, num_atoms: int) -> di
     """
     import numpy as np  # noqa: PLC0415
 
-    def pad(values, shape, fill):
+    def pad(values: Any, shape: tuple, fill: Any) -> Any:
         return np.pad(
             values,
-            [(0, new - old) for old, new in zip(values.shape, shape)],
+            [(0, new - old) for old, new in zip(values.shape, shape, strict=True)],
             constant_values=fill,
         )
 
@@ -181,11 +182,11 @@ def _cross_attention_gathers(token_atoms, num_tokens: int, num_atoms: int) -> di
         centres[:, None] + np.arange(-KEY_WINDOW / 2, KEY_WINDOW / 2)[None, :]
     ).astype(int)
     last = int(real.sum()) - 1
-    for row in window:
-        if row[0] < 0:
-            row -= row[0]
-        elif row[-1] > last:
-            row -= row[-1] - last
+    for row in range(len(window)):
+        if window[row, 0] < 0:
+            window[row] -= window[row, 0]
+        elif window[row, -1] > last:
+            window[row] -= window[row, -1] - last
     keys = {k: v[window] for k, v in flat.items()}
 
     to_queries = _index_map(grid, queries)
