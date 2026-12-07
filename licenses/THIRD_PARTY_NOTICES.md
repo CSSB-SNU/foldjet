@@ -4,7 +4,7 @@ The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND CC-BY-NC-
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
-- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files below (headers carry the notice).
+- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files and the AlphaFold 3 ranking functions below.
 - **CC-BY-NC-SA-4.0**: the files derived from AlphaFold 3 v3.0.1 below, and the separate `foldjet-af3-data` package in
   `third_party/af3-data/`. **Non-commercial use only, share-alike.** Every predictor runs through these files (the dense AF3
   graph and the AF3 input featurisation), so in practice a FoldJet installation can be used only on these terms.
@@ -47,6 +47,12 @@ Upstream: https://github.com/aurekaresearch/OpenDDE (pin: `src/foldjet/models/ch
 2026 Aureka AI Research and 2024 ByteDance. Licence text: `src/foldjet/models/checkpoints/provenance/opendde/UPSTREAM-LICENSE`.
 Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/inputs/validation.py`, the OpenDDE part of
 `src/foldjet/diffusion/augmentation.py` (headers).
+
+## AlphaFold 3 ranking functions (Apache-2.0)
+
+`src/foldjet/eval/af3_ranking.py`: `fraction_disordered`, `has_clash`, `windowed_solvent_accessible_area` and `get_ranking_score`
+from `alphafold3/model/confidences.py` of the Apache-2.0 AlphaFold 3 code (v3.0.3 or later), Copyright 2024 DeepMind Technologies
+Limited, copied unchanged in logic (the module docstring says so).
 
 ## ESM-C modelling code (Apache-2.0)
 

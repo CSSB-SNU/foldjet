@@ -46,7 +46,7 @@ Against each release's own code, 37 of 38 family x condition rows pass in both m
 Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), [pixi](https://pixi.sh), `git`, and a C++20 host compiler on `PATH` or in
 `CC` / `CXX` (the AF3 data component, `third_party/af3-data`, is built from source during the install and fetches its C++
 dependencies from GitHub; GCC 12 works, the GCC 8 of RHEL 8 is too old). One environment, Python 3.12: torch 2.13.0+cu129,
-foldjet-engine 1.0.0 with its prebuilt kernels, cuEquivariance 0.12, FlashAttention-4. About 11 GB for the environment.
+foldjet-engine 1.0.1 with its prebuilt kernels, cuEquivariance 0.12, FlashAttention-4. About 11 GB for the environment.
 
 ```bash
 git clone https://github.com/CSSB-SNU/foldjet.git

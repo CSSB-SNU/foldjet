@@ -29,7 +29,7 @@ _REGISTRY = {
     "af3": Entry(
         "foldjet.models.architectures.af3.AlphaFold3",
         "dense_atoms",
-        "AlphaFold 3 — DeepMind; weights are access-gated",
+        "AlphaFold 3 — DeepMind; weights under non-commercial terms",
     ),
     "intellifold2": Entry(
         "foldjet.models.architectures.af3.AlphaFold3",
