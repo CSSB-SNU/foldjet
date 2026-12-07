@@ -273,6 +273,16 @@ def _pair_tokens(args, kwargs) -> int:
     )
 
 
+def _has_compiled_code(fn) -> bool:
+    """Whether the compiler holds compiled code for ``fn`` in this process (any earlier wrapper of the same function may have compiled it)."""
+    code = getattr(getattr(fn, "__func__", fn), "__code__", None)
+    try:
+        from torch._dynamo.eval_frame import _debug_get_cache_entry_list
+    except ImportError:
+        return False
+    return code is not None and bool(_debug_get_cache_entry_list(code))
+
+
 class ExecutedCallable:
     def __init__(
         self,
@@ -663,7 +673,15 @@ class Execution:
         from foldjet.modules.engine.serving import report_observations
 
         compiled = int(counters["stats"]["unique_graphs"] - self.initial_graphs)
-        self.compiled_seen = self.compiled_seen or compiled > 0
+        # A second predictor of the same model in one process reuses the compiled code of the first (its guards pass: no new graph is counted).
+        self.compiled_seen = (
+            self.compiled_seen
+            or compiled > 0
+            or any(
+                w.config.compile and w.calls and _has_compiled_code(w.original)
+                for w in self.wrappers
+            )
+        )
         if (
             require_compile
             and self.config.compile
