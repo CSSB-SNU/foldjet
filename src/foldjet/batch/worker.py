@@ -138,6 +138,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--max-graphs", type=int, default=32)
     p.add_argument("--feature-workers", type=int, default=3)
     p.add_argument(
+        "--rank-workers",
+        type=int,
+        default=4,
+        help="processes ranking the samples of a seed (foldjet.eval.ranking's DSSP surface) in parallel; 0 = on the decode thread",
+    )
+    p.add_argument(
         "--feature-ahead",
         type=int,
         default=6,
@@ -297,6 +303,14 @@ def main(argv: list[str] | None = None) -> None:
 
     # ------------------------------------------------------------ forked helpers (before CUDA and before any thread)
     writer = _ForkPool(args.writers)
+    rank_pool = None
+    if (
+        args.rank_workers > 0
+    ):  # the samples of a seed ranked in parallel (same rows as in-thread); else the batch tail is this CPU work
+        from foldjet.eval import ranking
+
+        rank_pool = mp.get_context("fork").Pool(args.rank_workers)
+        ranking.set_executor(rank_pool)
     layout = load_layout(args.layout, args, writer)
     dense_atoms.install_msa_feature_cache()  # before the forks: the feature processes inherit it
     import torch.multiprocessing as tmp  # tensor-sharing queues, as the DataLoader uses
@@ -934,6 +948,9 @@ def main(argv: list[str] | None = None) -> None:
         jobq.put(None)
     decoder.shutdown(wait=True)  # its last seeds before the writers stop
     writer.shutdown()
+    if rank_pool is not None:
+        rank_pool.close()
+        rank_pool.join()
     loader.shutdown(wait=False, cancel_futures=True)
     log(
         f"FB_PREFETCH {dense_atoms.PREFETCH_STATS}; end {time.time() - t_all:.0f} s exit {exit_code}"

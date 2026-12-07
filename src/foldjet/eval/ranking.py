@@ -30,6 +30,7 @@ import dataclasses
 import logging
 import math
 from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
 from scipy import spatial
@@ -282,30 +283,48 @@ def residue_accessibility(
     center = (lo + hi) / _F32(2)
     every = np.concatenate(parts)
     every_rw = np.concatenate(radii).astype(np.float64) + float(_WATER_RADIUS)
-    start = np.concatenate([[0], np.cumsum([len(p) for p in parts])])
+    sizes = np.array([len(p) for p in parts])
+    start = np.concatenate([[0], np.cumsum(sizes)])
+    owner = np.repeat(np.arange(len(parts)), sizes)  # residue of each atom
     area = np.zeros(len(names), dtype=_F32)
+    # One residue's atoms at a time, every elementwise step as DSSP's per-atom loop
+    # (same float32 / float64 operations); only the residue's area is accumulated in
+    # atom order.
     for k in range(len(names)):
         reach = extent[k] + extent
         others = np.flatnonzero(_sq3(center[k][None, :] - center) < reach * reach)
+        point, radius = parts[k], radii[k]  # (A, 3), (A,)
+        # the residues whose box an atom's sphere touches, per atom: (A, O)
+        boxed = (
+            (point[:, None, :] + radius[:, None, None] >= lo[None, others])
+            & (point[:, None, :] - radius[:, None, None] <= hi[None, others])
+        ).all(-1)
+        pick = np.concatenate([np.arange(start[j], start[j + 1]) for j in others])
+        candidate = boxed[:, np.searchsorted(others, owner[pick])]  # (A, C)
+        d = radius.astype(np.float64) + float(_WATER_RADIUS)
+        distance = _sq3(point[:, None, :] - every[pick][None, :, :]).astype(np.float64)
+        hit = (
+            candidate
+            & (distance < (d[:, None] + every_rw[pick][None, :]) ** 2)
+            & (distance > 0.0001)
+        )
+        # the (atom, neighbour) pairs that can cover a dot, grouped by atom
+        atom, column = np.nonzero(hit)
+        near = pick[column]
+        location = every[near] - point[atom]  # (P, 3)
+        limit = every_rw[near] ** 2
+        probe = radius + _WATER_RADIUS  # float32
+        dots = _DOTS[None, :, :] * probe[:, None, None]  # (A, 401, 3)
+        covered = ~(
+            limit[:, None] < _sq3(dots[atom] - location[:, None, :]).astype(np.float64)
+        )  # (P, 401): the pair's neighbour covers the dot
+        free = np.full(len(point), len(_DOTS))
+        if len(atom):
+            first = np.flatnonzero(np.r_[True, atom[1:] != atom[:-1]])
+            free[atom[first]] -= np.logical_or.reduceat(covered, first, axis=0).sum(-1)
         total = _F32(0)
-        for point, radius in zip(parts[k], radii[k], strict=True):
-            boxed = others[
-                ((point + radius >= lo[others]) & (point - radius <= hi[others])).all(1)
-            ]
-            pick = np.concatenate([np.arange(start[j], start[j + 1]) for j in boxed])
-            d = float(radius) + float(_WATER_RADIUS)
-            distance = _sq3(point[None, :] - every[pick]).astype(np.float64)
-            hit = (distance < (d + every_rw[pick]) ** 2) & (distance > 0.0001)
-            location = every[pick[hit]] - point[None, :]
-            limit = every_rw[pick[hit]] ** 2
-            probe = _F32(radius + _WATER_RADIUS)
-            dots = _DOTS * probe
-            free = (
-                limit[None, :]
-                < _sq3(dots[:, None, :] - location[None, :, :]).astype(np.float64)
-            ).all(1)
-            surface = _SURFACE_AFTER[int(free.sum())]
-            total = _F32(total + _F32(_F32(surface * probe) * probe))
+        for count, p in zip(free.tolist(), probe, strict=True):
+            total = _F32(total + _F32(_F32(_SURFACE_AFTER[count] * p) * p))
         area[k] = total
     return names, area, numbers
 
@@ -452,6 +471,32 @@ def ranking_terms(cif: str, ptm: float, iptm: float | None) -> RankingTerms:
     )
 
 
+#: Where `rank_samples` ranks the samples of one call: None = in the calling thread,
+#: else an object with ``map(fn, iterable)`` (a process pool, `set_executor`).
+_EXECUTOR: Any = None
+
+
+def set_executor(executor: Any) -> None:
+    """Rank the samples of each `rank_samples` call on ``executor`` (e.g. a process pool).
+
+    The rows are the same either way: a sample's terms depend on its own mmCIF only.
+    The batch worker sets one so that the DSSP surface of a seed's samples runs in
+    parallel instead of on its single decode thread. None restores in-thread ranking.
+    """
+    global _EXECUTOR  # noqa: PLW0603 - one process-wide setting
+    _EXECUTOR = executor
+
+
+def _rank_one(job: tuple[int, str, float, float | None]) -> dict:
+    """One sample's `RankingTerms.as_dict()`, or ``{"error": ...}``."""
+    k, cif, ptm, iptm = job
+    try:
+        return ranking_terms(cif, ptm, iptm).as_dict()
+    except Exception as e:
+        _LOG.warning("ranking of sample %d failed: %s: %s", k, type(e).__name__, e)
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
 def rank_samples(cifs, ptm, iptm=None) -> tuple[list[dict], int | None]:
     """Return the ranking terms of every sample and the index of the best one.
 
@@ -460,14 +505,14 @@ def rank_samples(cifs, ptm, iptm=None) -> tuple[list[dict], int | None]:
     sample could not be ranked; the best sample is the highest ranking_score,
     the first on a tie, None if no sample was ranked.
     """
-    rows: list[dict] = []
-    for k, cif in enumerate(cifs):
-        try:
-            ip = None if iptm is None else float(iptm[k])
-            rows.append(ranking_terms(cif, float(ptm[k]), ip).as_dict())
-        except Exception as e:
-            _LOG.warning("ranking of sample %d failed: %s: %s", k, type(e).__name__, e)
-            rows.append({"error": f"{type(e).__name__}: {e}"[:300]})
+    jobs = [
+        (k, cif, float(ptm[k]), None if iptm is None else float(iptm[k]))
+        for k, cif in enumerate(cifs)
+    ]
+    if _EXECUTOR is not None and len(jobs) > 1:
+        rows = list(_EXECUTOR.map(_rank_one, jobs))
+    else:
+        rows = [_rank_one(job) for job in jobs]
     ranked = [
         (r["ranking_score"], -k) for k, r in enumerate(rows) if "ranking_score" in r
     ]
