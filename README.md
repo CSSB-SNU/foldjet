@@ -71,12 +71,11 @@ foldjet weights download --all-public          # or: foldjet weights download <m
 foldjet weights convert boltz2                 # writes $FOLDJET_HOME/checkpoints/boltz2/boltz2.miniworld.pt
 ```
 
-The chemical component database, once for all models (the wwPDB `components.cif` and its RDKit pickle; inputs and checks:
-[MINIWORLD-FORMAT.md](docs/guides/MINIWORLD-FORMAT.md)):
+The chemical component database, once for all models (downloads the pinned wwPDB CCD and its RDKit molecules, ~630 MB, checks
+their SHA-256 and builds `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb`; a few minutes on a CPU):
 
 ```bash
-foldjet ccd prepare --components components.cif --rdkit components.cif.rdkit_mol.pkl \
-  --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
+foldjet ccd download
 ```
 
 A fold, on a machine with a GPU (every family takes the same YAML and flags):
@@ -86,7 +85,8 @@ foldjet fold boltz2 --spec docs/examples/inference/1ubq.yaml --out boltz2-1ubq
 ```
 
 More inputs: [3ptb](docs/examples/inference/3ptb/3ptb.yaml) (protein + ion + ligand by CCD code),
-[1a1k](docs/examples/inference/1a1k/1a1k.yaml) (protein + DNA + ions); the input format: [MINIWORLD-FORMAT.md](docs/guides/MINIWORLD-FORMAT.md).
+[1a1k](docs/examples/inference/1a1k/1a1k.yaml) (protein + DNA + ions), [5i28-msa](docs/examples/inference/5i28-msa/5i28-msa.yaml) (with an MSA).
+Writing inputs, MSAs, and every output file: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md).
 
 From Python:
 

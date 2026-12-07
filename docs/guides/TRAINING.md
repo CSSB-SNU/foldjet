@@ -1,103 +1,103 @@
-# Protenix v1 파인튜닝 (학습 스크립트, phase 0/1)
+# Protenix v1 fine-tuning (training script, phases 0 / 1)
 
-`scripts/train_protenix1.py`와 `src/foldjet/train/`는 FoldJet 모델(protenix1)을 **MiniWorld의 학습 레시피**로 파인튜닝한다.
-현재 구현 범위는 phase 0(기울기·엔진 backward 확인)과 phase 1(eager 스텝, 단일 GPU, gradient accumulation)이다. 데이터 로더(phase 2)와
-스텝 전체 CUDA 그래프(phase 3)는 아직 없다.
+`scripts/train_protenix1.py` and `src/foldjet/train/` fine-tune the FoldJet model (protenix1) with **MiniWorld's training recipe**.
+The current implementation covers phase 0 (gradient and engine backward checks) and phase 1 (eager step, single GPU, gradient accumulation). The data loader (phase 2) and
+the whole-step CUDA graph (phase 3) do not exist yet.
 
-## 레시피 (`foldjet.train.config.TrainConfig`)
+## Recipe (`foldjet.train.config.TrainConfig`)
 
-출처는 MiniWorld의 `configs/miniworld/phase2a_diffusion_medium_v200_b200_joint.yaml` 계열, `loss/diffusion_v102_ft.yaml`, `train/default.yaml`이다
-(Protenix의 `finetune_demo.sh`가 아니다).
+The source is MiniWorld's `configs/miniworld/phase2a_diffusion_medium_v200_b200_joint.yaml` family, `loss/diffusion_v102_ft.yaml` and `train/default.yaml`
+(not Protenix's `finetune_demo.sh`).
 
-| 항목 | 값 |
+| Item | Value |
 |---|---|
-| 손실 | diffusion 4.0, alpha_dna 5, alpha_rna 5, alpha_ligand 10, bond 1.0, distogram 0.03, smooth LDDT 0.0(미구현) |
-| 옵티마이저 | Adam(0.9, 0.95), max_lr 5e-3, min_lr 1e-4, warmup 1000, 5e4 스텝마다 x0.95 |
+| Loss | diffusion 4.0, alpha_dna 5, alpha_rna 5, alpha_ligand 10, bond 1.0, distogram 0.03, smooth LDDT 0.0 (not implemented) |
+| Optimizer | Adam(0.9, 0.95), max_lr 5e-3, min_lr 1e-4, warmup 1000, x0.95 every 5e4 steps |
 | clip / EMA | grad clip 1.0, EMA 0.999 |
-| 유효 배치 | 배치 1 x grad_accum 32 x GPU 수 |
-| 정밀도 | fp32 마스터 가중치 + bf16 autocast, 손실은 fp32 |
-| recycle | 1~4 중 균등 추출, 마지막 pass만 기울기 |
-| 확산 | 증강 48개, EDM P_mean -1.2, P_std 1.5, sigma_data 16 |
+| Effective batch | batch 1 x grad_accum 32 x number of GPUs |
+| Precision | fp32 master weights + bf16 autocast, loss in fp32 |
+| recycle | drawn uniformly from 1 to 4, gradient only on the last pass |
+| Diffusion | 48 augmentations, EDM P_mean -1.2, P_std 1.5, sigma_data 16 |
 
-## Protenix 레시피 (`--recipe protenix`)
+## Protenix recipe (`--recipe protenix`)
 
-기본은 위의 MiniWorld 레시피이고, `--recipe protenix`는 Protenix v1 자체의 파인튜닝 레시피로 바꾼다(`src/foldjet/train/recipes.py`, 값마다 Protenix 파일·줄 번호가
-`PROTENIX_REFERENCES`에 있다). 명령줄 플래그(`--max-lr`, `--warmup-steps`, `--grad-clip`, `--weight-decay` ...)는 레시피 값을 덮어쓴다. 데이터와 샘플러는 그대로다.
+The default is the MiniWorld recipe above; `--recipe protenix` switches to Protenix v1's own fine-tuning recipe (`src/foldjet/train/recipes.py`; the Protenix file and line number
+for each value are in `PROTENIX_REFERENCES`). Command-line flags (`--max-lr`, `--warmup-steps`, `--grad-clip`, `--weight-decay` ...) override the recipe values. Data and sampler are unchanged.
 
-| 항목 | Protenix | MiniWorld(기본) |
+| Item | Protenix | MiniWorld (default) |
 |---|---|---|
 | grad clip | 10 (`configs_base.py:80`) | 1.0 |
-| Adam | `torch.optim.Adam`, betas (0.9, 0.95), weight decay 1e-8(결합형 L2, AdamW 아님), 파라미터 그룹 하나 | betas 같음, weight decay 0, 헤드/트렁크 두 그룹 |
-| 학습률 | 1e-3, warmup 2000, `step // 50000`마다 x0.95(0 스텝부터 셈), 하한 없음 (`finetune_demo.sh`, `lr_scheduler.py:85-91`) | 5e-3(CLI에서 보통 1e-4), warmup 1000, warmup 뒤부터 셈, 하한 1e-4 |
-| 손실 | diffusion 4, bond 4(=4x1), smooth LDDT 0, distogram 0.03, pLDDT/PDE/resolved 1e-4, PAE 0 (docs 표의 fine-tuning stage 1) | bond 1, pLDDT/PDE/PAE 1, resolved 없음 |
-| resolved 손실 | 구현(`loss/confidence.py::resolved_loss_value`), 헤드 학습 | 없음, 헤드 동결 |
-| PAE 가중치 0 | 헤드 파라미터는 기울기가 없으므로 `pae_zero_weight`로 동결(결함 아님) | 학습 |
-| 신뢰도 타깃 | pLDDT 이웃 = 중합체 Cα/C1', `<` 임계, PDE/PAE bin 경계 한 칸 이동 (`targets_protenix`) | MiniWorld 방식 |
+| Adam | `torch.optim.Adam`, betas (0.9, 0.95), weight decay 1e-8 (coupled L2, not AdamW), one parameter group | same betas, weight decay 0, two groups (head / trunk) |
+| Learning rate | 1e-3, warmup 2000, x0.95 every `step // 50000` (counted from step 0), no floor (`finetune_demo.sh`, `lr_scheduler.py:85-91`) | 5e-3 (usually 1e-4 on the CLI), warmup 1000, counted after warmup, floor 1e-4 |
+| Loss | diffusion 4, bond 4 (=4x1), smooth LDDT 0, distogram 0.03, pLDDT/PDE/resolved 1e-4, PAE 0 (fine-tuning stage 1 of the docs table) | bond 1, pLDDT/PDE/PAE 1, no resolved |
+| resolved loss | implemented (`loss/confidence.py::resolved_loss_value`), head is trained | none, head frozen |
+| PAE weight 0 | the head parameters get no gradient, so they are frozen by `pae_zero_weight` (not a defect) | trained |
+| Confidence targets | pLDDT neighbours = polymer Cα/C1', `<` threshold, PDE/PAE bin edges shifted by one (`targets_protenix`) | MiniWorld's way |
 
-한 스텝의 손실 항은 STEP 줄에 따로 찍힌다(`diffusion bond distogram plddt pde pae resolved`).
-## 경고: 학습률
+The loss terms of one step are printed separately on the STEP line (`diffusion bond distogram plddt pde pae resolved`).
+## Warning: learning rate
 
-`max_lr=5e-3`은 MiniWorld에서 **동결된 트렁크 + 새로 초기화한 확산 헤드**에 쓰는 값이다. 사전학습된 Protenix 트렁크를 풀어 이 값으로 돌리면 가중치가
-망가질 수 있다. 스모크(고정 예제 한 개, warmup 0)에서 5e-3은 처음 10스텝 평균 손실이 4.5배로 튀었다가(시작 1.02 -> 4.50) 50스텝 안에 회복했다.
-1e-4는 안정적으로 감소했다. 실제 파인튜닝에서는 `--trunk-lr-scale`(트렁크 LR 배율)이나 `--max-lr`를 낮춰서 시작하는 것을 권한다.
+`max_lr=5e-3` is the value MiniWorld uses with a **frozen trunk + a newly initialised diffusion head**. Running it with the pretrained Protenix trunk unfrozen can
+destroy the weights. In the smoke run (one fixed example, warmup 0), 5e-3 made the mean loss of the first 10 steps jump by 4.5x (start 1.02 -> 4.50) and it recovered within 50 steps.
+1e-4 decreased stably. For a real fine-tune, start lower with `--trunk-lr-scale` (trunk LR multiplier) or `--max-lr`.
 
-## 죽은 모듈
+## Dead modules
 
-Protenix v1에는 모든 파라미터가 1e-37 수준인 모듈이 있다(추론에서는 건너뛴다, [CONFIG.md](CONFIG.md)의 `engine.skip_dead_modules`). 학습에서는 이 모듈도 돌아야
-파라미터가 학습된다. 학습 스크립트는 `config={"engine": {"skip_dead_modules": False}}`로 모델을 읽고, `prepare.enable_training`이 남은 `dead` 플래그도 지운다.
-알려진 한계: 이 파라미터 494개는 bf16에서 기울기가 0으로 언더플로한다(죽은 가중치 자체가 1e-37 ~ 1e-12이고 pytorch 백엔드에서도 같다). 엔진 문제가 아니다.
+Protenix v1 has modules whose parameters are all around 1e-37 (they are skipped at inference, `engine.skip_dead_modules` in [CONFIG.md](CONFIG.md)). In training these modules must run too,
+so that their parameters are trained. The training script loads the model with `config={"engine": {"skip_dead_modules": False}}`, and `prepare.enable_training` also clears the remaining `dead` flag.
+Known limitation: the gradients of these 494 parameters underflow to 0 in bf16 (the dead weights themselves are 1e-37 to 1e-12, and the same holds on the pytorch backend). This is not an engine problem.
 
-## 동결되는 파라미터와 기울기 점검
+## Frozen parameters and the gradient check
 
-`src/foldjet/train/freeze.py`의 표 하나(`RULES`)가 학습에서 갱신하지 않는 파라미터를 정한다. `prepare.enable_training`이 `requires_grad`를 끄고, 옵티마이저는
-그 파라미터를 받지 않는다. 체크포인트 키는 바뀌지 않는다(저장·읽기 형식 그대로). 규칙마다 이유가 있다.
+One table in `src/foldjet/train/freeze.py` (`RULES`) decides which parameters training does not update. `prepare.enable_training` turns off `requires_grad`, and the optimizer does not receive
+those parameters. Checkpoint keys do not change (the save / load format stays as it is). Each rule has a reason.
 
-| 규칙 | 대상 | 이유 |
+| Rule | Target | Reason |
 |---|---|---|
-| `atom_pair_unused` | 입력 임베더·확산 헤드의 `single_to_pair_cond_row/col`, `embed_pair_offsets`, `embed_pair_distances` (`_1`이 없는 쪽, 모델당 8개) | `prepare`가 `_per_atom_conditioning`의 atom-pair 출력을 버린다(AF3도 버림). 실제로 쓰는 것은 `_1` 쪽이고 변환기는 원본 가중치 하나를 두 자리에 복사한다. 엔진 backward 문제가 아니다(R16 조사: 백엔드와 무관, 10개 모델 모두 같음) |
-| `last_msa_block` | 마지막 MSA 블록의 `msa_attention1`, `msa_transition` (OPM이 먼저인 모델: Protenix, AF3 계열, ESMFold2) | 마지막 블록이 갱신한 MSA는 버려져 손실에 닿지 않는다. Protenix·ESMFold2 체크포인트는 여기가 0으로 채워져 있다. Boltz 순서(MSA 갱신이 OPM보다 먼저)는 해당 없음 |
-| `experimentally_resolved` | confidence 헤드의 `experimentally_resolved_ln/logits` | MiniWorld 레시피에는 이 손실이 없다(가중치 0). 가중치가 0이 아니면(`--recipe protenix`) 동결하지 않는다 |
-| `pae_zero_weight` | confidence 헤드의 `pae_logits_ln`, `pae_logits`, `pae_inter_logits` | PAE 가중치가 정확히 0이면(`--recipe protenix`) 이 파라미터는 손실에 닿지 않는다 |
-| `boltz2_contact_fourier` | Boltz-2의 `contact_fourier` (입력·confidence 재임베딩, 가중치와 편향) | 원본에서 고정(고정 푸리에 특징)인데 FoldJet에서는 학습되고 있었다 |
-| `esmfold2_*` | ESMFold2의 단일 트랙(confidence pairformer의 `single_*`, `single_activations`, `prev_single_embedding*`), atom pair 슬롯(`pair_mlp_*`, `*_1`, `embed_trunk_*_cond`, `pair_logits_projection`), confidence의 contact·bond 재임베딩 | 원본에 없어서 변환기가 0으로 채운 자리. 학습하면 원본에 없는 용량이 생긴다. **값이 정확히 0일 때만** 동결한다(나중 체크포인트가 이 자리를 채우면 동결되지 않는다) |
+| `atom_pair_unused` | `single_to_pair_cond_row/col`, `embed_pair_offsets`, `embed_pair_distances` of the input embedder and the diffusion head (the ones without `_1`, 8 per model) | `prepare` discards the atom-pair output of `_per_atom_conditioning` (AF3 discards it too). What is actually used is the `_1` side, and the converter copies one original weight into both places. Not an engine backward problem (R16 investigation: independent of the backend, the same in all 10 models) |
+| `last_msa_block` | `msa_attention1`, `msa_transition` of the last MSA block (models where OPM comes first: Protenix, AF3 family, ESMFold2) | The MSA updated by the last block is discarded and never reaches the loss. The Protenix and ESMFold2 checkpoints have zeros here. The Boltz order (MSA update before OPM) does not apply |
+| `experimentally_resolved` | `experimentally_resolved_ln/logits` of the confidence head | The MiniWorld recipe has no such loss (weight 0). Not frozen when the weight is non-zero (`--recipe protenix`) |
+| `pae_zero_weight` | `pae_logits_ln`, `pae_logits`, `pae_inter_logits` of the confidence head | When the PAE weight is exactly 0 (`--recipe protenix`), these parameters do not reach the loss |
+| `boltz2_contact_fourier` | `contact_fourier` of Boltz-2 (input and confidence re-embedding, weight and bias) | Fixed in the original (fixed Fourier features) but was being trained in FoldJet |
+| `esmfold2_*` | single track of ESMFold2 (`single_*`, `single_activations`, `prev_single_embedding*` of the confidence pairformer), atom pair slots (`pair_mlp_*`, `*_1`, `embed_trunk_*_cond`, `pair_logits_projection`), contact and bond re-embedding of the confidence head | Slots that are absent in the original and that the converter filled with zeros. Training them would add capacity that the original does not have. Frozen **only when the value is exactly 0** (not frozen if a later checkpoint fills these slots) |
 
-기울기 점검(`GRAD_COVERAGE`, `scripts/train_protenix1.py`)은 한 스텝 뒤 파라미터를 분류한다. 결함으로 세는 것은 `none`(기울기 없음), `zero_live`(살아 있는 가중치의 0 기울기),
-`nonfinite`뿐이다. 나머지는 이유가 있는 분류다.
+The gradient check (`GRAD_COVERAGE`, `scripts/train_protenix1.py`) classifies the parameters after one step. Only `none` (no gradient), `zero_live` (zero gradient of a live weight) and
+`nonfinite` count as defects. The rest are classifications with a reason.
 
-- `frozen`: 위 표의 동결 파라미터.
-- `data_dependent`: 예제에 전하 원자·공유 결합이 있어야 기울기가 흐르는 `embed_ref_charge`, `bond_embedding`. 8ayg에는 둘 다 없어서 0이고, **7fvu(전하 원자 26개, 리간드 결합 41개)로 스모크를 돌리면 기울기가 흐른다**
-  (`DATA_DEPENDENT ... gradient_flows=True`가 출력된다).
-- `underflow`: 0 기울기이고 가중치가 모델의 전형적인 가중치(파라미터별 최대 절대값의 중앙값)의 1e-6배보다 작다. 절대값 1e-30 대신 상대값으로 판정하므로 1e-12 수준으로 감쇠한 confidence pairformer 블록도 잡힌다.
+- `frozen`: the frozen parameters of the table above.
+- `data_dependent`: `embed_ref_charge` and `bond_embedding`, whose gradient flows only if the example has charged atoms / shared bonds. 8ayg has neither, so the gradient is 0, and **a smoke run on 7fvu (26 charged atoms, 41 ligand bonds) gets a gradient**
+  (`DATA_DEPENDENT ... gradient_flows=True` is printed).
+- `underflow`: zero gradient and a weight smaller than 1e-6 times the model's typical weight (median over parameters of the maximum absolute value). The test is relative instead of an absolute 1e-30, so confidence pairformer blocks that decayed to about 1e-12 are caught too.
 
-템플릿 쪽 기울기는 실제 템플릿이 있는 타깃으로 확인한다. 7fvu는 FoldBench 템플릿 LMDB의 `7fvu_A` 레코드가 비어 있어(템플릿 0개, 데이터 쪽 사실) 템플릿이 배치에 들어가지 않는다.
-템플릿 확인은 7t9r(38잔기, 템플릿 4개)이나 8oys를 쓰고, 스모크 로그의 `TEMPLATES real_templates=... real_atoms=...`로 템플릿이 실제로 들어갔는지 본다.
+The template-side gradient is checked with a target that has real templates. In the FoldBench template LMDB the `7fvu_A` record of 7fvu is empty (0 templates, a fact of the data), so no template enters the batch.
+For template checks use 7t9r (38 residues, 4 templates) or 8oys, and read `TEMPLATES real_templates=... real_atoms=...` in the smoke log to see whether the templates actually went in.
 
-## RoseTTAFold3의 공유 MSA 블록
+## Shared MSA block of RoseTTAFold3
 
-원본 RoseTTAFold3는 MSA 모듈 하나를 4번 돌린다. 변환기는 같은 가중치를 `msa_stack.0 ~ 3`에 복사해 두었고, 이전에는 4개의 독립 사본으로 만들어져 학습에서 0~2번 사본이 따로 변하고 3번은
-(마지막 블록이라) 학습되지 않았다. `DenseSpec.msa_shared_block`(RoseTTAFold3만 True)이면 블록 하나를 4번 등록한다. `state_dict`에는 키 `msa_stack.0 ~ 3`이 그대로 남고(체크포인트 형식 불변),
-`parameters()`에는 한 번만 나와서 옵티마이저와 EMA는 파라미터 한 벌을 본다. 추론 결과는 사본 4개일 때와 같다(`tests/train/test_freeze.py`, RoseTTAFold3 추론 CIF 대조).
+The original RoseTTAFold3 runs one MSA module 4 times. The converter copied the same weights into `msa_stack.0 ~ 3`, and these used to be built as 4 independent copies, so in training copies 0 to 2 changed separately and copy 3
+(the last block) was not trained. With `DenseSpec.msa_shared_block` (True only for RoseTTAFold3), one block is registered 4 times. The keys `msa_stack.0 ~ 3` stay in `state_dict` (checkpoint format unchanged),
+and `parameters()` yields it only once, so the optimizer and EMA see one set of parameters. The inference result equals that with 4 copies (`tests/train/test_freeze.py`, comparison with the RoseTTAFold3 inference CIF).
 
-## 엔진 2.5.3: 학습 스크립트의 atom 블록 우회 제거
+## Engine 2.5.3: removal of the atom-block workaround in the training script
 
-2.5.1에서 atom-DiT `cuda` backward가 죽어(R20) 학습 스크립트가 `atom_blocks`를 `pytorch`로 돌렸다. 2.5.3에서는 고쳐져서 우회를 뺐다(엔진 기본 백엔드). 스모크 5스텝이 우회 없이 통과한다.
+In 2.5.1 the atom-DiT `cuda` backward was broken (R20), so the training script ran `atom_blocks` on `pytorch`. It is fixed in 2.5.3 and the workaround was removed (engine default backend). The 5-step smoke passes without the workaround.
 
-## 데이터
+## Data
 
-FoldJet는 MiniWorld를 import하지 않는다. 데이터 소스는 `--batch-source module:callable`이다. callable은 `(cfg, device)`를 받아 `TrainBatch`의
-이터레이터를 돌려준다(`foldjet.train.data`). 어댑터는 MiniWorld 쪽에서 제공한다(BioMolDB 카탈로그와 LMDB 경로는 MiniWorld의
+FoldJet does not import MiniWorld. The data source is `--batch-source module:callable`. The callable takes `(cfg, device)` and returns an iterator of `TrainBatch`
+(`foldjet.train.data`). The adapter is provided on the MiniWorld side (the BioMolDB catalogue and LMDB paths are in MiniWorld's
 `configs/miniworld/data/H100_default.yaml`).
 
-## 실행
+## Running
 
 ```bash
-# 스모크: 고정 예제 하나(FoldBench 타깃, 정답은 모델 자신의 예측으로 대체) 과적합 + 기울기 점검 + 커널 표 + 체크포인트 왕복
+# smoke: overfit one fixed example (FoldBench target, ground truth replaced by the model's own prediction) + gradient check + kernel table + checkpoint round trip
 python scripts/train_protenix1.py --smoke --target 8ayg-assembly1 --steps 50 --warmup-steps 0 --run-dir RUN
-# 학습
+# training
 python scripts/train_protenix1.py --batch-source my_pkg.adapter:batches --steps 100000 --run-dir RUN [--ckpt X.miniworld.pt]
 ```
 
-체크포인트는 네이티브 `*.miniworld.pt`(+ 같은 이름의 `.train.pt`: optimizer, EMA, step)로 저장된다. `protenix1.bin.zst` 형식으로의 역변환은 없다.
+The checkpoint is saved as a native `*.miniworld.pt` (+ a `.train.pt` of the same name: optimizer, EMA, step). There is no conversion back to the `protenix1.bin.zst` format.
 
 ## Speed measurement of the three backends
 

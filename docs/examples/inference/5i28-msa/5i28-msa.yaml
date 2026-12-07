@@ -1,0 +1,16 @@
+# One protein chain (azurin, 5I28 chain A) with a prepared MSA: `a3m` maps the
+# FASTA chain letter to an A3M file whose first record is the query sequence
+# (6,789 rows). FoldJet does not search for MSAs; any tool that writes A3M works.
+# Same input as tests/release_references/inputs/5i28-msa.
+#   foldjet fold protenix1 --spec docs/examples/inference/5i28-msa/5i28-msa.yaml --out protenix1-5i28
+name: 5i28-msa
+chain_letters:
+  0: A
+fasta:
+  A: A.fasta
+a3m:
+  A: A.a3m
+n_trunk_samples: 1
+n_diffusion_samples: 1
+diffusion_batch_size: 1
+save_trajectory: false

@@ -29,7 +29,8 @@ sets. It also lists components whose source RDKit chemistry cannot support
 fragmentation: these remain present for ordinary CCD lookup, while fragmentation
 raises an explicit error. No fictitious rings or bonds are substituted.
 
-Prepare once on an allocated compute node:
+`foldjet ccd download` fetches the pinned source files (OpenDDE's copies of the wwPDB `components.cif` and its RDKit
+molecules, SHA-256 checked) and prepares the database at the default path. From local copies, on a compute node:
 
 ```bash
 source tools/activate_env.sh
