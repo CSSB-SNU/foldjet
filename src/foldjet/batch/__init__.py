@@ -78,6 +78,7 @@ def plan_batch(
     files: list[Path],
     *,
     runs: int = 1,
+    model: str | None = None,
     ccd_db: str | Path | None = None,
     cost_tsv: str | Path | None = None,
     threads: int = 16,
@@ -122,7 +123,7 @@ def plan_batch(
     else:
 
         def est(_name: str, tokens: int) -> float:
-            return schedule.default_cost(tokens, runs)
+            return schedule.default_cost(tokens, runs, model)
 
     items = []
     for idx, ((name, tokens, atoms), path) in enumerate(zip(sized, files, strict=True)):
@@ -187,7 +188,7 @@ def predict_batch(
     per GPU on targets <= ``small_max_tokens`` tokens, under CUDA MPS (``mps``). ``overlap=False`` waits for every seed on the GPU thread.
     """
     from foldjet.api import resolve_config
-    from foldjet.batch import runner
+    from foldjet.batch import runner, schedule
 
     out = Path(out).expanduser().resolve()
     files = collect_inputs(inputs)
@@ -203,7 +204,7 @@ def predict_batch(
         execution = resolved.execution.model_copy(update={"benchmark_repeats": 0})
         resolved = resolved.model_copy(update={"execution": execution})
     seed_args, runs = _seeds_arg(seeds)
-    items = plan_batch(files, runs=runs, ccd_db=ccd_db, cost_tsv=cost_tsv)
+    items = plan_batch(files, runs=runs, model=model, ccd_db=ccd_db, cost_tsv=cost_tsv)
     names = [it["t"] for it in items]
     todo = set(runner.pending(names, out))
     skipped = tuple(n for n in names if n not in todo)
@@ -240,7 +241,7 @@ def predict_batch(
         listed=len(names),
         cost_desc="measured"
         if cost_tsv
-        else "tokens (foldjet.batch.schedule.default_cost)",
+        else f"tokens (foldjet.batch.schedule.default_cost, {model if model in schedule.MODEL_COST else 'AF3 fit'})",
         quiet=quiet,
     )
     failed = tuple(summary.get("failed", ()))

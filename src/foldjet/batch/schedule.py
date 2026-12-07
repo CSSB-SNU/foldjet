@@ -184,10 +184,32 @@ def cost_model(
 FIT_A, FIT_B, FIT_FLOOR_S, FIT_RUNS = 9.19e-4, 1.566, 4.3, 5
 
 
-def default_cost(tokens: int, runs: int = FIT_RUNS) -> float:
+#: Per-model warm seconds of ONE trunk seed: max(floor, a * tokens^b), (a, b, floor). Measured on H100 with
+#: docs/examples/inference/compile-graph-buckets-bf16.yaml and each model's default recycles / steps / samples, on a FoldBench size ladder
+#: (2 targets in each of the 256 / 384 / 768 / 1152 token buckets; the second target of a bucket is warm): floor = the warm 256-bucket target,
+#: (a, b) = log-log fit of the warm targets >= 300 tokens. On 16 other FoldBench targets (129-364 tokens) the median estimate error is
+#: 1.04-1.27x (the AF3 fit alone: 1.8-3.9x, too low). Models not listed use the AF3 fit (rosettafold3: per-target times too uneven to fit).
+MODEL_COST: dict[str, tuple[float, float, float]] = {
+    "af3": (3.52e-3, 1.161, 3.10),
+    "boltz2": (4.50e-3, 1.154, 3.54),
+    "chai1": (7.44e-4, 1.463, 3.46),
+    "esmfold2": (1.39e-3, 1.281, 2.00),
+    "intellifold2": (8.68e-5, 1.889, 3.32),
+    "opendde": (1.07e-4, 1.861, 3.42),
+    "openfold3": (4.32e-3, 1.135, 2.77),
+    "openfold3-preview2": (5.70e-3, 1.091, 3.19),
+    "protenix1": (5.52e-3, 1.097, 2.77),
+    "protenix2": (3.38e-4, 1.572, 2.85),
+}
+
+
+def default_cost(tokens: int, runs: int = FIT_RUNS, model: str | None = None) -> float:
     """Estimated seconds of one target with `runs` trunk seeds, from its token count alone (only the ordering and the small-target
-    threshold of the scheduler use it: a wrong scale costs time, never a result).
+    threshold of the scheduler use it: a wrong scale costs time, never a result). ``model``: its row of `MODEL_COST`, else the AF3 fit.
     """
+    if model in MODEL_COST:
+        a, b, floor = MODEL_COST[model]
+        return runs * max(floor, a * max(tokens, 1) ** b)
     return runs / FIT_RUNS * max(FIT_FLOOR_S, FIT_A * max(tokens, 1) ** FIT_B)
 
 

@@ -139,6 +139,17 @@ def test_default_cost_is_monotonic_and_scales_with_runs():
     assert schedule.default_cost(1024, 10) == pytest.approx(2 * costs[2])
 
 
+def test_model_cost_table_rows_are_per_seed_and_unknown_models_use_the_af3_fit():
+    for model, (_, _, floor) in schedule.MODEL_COST.items():
+        costs = [schedule.default_cost(n, 1, model) for n in (64, 256, 1024, 4096)]
+        assert costs == sorted(costs)
+        assert costs[0] == pytest.approx(floor)
+        assert schedule.default_cost(1024, 3, model) == pytest.approx(3 * costs[2])
+    assert schedule.default_cost(512, 2, "no-such-model") == schedule.default_cost(
+        512, 2
+    )
+
+
 def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
     (tmp_path / "mod").mkdir()
     (tmp_path / "mod" / "fakeworker.py").write_text(textwrap.dedent(FAKE_WORKER))
