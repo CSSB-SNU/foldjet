@@ -199,13 +199,12 @@ def load_inputs(
             origin,
         )
     data = normalize_payload(data)
-    from alphafold3.common import folding_input
+    from foldjet.data.featurise.query import FoldInput
 
     try:
-        parsed = folding_input.Input.from_json(
-            json.dumps({**data, "modelSeeds": data.get("modelSeeds") or [0]}),
-            json_path=origin,
+        parsed = FoldInput.from_dict(
+            {**data, "modelSeeds": data.get("modelSeeds") or [0]}, json_path=origin
         )
     except (ValueError, KeyError, TypeError) as error:
         raise InputError(str(error)) from error
-    return Inputs(None, json.loads(parsed.fill_missing_fields().to_json()), origin)
+    return Inputs(None, json.loads(parsed.filled().to_json()), origin)

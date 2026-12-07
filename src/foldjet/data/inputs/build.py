@@ -73,34 +73,31 @@ def _modifications(chain: Chain) -> list[dict[str, Any]]:
 
 
 def _with_af3_query(a3m: str, chain: Chain, modifications: list[dict[str, Any]]) -> str:
-    """``a3m`` with its query row replaced by the sequence AF3 derives.
+    """``a3m`` with its query row replaced by the sequence the featuriser derives.
 
-    The first row (the query) becomes the chain sequence AF3 itself derives once the
-    modifications are applied. AF3 replaces a modified residue by its parent in the CCD
-    (``MSE`` -> M, ``AIB`` -> A) or, with no parent (a cap, a GFP chromophore), by
-    ``X``, and requires the MSA's first row to be feature-equivalent to that. The
+    The first row (the query) becomes the chain sequence the featuriser derives
+    once the modifications are applied: a modified residue reads as its one-letter
+    code (``MSE`` -> M, ``AIB`` -> A) or, with none (a cap, a GFP chromophore), as
+    ``X``, and the MSA's first row must be feature-equivalent to that. The
     database's query carries the entity's canonical letter there, so the row is
-    rewritten by what AF3's own chain object reports -- the same object, not a second
-    table.
+    rewritten by what the featuriser's own chain record reports.
     """
-    from alphafold3.common import folding_input
+    from foldjet.data.featurise import query
 
     if chain.kind == "protein":
-        derived = folding_input.ProteinChain(
+        derived = query.ProteinChain(
             id=chain.id,
-            sequence=chain.sequence,
-            ptms=[(m["ptmType"], m["ptmPosition"]) for m in modifications],
+            raw_sequence=chain.sequence,
+            ptms=tuple((m["ptmType"], m["ptmPosition"]) for m in modifications),
         ).sequence
     else:
-        factory = (
-            folding_input.RnaChain if chain.kind == "rna" else folding_input.DnaChain
-        )
+        factory = query.RnaChain if chain.kind == "rna" else query.DnaChain
         derived = factory(
             id=chain.id,
-            sequence=chain.sequence,
-            modifications=[
+            raw_sequence=chain.sequence,
+            modifications=tuple(
                 (m["modificationType"], m["basePosition"]) for m in modifications
-            ],
+            ),
         ).sequence
     lines = a3m.split("\n")
     # not an aligned query row of this chain: leave the text to AF3's own check

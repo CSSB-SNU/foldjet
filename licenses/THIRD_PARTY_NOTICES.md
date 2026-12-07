@@ -57,6 +57,10 @@ Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/i
 from `alphafold3/model/confidences.py` of the Apache-2.0 AlphaFold 3 code (v3.0.3 or later), Copyright 2024 DeepMind Technologies
 Limited, copied unchanged in logic (the module docstring says so).
 
+`src/foldjet/data/constants/one_letter_codes.json`: the `CCD_NAME_TO_ONE_LETTER` table of
+`alphafold3/constants/residue_names.py` (Apache-2.0 AlphaFold 3, google-deepmind/alphafold3 `1540398`), values unchanged, as
+data; the checkpoints' MSA query rows follow it and it is not the CCD's own `one_letter_code`.
+
 `src/foldjet/models/config/fourier.py`: the fixed Fourier-embedding constants of `alphafold3/model/network/noise_level_embeddings.py`
 (Apache-2.0 AlphaFold 3, google-deepmind/alphafold3 `1540398`), values unchanged; they are needed to read the AF3 checkpoints.
 

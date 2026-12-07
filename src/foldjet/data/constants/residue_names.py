@@ -8,6 +8,10 @@ unknown nucleotide. Every name here is a wwPDB Chemical Component Dictionary
 code, except the gap ``-``.
 """
 
+import functools
+import json
+from pathlib import Path
+
 # The 20 standard amino acids, by CCD code, and their one-letter codes.
 _AMINO_ACIDS = (
     ("ALA", "A"), ("ARG", "R"), ("ASN", "N"), ("ASP", "D"), ("CYS", "C"),
@@ -47,3 +51,21 @@ POLYMER_TYPES_WITH_UNKNOWN_AND_GAP: tuple[str, ...] = (
     UNK_RNA,
 )
 POLYMER_TYPES_NUM_WITH_UNKNOWN_AND_GAP: int = len(POLYMER_TYPES_WITH_UNKNOWN_AND_GAP)
+
+RNA_TYPES: tuple[str, ...] = (A, G, C, U)
+DNA_ONE_TO_CCD: dict[str, str] = {"A": DA, "G": DG, "C": DC, "T": DT}
+
+
+@functools.cache
+def _one_letter_codes() -> dict[str, str]:
+    path = Path(__file__).with_name("one_letter_codes.json")
+    return json.loads(path.read_text())["one_letter"]
+
+
+def one_letter(code: str, default: str) -> str:
+    """Return the one-letter code of a CCD component (``default`` if it has none).
+
+    The table (``one_letter_codes.json``) is AlphaFold 3's (Apache-2.0); the
+    released checkpoints' MSA query rows follow it.
+    """
+    return _one_letter_codes().get(code, default)
