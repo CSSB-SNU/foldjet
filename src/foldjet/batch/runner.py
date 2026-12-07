@@ -489,7 +489,9 @@ def run(
         if kind == "oom_graphs":
             nog_targets.add(t)
             nog_buckets.add(info[t]["bucket"])
-        if fails[t] >= max_fails:
+        # InputError: the input itself is rejected (e.g. templates for a checkpoint without a template
+        # path); every retry would fail the same way
+        if fails[t] >= max_fails or kind == "InputError":
             mark_failed(t, kind, msg)
         else:
             sched.requeue(t)

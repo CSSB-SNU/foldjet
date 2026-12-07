@@ -49,6 +49,29 @@ def resolve_config(
     return Config.model_validate(data)
 
 
+def _no_templates(model: str, asked: str) -> InputError:
+    """Build the error for templates asked of a checkpoint without a template path.
+
+    An unsupported conditioning request raises rather than being dropped
+    (MINIWORLD-FORMAT.md): a fold without the templates the input asks for would
+    silently be a different fold.
+    """
+    from foldjet.models import entry, registered_models
+    from foldjet.modules.dense.spec import SPECS
+
+    readers = [
+        name
+        for name in registered_models()
+        if SPECS[entry(name).family or "alphafold3"].template_layers
+    ]
+    message = (
+        f"the {model} checkpoint has no template conditioning path, and this input "
+        f"asks for templates ({asked}); remove them from the input, or fold it with "
+        f"a model that reads templates: {', '.join(readers)}"
+    )
+    return InputError(message)
+
+
 def _validate_target(model: str, target: Input) -> None:
     """Validate released-model capabilities without creating prediction artifacts."""
     from foldjet.models import entry
@@ -56,8 +79,7 @@ def _validate_target(model: str, target: Input) -> None:
 
     spec = SPECS[entry(model).family or "alphafold3"]
     if not spec.template_layers and target.spec.template:
-        message = f"the {model} checkpoint has no template conditioning path"
-        raise ValueError(message)
+        raise _no_templates(model, "`template` / `template_db` in the input YAML")
     if target.spec.save_trajectory:
         message = "Released adapters write final structures; set save_trajectory: false"
         raise ValueError(message)
@@ -147,8 +169,7 @@ def _validate_payload_capabilities(model: str, data: dict[str, Any]) -> None:
     if not spec.template_layers and any(
         chain.get("protein", {}).get("templates") for chain in data["sequences"]
     ):
-        message = f"the {model} checkpoint has no template conditioning path"
-        raise InputError(message)
+        raise _no_templates(model, "`templates` of a protein chain in the input JSON")
 
 
 def _positive(value: int, name: str) -> int:

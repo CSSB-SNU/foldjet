@@ -84,10 +84,11 @@ What the runner does around the model:
 
 ## Failures and resuming
 
-A target that fails is retried once (`max_fails=2`); out of memory with CUDA graphs is retried without graphs (and its bucket runs without
-graphs from then on). A target failing twice gets `<target>/failed/marker` and a `failures.tsv` line; the others go on. A worker that dies
-or hangs is killed and restarted, and its targets go back to the queue. Running the same command again skips every target with `done` or
-`failed/marker` (delete `failed/` to retry it) and runs the rest.
+A target that fails is retried once (`max_fails=2`), except an input the model rejects (an `InputError`, e.g. templates for
+ESMFold2, which has no template path): that one fails at once with the reason. Out of memory with CUDA graphs is retried without graphs
+(and its bucket runs without graphs from then on). A target failing twice gets `<target>/failed/marker` and a `failures.tsv` line;
+the others go on. A worker that dies or hangs is killed and restarted, and its targets go back to the queue. Running the same command
+again skips every target with `done` or `failed/marker` (delete `failed/` to retry it) and runs the rest.
 
 ## Custom output layouts
 

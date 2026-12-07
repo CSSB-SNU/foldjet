@@ -59,6 +59,9 @@ while True:
     if t.startswith("bad"):
         send("fail", t, "ValueError", "bad input")
         continue
+    if t.startswith("rej"):
+        send("fail", t, "InputError", "no template conditioning path")
+        continue
     send("computed", t, 0.01, 0.0)
     (out / t).mkdir(parents=True, exist_ok=True)
     (out / t / "done").write_text("ok\\n")
@@ -149,6 +152,7 @@ def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
             "crash1": large,
             "b1": large,
             "bad1": large,
+            "rej1": small,
         }
     )
     summary = runner.run(
@@ -163,7 +167,7 @@ def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
         startup_timeout=60,
         quiet=True,
     )
-    assert summary["failed"] == ["bad1"]
+    assert sorted(summary["failed"]) == ["bad1", "rej1"]
     assert summary["done"] == 5
     lines = (out / "calls.tsv").read_text().splitlines()
     calls = [line.split("\t") for line in lines]
@@ -172,11 +176,15 @@ def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
     assert oom == [0, 1]  # out of memory with graphs -> retried without graphs
     assert ran.count("crash1") == 2  # the worker died, the target ran again
     assert ran.count("bad1") == 2  # max_fails
+    assert ran.count("rej1") == 1  # an input the model rejects is not retried
+    assert (out / "rej1" / "failed" / "marker").read_text() == "InputError\n"
     events = (out / "multi_events.log").read_text()
     assert " dead " in events
     assert "inc=2" in events  # the dead worker was respawned
     assert (out / "bad1" / "failed" / "marker").read_text() == "ValueError\n"
-    assert (out / "failures.tsv").read_text().startswith("bad1\tValueError\t")
+    failures = (out / "failures.tsv").read_text().splitlines()
+    assert any(line.startswith("bad1\tValueError\t") for line in failures)
+    assert any(line.startswith("rej1\tInputError\t") for line in failures)
     assert json.loads((out / "multi_summary.json").read_text())["done"] == 5
     # A re-run resumes: every target is done or failed.
     names = [it["t"] for it in items]
