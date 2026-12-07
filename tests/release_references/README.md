@@ -29,9 +29,11 @@ tests/release_references/
 ## Conditions (identical for every family)
 
 No MSA, no template, four trunk passes (Chai-1: its default three), 200
-diffusion steps, five samples per seed, seeds 0, 1 and 2. Protenix and
-IntelliFold run at fp32. Three seeds matter: Protenix flips an MC-dropout coin
-per seed, so a single seed cannot represent it.
+diffusion steps, five samples per seed, seeds 0, 1 and 2. Protenix, OpenDDE
+and IntelliFold run at fp32, and `fold_ours.py` folds them at fp32 as well
+(`FAMILIES` in `foldjet.eval.references`); the others fold at af3_default.
+Three seeds matter: Protenix flips an MC-dropout coin per seed, so a single
+seed cannot represent it.
 
 ## Families and the released code used
 

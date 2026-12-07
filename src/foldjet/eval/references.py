@@ -48,17 +48,23 @@ TARGETS = _CORE_TARGETS + tuple(
 SEEDS = (0, 1, 2)
 
 #: How FoldJet folds each family under the references' conditions: the CLI
-#: model and total trunk passes, matching the existing released reference folds.
+#: model, total trunk passes and precision, matching the released reference
+#: folds. `precision` is the release's own where its command fixes one
+#: (tools/references/run_release.sh: Protenix, OpenDDE `-d fp32`, IntelliFold
+#: `--precision no`); the others fold at af3_default (bf16 trunk, fp32
+#: diffusion head). af3_default kept the released checkpoint dtypes until
+#: f51f876 (fp32 throughout for these fp32 checkpoints); since then it is a bf16
+#: trunk for every family, which no longer matches an fp32 release.
 FAMILIES: dict[str, dict[str, Any]] = {
     "boltz2": {"model": "boltz2", "recycles": 4},
     "chai1": {"model": "chai1", "recycles": 3},
-    "protenix1": {"model": "protenix1", "recycles": 4},
-    "protenix2": {"model": "protenix2", "recycles": 4},
+    "protenix1": {"model": "protenix1", "recycles": 4, "precision": "fp32"},
+    "protenix2": {"model": "protenix2", "recycles": 4, "precision": "fp32"},
     "openfold3": {"model": "openfold3", "recycles": 4},
     "openfold3-preview2": {"model": "openfold3-preview2", "recycles": 4},
     "rosettafold3": {"model": "rosettafold3", "recycles": 4},
-    "intellifold2": {"model": "intellifold2", "recycles": 4},
-    "opendde": {"model": "opendde", "recycles": 4},
+    "intellifold2": {"model": "intellifold2", "recycles": 4, "precision": "fp32"},
+    "opendde": {"model": "opendde", "recycles": 4, "precision": "fp32"},
     "esmfold2": {"model": "esmfold2", "recycles": 4},
 }
 

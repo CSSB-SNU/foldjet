@@ -23,7 +23,11 @@ parser.add_argument("family", choices=list(FAMILIES))
 parser.add_argument("target")
 parser.add_argument("seed", type=int)
 parser.add_argument("run_root")
-parser.add_argument("--precision", default="af3_default")
+parser.add_argument(
+    "--precision",
+    default=None,
+    help="default: the family's reference precision (FAMILIES), else af3_default",
+)
 parser.add_argument("--mode", choices=("fast", "exact"), default="fast")
 parser.add_argument(
     "--backend",
@@ -37,7 +41,7 @@ args = parser.parse_args()
 family = FAMILIES[args.family]
 config = {
     "backend": args.backend,
-    "precision": args.precision,
+    "precision": args.precision or family.get("precision", "af3_default"),
     "mode": args.mode,
     "trunk_seed": args.seed,
     "diffusion_seed": args.seed,
