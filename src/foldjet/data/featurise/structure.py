@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import importlib.metadata
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -46,12 +47,13 @@ STANDARD_POLYMER_TYPES = frozenset(
     residue_names.PROTEIN_TYPES + residue_names.NUCLEIC_TYPES
 )
 
-SOFTWARE_VERSION = (
-    "2.0.0"  # the _software.version the mmCIF consumers of this format expect
-)
-SOFTWARE_NAME = (
-    "DeepMind Structure Class"  # likewise kept: downstream readers key on it
-)
+# the _software record of every written mmCIF
+# ("unknown" in a source tree without an installed distribution)
+try:
+    SOFTWARE_VERSION = importlib.metadata.version("foldjet")
+except importlib.metadata.PackageNotFoundError:
+    SOFTWARE_VERSION = "unknown"
+SOFTWARE_NAME = "FoldJet"
 
 
 def int_id_to_str_id(num: int) -> str:
