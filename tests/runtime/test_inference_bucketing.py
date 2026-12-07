@@ -101,11 +101,11 @@ def test_token_bucket_boundaries(size, expected):
     assert token_bucket(size) == expected
 
 
-def test_af3_featurizer_uses_same_token_policy():
-    from alphafold3.model.pipeline.pipeline import calculate_bucket_size
+def test_featurizer_uses_same_token_policy():
+    from foldjet.data.featurise.pipeline import bucket_size
 
     for size in (769, 1025, 1140, 1152, 1153, 8192):
-        assert calculate_bucket_size(size, TOKEN_SHAPES) == token_bucket(size)
+        assert bucket_size(size, TOKEN_SHAPES) == token_bucket(size)
 
 
 @pytest.mark.skipif(

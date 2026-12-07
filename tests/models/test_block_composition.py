@@ -57,12 +57,7 @@ def test_ccd_nested_sources_do_not_share_caches(tmp_path):
         current_database()
 
 
-def test_af3_glycan_sets_follow_selected_database(tmp_path):
-    from alphafold3.constants import chemical_component_sets as sets
-
+def test_glycan_sets_follow_selected_database(tmp_path):
     a, b = _database(tmp_path / "a", "A"), _database(tmp_path / "b", "B")
-    with sets.use_ccd_sets(a.chemical_component_sets):
-        assert set(sets.GLYCAN_LINKING_LIGANDS) == {"A"}
-        with sets.use_ccd_sets(b.chemical_component_sets):
-            assert set(sets.GLYCAN_LINKING_LIGANDS) == {"B"}
-        assert set(sets.GLYCAN_LINKING_LIGANDS) == {"A"}
+    assert a.chem_comps().glycans == {"A"}
+    assert b.chem_comps().glycans == {"B"}

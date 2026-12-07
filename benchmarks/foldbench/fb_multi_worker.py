@@ -113,8 +113,8 @@ import fb_io
 
 import foldjet as ff
 from foldjet.models.grouped import GroupedUnsupported
-from foldjet.models.io.runtime import DeferredFinish
 from foldjet.models.io import dense_atoms
+from foldjet.models.io.runtime import DeferredFinish
 
 
 def log(msg):
@@ -173,9 +173,9 @@ def _feature_main(jobq, resq):
 
 
 dense_atoms.install_msa_feature_cache()  # before the forks: the feature processes inherit it
-import alphafold3.common.folding_input  # before the forks: the feature processes start warm
-import alphafold3.data.featurisation  # noqa: F401
 import torch.multiprocessing as tmp  # tensor-sharing queues, as the DataLoader uses
+
+import foldjet.data.featurise.pipeline
 
 _fctx = tmp.get_context("fork")
 jobq, resq = _fctx.Queue(), _fctx.Queue()
@@ -483,7 +483,7 @@ with ff.load_model(args.model, config=config, checkpoint=args.checkpoint, device
             timings = meta["timings"]
             rank_basis = meta["rank_basis"].get("v")  # every seed is ranked once its future is done
             if args.af3_ranking and rank_basis == "ptm/iptm":
-                rank_basis = "af3: ptm_iptm + 0.5 fraction_disordered - 100 has_clash (foldjet.eval.af3_ranking)"
+                rank_basis = "af3: ptm_iptm + 0.5 fraction_disordered - 100 has_clash (foldjet.eval.ranking)"
             (d / "run.json").write_text(
                 json.dumps(
                     {

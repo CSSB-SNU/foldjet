@@ -194,7 +194,7 @@ def build(ccd_lmdb: str, out: str) -> None:
     """code -> heavy atoms (no H / D) for every component of the CCD LMDB FoldJet uses."""
     from foldjet.data.ccd.database import CCDDatabase
 
-    ccd = CCDDatabase(Path(ccd_lmdb)).af3_ccd(user_ccd=None)
+    ccd = CCDDatabase(Path(ccd_lmdb)).chem_comps()
     lines = []
     for code in ccd.keys():  # noqa: SIM118 - the CCD mapping of foldjet.data.ccd
         symbols = ccd.get(code).get("_chem_comp_atom.type_symbol") or []

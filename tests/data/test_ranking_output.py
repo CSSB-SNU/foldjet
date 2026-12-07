@@ -1,4 +1,4 @@
-"""AlphaFold3 ranking in the output report and in FoldBench ranking.csv rows."""
+"""Sample ranking in the output report and in FoldBench ranking.csv rows."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from foldjet.eval import af3_ranking as R
+from foldjet.eval import ranking as R
 
 ROOT = Path(__file__).resolve().parents[2]
 

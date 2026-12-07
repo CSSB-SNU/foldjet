@@ -79,8 +79,7 @@ def test_rdkit_seed_covers_unsigned_input_range():
 
 
 def test_af3_json_uses_requested_trunk_seed(tmp_path, monkeypatch):
-    from alphafold3.data import featurisation
-
+    from foldjet.data.featurise import pipeline
     from foldjet.models.io import dense_atoms
 
     path = tmp_path / "input.json"
@@ -113,8 +112,8 @@ def test_af3_json_uses_requested_trunk_seed(tmp_path, monkeypatch):
         assert tuple(fold_input.rng_seeds) == (7,)
         raise FinishedInputCheckError
 
-    monkeypatch.setattr(featurisation, "featurise_input", inspect)
-    database = SimpleNamespace(af3_ccd=lambda **_: {})
+    monkeypatch.setattr(pipeline, "featurise", inspect)
+    database = SimpleNamespace(component_records={})
     with pytest.raises(FinishedInputCheckError):
         next(dense_atoms._prepare(request, database, None))
 

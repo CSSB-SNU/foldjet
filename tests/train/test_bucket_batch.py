@@ -1,7 +1,7 @@
 """CPU tests of ``foldjet.train.bucket_batch``.
 
 Padding / mask logic on small fake examples, the signature function, and the
-atom-attention gather tables against AF3's own ``AtomCrossAtt.compute_features`` (the
+atom-attention gather tables against the featuriser's own ``tokens.atom_cross_att`` (the
 rule the padded windows must follow).
 """
 
@@ -11,6 +11,8 @@ import numpy as np
 import pytest
 import torch
 
+from foldjet.data.featurise import tokens as featurise_tokens
+from foldjet.data.featurise.layout import AtomLayout
 from foldjet.train.bucket_batch import (
     BucketOverflow,
     BucketSpec,
@@ -20,9 +22,6 @@ from foldjet.train.bucket_batch import (
     signature_diff,
 )
 from foldjet.train.data import TrainBatch
-
-features = pytest.importorskip("alphafold3.model.features")
-atom_layout = pytest.importorskip("alphafold3.model.atom_layout.atom_layout")
 
 TABLES = (
     "token_atoms_to_queries",
@@ -46,7 +45,7 @@ def make_layout(atoms_per_token: list[int]):
         name[i, :k] = [f"X{j}" for j in range(k)]
         res[i, :] = i + 1
     other = np.full((t, 24), "", dtype=object)
-    return atom_layout.AtomLayout(
+    return AtomLayout(
         atom_name=name,
         res_id=res,
         chain_id=chain,
@@ -57,18 +56,10 @@ def make_layout(atoms_per_token: list[int]):
 
 
 def af3_tables(layout, tokens: int, atoms: int) -> dict[str, torch.Tensor]:
-    result = features.AtomCrossAtt.compute_features(
-        all_token_atoms_layout=layout,
-        queries_subset_size=32,
-        keys_subset_size=128,
-        padding_shapes=features.PaddingShapes(
-            num_tokens=tokens,
-            msa_size=0,
-            num_chains=0,
-            num_templates=0,
-            num_atoms=atoms,
-        ),
-    ).as_data_dict()
+    padding = featurise_tokens.PaddingShapes(
+        num_tokens=tokens, msa_size=0, num_chains=0, num_templates=0, num_atoms=atoms
+    )
+    result = featurise_tokens.atom_cross_att(layout, padding, 32, 128)
     return {k: torch.as_tensor(np.asarray(v)) for k, v in result.items()}
 
 

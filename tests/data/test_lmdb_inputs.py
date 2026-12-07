@@ -154,19 +154,16 @@ def test_common_adapters(target_files, tmp_path):
 
 
 def test_af3_template_mmcif(target_files):
-    from alphafold3 import structure
+    from foldjet.data.featurise.templates import read_template
 
     path, _ = target_files
     target = load(path)
     t = target.chains[0].templates[0]
     payload = t.af3()
-    parsed = structure.from_mmcif(payload["mmcif"])
-    assert len(parsed.atom_x) == int(t.mask.sum())
-    np.testing.assert_allclose(
-        np.stack([parsed.atom_x, parsed.atom_y, parsed.atom_z], -1),
-        t.positions[t.mask],
-        atol=1e-5,
-    )
+    parsed = read_template(payload["mmcif"])
+    xyz = [p for residue in parsed.atoms for p in residue.values()]
+    assert len(xyz) == int(t.mask.sum())
+    np.testing.assert_allclose(np.stack(xyz), t.positions[t.mask], atol=1e-5)
     assert payload["queryIndices"] == list(range(8))
 
 
@@ -248,10 +245,10 @@ def test_structcooker_blank_gaps_and_ca_fallback(tmp_path):
     payload = t.af3()
     assert payload["queryIndices"] == [0, 2, 3, 4, 5, 6, 7]
     assert payload["templateIndices"] == list(range(7))
-    from alphafold3 import structure
+    from foldjet.data.featurise.templates import read_template
 
-    parsed = structure.from_mmcif(payload["mmcif"])
-    assert len(parsed.atom_x) == int(t.mask.sum())
+    parsed = read_template(payload["mmcif"])
+    assert sum(len(residue) for residue in parsed.atoms) == int(t.mask.sum())
 
 
 def test_species_aliases_are_shared_across_chain_order(tmp_path):
@@ -263,7 +260,7 @@ def test_species_aliases_are_shared_across_chain_order(tmp_path):
     b = replace(a, species=("query", "long species/2", "long species/1", "N/A"))
     aliases = species_aliases([a, b])
     assert aliases == species_aliases([b, a])
-    from alphafold3.data.msa_features import extract_species_ids
+    from foldjet.data.featurise.msa import species_ids as extract_species_ids
 
     sa = extract_species_ids([x[1:] for x in a.a3m(aliases).splitlines()[::2]])
     sb = extract_species_ids([x[1:] for x in b.a3m(aliases).splitlines()[::2]])
@@ -274,9 +271,8 @@ def test_species_aliases_are_shared_across_chain_order(tmp_path):
 
 
 def test_af3_native_template_feature_alignment(tmp_path):
-    from alphafold3 import structure
-    from alphafold3.constants import atom_types, mmcif_names
-    from alphafold3.data.templates import get_polymer_features
+    from foldjet.data.featurise.query import Template
+    from foldjet.data.featurise.templates import template_hit
 
     item = template_record()
     xyz = item["atoms"]["nodes"]["xyz"]["value"].reshape(8, 4, 3)
@@ -287,18 +283,16 @@ def test_af3_native_template_feature_alignment(tmp_path):
     write_db(tmp_path / "template", "key", {"template_mols": {"aligned": item}})
     template = load_templates(tmp_path / "template", "key", 8, 4)[0]
     payload = template.af3()
-    features = get_polymer_features(
-        chain=structure.from_mmcif(payload["mmcif"]),
-        chain_poly_type=mmcif_names.PROTEIN_CHAIN,
-        query_sequence_length=8,
-        query_to_hit_mapping=dict(
-            zip(payload["queryIndices"], payload["templateIndices"], strict=False)
-        ),
+    pairs = tuple(
+        zip(payload["queryIndices"], payload["templateIndices"], strict=False)
     )
-    order = [atom_types.ATOM37_ORDER[x] for x in ["N", "CA", "C", "CB"]]
+    _, positions, mask = template_hit(Template(payload["mmcif"], pairs), 8)
+    # Dense slots N, CA, C, CB of every residue but glycine (whose slot 4 is no CB).
+    order = [0, 1, 2, 4]
+    rows = np.array([c != "G" for c in "ARNDCQEG"])
     np.testing.assert_allclose(
-        features["template_all_atom_positions"][:, order], template.positions, atol=1e-5
+        positions[rows][:, order] * template.mask[rows][..., None],
+        template.positions[rows] * template.mask[rows][..., None],
+        atol=1e-5,
     )
-    np.testing.assert_array_equal(
-        features["template_all_atom_masks"][:, order], template.mask
-    )
+    np.testing.assert_array_equal(mask[rows][:, order], template.mask[rows])

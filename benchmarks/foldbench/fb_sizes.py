@@ -16,19 +16,20 @@ HERE = Path(__file__).resolve().parent
 def count(target: str, specs: str) -> str:
     try:
         import numpy as np
-        from alphafold3.model import feat_batch
+
+        from foldjet.data.featurise.layout import unwrap
 
         sys.path.insert(0, str(HERE))
-        from fb_data import FeatureDataset  # noqa: PLC0415
+        from fb_data import FeatureDataset
 
         item = FeatureDataset([target], [42], specs, "af3", 16, True)[0]
         if item["error"]:
             return f"{target}\tERROR\t{item['error']}"
-        batch = feat_batch.Batch.from_data_dict(item["result"][0][0])
-        tokens = int(np.asarray(batch.token_features.mask).sum())
-        atoms = int(np.count_nonzero(batch.convert_model_output.token_atoms_layout.atom_name))
+        example = item["result"][0][0]
+        tokens = int(np.asarray(example["seq_mask"]).sum())
+        atoms = int(np.count_nonzero(unwrap(example["token_atoms_layout"]).atom_name))
         return f"{target}\t{tokens}\t{atoms}"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return f"{target}\tERROR\t{type(exc).__name__}: {str(exc)[:200]}"
 
 

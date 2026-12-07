@@ -154,9 +154,9 @@ def write_output(
         },
     }
     if payload.get("ptm") is not None:
-        # AlphaFold3's sample ranking (pTM/ipTM + 0.5 fraction_disordered
-        # - 100 has_clash, its own DSSP); coordinates are untouched.
-        from foldjet.eval.af3_ranking import rank_samples  # noqa: PLC0415
+        # AlphaFold 3's sample ranking rule (pTM/ipTM + 0.5 fraction_disordered
+        # - 100 has_clash, DSSP-style accessibility); coordinates are untouched.
+        from foldjet.eval.ranking import rank_samples  # noqa: PLC0415
 
         samples, best = rank_samples(
             result.cifs,

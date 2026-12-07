@@ -150,7 +150,7 @@ def test_real_miniworld_ccdmol_reads_new_records(key):
     # RDKit metadata is independent of canonical model coordinates.
     assert db.molecule(key).atom_map
     assert db.cif[key]["chem_comp"]["id"].as_item() == key
-    assert db.af3_ccd()[key]["_chem_comp.id"] == [key]
+    assert db.chem_comps()[key]["_chem_comp.id"] == [key]
 
 
 def test_empty_heavy_atom_record():
@@ -237,7 +237,7 @@ def test_common_msa_limit_is_applied_before_adapter(tmp_path):
 
 
 def test_af3_adapter_uses_installed_input_dialect(tmp_path):
-    from alphafold3.common.folding_input import Input as AF3Input
+    from foldjet.data.featurise.query import FoldInput
 
     (tmp_path / "a.fa").write_text(">a | polypeptide(L) | Chain:A\nACD\n")
     p = tmp_path / "x.yaml"
@@ -252,7 +252,7 @@ def test_af3_adapter_uses_installed_input_dialect(tmp_path):
         )
     )
     native = load(p)
-    parsed = AF3Input.from_json(
+    parsed = FoldInput.from_json(
         json.dumps(native.af3()), json_path=tmp_path / "adapter.json"
     )
     assert len(parsed.chains) == 1

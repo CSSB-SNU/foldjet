@@ -64,12 +64,12 @@ def write_seed(
 ) -> list[tuple]:
     """Rename + write every sample CIF of one trunk_seed; returns its ranking.csv rows (RANKING_HEADER).
 
-    With ``ptm`` given, ranking_score is AlphaFold3's (foldjet.eval.af3_ranking, on the CIF as FoldJet wrote it, before renaming):
+    With ``ptm`` given, ranking_score is AlphaFold3's (foldjet.eval.ranking, on the CIF as FoldJet wrote it, before renaming):
     ptm_iptm + 0.5 fraction_disordered - 100 has_clash; a sample it cannot rank keeps ptm_iptm and records the error.
     Without ``ptm`` (model without a pTM head) ranking_score = ptm_iptm = the caller's score.
     """
     if ptm is not None:
-        from foldjet.eval.af3_ranking import rank_samples
+        from foldjet.eval.ranking import rank_samples
 
         terms, _ = rank_samples(cifs, ptm, iptm)
     rows = []
