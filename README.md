@@ -61,7 +61,10 @@ FlashAttention-2 into the environment: `pip install --no-build-isolation "flash-
 
 A CUDA 13 environment exists too (`pixi install -e cu13`, torch 2.13.0+cu130), but the engine's prebuilt kernels are CUDA 12.9 builds:
 under CUDA 13 every engine CUDA kernel is compiled on first use (minutes per kernel family, once per machine), which needs a CUDA 13
-`nvcc` on the machine, and FlashAttention-4 is not installed. Use the default environment unless your driver cannot run CUDA 12.9.
+`nvcc` on the machine, and FlashAttention-4 is not installed. It also needs an NVIDIA driver that runs CUDA 13 (driver 580 or newer;
+`nvidia-smi` shows "CUDA Version: 13.x"): on an older driver torch stops with "The NVIDIA driver on your system is too old", so use the
+default (CUDA 12.9) environment there. Measured on a B200 (driver 580.95, nvcc 13.1): the first af3 run compiled 102 kernels in about
+23 min, and its outputs were identical to the default environment's. Use the default environment unless your driver cannot run CUDA 12.9.
 
 On a shared Slurm cluster (install on a compute node, the host compiler for kernel builds, batch scripts): [docs/guides/CLUSTER.md](docs/guides/CLUSTER.md).
 
