@@ -46,9 +46,7 @@ class CCDDatabase:
         manifest = self.root / "manifest.json"
         data = json.loads(manifest.read_text())
         if data.get("schema") != SCHEMA:
-            msg = (
-                "CCD must use MiniWorld BioMol LMDB; migrate with foldjet ccd prepare"
-            )
+            msg = "CCD must use MiniWorld BioMol LMDB; migrate with foldjet ccd prepare"
             raise ValueError(msg)
         self.manifest = data
         self.config = CCDConfig(
@@ -72,6 +70,11 @@ class CCDDatabase:
     def cif(self) -> Mapping:
         """Lazy CIF-shaped compatibility view of individual BioMol records."""
         return _CIFView(self)
+
+    @functools.cached_property
+    def component_records(self) -> Mapping:
+        """Flat mmCIF mapping of components (``"_chem_comp_atom.atom_id": [..]``)."""
+        return _AF3View(self)
 
     @functools.cached_property
     def molecules(self) -> Mapping:
