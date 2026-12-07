@@ -153,7 +153,8 @@
       "checkpoint": "af3.bin.zst",
       "reason": null,
       "aux": [],
-      "format": "converted"
+      "format": "converted",
+      "terms": "AlphaFold 3 model parameters: free for non-commercial use by non-commercial organisations only, no sharing of the parameters, outputs under the AlphaFold 3 output terms. Downloading or using them means agreeing to https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md"
     },
     "intellifold2": {
       "converter": "intellifold2",

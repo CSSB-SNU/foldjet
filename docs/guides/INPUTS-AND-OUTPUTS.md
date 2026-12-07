@@ -103,6 +103,29 @@ with ff.load_model("boltz2", device="cuda:0") as model:
 
 Config keys (`mode`, `precision`, recycles, steps, `engine.*`): [CONFIG.md](CONFIG.md); the Python API: [PYTHON-API.md](PYTHON-API.md).
 
+### GPU memory
+
+Memory grows with the square of the token count (one token per residue / nucleotide, one per ligand or ion atom). The largest input
+that completed one fold, and the peak at 2,048 tokens, measured with a real MSA, 4 templates, 5 diffusion samples, bf16, compile +
+CUDA graphs, 1 GPU (paper experiment F9, `benchmarks/paper/F9_inference_limit/`; engine 3.0.10, A100 3.0.6 -- the releases before
+the rename to foldjet-engine 1.0.0):
+
+| model | H100 80 GB: largest | H100: peak at 2,048 tokens | A100 80 GB: largest | RTX 5090 32 GB: largest |
+|---|---:|---:|---:|---:|
+| `af3`, `openfold3` | 5,120 | 20 GiB | 4,736 | 3,200 |
+| `protenix1` | 4,608 | 19 GiB | 4,352 | 2,944 |
+| `boltz2` | 4,352 | 24 GiB | 4,352 | 2,304 |
+| `rosettafold3` | 4,224 | 19 GiB | 3,968 | 2,432 |
+| `protenix2` | 3,840 | 36 GiB | 3,968 | 2,432 |
+| `esmfold2`, `esmfold2-fast` | 3,200 | 38 GiB | 3,200 | not measured |
+| `chai1` | 2,816 | 45 GiB | 2,688 | 1,408 |
+| `opendde` | 2,432 | 52 GiB | 2,176 | 896 |
+| `intellifold2` | 2,304 | 58 GiB | 2,176 | 1,152 |
+
+Up to 896 tokens every measured model fitted on the 32 GB card. Out of memory: fewer samples per call (`--samples`), a shallower MSA
+(`--msa-depth`), confidence samples one at a time (`execution.confidence_sample_chunk: 1`, [CONFIG.md](CONFIG.md)), or a larger
+GPU.
+
 ## Outputs
 
 `--out NAME` writes to `$FOLDJET_RUNS/NAME` (default `$FOLDJET_HOME/runs/NAME`; no `--out`: `<runs>/<model>/<timestamp-id>/`).

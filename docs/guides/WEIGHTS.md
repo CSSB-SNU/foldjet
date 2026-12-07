@@ -1,9 +1,14 @@
 # Downloading and installing model weights
 
-Prepare the weights once, before inference. The command is **`foldjet weights download`**; it takes several models at once and
-does the whole chain: download the release files -> convert to FoldJet's checkpoint container -> check SHA-256. Inference then needs one
-more offline step per model, `foldjet weights convert <model>` ([below](#the-miniworld-format-after-the-download)).
-`ff.load_model()` never starts a download by itself.
+Prepare the weights once, before inference, in two commands per model:
+
+| step | command | from -> to |
+|---|---|---|
+| 1 | `foldjet weights download <model>` | the release's own files -> `<model>.bin.zst`, FoldJet's checked archive of the release weights |
+| 2 | `foldjet weights convert <model>` | `<model>.bin.zst` -> `<model>.miniworld.pt`, the file inference loads ([below](#the-miniworld-format-after-the-download)) |
+
+`download` takes several models at once and checks every file's SHA-256; `convert` runs offline. `ff.load_model()` never downloads
+or converts by itself: a missing file fails with the command to run.
 
 ## Quick start
 
@@ -12,7 +17,7 @@ after `source tools/activate_env.sh`). The `pip` step below is for a separate Py
 FoldJet is installed (from a source checkout: `pip install -e '.[weights]'`).
 
 ```bash
-pip install 'foldjet[weights]'
+pip install -e '.[weights]'     # in the FoldJet checkout (FoldJet is not on PyPI)
 
 # shared storage: set the same variable for the download and for inference
 export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
@@ -20,7 +25,7 @@ export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
 foldjet weights download boltz2 opendde            # several models at once
 foldjet weights list                               # supported models and whether each installs automatically
 foldjet weights download --all-public --dry-run    # the plan and the release-file sizes, no download
-foldjet weights download --all-public              # every model that installs automatically, AF3 included (needs access)
+foldjet weights download --all-public              # every model that installs automatically, AF3 included
 foldjet weights download --all                     # every model, local-only ones included
 ```
 
@@ -53,7 +58,7 @@ release cache and the separate language models.
 | `rosettafold3` | `rosettafold3/rosettafold3.bin.zst` | 1.36 | yes | `rf3_foundry_01_24_latest_remapped.ckpt` of [Foundry RF3](https://github.com/RosettaCommons/foundry/blob/production/models/rf3/README.md) |
 | `esmfold2` | `esmfold2/esmfold2.bin.zst` | 0.87 | yes | a pinned earlier release of [ESMFold2](https://huggingface.co/biohub/ESMFold2) + LM sidecar + ESM-C 6B |
 | `esmfold2-fast` | `esmfold2-fast/esmfold2_fast.bin.zst` | 0.70 | yes | a pinned earlier release of [ESMFold2-Fast](https://huggingface.co/biohub/ESMFold2-Fast) + LM sidecar + ESM-C 6B |
-| `af3` | `af3/af3.bin.zst` | 1.02 | yes, with access | a pinned object version of [Google's direct distribution](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters); installed as released, no conversion |
+| `af3` | `af3/af3.bin.zst` | 1.02 | yes | a pinned object version of [Google DeepMind's public download](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters), non-commercial terms of use (below); installed as released, no conversion |
 | `chai1` | `chai1/chai1.bin.zst` | 1.20 | yes | the six release files + ESM2 3B; checked with a pinned CPU conversion profile |
 | `intellifold2` | `intellifold2/intellifold2.bin.zst` | 3.16 | yes | recorded in the common container; parameter values bitwise equal to the earlier direct conversion |
 | `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | yes | the v1.0.0 release; checked against FoldJet's spec, no JAX |
@@ -66,7 +71,7 @@ file that does not match.
 ## Language models
 
 The two ESMFold2 models need their own `*.lm.npz` and the shared `esmc-6b/` directory, and running them needs
-`pip install 'foldjet[language]'`. The shared [ESM-C 6B](https://huggingface.co/biohub/ESMC-6B) release is about **25.4 GB**; asking
+`pip install -e '.[language]'`. The shared [ESM-C 6B](https://huggingface.co/biohub/ESMC-6B) release is about **25.4 GB**; asking
 for both models downloads it once (config, shard index, every weight shard and the tokenizer files, at a pinned revision).
 
 Revisions: ESMFold2 `8fc3ff471022fdce52c77030685eb775de0c00a3`, Fast `c6c7958d63f5f2f1f0fed0bb9462316f8ccceea6`, ESM-C
@@ -89,10 +94,13 @@ foldjet weights download boltz2 chai1 --from-dir /shared/authorized-checkpoints
 foldjet weights download --all --from-dir /shared/authorized-checkpoints
 ```
 
-For AF3, put the file obtained from the official distribution at `af3/af3.bin.zst` and import it the same way
-([how to obtain it](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters)). Use and redistribution of the AF3
-parameters follow the [terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md); the command
-grants no access and accepts no terms on your behalf. A release that matches neither approved lock file is refused.
+AF3: Google DeepMind distributes the parameters as a public download
+([obtaining the parameters](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters)), which `foldjet weights
+download af3` fetches at a pinned object version (or put that file at `af3/af3.bin.zst` and import it as above). Their
+[terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) still apply: non-commercial use by
+non-commercial organisations only, no sharing of the parameters, outputs under the
+[output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md). The command prints this notice and
+accepts nothing on your behalf. A release that matches neither approved lock file is refused.
 
 ## Checks, re-runs, disk space
 

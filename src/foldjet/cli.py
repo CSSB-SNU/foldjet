@@ -34,12 +34,21 @@ app.add_command(weights)
 def dispatch(result: Any, **_: Any) -> int:
     """Separate parsing from library execution."""
     if isinstance(result, FoldArguments):
+        import torch
         import yaml
 
         from foldjet.models.inference import execute
 
         try:
             return execute(result)
+        except torch.OutOfMemoryError as error:
+            message = (
+                f"GPU out of memory: {str(error).splitlines()[0]}\n"
+                "Try fewer samples (--samples), a shallower MSA (--msa-depth), "
+                "execution.confidence_sample_chunk: 1, or a larger GPU; sizes that "
+                "fit each model: docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory"
+            )
+            raise click.ClickException(message) from error
         except (OSError, ValueError, yaml.YAMLError) as error:
             raise click.ClickException(str(error)) from error
     return result if isinstance(result, int) else 0

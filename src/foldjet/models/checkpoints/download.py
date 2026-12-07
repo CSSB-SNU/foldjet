@@ -139,7 +139,10 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
         try:
             from huggingface_hub import hf_hub_download
         except ImportError as error:
-            message = "Install download dependencies: pip install 'foldjet[weights]'"
+            message = (
+                "Install download dependencies: pip install -e '.[weights]' "
+                "(in the FoldJet checkout)"
+            )
             raise RuntimeError(message) from error
         source = Path(
             hf_hub_download(
@@ -216,7 +219,8 @@ def _convert(model: str, source: Path, output: Path, cache: Path) -> None:
         except subprocess.CalledProcessError as error:
             message = (
                 f"Conversion failed for {model}; see {output / 'conversion.log'}. "
-                "Check dependencies: pip install 'foldjet[weights]'."
+                "Check dependencies: pip install -e '.[weights]' "
+                "(in the FoldJet checkout)."
             )
             raise RuntimeError(message) from error
 
@@ -279,6 +283,8 @@ def _from_release(
     target = root / pin.path
     extras = _extras(model)
     raw = cache / "releases" / model
+    if spec.get("terms"):
+        report(f"Terms of use of {model}: {spec['terms']}")
     for item in spec["files"]:
         artifact = Artifact(**item)
         _cache_copy(_fetch(artifact, cache, report), raw / artifact.name, artifact)

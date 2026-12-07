@@ -203,7 +203,7 @@ def _conversion_profile() -> None:
         if actual != version:
             message = (
                 f"CPU conversion profile requires {package}=={version}, got {actual}. "
-                "Install: pip install 'foldjet[weights]'"
+                "Install: pip install -e '.[weights]' (in the FoldJet checkout)"
             )
             raise RuntimeError(message)
     if platform.machine().lower() not in {"x86_64", "amd64"}:

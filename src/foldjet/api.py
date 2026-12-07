@@ -240,7 +240,12 @@ def plan_prediction(
         count = samples if samples is not None else 1
         name = data["name"]
     if not database_path.exists():
-        raise FileNotFoundError(database_path)
+        message = (
+            f"CCD database not found: {database_path}. Build it once with "
+            "`foldjet ccd download`, or point the input's ccd_db (or FOLDJET_CCD_DB) "
+            "at an existing one."
+        )
+        raise FileNotFoundError(message)
     database = CCDDatabase(database_path)
     _validate_chemistry(database, target)
     request = Request.from_config(

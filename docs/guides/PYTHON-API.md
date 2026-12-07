@@ -1,7 +1,7 @@
 # Python API
 
 Load a model and its inputs independently. Inference requires CUDA, an available
-checkpoint (the converted `<model>.miniworld.pt`; loading never converts) and the [CCD database](MINIWORLD-FORMAT.md). Loading performs no weight
+checkpoint (the converted `<model>.miniworld.pt`; loading never converts) and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold) (`foldjet ccd download`). Loading performs no weight
 download, MSA search or template search.
 
 ```python

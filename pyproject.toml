@@ -3,6 +3,9 @@ authors = [{ name = "Sanggeun Park", email = "psk6950@snu.ac.kr" }]
 name = "foldjet"
 description = "Reusable structure prediction and staged test-time sampling"
 readme = "README.md"
+license = "MIT AND Apache-2.0 AND CC-BY-NC-SA-4.0"
+license-files = ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "src/foldjet/models/checkpoints/provenance/*/UPSTREAM-LICENSE",
+                 "src/foldjet/models/checkpoints/provenance/esmfold2/input/UPSTREAM-LICENSE"]
 requires-python = ">=3.12,<3.13"
 version = "0.1.0"
 dependencies = [
@@ -47,7 +50,7 @@ foldjet = "foldjet.cli:main"
 foldforge = "foldjet.cli:main"  # the name before the rename
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]  # >=1.27 for PEP 639 (SPDX `license` + `license-files`)
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
