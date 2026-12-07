@@ -423,9 +423,20 @@ class DiffusionHead(nn.Module):
         The atom encoder's fold-invariant part (atom conditioning, atom-pair
         activations, rotary tables).
         """
+        single = embeddings["single"]
+        # An fp32 head running without autocast (af3_default's denoiser) reads the
+        # trunk single in fp32, as `_fold_conditioning` does for its own inputs: a
+        # bf16 trunk single otherwise meets the fp32 trunk-single projection of
+        # the atom encoder (OpenDDE) as a bf16 activation. Under an enabled
+        # autocast the projection casts it anyway, and the input stays as it was.
+        if (
+            self.single_cond_initial_projection.weight.dtype == torch.float32
+            and not torch.is_autocast_enabled(single.device.type)
+        ):
+            single = single.float()
         state = self.atom_cross_att_encoder.prepare(
             batch,
-            trunk_single_cond=embeddings["single"],
+            trunk_single_cond=single,
             trunk_pair_cond=pair_cond,
         )
         return hoist_conditioning(
