@@ -25,7 +25,11 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA requ
 
 PAYLOAD = {
     name: os.environ[name]
-    for name in ("TRIMUL_NATIVE_BUILD_DIR", "OPT_CORE_DIR", "FOLDJET_ENGINE_ANTHROPIC_ROOT")
+    for name in (
+        "TRIMUL_NATIVE_BUILD_DIR",
+        "OPT_CORE_DIR",
+        "FOLDJET_ENGINE_ANTHROPIC_ROOT",
+    )
     if os.environ.get(name)
 }
 FASTA = Path(__file__).parents[1] / "release_references/inputs/5i28/A.fasta"

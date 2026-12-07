@@ -34,8 +34,9 @@ def _env(name: str, default: Path) -> Path:
 def home() -> Path:
     """Return FoldJet's home directory.
 
-    The pre-rename default ``~/.cache/foldforge`` keeps being used while no ``~/.cache/foldjet`` exists (the converted
-    weights and databases there are not moved or rebuilt for the rename).
+    The pre-rename default ``~/.cache/foldforge`` keeps being used while no
+    ``~/.cache/foldjet`` exists (the converted weights and databases there are not
+    moved or rebuilt for the rename).
     """
     new, old = (
         Path("~/.cache/foldjet").expanduser(),

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Run from any directory, using the existing project environment.
+# Lint, format and type checks over the project environment. Run from any directory, on a machine where Python may run
+# (on a Slurm cluster: inside a job). Uses the environment's tools directly: `pixi run` would re-sync an environment that
+# other jobs may be using.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-pixi run --frozen ruff check src tests scripts
-pixi run --frozen ruff format --check src tests scripts
-pixi run --frozen pyright
+source tools/activate_env.sh
+ruff check src tests scripts
+ruff format --check src tests scripts
+# pyright is not in the locked environment: `pip install pyright` into it, or set PYRIGHT to another command
+${PYRIGHT:-pyright}

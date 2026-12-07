@@ -25,8 +25,8 @@ from typing import TYPE_CHECKING, Protocol
 import numpy as np
 import torch
 import torch.nn.functional as F
-from jaxtyping import Bool, Float, Int
 from foldjet_engine.modules import LayerNorm
+from jaxtyping import Bool, Float, Int
 from torch import nn
 
 from foldjet.data.constants import residue_names
@@ -543,7 +543,7 @@ def compute_lm_hidden_states(
         ``[B, L, n_layers + 1, d_model]`` hidden states, detached.
     """
     if allow_no_protein and not bool((is_protein.bool() & mask).any()):
-        import logging  # noqa: PLC0415
+        import logging
 
         logging.getLogger(__name__).warning(
             "No protein token in the input: the language model sees nothing; every token gets zero hidden states"
@@ -716,7 +716,7 @@ def load_esmc(
     _prepare_esmc_norms(model)
     inference_precision(model, device or torch.device("cpu"), dtype)
     for parameter in model.parameters():
-        parameter.requires_grad_(False)  # noqa: FBT003 - PyTorch binding is positional
+        parameter.requires_grad_(requires_grad=False)
     return model
 
 

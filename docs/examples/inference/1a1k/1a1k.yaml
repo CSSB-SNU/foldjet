@@ -1,0 +1,23 @@
+# Protein + DNA + ions: two DNA strands (A, B, `polydeoxyribonucleotide`), a zinc-finger
+# protein (C) and three Zn ions (D-F, `non-polymer`). Single sequence, no MSA. Same input as
+# tests/release_references/inputs/1a1k.
+#   foldjet fold boltz2 --spec docs/examples/inference/1a1k/1a1k.yaml --out boltz2-1a1k
+name: 1a1k
+chain_letters:
+  0: A
+  1: B
+  2: C
+  3: D
+  4: E
+  5: F
+fasta:
+  A: A.fasta
+  B: B.fasta
+  C: C.fasta
+  D: D.fasta
+  E: E.fasta
+  F: F.fasta
+n_trunk_samples: 1
+n_diffusion_samples: 1
+diffusion_batch_size: 1
+save_trajectory: false

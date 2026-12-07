@@ -171,7 +171,8 @@ def pair_representation(
                 batched(residue_index),
                 batched(is_protein),
                 batched(mask),
-                allow_no_protein=True,  # an RNA / DNA / ligand-only input (is_protein comes from the molecule types)
+                # an RNA / DNA / ligand-only input (is_protein: from the molecule types)
+                allow_no_protein=True,
             )
     finally:
         del model

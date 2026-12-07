@@ -1,14 +1,18 @@
-"""Environment-variable names: ``FOLDJET_*`` since the rename; the old ``FOLDFORGE_*`` names still work.
+"""Environment-variable names: ``FOLDJET_*`` since the rename; ``FOLDFORGE_*`` work too.
 
-Imported first by ``foldjet/__init__.py``: each ``FOLDFORGE_X`` is copied to an unset ``FOLDJET_X`` (one ``FutureWarning``
-names them). The engine maps its own ``MINIWORLD_*`` names the same way (``foldjet_engine._envcompat``).
+Imported first by ``foldjet/__init__.py``: each ``FOLDFORGE_X`` is copied to an unset
+``FOLDJET_X`` (one ``FutureWarning`` names them). The engine maps its own
+``MINIWORLD_*`` names the same way (``foldjet_engine._envcompat``).
 """
 
 from __future__ import annotations
 
 import os
 import warnings
-from collections.abc import MutableMapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import MutableMapping
 
 OLD, NEW = "FOLDFORGE_", "FOLDJET_"
 
@@ -26,8 +30,8 @@ def sync(environ: MutableMapping[str, str] = os.environ) -> list[str]:
 _copied = sync()
 if _copied:
     warnings.warn(
-        "FoldJet renamed its environment variables FOLDFORGE_* -> FOLDJET_*; read as the new names: "
-        + ", ".join(sorted(_copied)),
+        "FoldJet renamed its environment variables FOLDFORGE_* -> FOLDJET_*; "
+        "read as the new names: " + ", ".join(sorted(_copied)),
         FutureWarning,
         stacklevel=2,
     )

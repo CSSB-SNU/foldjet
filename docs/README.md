@@ -8,13 +8,14 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | page | what |
 |---|---|
 | [guides/WEIGHTS.md](guides/WEIGHTS.md) | downloading, converting and verifying weights for every model; language models; offline import (in Korean) |
+| [guides/CLUSTER.md](guides/CLUSTER.md) | a Slurm cluster: install on a compute node, `tools/activate_env.sh` in a job, host compiler, a fold as a batch job |
 | [guides/CHECKPOINT-FORMAT.md](guides/CHECKPOINT-FORMAT.md) | the miniworld checkpoint format (fp32 engine-key `state_dict`), where the default file is found, the one-time `foldjet weights convert` |
 | [guides/CHECKPOINTS.md](guides/CHECKPOINTS.md) | from a release file to a blob pinned in `checkpoints.lock`; which conversions reproduce the lock bit for bit |
 | [guides/CHECKPOINT-VARIANTS.md](guides/CHECKPOINT-VARIANTS.md) | checkpoint variants per family |
 | [guides/PYTHON-API.md](guides/PYTHON-API.md) | `load_model()` / `load_inputs()`, reusable models, trunk / diffusion test-time scaling, results, the CLI over the same API |
 | [guides/CONFIG.md](guides/CONFIG.md) | every `Config` key (`mode`, `precision`, `engine.*`, compile / graph), environment variables that became config |
 | [guides/MINIWORLD-FORMAT.md](guides/MINIWORLD-FORMAT.md) | input YAML, CCD / MSA-LMDB / template-LMDB formats, the shared MSA policy |
-| [examples/inference/](examples/inference/) | example input (`1ubq.yaml`, `1ubq.fasta`) and runtime configs (`native-bf16`, `graph-bf16`, `compile-graph-buckets-bf16`, `operational-1ubq`) |
+| [examples/inference/](examples/inference/) | example inputs (`1ubq.yaml`: one protein; `3ptb/`: protein + ion + ligand; `1a1k/`: protein + DNA + ions) and runtime configs (`native-bf16`, `graph-bf16`, `compile-graph-buckets-bf16`, `operational-1ubq`) |
 | [guides/BACKENDS.md](guides/BACKENDS.md) | `pytorch / cuda / triton / anthropic / cueq` and the `miniworld` default, `fallback / error`, precision `master / fp32`, comparing backends |
 | [guides/EXECUTION-SCOPES.md](guides/EXECUTION-SCOPES.md) | what `compile` and `cuda_graph` wrap (`denoiser`, `trunk`) and the rules for captured code |
 | [guides/TRAINING.md](guides/TRAINING.md) | Protenix v1 fine-tuning on the FoldJet graph: recipe, batch-source plug-in, what is implemented (in Korean); driver in [`scripts/`](../scripts/README.md) |

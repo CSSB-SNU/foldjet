@@ -1,16 +1,17 @@
 # FoldJet
 
-Renamed from FoldForge (`import foldforge` and the `foldforge` command still work; `import foldjet` is the name now). Runs from before the rename keep their recorded `foldforge_commit` columns; `FOLDFORGE_*` environment variables are read as `FOLDJET_*`, and an existing `~/.cache/foldforge` stays the home while no `~/.cache/foldjet` exists.
-
 **Many structure predictors, one environment, one set of kernels.**
 
 FoldJet runs eleven AlphaFold3-family structure predictors through one PyTorch graph on one GPU engine,
-foldjet-engine (fused kernels and the modules that wrap them). Every
+[foldjet-engine](https://github.com/CSSB-SNU/foldjet-engine) (fused kernels and the modules that wrap them). Every
 predictor reads the same MiniWorld-format inputs and one CCD database; a predictor is a `DenseSpec` row stating where its
 release differs from AF3 (equations, checkpoint layout, confidence head), not a second implementation. The repository also
 holds the benchmark harness of the paper (`benchmarks/paper/F1`..`F11`).
 
 Inference uses PyTorch; input preparation uses NumPy. No JAX, Haiku or Chex at inference, input preparation or weight conversion.
+
+Formerly **FoldForge**: `import foldforge`, the `foldforge` command, `FOLDFORGE_*` variables and an existing `~/.cache/foldforge`
+still work.
 
 ## Predictors
 
@@ -33,17 +34,22 @@ Against each release's own code, 37 of 38 family x condition rows pass in both m
 
 ## Install
 
-One **pixi** environment (torch 2.13.0+cu129, cuequivariance 0.12, FlashAttention-4; `-e cu13` for CUDA 13), Python 3.12.
-No GPU is needed to install; on the cluster do it on a CPU allocation, never on a login node.
+Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), and [pixi](https://pixi.sh). One environment, Python 3.12:
+torch 2.13.0+cu129, foldjet-engine 1.0.0 with its prebuilt kernels, cuEquivariance 0.12, FlashAttention-4.
 
 ```bash
-git clone git@github.com:CSSB-SNU/foldjet.git
+git clone https://github.com/CSSB-SNU/foldjet.git
 cd foldjet
-srun -p h100 -A cssb --qos=normal_h100 --gres=none -c 8 --mem=32G pixi install
-source tools/activate_env.sh                   # before running Python directly
+pixi install                     # `pixi install -e cu13` for the CUDA 13 build; no GPU needed to install
+source tools/activate_env.sh     # puts the environment first on PATH (or `pixi shell`)
+foldjet models                   # smoke test: the predictor list
 ```
 
-On A5000 / A6000 / A100 add FlashAttention-2: `FOLDJET_FLASH2=1 sbatch tools/setup_env.sbatch`.
+GPUs: on H100, A100, RTX 5090 and B200 the engine runs its own CUDA kernels (prebuilt, nothing compiles); any other CUDA GPU runs
+the engine's Triton and PyTorch backends, with no change to how you call FoldJet. On A100 / A5000 / A6000 also install
+FlashAttention-2 into the environment: `pip install --no-build-isolation "flash-attn==2.8.3.post1"` (a source build, about 40 min).
+
+On a shared Slurm cluster (install on a compute node, the host compiler for kernel builds, batch scripts): [docs/guides/CLUSTER.md](docs/guides/CLUSTER.md).
 
 Without pixi (Python 3.12 and a C++20 toolchain; the native AF3 data component is its own wheel):
 
@@ -52,9 +58,9 @@ python -m pip install ./third_party/af3-data
 python -m pip install '.[language]'          # `language`: Transformers for the ESM-C tower
 ```
 
-**Engine pin.** `pyproject.toml` pins `foldjet-engine==1.0.0` (the renamed miniworld-engine; Python package `foldjet_engine`).
-The committed `pixi.lock` records foldjet-engine 1.0.0 and its five kernels wheels from PyPI. The engine changes contracts
-between releases: after changing the pin, refresh the lock and re-run the tests.
+**Engine pin.** `pyproject.toml` pins `foldjet-engine==1.0.0` (Python package `foldjet_engine`); the committed `pixi.lock` records it
+and its five kernels wheels from PyPI. The engine changes contracts between releases: after changing the pin, refresh the lock and
+re-run the tests.
 
 ## Quick start
 
@@ -62,14 +68,25 @@ Weights (download the released blob, then convert it once, offline, to the miniw
 
 ```bash
 foldjet weights download --all-public          # or: foldjet weights download <model>
-foldjet weights convert <model>                # writes $FOLDJET_HOME/checkpoints/<model>/<model>.miniworld.pt
+foldjet weights convert boltz2                 # writes $FOLDJET_HOME/checkpoints/boltz2/boltz2.miniworld.pt
 ```
 
-A fold, on an allocated GPU node (every family takes the same YAML and flags):
+The chemical component database, once for all models (the wwPDB `components.cif` and its RDKit pickle; inputs and checks:
+[MINIWORLD-FORMAT.md](docs/guides/MINIWORLD-FORMAT.md)):
 
 ```bash
-foldjet fold af3 --spec docs/examples/inference/1ubq.yaml --out af3-1ubq
+foldjet ccd prepare --components components.cif --rdkit components.cif.rdkit_mol.pkl \
+  --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 ```
+
+A fold, on a machine with a GPU (every family takes the same YAML and flags):
+
+```bash
+foldjet fold boltz2 --spec docs/examples/inference/1ubq.yaml --out boltz2-1ubq
+```
+
+More inputs: [3ptb](docs/examples/inference/3ptb/3ptb.yaml) (protein + ion + ligand by CCD code),
+[1a1k](docs/examples/inference/1a1k/1a1k.yaml) (protein + DNA + ions); the input format: [MINIWORLD-FORMAT.md](docs/guides/MINIWORLD-FORMAT.md).
 
 From Python:
 
@@ -123,7 +140,7 @@ Nothing machine-specific lives in the checkout. `$FOLDJET_HOME` (default `~/.cac
 `FOLDJET_CCD_DB`, `FOLDJET_RUNS`, `FOLDJET_RELEASE_ROOT`, `FOLDJET_BENCHMARKS`; `src/foldjet/paths.py`).
 Code ownership and where a change goes: [CODE-STRUCTURE.md](docs/guides/CODE-STRUCTURE.md).
 
-## Conventions
+## Developing FoldJet
 
 - **Never quote a speed number without its conditions**: device, dtype, MSA depth, warm or cold, and which backend *both*
   sides ran. Fold times of the same target and config have differed by 6% across processes from run-to-run variation alone, so
