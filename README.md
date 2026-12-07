@@ -1,6 +1,6 @@
 # FoldJet
 
-Renamed from FoldForge (`import foldforge` and the `foldforge` command still work; `import foldjet` is the name now). Runs from before the rename keep their recorded `foldforge_commit` columns and the home directory stays `~/.cache/foldforge` (`$FOLDFORGE_HOME`).
+Renamed from FoldForge (`import foldforge` and the `foldforge` command still work; `import foldjet` is the name now). Runs from before the rename keep their recorded `foldforge_commit` columns; `FOLDFORGE_*` environment variables are read as `FOLDJET_*`, and an existing `~/.cache/foldforge` stays the home while no `~/.cache/foldjet` exists.
 
 **Many structure predictors, one environment, one set of kernels.**
 

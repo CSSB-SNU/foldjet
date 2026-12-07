@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Source from Bash before running Python directly; Slurm runners source this too.
 # Weights, databases, release envs and runs live outside the checkout.
-: "${FOLDJET_HOME:=$HOME/.cache/foldjet}"; export FOLDJET_HOME
+# as foldjet.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
+if [[ -z ${FOLDJET_HOME:-} ]]; then
+    FOLDJET_HOME=$HOME/.cache/foldjet
+    [[ -d $FOLDJET_HOME || ! -d $HOME/.cache/foldforge ]] || FOLDJET_HOME=$HOME/.cache/foldforge
+fi
+export FOLDJET_HOME
 FOLDJET_REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 # The pixi environment (`pixi install` at the repository root): ${FOLDJET_ENV:-default}.
 FOLDJET_ENV_DIR=${FOLDJET_ENV_DIR:-$FOLDJET_REPO_ROOT/.pixi/envs/${FOLDJET_ENV:-default}}

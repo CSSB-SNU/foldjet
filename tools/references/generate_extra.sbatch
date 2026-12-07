@@ -12,7 +12,12 @@
 #SBATCH --output=slurm-x_%A_%a.log
 #SBATCH --error=slurm-x_%A_%a.err
 set -euo pipefail
-: "${FOLDJET_HOME:=$HOME/.cache/foldjet}"; export FOLDJET_HOME
+# as foldjet.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
+if [[ -z ${FOLDJET_HOME:-} ]]; then
+    FOLDJET_HOME=$HOME/.cache/foldjet
+    [[ -d $FOLDJET_HOME || ! -d $HOME/.cache/foldforge ]] || FOLDJET_HOME=$HOME/.cache/foldforge
+fi
+export FOLDJET_HOME
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
 TASKS=(opendde:5i28:0 opendde:5i28:1 opendde:5i28:2
        esmfold2:5i28:0 esmfold2:5i28:1 esmfold2:5i28:2
