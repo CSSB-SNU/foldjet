@@ -1,6 +1,6 @@
 """(target, trunk_seed) -> the featurised model input, built in torch DataLoader workers (CPU), consumed in order by the GPU process.
 
-One item per (target, trunk_seed), in processing order (every target, its trunk_seeds one after the other); fb_multi_worker.py runs the same
+One item per (target, trunk_seed), in processing order (every target, its trunk_seeds one after the other); the batch worker (`foldjet.batch.worker`) runs the same
 logic in forked feature processes, so its queue (as a DataLoader's `num_workers` x `prefetch_factor`) keeps the next trunk_seeds and the next targets ready while the GPU works. A worker keeps the last target's
 loaded input (and, through the forked MSA-feature cache, its MSA features), so the trunk_seeds that land on the same worker do not redo them."""
 

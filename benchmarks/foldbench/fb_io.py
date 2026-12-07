@@ -1,4 +1,4 @@
-"""CPU-side output work of fb_multi_worker.py (CIF chain renaming + writing), kept in a module of its own for the writer processes."""
+"""CPU-side output work of the batch worker (`foldjet.batch.worker` with fb_layout.py) (CIF chain renaming + writing), kept in a module of its own for the writer processes."""
 
 import io
 from pathlib import Path

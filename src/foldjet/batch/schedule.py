@@ -1,4 +1,5 @@
-"""Bucket-affine work scheduler of fb_multi.py: pure logic (no CUDA, no IO), shared by the parent process and the `--simulate` dry run.
+"""Bucket-affine work scheduler of a batch run: pure logic (no CUDA, no IO), shared by the parent process (`foldjet.batch.runner`) and
+the `simulate` dry run.
 
 Targets are grouped by their exact FoldJet size bucket (BucketShape.select(tokens, atoms, 1): token bucket, atom bucket). Inside a bucket the targets
 are ordered by estimated cost, largest first. A worker asks for its next target with `pick(worker)`:
@@ -18,7 +19,8 @@ from pathlib import Path
 class Scheduler:
     def __init__(self, items: list[dict], order: str = "total", first=None):
         """items: dicts with t (name), bucket (tuple), cost (est. seconds), tokens, atoms. first(bucket) -> bool: such buckets are claimed / stolen
-        before all others whatever their priority (small concurrency: large buckets before the small ones the extra slots can share)."""
+        before all others whatever their priority (small concurrency: large buckets before the small ones the extra slots can share).
+        """
         self.first = first
         self.order = order
         self.info = {it["t"]: it for it in items}
@@ -26,7 +28,11 @@ class Scheduler:
         for it in items:
             by[it["bucket"]].append(it)
         # order=input (ablation): no size ordering, every pick takes the earliest-listed unassigned target (its bucket only labels its graphs)
-        key = (lambda x: x["idx"]) if order == "input" else (lambda x: (-x["cost"], x["t"]))
+        key = (
+            (lambda x: x["idx"])
+            if order == "input"
+            else (lambda x: (-x["cost"], x["t"]))
+        )
         self.queues = {b: deque(sorted(v, key=key)) for b, v in by.items()}
         self.holders: dict = defaultdict(set)  # bucket -> workers currently holding it
         self.wbucket: dict = {}  # worker -> bucket it holds
@@ -56,10 +62,13 @@ class Scheduler:
 
     def pick(self, w, allow=None):
         """-> (item, how) with how in {affinity, claim, steal}, or None when nothing is unassigned (among the buckets `allow(bucket)` accepts,
-        when given: a small-concurrency slot only takes small buckets)."""
+        when given: a small-concurrency slot only takes small buckets).
+        """
         b = self.wbucket.get(w)
         if self.order == "input":
-            live = [x for x, q in self.queues.items() if q and (allow is None or allow(x))]
+            live = [
+                x for x, q in self.queues.items() if q and (allow is None or allow(x))
+            ]
             if not live:
                 if b is not None:
                     self.holders[b].discard(w)
@@ -121,7 +130,8 @@ def cost_model(
     """est(t, tokens) -> seconds. Measured per-target seconds when known: `run_dirs` (earlier FoldBench outputs, `<dir>/<t>/run.json` total_s,
     read-only) first, then `per_target_tsv` (target, af3_tokens, seconds; foldbench_cost_s.tsv: the measured FoldJet seconds per target of the
     2026-11-16/17 FoldBench runs). Otherwise a log-log least-squares fit
-    sec = a * tokens^b over the measured targets with >= `fit_min_tokens` tokens (the unmeasured ones are the large ones); tokens^2.5 without data."""
+    sec = a * tokens^b over the measured targets with >= `fit_min_tokens` tokens (the unmeasured ones are the large ones); tokens^2.5 without data.
+    """
     import json
 
     measured: dict[str, float] = {}
@@ -167,6 +177,18 @@ def cost_model(
         return measured.get(t, a * max(tokens, 1) ** b)
 
     return est, desc
+
+
+# The log-log fit of benchmarks/foldbench/foldbench_cost_s.tsv (1,067 targets with >= 256 tokens; H100, af3 bf16, compile + CUDA graphs,
+# 5 trunk seeds x 5 samples, 200 steps, 11 recycles) and the mean of the smaller ones: the cost scale of a batch without measurements.
+FIT_A, FIT_B, FIT_FLOOR_S, FIT_RUNS = 9.19e-4, 1.566, 4.3, 5
+
+
+def default_cost(tokens: int, runs: int = FIT_RUNS) -> float:
+    """Estimated seconds of one target with `runs` trunk seeds, from its token count alone (only the ordering and the small-target
+    threshold of the scheduler use it: a wrong scale costs time, never a result).
+    """
+    return runs / FIT_RUNS * max(FIT_FLOOR_S, FIT_A * max(tokens, 1) ** FIT_B)
 
 
 # ---- dry run ---------------------------------------------------------------------------------------------------------------------------------------

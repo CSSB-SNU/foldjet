@@ -12,7 +12,7 @@
                ($FOLDJET_CCD_DB, else ~/.cache/foldjet/ccd/preprocessed_CCD.lmdb)
   --rna-msa    another RNA MSA database for a sensitivity run (the release's 58 RNA records are 1-3 rows deep for most keys); default the release's
 
-Every spec carries n_trunk_samples 1 (fb_multi_worker.py runs its own `--seeds` trunk_seeds), n_diffusion_samples / diffusion_batch_size 5 and
+Every spec carries n_trunk_samples 1 (the batch worker runs its own `--seeds` trunk_seeds), n_diffusion_samples / diffusion_batch_size 5 and
 template_dedup false (FoldBench gives every chain its own template record, duplicates included). The specs hold absolute paths of the FASTA files
 and databases: build them once per machine. Dropped on purpose and logged:
   - a chain's MSA when its key is not in the database for the chain's entity type (MiniWorld falls back to a query-only MSA the same way),

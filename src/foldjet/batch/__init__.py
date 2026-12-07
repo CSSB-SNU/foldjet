@@ -1,0 +1,269 @@
+"""Many inputs on one or more GPUs: `predict_batch` / ``foldjet fold-batch``.
+
+One worker process per GPU loads the model once and runs the targets the parent assigns it: inputs sorted by size bucket (CUDA graphs stay
+warm), the largest work first, idle GPUs take queued work from busy ones, the next targets' inputs and featurisations prepared on the CPU
+while the GPU runs, each seed's decoding and file writing off the GPU thread, failed targets retried (out of memory with CUDA graphs:
+without graphs), dead workers respawned, finished targets skipped on a re-run. Optional: trunk seeds of a small target sampled together
+(``group_seeds``), several workers per GPU for small targets under CUDA MPS (``small_concurrency``).
+
+Outputs: ``<out>/<target>/seed-<s>/`` holds exactly the files of ``foldjet fold MODEL --spec INPUT --seed s --out ...`` (the same
+predictions, byte for byte, with the same configuration; see docs/guides/BATCH.md), and ``<out>/<target>/`` adds ``ranking.csv`` (every
+sample of every seed, best first), ``batch.json`` and ``done``.
+"""
+# ruff: noqa: PLC0415 - the GPU-free parent imports the input stack lazily
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+__all__ = ["BatchResult", "collect_inputs", "plan_batch", "predict_batch"]
+
+_SUFFIXES = (".yaml", ".yml", ".json")
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    """What a batch run did: its directory, the targets done / failed, the scheduler summary."""
+
+    out: Path
+    done: tuple[str, ...]
+    failed: tuple[str, ...]
+    skipped: tuple[str, ...]
+    summary: dict[str, Any] = field(repr=False)
+
+    def target_dir(self, name: str) -> Path:
+        """``<out>/<name>``: its ``seed-*/`` runs, ``ranking.csv``, ``batch.json``."""
+        return self.out / name
+
+
+def collect_inputs(inputs: str | Path | Iterable[str | Path]) -> list[Path]:
+    """Input files of a batch: a directory (its ``*.yaml`` / ``*.yml`` / ``*.json``, sorted), a list file (``.txt``: one path per line,
+    relative to the list), one input file, or an iterable of any of these.
+    """
+    if isinstance(inputs, (str, Path)):
+        path = Path(inputs).expanduser()
+        if path.is_dir():
+            return sorted(
+                p.resolve()
+                for p in path.iterdir()
+                if p.suffix.lower() in _SUFFIXES and p.is_file()
+            )
+        if path.suffix.lower() == ".txt":
+            lines = [line.strip() for line in path.read_text().splitlines()]
+            return [
+                (path.parent / line).expanduser().resolve()
+                for line in lines
+                if line and not line.startswith("#")
+            ]
+        if not path.exists():
+            raise FileNotFoundError(path)
+        return [path.resolve()]
+    files: list[Path] = []
+    for entry in inputs:
+        files.extend(collect_inputs(entry))
+    return files
+
+
+def _name_of(inputs: Any, path: Path) -> str:
+    name = inputs.name if inputs.name and inputs.name != "prediction" else path.stem
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+
+
+def plan_batch(
+    files: list[Path],
+    *,
+    runs: int = 1,
+    ccd_db: str | Path | None = None,
+    cost_tsv: str | Path | None = None,
+    threads: int = 16,
+) -> list[dict]:
+    """Load every input (validating it), name it, size it and bucket it -> the scheduler items (dicts t, path, tokens, atoms, bucket, cost,
+    idx). Names come from the inputs (``name`` of a YAML spec / AF3 JSON), else the file name; two inputs of one name are an error.
+    """
+    import foldjet as ff
+    from foldjet.batch import schedule
+    from foldjet.batch.sizes import HeavyAtoms, estimate_size
+    from foldjet.models.bucketing import BucketShape
+
+    heavy: dict[str, HeavyAtoms] = {}
+
+    def one(path: Path) -> tuple[str, int, int]:
+        inputs = ff.load_inputs(path)
+        db = (
+            str(inputs.target.spec.ccd_db)
+            if inputs.target is not None
+            else str(ccd_db or "")
+        )
+        if db not in heavy:
+            if inputs.target is not None:
+                heavy[db] = HeavyAtoms(db)
+            else:
+                from foldjet.data.ccd import default_path
+
+                heavy[db] = HeavyAtoms(ccd_db or default_path())
+        tokens, atoms = estimate_size(inputs, heavy=heavy[db])
+        return _name_of(inputs, path), tokens, atoms
+
+    with ThreadPoolExecutor(max(1, threads)) as pool:
+        sized = list(pool.map(one, files))
+    seen: dict[str, Path] = {}
+    for (name, _, _), path in zip(sized, files, strict=True):
+        if name in seen:
+            message = f"two inputs are named {name!r}: {seen[name]} and {path} (give them distinct names)"
+            raise ValueError(message)
+        seen[name] = path
+    if cost_tsv is not None:
+        est, _ = schedule.cost_model(Path(cost_tsv))
+    else:
+
+        def est(_name: str, tokens: int) -> float:
+            return schedule.default_cost(tokens, runs)
+
+    items = []
+    for idx, ((name, tokens, atoms), path) in enumerate(zip(sized, files, strict=True)):
+        shape = BucketShape.select(max(tokens, 1), max(atoms, 1), 1)
+        items.append(
+            {
+                "t": name,
+                "path": str(path),
+                "tokens": tokens,
+                "atoms": atoms,
+                "bucket": (int(shape.token_bucket), int(shape.atom_bucket)),
+                "cost": round(est(name, tokens), 2),
+                "idx": idx,
+            }
+        )
+    items.sort(key=lambda it: (it["bucket"], it["tokens"], it["atoms"], it["t"]))
+    return items
+
+
+def _seeds_arg(seeds: Iterable[int | tuple[int, int]] | None) -> tuple[list[str], int]:
+    if seeds is None:
+        return [], 1
+    parts = [f"{s[0]}:{s[1]}" if isinstance(s, tuple) else str(int(s)) for s in seeds]
+    if not parts:
+        message = "seeds must not be empty"
+        raise ValueError(message)
+    return ["--seeds", ",".join(parts)], len(parts)
+
+
+def predict_batch(
+    inputs: str | Path | Iterable[str | Path],
+    out: str | Path,
+    *,
+    model: str = "af3",
+    config: Any = None,
+    checkpoint: str | Path | None = None,
+    seeds: Iterable[int | tuple[int, int]] | None = None,
+    samples: int | None = None,
+    gpus: Iterable[int | str] | None = None,
+    group_seeds: int = 1,
+    group_max_tokens: int = 512,
+    small_concurrency: int = 1,
+    small_max_tokens: int = 512,
+    mps: str = "auto",
+    lookahead: int = 2,
+    max_fails: int = 2,
+    overlap: bool = True,
+    feature_workers: int = 3,
+    cost_tsv: str | Path | None = None,
+    ccd_db: str | Path | None = None,
+    worker_args: Iterable[str] = (),
+    quiet: bool = False,
+) -> BatchResult:
+    """Predict every input with one model on one or more GPUs; resumable (finished targets are skipped).
+
+    ``inputs``: a directory, a ``.txt`` list, input files (YAML specs or AF3 JSON). ``seeds``: trunk seeds, each run as ``--seed s``
+    (trunk seed = diffusion seed), or (trunk, diffusion) pairs; default: the configuration's two seeds, once. ``samples``: diffusion
+    samples per seed (default: each input's own). ``config``: what ``load_model`` takes (a Config, mapping or YAML path); for speed on many
+    inputs use CUDA graphs, e.g. docs/examples/inference/compile-graph-buckets-bf16.yaml. ``gpus``: device indices (default:
+    CUDA_VISIBLE_DEVICES, else 0). ``group_seeds`` > 1 samples that many trunk seeds of a target (<= ``group_max_tokens`` tokens) in one
+    sampler run: faster on small targets, but other (equally valid) samples than one by one. ``small_concurrency`` > 1 runs that many workers
+    per GPU on targets <= ``small_max_tokens`` tokens, under CUDA MPS (``mps``). ``overlap=False`` waits for every seed on the GPU thread.
+    """
+    from foldjet.api import resolve_config
+    from foldjet.batch import runner
+
+    out = Path(out).expanduser().resolve()
+    files = collect_inputs(inputs)
+    if not files:
+        message = f"no input files in {inputs!r} (YAML specs or AF3 JSON)"
+        raise ValueError(message)
+    resolved = resolve_config(config)
+    if resolved.execution.scope == "model":
+        message = "a batch runs the trunk and the sampler as stages: execution.scope must be denoiser or trunk"
+        raise ValueError(message)
+    if resolved.execution.benchmark_repeats:
+        # timing repeats re-run every forward (same outputs): pointless in a batch
+        execution = resolved.execution.model_copy(update={"benchmark_repeats": 0})
+        resolved = resolved.model_copy(update={"execution": execution})
+    seed_args, runs = _seeds_arg(seeds)
+    items = plan_batch(files, runs=runs, ccd_db=ccd_db, cost_tsv=cost_tsv)
+    names = [it["t"] for it in items]
+    todo = set(runner.pending(names, out))
+    skipped = tuple(n for n in names if n not in todo)
+    items = [it for it in items if it["t"] in todo]
+    args = [
+        "--config-json",
+        json.dumps(resolved.model_dump(mode="json")),
+        *seed_args,
+        "--group",
+        str(int(group_seeds)),
+        "--group-max-tokens",
+        str(int(group_max_tokens)),
+        "--feature-workers",
+        str(int(feature_workers)),
+    ]
+    if samples is not None:
+        args += ["--samples", str(int(samples))]
+    if checkpoint is not None:
+        args += ["--checkpoint", str(Path(checkpoint).expanduser().resolve())]
+    if not overlap:
+        args += ["--no-overlap"]
+    args += list(worker_args)
+    summary = runner.run(
+        items,
+        out,
+        model=model,
+        worker_args=args,
+        gpus=None if gpus is None else [str(g) for g in gpus],
+        lookahead=lookahead,
+        max_fails=max_fails,
+        small_concurrency=small_concurrency,
+        small_max_tokens=small_max_tokens,
+        mps=mps,
+        listed=len(names),
+        cost_desc="measured"
+        if cost_tsv
+        else "tokens (foldjet.batch.schedule.default_cost)",
+        quiet=quiet,
+    )
+    failed = tuple(summary.get("failed", ()))
+    done = tuple(n for n in names if (out / n / "done").exists() and n not in skipped)
+    _write_index(out, names)
+    return BatchResult(out, done, failed, skipped, summary)
+
+
+def _write_index(out: Path, names: list[str]) -> None:
+    """``<out>/batch_index.tsv``: every target of the list, its state and best sample (from its batch.json)."""
+    lines = ["target\tstate\tbest_seed\tbest_sample\tbest_score\tbest_cif"]
+    for name in names:
+        d = out / name
+        if (d / "done").exists():
+            try:
+                best = json.loads((d / "batch.json").read_text()).get("best") or {}
+            except (OSError, ValueError):
+                best = {}
+            lines.append(
+                f"{name}\tdone\t{best.get('seed', '')}\t{best.get('sample', '')}\t{best.get('score', '')}\t{best.get('cif', '')}"
+            )
+        elif (d / "failed" / "marker").exists():
+            lines.append(f"{name}\tfailed\t\t\t\t")
+        else:
+            lines.append(f"{name}\tpending\t\t\t\t")
+    (out / "batch_index.tsv").write_text("\n".join(lines) + "\n")

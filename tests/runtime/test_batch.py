@@ -1,0 +1,199 @@
+"""foldjet.batch without a GPU: scheduler, seeds, inputs, runner failure handling."""
+
+import json
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from foldjet.batch import _seeds_arg, collect_inputs, runner, schedule
+from foldjet.batch.layout import seed_name
+from foldjet.batch.worker import parse_seeds
+
+# A worker speaking the runner protocol without a model: targets named oom* fail with
+# "oom_graphs" while CUDA graphs are on, crash* kill the process once, bad* always fail.
+FAKE_WORKER = """
+import argparse, os, sys, time
+from multiprocessing.connection import Client
+from pathlib import Path
+
+p = argparse.ArgumentParser()
+for flag in ("--wid", "--addr", "--authkey-file", "--model", "--out"):
+    p.add_argument(flag)
+a, _ = p.parse_known_args()
+out = Path(a.out)
+c = Client(a.addr, authkey=Path(a.authkey_file).read_bytes())
+send = lambda *m: c.send((time.time(), *m))
+send("hello", int(a.wid), os.getpid())
+send("ready", 0.0, 0)
+queue = []
+while True:
+    try:
+        while c.poll(0 if queue else 0.05):
+            m = c.recv()
+            if m[0] == "assign":
+                queue.append(m[1])
+            elif m[0] == "revoke":
+                hit = [x for x in queue if x["t"] == m[1]]
+                for x in hit:
+                    queue.remove(x)
+                send("revoked", m[1], bool(hit))
+            elif m[0] == "exit":
+                send("bye", 0.0, 0)
+                sys.exit(0)
+    except EOFError:
+        sys.exit(0)
+    if not queue:
+        continue
+    it = queue.pop(0)
+    t = it["t"]
+    with open(out / "calls.tsv", "a") as f:
+        f.write(f"{t}\\t{a.wid}\\t{int(it['nographs'])}\\n")
+    send("start", t, not it["nographs"])
+    if t.startswith("oom") and not it["nographs"]:
+        send("fail", t, "oom_graphs", "CUDA out of memory")
+        continue
+    if t.startswith("crash") and not (out / f"{t}.crashed").exists():
+        (out / f"{t}.crashed").touch()
+        os._exit(3)
+    if t.startswith("bad"):
+        send("fail", t, "ValueError", "bad input")
+        continue
+    send("computed", t, 0.01, 0.0)
+    (out / t).mkdir(parents=True, exist_ok=True)
+    (out / t / "done").write_text("ok\\n")
+    send("done", t)
+"""
+
+
+def _items(spec: dict[str, tuple[int, int]]) -> list[dict]:
+    return [
+        {
+            "t": t,
+            "path": f"{t}.yaml",
+            "tokens": b[0],
+            "atoms": b[1],
+            "bucket": b,
+            "cost": 10.0 + i,
+            "idx": i,
+        }
+        for i, (t, b) in enumerate(spec.items())
+    ]
+
+
+def test_seed_parsing_matches_fold_seed():
+    assert parse_seeds("42,66") == [(42, 42), (66, 66)]
+    assert parse_seeds("1:7, 2") == [(1, 7), (2, 2)]
+    with pytest.raises(ValueError, match="once"):
+        parse_seeds("1,1:3")
+    assert _seeds_arg(None) == ([], 1)
+    assert _seeds_arg([1, (2, 5)]) == (["--seeds", "1,2:5"], 2)
+    with pytest.raises(ValueError, match="empty"):
+        _seeds_arg([])
+    assert seed_name((3, 3)) == "seed-3"
+    assert seed_name((3, 4)) == "seed-3_4"
+
+
+def test_collect_inputs(tmp_path):
+    for name in ("b.yaml", "a.json", "c.yml", "notes.md"):
+        (tmp_path / name).write_text("")
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "d.yaml").write_text("")
+    (tmp_path / "list.txt").write_text("# comment\nsub/d.yaml\n\nb.yaml\n")
+    names = [p.name for p in collect_inputs(tmp_path)]
+    assert names == ["a.json", "b.yaml", "c.yml"]
+    listed = collect_inputs(tmp_path / "list.txt")
+    assert [p.name for p in listed] == ["d.yaml", "b.yaml"]
+    both = collect_inputs([tmp_path / "list.txt", str(sub / "d.yaml")])
+    assert [p.name for p in both] == ["d.yaml", "b.yaml", "d.yaml"]
+    with pytest.raises(FileNotFoundError):
+        collect_inputs(tmp_path / "missing.yaml")
+
+
+def test_scheduler_affinity_claim_steal():
+    items = _items({"a1": (128, 1024), "a2": (128, 1024), "b1": (256, 2048)})
+    items[0]["cost"], items[1]["cost"], items[2]["cost"] = 5.0, 6.0, 100.0
+    s = schedule.Scheduler(items)
+    first = s.pick(0)
+    assert (first[0]["t"], first[1]) == ("b1", "claim")  # the largest remaining cost
+    second = s.pick(1)
+    assert (second[0]["t"], second[1]) == ("a2", "claim")  # largest first in a bucket
+    assert s.pick(1)[0]["t"] == "a1"  # affinity
+    assert s.pick(0) is None
+    s.requeue("a1")
+    took = s.pick(0)
+    assert (took[0]["t"], took[1]) == ("a1", "steal")  # its holder (1) is still there
+    s2 = schedule.Scheduler(_items({"x1": (128, 1024), "x2": (128, 1024)}))
+    s2.pick(0)
+    assert s2.pick(1)[1] == "steal"
+
+
+def test_default_cost_is_monotonic_and_scales_with_runs():
+    costs = [schedule.default_cost(n) for n in (64, 256, 1024, 4096)]
+    assert costs == sorted(costs)
+    assert costs[0] == pytest.approx(schedule.FIT_FLOOR_S)
+    assert schedule.default_cost(1024, 10) == pytest.approx(2 * costs[2])
+
+
+def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
+    (tmp_path / "mod").mkdir()
+    (tmp_path / "mod" / "fakeworker.py").write_text(textwrap.dedent(FAKE_WORKER))
+    out = tmp_path / "out"
+    small, large = (128, 1024), (256, 2048)
+    items = _items(
+        {
+            "a1": small,
+            "a2": small,
+            "oom1": small,
+            "crash1": large,
+            "b1": large,
+            "bad1": large,
+        }
+    )
+    summary = runner.run(
+        items,
+        out,
+        model="fake",
+        worker_args=[],
+        gpus=["0", "1"],
+        max_fails=2,
+        worker_env={"PYTHONPATH": str(tmp_path / "mod")},
+        worker_module="fakeworker",
+        startup_timeout=60,
+        quiet=True,
+    )
+    assert summary["failed"] == ["bad1"]
+    assert summary["done"] == 5
+    lines = (out / "calls.tsv").read_text().splitlines()
+    calls = [line.split("\t") for line in lines]
+    ran = [c[0] for c in calls]
+    oom = [int(c[2]) for c in calls if c[0] == "oom1"]
+    assert oom == [0, 1]  # out of memory with graphs -> retried without graphs
+    assert ran.count("crash1") == 2  # the worker died, the target ran again
+    assert ran.count("bad1") == 2  # max_fails
+    events = (out / "multi_events.log").read_text()
+    assert " dead " in events
+    assert "inc=2" in events  # the dead worker was respawned
+    assert (out / "bad1" / "failed" / "marker").read_text() == "ValueError\n"
+    assert (out / "failures.tsv").read_text().startswith("bad1\tValueError\t")
+    assert json.loads((out / "multi_summary.json").read_text())["done"] == 5
+    # A re-run resumes: every target is done or failed.
+    names = [it["t"] for it in items]
+    assert runner.pending(names, out) == []
+    (out / "a1" / "done").unlink()
+    assert runner.pending(names, out) == ["a1"]
+    again = runner.run(
+        [it for it in items if it["t"] == "a1"],
+        out,
+        model="fake",
+        worker_args=[],
+        gpus=["0"],
+        worker_env={"PYTHONPATH": str(tmp_path / "mod")},
+        worker_module="fakeworker",
+        startup_timeout=60,
+        quiet=True,
+    )
+    assert again["done"] == 1
+    assert again["failed"] == []
+    assert Path(out / "a1" / "done").exists()

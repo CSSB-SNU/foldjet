@@ -32,6 +32,7 @@ from foldjet.models.config import Config
 
 if TYPE_CHECKING:
     from foldjet.api import Predictor, load_model, predict
+    from foldjet.batch import BatchResult, predict_batch
     from foldjet.inputs import Inputs, load_inputs, protein
     from foldjet.prediction import Prediction
     from foldjet.result import PredictionResult
@@ -44,12 +45,15 @@ _LAZY = {
     "Predictor": "foldjet.api",
     "load_model": "foldjet.api",
     "predict": "foldjet.api",
+    "predict_batch": "foldjet.batch",
+    "BatchResult": "foldjet.batch",
     "Prediction": "foldjet.prediction",
     "PredictionResult": "foldjet.result",
     "TrunkState": "foldjet.stages",
 }
 
 __all__ = [
+    "BatchResult",
     "ConcurrentCallError",
     "Config",
     "FoldJetError",
@@ -69,6 +73,7 @@ __all__ = [
     "load_inputs",
     "load_model",
     "predict",
+    "predict_batch",
     "protein",
     "registered_models",
     "resolve",
