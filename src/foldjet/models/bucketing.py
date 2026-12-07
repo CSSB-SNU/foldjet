@@ -91,51 +91,161 @@ class BucketShape:
         )
 
 
-def bucket_af3(example: dict) -> tuple[dict, BucketShape]:
-    """Rebuild flat-atom gathers with the official layout API, trim empty MSA rows.
+# Flat-atom cross-attention windows: 32 query atoms against 128 key atoms.
+QUERY_WINDOW = 32
+KEY_WINDOW = 128
 
-    The caller must request the 128-step inference TOKEN_SHAPES from the
-    official featurizer first (a multiple of 128).
-    Dense token-by-24 geometry stays dense; only flat cross-attention uses A.
+
+def _atom_ids(layout: dict) -> list[tuple]:
+    """(chain, residue number, atom name) of every entry, in flat order."""
+    return list(
+        zip(
+            layout["chain_id"].ravel(),
+            layout["res_id"].ravel(),
+            layout["atom_name"].ravel(),
+            strict=True,
+        )
+    )
+
+
+def _index_map(source: dict, target: dict) -> dict:
+    """Gather info taking each target entry from the source entry of the same atom.
+
+    An atom id seen twice in the source resolves to its last entry; padding
+    entries all share one id, so a padded target slot points at the source's
+    last padding slot, unmasked, as the checkpoints' featuriser does.
     """
-    import numpy as np  # noqa: PLC0415 - optional AF3 input dependencies
-    from alphafold3.model import feat_batch, features  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
 
-    batch = feat_batch.Batch.from_data_dict(example)
-    layout = batch.convert_model_output.token_atoms_layout
-    tokens = int(np.asarray(batch.token_features.mask).sum())
+    where = {atom: flat for flat, atom in enumerate(_atom_ids(source))}
+    found = [where.get(atom) for atom in _atom_ids(target)]
+    shape = target["atom_name"].shape
+    return {
+        "gather_idxs": np.array(
+            [0 if f is None else f for f in found], dtype=int
+        ).reshape(shape),
+        "gather_mask": np.array([f is not None for f in found], dtype=bool).reshape(
+            shape
+        ),
+        "input_shape": np.array(source["atom_name"].shape),
+    }
+
+
+def _carry(gather: dict, values, extent: int) -> dict:
+    """Move a per-token-atom array along a token-atom gather, masked."""
+    import numpy as np  # noqa: PLC0415
+
+    picked = values.reshape(-1)[gather["gather_idxs"]]
+    return {
+        "gather_idxs": picked * gather["gather_mask"],
+        "gather_mask": None,
+        "input_shape": np.array((extent,)),
+    }
+
+
+def _cross_attention_gathers(token_atoms, num_tokens: int, num_atoms: int) -> dict:
+    """The flat-atom gathers of the atom cross-attention for padded shapes.
+
+    ``token_atoms`` is the featuriser's [tokens, 24] atom layout (anything with
+    ``atom_name`` / ``res_id`` / ``chain_id`` arrays). Real atoms are flattened in
+    token order and padded to ``num_atoms``; queries are consecutive blocks of 32,
+    keys the 128 flat atoms centred on each query block, shifted inside the real
+    atoms at either end.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    def pad(values, shape, fill):
+        return np.pad(
+            values,
+            [(0, new - old) for old, new in zip(values.shape, shape)],
+            constant_values=fill,
+        )
+
+    fills = {
+        "atom_name": np.array("", dtype=object),
+        "res_id": 0,
+        "chain_id": np.array("", dtype=object),
+    }
+    slots = token_atoms.atom_name.shape[1]
+    grid = {
+        k: pad(getattr(token_atoms, k), (num_tokens, slots), v)
+        for k, v in fills.items()
+    }
+    real = grid["atom_name"].astype(bool)
+    flat = {k: pad(v[real], (num_atoms,), fills[k]) for k, v in grid.items()}
+    blocks = num_atoms // QUERY_WINDOW
+    queries = {k: v.reshape(blocks, QUERY_WINDOW) for k, v in flat.items()}
+
+    centres = np.arange(QUERY_WINDOW / 2, num_atoms, QUERY_WINDOW)
+    window = (
+        centres[:, None] + np.arange(-KEY_WINDOW / 2, KEY_WINDOW / 2)[None, :]
+    ).astype(int)
+    last = int(real.sum()) - 1
+    for row in window:
+        if row[0] < 0:
+            row -= row[0]
+        elif row[-1] > last:
+            row -= row[-1] - last
+    keys = {k: v[window] for k, v in flat.items()}
+
+    to_queries = _index_map(grid, queries)
+    to_keys = _index_map(grid, keys)
+    token_index = np.broadcast_to(
+        np.arange(num_tokens).astype(np.int64)[:, None], (num_tokens, slots)
+    )
+    gathers = {
+        "token_atoms_to_queries": to_queries,
+        "tokens_to_queries": _carry(to_queries, token_index, num_tokens),
+        "tokens_to_keys": _carry(to_keys, token_index, num_tokens),
+        "queries_to_keys": _index_map(queries, keys),
+        "queries_to_token_atoms": _index_map(queries, grid),
+    }
+    for name, source in (
+        ("tokens_to_queries", to_queries),
+        ("tokens_to_keys", to_keys),
+    ):
+        gathers[name]["gather_mask"] = (
+            real.reshape(-1)[source["gather_idxs"]] * source["gather_mask"]
+        )
+    return {
+        f"{name}:{field}": value
+        for name, info in gathers.items()
+        for field, value in info.items()
+    }
+
+
+def bucket_af3(example: dict) -> tuple[dict, BucketShape]:
+    """Pad a featurised example to its bucket: MSA rows, flat-atom gathers.
+
+    The featuriser must have padded tokens to a multiple of 128 already
+    (``TOKEN_SHAPES``). The dense [tokens, 24] geometry stays as it is; only the
+    flat cross-attention gathers are rebuilt for the bucket's atom count, and the
+    MSA is cut or padded to its rung (every dropped row is empty).
+    """
+    import numpy as np  # noqa: PLC0415
+
+    layout = example["token_atoms_layout"]
+    layout = (
+        layout.item() if isinstance(layout, np.ndarray) and layout.ndim == 0 else layout
+    )
+    seq_mask = np.asarray(example["seq_mask"])
+    tokens = int(seq_mask.sum())
     atoms = int(np.count_nonzero(layout.atom_name))
-    valid_rows = np.flatnonzero(np.asarray(batch.msa.mask).any(axis=-1))
-    msa_depth = int(valid_rows[-1]) + 1 if len(valid_rows) else 1
-    shape = BucketShape.select(tokens, atoms, msa_depth)
-    if batch.token_features.mask.shape[0] != shape.token_bucket:
+    rows = np.flatnonzero(np.asarray(example["msa_mask"]).any(axis=-1))
+    shape = BucketShape.select(tokens, atoms, int(rows[-1]) + 1 if len(rows) else 1)
+    if seq_mask.shape[0] != shape.token_bucket:
         message = "AF3 inputs were not featurized with 128-step inference token buckets"
         raise ValueError(message)
     result = dict(example)
-    # Every removed row is empty; keep internal row ordering, holes and deletion values.
     for name in ("msa", "msa_mask", "deletion_matrix"):
         value = result[name]
-        if value.shape[0] < shape.msa_bucket:
-            result[name] = np.pad(
-                value, ((0, shape.msa_bucket - value.shape[0]), (0, 0))
-            )
-        else:
-            result[name] = value[: shape.msa_bucket]
-    if shape.msa_bucket is None:
-        message = "Dense inputs require an MSA bucket"
-        raise ValueError(message)
-    padding = features.PaddingShapes(
-        num_tokens=shape.token_bucket,
-        msa_size=shape.msa_bucket,
-        num_chains=1000,
-        num_templates=4,
-        num_atoms=shape.atom_bucket,
+        extra = shape.msa_bucket - value.shape[0]
+        result[name] = (
+            np.pad(value, ((0, extra), (0, 0)))
+            if extra > 0
+            else value[: shape.msa_bucket]
+        )
+    result.update(
+        _cross_attention_gathers(layout, shape.token_bucket, shape.atom_bucket)
     )
-    gathers = features.AtomCrossAtt.compute_features(
-        all_token_atoms_layout=layout,
-        queries_subset_size=32,
-        keys_subset_size=128,
-        padding_shapes=padding,
-    )
-    result.update(gathers.as_data_dict())
     return result, shape
