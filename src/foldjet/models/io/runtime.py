@@ -413,6 +413,8 @@ def sample_diffusion(
                 "diffusion_elapsed_seconds": elapsed,
                 "elapsed_seconds": record.elapsed_seconds + elapsed,
                 "trunk_passes": request.recycles,
+                # read here: a deferred decode runs after model_schedule restored it
+                "samples_per_denoiser_call": model.num_samples,
             },
             defer=request.execution.deferred_finish,
         )
@@ -505,6 +507,8 @@ def sample_diffusion_group(
                     "diffusion_elapsed_seconds": elapsed,
                     "elapsed_seconds": rec.elapsed_seconds + elapsed,
                     "trunk_passes": request.recycles,
+                    # read here: a deferred decode runs after model_schedule restored it
+                    "samples_per_denoiser_call": model.num_samples,
                     "grouped_trunks": nt,
                 },
                 # the grouped denoiser replaces the compiled per-fold step, so "a
