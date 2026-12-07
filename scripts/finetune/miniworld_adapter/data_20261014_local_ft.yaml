@@ -25,7 +25,7 @@ train_db:
   # Antibody chains by seq_id (the cif LMDB stamps them 'P'), as H100_default.yaml: without it no chain is an antibody, so the crop's
   # Ab-Ag interface focus (ab_ag_interface_only) and the distogram's ab_ag weight never apply. The same seq_ids are in this release
   # (metadata/ab_seq_id.tsv of this release is a superset of this train list).
-  antibody_seq_id_path: ${oc.env:FT_DATA_ROOT,/home/psk6950/data}/BioMol/metadata/ab_seq_id_train_20210930.tsv
+  antibody_seq_id_path: ${oc.env:FT_DATA_ROOT,/home/psk6950/data}/BioMolDB_20261014/metadata/ab_seq_id_train_20210930.tsv
 
   train_item_path: ${oc.env:FT_DATA_ROOT,/home/psk6950/data}/filtering/edge_node/train_item_20210930.tsv
   resources_index_path: ${oc.env:FT_DATA_ROOT,/home/psk6950/data}/BioMolDB_20261014/metadata/resources.lmdb
@@ -36,6 +36,7 @@ train_db:
     a3m_db_path: ${oc.env:FT_LOCAL_DATA,/local_data1/psk6950}/BioMolDB_20261014/lmdb/pdb/msa/a3m.lmdb
     a3m_rna_db_path: ${oc.env:FT_LOCAL_DATA,/local_data1/psk6950}/BioMolDB_20261014/lmdb/pdb/msa/msa_rna.lmdb
     template_db_path: ${oc.env:FT_LOCAL_DATA,/local_data1/psk6950}/BioMolDB_20261014/lmdb/chain/template/template.lmdb
+    # not read in train_item mode; the string is part of the catalog fingerprint (as in MiniWorld's BioMolDB_20261014.yaml): keep it as written
     edge_id_to_bias_path: ${oc.env:FT_DATA_ROOT,/home/psk6950/data}/BioMol/metadata/train_20210930_edge_node_reldate.tsv
     ccd_preprocessed_path: ${oc.env:FT_DATA_ROOT,/home/psk6950/data}/CCD/preprocessed_CCD.lmdb
 
