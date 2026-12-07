@@ -216,3 +216,52 @@ def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
     assert again["done"] == 1
     assert again["failed"] == []
     assert Path(out / "a1" / "done").exists()
+
+
+def _cuda() -> bool:
+    import torch
+
+    return torch.cuda.is_available()
+
+
+@pytest.mark.skipif(not _cuda(), reason="the real worker loads a model on a GPU")
+@pytest.mark.checkpoints
+def test_real_worker_fails_a_rejected_first_target_once_without_respawn(tmp_path):
+    """esmfold2 rejects template inputs with an InputError.
+
+    The worker used to plan its first assigned target before the per-target
+    try to read the MSA cap, so a rejected first target raised there, killed
+    the worker and the runner respawned it until its retry cap (9 spawns in a
+    calibration run) instead of recording one InputError.
+    """
+    import foldjet as ff
+
+    src = Path(__file__).parents[1] / "release_references" / "inputs" / "5i28"
+    spec = (src / "foldjet.yaml").read_text()
+    # A template request the model must refuse; template_n: 0 keeps the (absent)
+    # template LMDB unread, so the input loads and only the capability check fails.
+    d = tmp_path / "in" / "t5i28"
+    d.mkdir(parents=True)
+    (d / "A.fasta").write_text((src / "A.fasta").read_text())
+    (d / "foldjet.yaml").write_text(
+        spec.replace("name: 5i28", "name: t5i28")
+        .replace("template: {}", "template:\n  '0': P0\ntemplate_n: 0\n")
+        .replace("template_db: null", "template_db: unread.lmdb")
+    )
+    out = tmp_path / "out"
+    result = ff.predict_batch(
+        [str(tmp_path / "in" / "t5i28" / "foldjet.yaml")],
+        out,
+        model="esmfold2",
+        config={"trunk": {"recycles": 1}, "diffusion": {"steps": 2}},
+        seeds=[1],
+        samples=1,
+        quiet=True,
+    )
+    assert list(result.failed) == ["t5i28"]
+    events = (out / "multi_events.log").read_text()
+    assert events.count(" spawn ") == 1, events
+    assert " dead " not in events, events
+    assert "kind=InputError fails=1" in events, events
+    failures = (out / "failures.tsv").read_text().splitlines()
+    assert any(line.startswith("t5i28\tInputError\t") for line in failures)

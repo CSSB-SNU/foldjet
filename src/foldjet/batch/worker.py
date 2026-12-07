@@ -505,7 +505,7 @@ def main(argv: list[str] | None = None) -> None:
     with ff.load_model(
         args.model, config=config, checkpoint=args.checkpoint, device="cuda:0"
     ) as model:
-        from foldjet.api import plan_prediction
+        from foldjet.models.io.request import msa_depth_of
 
         bucketing = bool(model._options.config.execution.bucketing)
         ex = getattr(model, "_execution", None)
@@ -618,23 +618,11 @@ def main(argv: list[str] | None = None) -> None:
                 send("fail", t, "write:" + type(exc).__name__, str(exc)[:300])
             return True
 
-        with lock:
-            first = local[0] if local else None
-        if (
-            first is None
-        ):  # nothing assigned yet: any input of the list gives the cap (it depends on the model, not the target)
-            with lock:
-                while not local and not state["exit"]:
-                    lock.wait(1.0)
-                first = local[0] if local else None
-        probe = layout.load_target(first["t"], first["path"]) if first else None
-        depth = (
-            plan_prediction(
-                probe, model=args.model, _options=model._options
-            ).request.msa_depth
-            if probe is not None
-            else 0
-        )
+        # The MSA cap comes from the resolved config alone. Planning the first
+        # assigned target here instead made that target's input errors (e.g. an
+        # InputError for templates on esmfold2) kill the worker before the
+        # per-target try, so the coordinator respawned it until its retry cap.
+        depth = msa_depth_of(model._options.config)
         with lock:
             state["depth"], state["bucketing"] = depth, bucketing
             _pump()

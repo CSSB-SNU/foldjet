@@ -24,6 +24,13 @@ if TYPE_CHECKING:
     from foldjet.data.inputs.build import Input
 
 
+def msa_depth_of(config: Config) -> int:
+    """Return the MSA rows a run keeps (set by the resolved config, not a target)."""
+    if config.trunk.msa_depth is not None:
+        return config.trunk.msa_depth
+    return PREPARED_ROWS
+
+
 @dataclass(frozen=True)
 class Request:
     """Represent request."""
@@ -146,9 +153,7 @@ class Request:
             target=target,
             recycles=config.trunk.recycles if config.trunk.recycles is not None else 10,
             steps=config.diffusion.steps if config.diffusion.steps is not None else 200,
-            msa_depth=config.trunk.msa_depth
-            if config.trunk.msa_depth is not None
-            else PREPARED_ROWS,
+            msa_depth=msa_depth_of(config),
             input_data=input_data,
             write_outputs=write_outputs,
             verbose=verbose,
