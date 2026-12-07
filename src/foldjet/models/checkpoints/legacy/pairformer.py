@@ -1,14 +1,10 @@
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Released-layout trunk blocks (offline converter graph): pairformer and MSA blocks.
 
+Both blocks share one pair track -- triangle multiplication out / in, row and
+column triangle attention, pair transition -- run either sequentially (each
+update reads the running pair) or in parallel (every update reads the pair
+entering the stage and the deltas are summed), as ``DenseSpec`` says.
+"""
 
 import torch
 import torch.nn as nn
@@ -34,11 +30,78 @@ from foldjet.models.checkpoints.legacy.triangle_multiplication import (
 from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
 
 
-class PairformerBlock(nn.Module):
-    """Implement Algorithm 17 [Line2-Line8] in AF3.
+def _add_pair_track(
+    block: nn.Module,
+    *,
+    c_pair: int,
+    spec: DenseSpec,
+    heads: int,
+    with_attention: bool,
+    transition_factor: int,
+    tri_hidden_dim: int | None = None,
+    attention_kwargs: dict | None = None,
+) -> None:
+    """Register the pair-track modules on ``block`` under the checkpoint names."""
+    for name, outgoing in (
+        ("triangle_multiplication_outgoing", True),
+        ("triangle_multiplication_incoming", False),
+    ):
+        block.add_module(
+            name,
+            TriangleMultiplication(
+                c_pair=c_pair,
+                _outgoing=outgoing,
+                hidden_dim=tri_hidden_dim,
+                divide_by_length=spec.triangle_mul_divide_by_length,
+            ),
+        )
+    if with_attention:
+        for name, transpose in (("pair_attention1", False), ("pair_attention2", True)):
+            block.add_module(
+                name,
+                GridSelfAttention(
+                    c_pair=c_pair,
+                    num_head=heads,
+                    transpose=transpose,
+                    spec=spec,
+                    **(attention_kwargs or {}),
+                ),
+            )
+    block.pair_transition = Transition(
+        c_x=c_pair, num_intermediate_factor=transition_factor
+    )
 
-    Ref to: openfold/model/evoformer.py and protenix/model/modules/pairformer.py
-    """
+
+def _pair_sequential(
+    block: nn.Module, pair: torch.Tensor, mask: torch.Tensor
+) -> torch.Tensor:
+    """Each pair update reads (and is added to) the running pair."""
+    pair = triangle_residual(block.triangle_multiplication_outgoing, pair, mask)
+    pair = triangle_residual(block.triangle_multiplication_incoming, pair, mask)
+    if block.with_pair_attention:
+        pair = block.pair_attention1.residual(pair, mask)
+        pair = block.pair_attention2.residual(pair, mask)
+    return transition_residual(block.pair_transition, pair)
+
+
+def _triangle_deltas(
+    block: nn.Module, pair: torch.Tensor, mask: torch.Tensor
+) -> torch.Tensor:
+    return block.triangle_multiplication_outgoing(
+        pair, mask
+    ) + block.triangle_multiplication_incoming(pair, mask)
+
+
+def _attention_deltas(
+    block: nn.Module, pair: torch.Tensor, mask: torch.Tensor
+) -> torch.Tensor:
+    return block.pair_attention1(pair, mask=mask) + block.pair_attention2(
+        pair, mask=mask
+    )
+
+
+class PairformerBlock(nn.Module):
+    """Pair track; with ``with_single``, pair-biased single attention + transition."""
 
     def __init__(
         self,
@@ -56,65 +119,30 @@ class PairformerBlock(nn.Module):
         dual_output: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
         tri_hidden_dim: int | None = None,
     ) -> None:
-        """Build the block's pair track and, when ``with_single``, its single track.
-
-        n_heads (int, optional): number of head [for SelfAttention]. Defaults to
-            16.
-        c_z (int, optional): hidden dim [for pair embedding]. Defaults to 128.
-        c_s (int, optional):  hidden dim [for single embedding]. Defaults to 384.
-        c_hidden_mul (int, optional): hidden dim [for
-            TriangleMultiplicationOutgoing].
-            Defaults to 128.
-        n_heads_pair (int, optional): number of head [for TriangleAttention].
-            Defaults to 4.
-        """
         super().__init__()
         self.n_heads = n_heads
         self.with_single = with_single
         self.num_intermediate_factor = num_intermediate_factor
-
-        self.triangle_multiplication_outgoing = TriangleMultiplication(
-            c_pair=c_pair,
-            _outgoing=True,
-            hidden_dim=tri_hidden_dim,
-            divide_by_length=spec.triangle_mul_divide_by_length,
-        )
-        self.triangle_multiplication_incoming = TriangleMultiplication(
-            c_pair=c_pair,
-            _outgoing=False,
-            hidden_dim=tri_hidden_dim,
-            divide_by_length=spec.triangle_mul_divide_by_length,
-        )
         # A family that folds from a language model keeps only the triangle
         # multiplications: building the attentions anyway would leave them at
         # random init, and its checkpoint carries no weights for them.
         self.with_pair_attention = with_pair_attention
-        if with_pair_attention:
-            self.pair_attention1 = GridSelfAttention(
-                c_pair=c_pair,
-                num_head=n_heads_pair,
-                transpose=False,
-                spec=spec,
-                qkv_dim=pair_qkv_dim,
-                dual_output=dual_output,
-            )
-            self.pair_attention2 = GridSelfAttention(
-                c_pair=c_pair,
-                num_head=n_heads_pair,
-                transpose=True,
-                spec=spec,
-                qkv_dim=pair_qkv_dim,
-                dual_output=dual_output,
-            )
-        self.pair_transition = Transition(
-            c_x=c_pair, num_intermediate_factor=self.num_intermediate_factor
+        _add_pair_track(
+            self,
+            c_pair=c_pair,
+            spec=spec,
+            heads=n_heads_pair,
+            with_attention=with_pair_attention,
+            transition_factor=num_intermediate_factor,
+            tri_hidden_dim=tri_hidden_dim,
+            attention_kwargs={"qkv_dim": pair_qkv_dim, "dual_output": dual_output},
         )
         self.c_single = c_single
         #: Every update reads the representation ENTERING the block and their
         #: results are summed into it, where AF3 threads each update through the
         #: running activation.
         self.parallel = spec.parallel_pairformer_block
-        if self.with_single is True:
+        if with_single:
             self.single_pair_logits_norm = nn.LayerNorm(c_pair)
             self.single_pair_logits_projection = nn.Linear(c_pair, n_heads, bias=False)
             self.single_attention_ = SelfAttention(
@@ -126,9 +154,9 @@ class PairformerBlock(nn.Module):
             # The single transition normally widens by the same factor as the
             # pair one. A stack that narrows only its pair transition says so.
             self.single_transition = Transition(
-                c_x=self.c_single,
+                c_x=c_single,
                 num_intermediate_factor=(
-                    self.num_intermediate_factor
+                    num_intermediate_factor
                     if single_intermediate_factor is None
                     else single_intermediate_factor
                 ),
@@ -158,80 +186,52 @@ class PairformerBlock(nn.Module):
         seq_mask: torch.Tensor | None = None,
         extra_pair_bias: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        """Forward pass of the PairformerBlock.
+        """Return the updated ``pair`` [N, N, c_pair] (and ``single`` [N, c_single]).
 
-        Args:
-            pair (torch.Tensor): [..., N_token, N_token, c_pair]
-            pair_mask (torch.Tensor): [..., N_token, N_token]
-            single (torch.Tensor, optional): [..., N_token, c_single]
-            seq_mask (torch.Tensor, optional): [..., N_token]
-            extra_pair_bias (torch.Tensor, optional): [..., N_token, N_token],
-                added to the single attention's pair logits on every head. Only
-                the structural-token refiner supplies one.
-
-        Returns:
-            tuple[torch.Tensor, Optional[torch.Tensor]]: pair, single
-
+        ``extra_pair_bias`` [N, N] is added to the single attention's pair logits
+        on every head; only the structural-token refiner supplies one.
         """
+        entering = pair
         if self.parallel:
-            # The fused residual helpers below add into the running activation,
-            # which is the schedule this family does not use; call the modules
-            # for their deltas instead.
-            pair_in = pair
-            updates = self.triangle_multiplication_outgoing(
-                pair_in, pair_mask
-            ) + self.triangle_multiplication_incoming(pair_in, pair_mask)
+            # The fused residual helpers add into the running activation, which
+            # is the schedule this family does not use; call the modules for
+            # their deltas instead.
+            deltas = _triangle_deltas(self, entering, pair_mask)
             if self.with_pair_attention:
-                updates = (
-                    updates
-                    + self.pair_attention1(pair_in, mask=pair_mask)
-                    + self.pair_attention2(pair_in, mask=pair_mask)
-                )
-            pair = pair_in + updates + self.pair_transition(pair_in)
+                # Summed one at a time (not as one pair of attentions): the
+                # rounding order of the release-layout graph.
+                deltas = deltas + self.pair_attention1(entering, mask=pair_mask)
+                deltas = deltas + self.pair_attention2(entering, mask=pair_mask)
+            pair = entering + deltas + self.pair_transition(entering)
         else:
-            pair_in = pair
-            pair = triangle_residual(
-                self.triangle_multiplication_outgoing, pair, pair_mask
-            )
-            pair = triangle_residual(
-                self.triangle_multiplication_incoming, pair, pair_mask
-            )
-            if self.with_pair_attention:
-                pair = self.pair_attention1.residual(pair, pair_mask)
-                pair = self.pair_attention2.residual(pair, pair_mask)
-            pair = transition_residual(self.pair_transition, pair)
+            pair = _pair_sequential(self, pair, pair_mask)
+        if not self.with_single:
+            return pair
 
-        if self.with_single is True:
-            if single is None or seq_mask is None:
-                message = "Single-track pairformer requires single features and a mask"
-                raise ValueError(message)
-            # A parallel block's single reads the pair ENTERING it, not the one
-            # its own pair track just produced. Sequential blocks thread the
-            # updated pair through, which is the other schedule entirely.
-            logits_source = pair_in if self.parallel else pair
-            pair_logits = self.single_pair_logits_projection(
-                self.single_pair_logits_norm(logits_source)
-            )
-
-            pair_logits = pair_logits.permute(2, 0, 1)
-            if extra_pair_bias is not None:
-                pair_logits = pair_logits + extra_pair_bias[None].to(pair_logits.dtype)
-
-            attention_update: torch.Tensor = self.single_attention_(
-                single, seq_mask, pair_logits=pair_logits
-            )
-            if self.parallel:
-                # Both single updates read the single entering the block.
-                return pair, single + attention_update + self.single_transition(single)
-            single += attention_update
-
-            single = transition_residual(self.single_transition, single)
-            return pair, single
-        return pair
+        if single is None or seq_mask is None:
+            message = "Single-track pairformer requires single features and a mask"
+            raise ValueError(message)
+        # A parallel block's single reads the pair ENTERING it, not the one its
+        # own pair track just produced. Sequential blocks thread the updated
+        # pair through, which is the other schedule entirely.
+        source = entering if self.parallel else pair
+        logits = self.single_pair_logits_projection(
+            self.single_pair_logits_norm(source)
+        ).permute(2, 0, 1)
+        if extra_pair_bias is not None:
+            logits = logits + extra_pair_bias[None].to(logits.dtype)
+        update: torch.Tensor = self.single_attention_(
+            single, seq_mask, pair_logits=logits
+        )
+        if self.parallel:
+            # Both single updates read the single entering the block.
+            return pair, single + update + self.single_transition(single)
+        single += update
+        return pair, transition_residual(self.single_transition, single)
 
 
 class EvoformerBlock(nn.Module):
-    """Represent evoformer block."""
+    """MSA block: outer product mean and MSA row update, then the pair track."""
 
     def __init__(
         self,
@@ -244,7 +244,6 @@ class EvoformerBlock(nn.Module):
         self.msa_update_config = MSAUpdateConfig(
             order="msa_first" if spec.msa_update_before_opm else "opm_first"
         )
-
         self.outer_product_mean = OuterProductMean(
             c_msa=c_msa,
             num_output_channel=c_pair,
@@ -255,37 +254,54 @@ class EvoformerBlock(nn.Module):
             clamped_norm=spec.opm_clamped_norm,
         )
         self.msa_attention1 = MSAAttention(
-            c_msa=c_msa,
-            c_pair=c_pair,
-            value_dim=spec.msa_value_dim,
+            c_msa=c_msa, c_pair=c_pair, value_dim=spec.msa_value_dim
         )
         self.msa_transition = Transition(c_x=c_msa)
-
-        self.triangle_multiplication_outgoing = TriangleMultiplication(
-            c_pair=c_pair,
-            _outgoing=True,
-            divide_by_length=spec.triangle_mul_divide_by_length,
-        )
-        self.triangle_multiplication_incoming = TriangleMultiplication(
-            c_pair=c_pair,
-            _outgoing=False,
-            divide_by_length=spec.triangle_mul_divide_by_length,
-        )
         self.with_pair_attention = spec.pair_attention
-        if self.with_pair_attention:
-            self.pair_attention1 = GridSelfAttention(
-                c_pair=c_pair, num_head=n_heads_pair, transpose=False, spec=spec
-            )
-            self.pair_attention2 = GridSelfAttention(
-                c_pair=c_pair, num_head=n_heads_pair, transpose=True, spec=spec
-            )
-        self.pair_transition = Transition(c_x=c_pair)
+        _add_pair_track(
+            self,
+            c_pair=c_pair,
+            spec=spec,
+            heads=n_heads_pair,
+            with_attention=self.with_pair_attention,
+            transition_factor=4,
+        )
         #: Two parallel stages: the two triangle multiplications and the
         #: transition all read the post-outer-product pair and are summed into
         #: it, then both attention directions read that result and are summed in
         #: turn. AF3 threads all five sequentially. The MSA row update is
         #: parallel too: its transition reads the MSA entering the block.
         self.parallel = spec.parallel_msa_block
+
+    def _msa_update(
+        self, msa: torch.Tensor, pair: torch.Tensor, msa_mask: torch.Tensor
+    ) -> torch.Tensor:
+        if self.parallel:
+            # The transition reads the MSA entering the block, as the attention
+            # does, and both deltas are summed into it.
+            return (
+                msa
+                + self.msa_attention1(msa, msa_mask, pair)
+                + self.msa_transition(msa)
+            )
+        return msa_row_update(
+            msa,
+            pair,
+            attention_residual=lambda m, z: self.msa_attention1.residual(
+                m, msa_mask, z
+            ),
+            transition_residual=lambda m: transition_residual(self.msa_transition, m),
+        )
+
+    def _pair_update(self, pair: torch.Tensor, pair_mask: torch.Tensor) -> torch.Tensor:
+        if not self.parallel:
+            return _pair_sequential(self, pair, pair_mask)
+        pair = pair + (
+            _triangle_deltas(self, pair, pair_mask) + self.pair_transition(pair)
+        )
+        if not self.with_pair_attention:
+            return pair
+        return pair + _attention_deltas(self, pair, pair_mask)
 
     def forward(
         self,
@@ -294,63 +310,16 @@ class EvoformerBlock(nn.Module):
         msa_mask: torch.Tensor,
         pair_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute the module output."""
-
-        def update_msa(value: torch.Tensor, updated_pair: torch.Tensor) -> torch.Tensor:
-            """Update msa."""
-            if self.parallel:
-                # The transition reads the MSA entering the block, as the
-                # attention does, and both deltas are summed into it.
-                return (
-                    value
-                    + self.msa_attention1(value, msa_mask, updated_pair)
-                    + self.msa_transition(value)
-                )
-            return msa_row_update(
-                value,
-                updated_pair,
-                attention_residual=lambda m, z: self.msa_attention1.residual(
-                    m, msa_mask, z
-                ),
-                transition_residual=lambda m: transition_residual(
-                    self.msa_transition, m
-                ),
-            )
-
-        def update_pair(value: torch.Tensor) -> torch.Tensor:
-            """Update pair."""
-            if self.parallel:
-                value = value + (
-                    self.triangle_multiplication_outgoing(value, pair_mask)
-                    + self.triangle_multiplication_incoming(value, pair_mask)
-                    + self.pair_transition(value)
-                )
-                if not self.with_pair_attention:
-                    return value
-                return value + (
-                    self.pair_attention1(value, mask=pair_mask)
-                    + self.pair_attention2(value, mask=pair_mask)
-                )
-            value = triangle_residual(
-                self.triangle_multiplication_outgoing, value, pair_mask
-            )
-            value = triangle_residual(
-                self.triangle_multiplication_incoming, value, pair_mask
-            )
-            if self.with_pair_attention:
-                value = self.pair_attention1.residual(value, pair_mask)
-                value = self.pair_attention2.residual(value, pair_mask)
-            return transition_residual(self.pair_transition, value)
-
-        updated_msa, updated_pair = msa_pair_update(
+        """Return the updated (msa [S, N, c_msa], pair [N, N, c_pair])."""
+        new_msa, new_pair = msa_pair_update(
             msa,
             pair,
             config=self.msa_update_config,
             outer_product_delta=lambda m: self.outer_product_mean(m, msa_mask),
-            msa_residual=update_msa,
-            pair_residual=update_pair,
+            msa_residual=lambda m, z: self._msa_update(m, z, msa_mask),
+            pair_residual=lambda z: self._pair_update(z, pair_mask),
         )
-        if updated_msa is None:
+        if new_msa is None:
             message = "MSA update unexpectedly removed the MSA track"
             raise RuntimeError(message)
-        return updated_msa, updated_pair
+        return new_msa, new_pair

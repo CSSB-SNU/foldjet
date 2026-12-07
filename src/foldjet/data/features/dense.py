@@ -1,19 +1,19 @@
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Typed views of the flat feature dictionary that the dense graph reads.
 
-"""Data-side of the input features processing."""
+The featurised example is a flat ``{key: tensor}`` mapping. Each class below is
+one named group of those keys; ``from_data_dict`` picks a group out of the
+mapping and ``as_data_dict`` writes it back under the same keys, so a batch can
+round-trip through plain dictionaries (padding, device moves, collation).
+
+Every group declares its keys in ``_KEYS`` (field -> key), its optional keys in
+``_OPTIONAL`` (absent from the mapping -> ``None``, and not written back) and its
+gather tables in ``_GATHERS`` (field -> key prefix of an ``atom_layout.GatherInfo``).
+"""
 
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 import torch
 
@@ -23,26 +23,60 @@ from foldjet.utils import atom_layout
 type BatchDict = dict[str, torch.Tensor]
 
 
-def _unwrap(obj: Any) -> Any:
-    """Unwrap an object from a zero-dim np.ndarray."""
-    if isinstance(obj, torch.Tensor) and obj.ndim == 0:
-        return obj.item()
-    return obj
+class _Group:
+    """Generic dictionary <-> dataclass conversion driven by the class tables."""
+
+    _KEYS: ClassVar[dict[str, str]] = {}
+    _OPTIONAL: ClassVar[dict[str, str]] = {}
+    _GATHERS: ClassVar[dict[str, str]] = {}
+
+    @classmethod
+    def from_data_dict(cls, batch: BatchDict) -> Self:
+        """Pick this group's entries out of a flat feature mapping."""
+        values: dict[str, Any] = {f: batch[k] for f, k in cls._KEYS.items()}
+        values.update({f: batch.get(k) for f, k in cls._OPTIONAL.items()})
+        values.update(
+            {
+                f: atom_layout.GatherInfo.from_dict(batch, key_prefix=p)
+                for f, p in cls._GATHERS.items()
+            }
+        )
+        return cls(**values)
+
+    def as_data_dict(self) -> BatchDict:
+        """Write this group back under its feature keys."""
+        out: BatchDict = {k: getattr(self, f) for f, k in self._KEYS.items()}
+        for f, p in self._GATHERS.items():
+            out.update(getattr(self, f).as_dict(key_prefix=p))
+        for f, k in self._OPTIONAL.items():
+            value = getattr(self, f)
+            if value is not None:
+                out[k] = value
+        return out
 
 
 @dataclasses.dataclass(frozen=True)
-class MSA:
-    """Dataclass containing MSA."""
+class MSA(_Group):
+    """Alignment rows with their mask, deletions and per-column statistics."""
 
     rows: torch.Tensor
     mask: torch.Tensor
     deletion_matrix: torch.Tensor
-    # Occurrence of each residue type along the sequence, averaged over MSA rows.
+    #: Per-column residue-type frequencies over the alignment rows.
     profile: torch.Tensor
-    # Occurrence of deletions along the sequence, averaged over MSA rows.
+    #: Per-column mean deletion count over the alignment rows.
     deletion_mean: torch.Tensor
-    # Number of MSA alignments.
+    #: How many alignment rows the example carries.
     num_alignments: torch.Tensor
+
+    _KEYS: ClassVar[dict[str, str]] = {
+        "rows": "msa",
+        "mask": "msa_mask",
+        "deletion_matrix": "deletion_matrix",
+        "profile": "profile",
+        "deletion_mean": "deletion_mean",
+        "num_alignments": "num_alignments",
+    }
 
     def has_alignment(self) -> bool:
         """Whether any row other than the query carries information.
@@ -74,172 +108,106 @@ class MSA:
         )
 
     def index_msa_rows(self, indices: torch.Tensor) -> Self:
-        """Compute index msa rows."""
+        """Keep the rows ``indices`` (1-D); the column statistics are unchanged."""
         if indices.ndim != 1:
-            message = "Invalid state: indices.ndim == 1"
+            message = f"row indices must be 1-D, got shape {tuple(indices.shape)}"
             raise ValueError(message)
-
-        return type(self)(
-            rows=self.rows[indices, :],
-            mask=self.mask[indices, :],
-            deletion_matrix=self.deletion_matrix[indices, :],
-            profile=self.profile,
-            deletion_mean=self.deletion_mean,
-            num_alignments=self.num_alignments,
+        return dataclasses.replace(
+            self,
+            rows=self.rows[indices],
+            mask=self.mask[indices],
+            deletion_matrix=self.deletion_matrix[indices],
         )
-
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            rows=batch["msa"],
-            mask=batch["msa_mask"],
-            deletion_matrix=batch["deletion_matrix"],
-            profile=batch["profile"],
-            deletion_mean=batch["deletion_mean"],
-            num_alignments=batch["num_alignments"],
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            "msa": self.rows,
-            "msa_mask": self.mask,
-            "deletion_matrix": self.deletion_matrix,
-            "profile": self.profile,
-            "deletion_mean": self.deletion_mean,
-            "num_alignments": self.num_alignments,
-        }
 
 
 @dataclasses.dataclass(frozen=True)
-class Templates:
-    """Dataclass containing templates."""
+class Templates(_Group):
+    """Template slots [T, N]: residue types, dense positions (24 x 3), atom mask."""
 
-    # aatype of templates, int32 w shape [num_templates, num_res]
     aatype: torch.Tensor
-    # atom positions of templates, float32 w shape [num_templates, num_res, 24, 3]
     atom_positions: torch.Tensor
-    # atom mask of templates, bool w shape [num_templates, num_res, 24]
     atom_mask: torch.Tensor
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Make Template from batch dictionary."""
-        return cls(
-            aatype=batch["template_aatype"],
-            atom_positions=batch["template_atom_positions"],
-            atom_mask=batch["template_atom_mask"],
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            "template_aatype": self.aatype,
-            "template_atom_positions": self.atom_positions,
-            "template_atom_mask": self.atom_mask,
-        }
+    _KEYS: ClassVar[dict[str, str]] = {
+        "aatype": "template_aatype",
+        "atom_positions": "template_atom_positions",
+        "atom_mask": "template_atom_mask",
+    }
 
     def __getitem__(self, index: int) -> Self:
-        return type(self)(
-            aatype=self.aatype[index],
-            atom_positions=self.atom_positions[index],
-            atom_mask=self.atom_mask[index],
-        )
+        return type(self)(*(getattr(self, f)[index] for f in self._KEYS))
 
 
 @dataclasses.dataclass(frozen=True)
-class TokenFeatures:
-    """Dataclass containing features for tokens."""
+class TokenFeatures(_Group):
+    """Per-token identity, chain bookkeeping and molecule-type flags.
+
+    ``asym_id`` numbers chains, ``entity_id`` numbers distinct sequences and
+    ``sym_id`` numbers the copies of one entity (two copies of A and one of B:
+    asym 1 2 3, entity 1 1 2, sym 1 2 1).
+    """
 
     residue_index: torch.Tensor
     token_index: torch.Tensor
     aatype: torch.Tensor
     mask: torch.Tensor
     seq_length: torch.Tensor
-
-    # Chain symmetry identifiers
-    # for an A3B2 stoichiometry the meaning of these features is as follows:
-    # asym_id:    1 2 3 4 5
-    # entity_id:  1 1 1 2 2
-    # sym_id:     1 2 3 1 2
     asym_id: torch.Tensor
     entity_id: torch.Tensor
     sym_id: torch.Tensor
-
-    # token type features
     is_protein: torch.Tensor
     is_rna: torch.Tensor
     is_dna: torch.Tensor
     is_ligand: torch.Tensor
     is_nonstandard_polymer_chain: torch.Tensor
     is_water: torch.Tensor
-
     #: Per-token protein language-model embeddings, where the input carries
     #: them. A family that reads none stays byte-identical when this is absent.
     lm_embeddings: torch.Tensor | None = None
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            residue_index=batch["residue_index"],
-            token_index=batch["token_index"],
-            aatype=batch["aatype"],
-            mask=batch["seq_mask"],
-            entity_id=batch["entity_id"],
-            asym_id=batch["asym_id"],
-            sym_id=batch["sym_id"],
-            seq_length=batch["seq_length"],
-            is_protein=batch["is_protein"],
-            is_rna=batch["is_rna"],
-            is_dna=batch["is_dna"],
-            is_ligand=batch["is_ligand"],
-            is_nonstandard_polymer_chain=batch["is_nonstandard_polymer_chain"],
-            is_water=batch["is_water"],
-            lm_embeddings=batch.get("lm_embeddings"),
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            "residue_index": self.residue_index,
-            "token_index": self.token_index,
-            "aatype": self.aatype,
-            "seq_mask": self.mask,
-            "entity_id": self.entity_id,
-            "asym_id": self.asym_id,
-            "sym_id": self.sym_id,
-            "seq_length": self.seq_length,
-            "is_protein": self.is_protein,
-            "is_rna": self.is_rna,
-            "is_dna": self.is_dna,
-            "is_ligand": self.is_ligand,
-            "is_nonstandard_polymer_chain": self.is_nonstandard_polymer_chain,
-            "is_water": self.is_water,
-            **(
-                {"lm_embeddings": self.lm_embeddings}
-                if self.lm_embeddings is not None
-                else {}
-            ),
-        }
+    _KEYS: ClassVar[dict[str, str]] = {
+        **{
+            f: f
+            for f in (
+                "residue_index",
+                "token_index",
+                "aatype",
+            )
+        },
+        "mask": "seq_mask",
+        **{
+            f: f
+            for f in (
+                "entity_id",
+                "asym_id",
+                "sym_id",
+                "seq_length",
+                "is_protein",
+                "is_rna",
+                "is_dna",
+                "is_ligand",
+                "is_nonstandard_polymer_chain",
+                "is_water",
+            )
+        },
+    }
+    _OPTIONAL: ClassVar[dict[str, str]] = {"lm_embeddings": "lm_embeddings"}
 
 
 @dataclasses.dataclass(frozen=True)
-class RefStructure:
-    """Contains ref structure information."""
+class RefStructure(_Group):
+    """Reference conformer per token slot ([N, A] or [N, A, k]).
 
-    # Array with positions, float32, shape [num_res, max_atoms_per_token, 3]
+    positions (float, [N, A, 3]), mask, element (int), charge (float),
+    atom_name_chars ([N, A, 4] character codes) and ref_space_uid (which slots
+    share one reference frame).
+    """
+
     positions: torch.Tensor
-    # Array with masks, bool, shape [num_res, max_atoms_per_token]
     mask: torch.Tensor
-    # Array with elements, int32, shape [num_res, max_atoms_per_token]
     element: torch.Tensor
-    # Array with charges, float32, shape [num_res, max_atoms_per_token]
     charge: torch.Tensor
-    # Array with atom name characters, int32, [num_res, max_atoms_per_token, 4]
     atom_name_chars: torch.Tensor
-    # Array with reference space uids, int32, [num_res, max_atoms_per_token]
     ref_space_uid: torch.Tensor
     #: Chiral plane pairs as flat (token * atoms_per_token + slot) indices,
     #: [n, 4], and their signed target dihedrals, [n]; see ``chirality``. Only
@@ -247,99 +215,49 @@ class RefStructure:
     chiral_centres: torch.Tensor | None = None
     chiral_dihedrals: torch.Tensor | None = None
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            positions=batch["ref_pos"],
-            mask=batch["ref_mask"],
-            element=batch["ref_element"],
-            charge=batch["ref_charge"],
-            atom_name_chars=batch["ref_atom_name_chars"],
-            ref_space_uid=batch["ref_space_uid"],
-            chiral_centres=batch.get(chirality.CENTRES),
-            chiral_dihedrals=batch.get(chirality.DIHEDRALS),
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        chiral = (
-            {}
-            if self.chiral_centres is None
-            else {
-                chirality.CENTRES: self.chiral_centres,
-                chirality.DIHEDRALS: self.chiral_dihedrals,
-            }
-        )
-        return {
-            "ref_pos": self.positions,
-            "ref_mask": self.mask,
-            "ref_element": self.element,
-            "ref_charge": self.charge,
-            "ref_atom_name_chars": self.atom_name_chars,
-            "ref_space_uid": self.ref_space_uid,
-            **chiral,
-        }
+    _KEYS: ClassVar[dict[str, str]] = {
+        "positions": "ref_pos",
+        "mask": "ref_mask",
+        "element": "ref_element",
+        "charge": "ref_charge",
+        "atom_name_chars": "ref_atom_name_chars",
+        "ref_space_uid": "ref_space_uid",
+    }
+    _OPTIONAL: ClassVar[dict[str, str]] = {
+        "chiral_centres": chirality.CENTRES,
+        "chiral_dihedrals": chirality.DIHEDRALS,
+    }
 
 
 @dataclasses.dataclass(frozen=True)
-class PredictedStructureInfo:
-    """Contains information necessary to work with predicted structure."""
+class PredictedStructureInfo(_Group):
+    """Which dense atom slots exist, and each token's centre atom."""
 
     atom_mask: torch.Tensor
     residue_center_index: torch.Tensor
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            atom_mask=batch["pred_dense_atom_mask"],
-            residue_center_index=batch["residue_center_index"],
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            "pred_dense_atom_mask": self.atom_mask,
-            "residue_center_index": self.residue_center_index,
-        }
+    _KEYS: ClassVar[dict[str, str]] = {
+        "atom_mask": "pred_dense_atom_mask",
+        "residue_center_index": "residue_center_index",
+    }
 
 
 @dataclasses.dataclass(frozen=True)
-class PolymerLigandBondInfo:
-    """Contains information about polymer-ligand bonds."""
+class PolymerLigandBondInfo(_Group):
+    """Gathers from tokens and from dense token atoms to polymer-ligand bonds."""
 
     tokens_to_polymer_ligand_bonds: atom_layout.GatherInfo
-    # Gather indices to convert from cropped dense atom layout to bonds layout
     token_atoms_to_bonds: atom_layout.GatherInfo
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            tokens_to_polymer_ligand_bonds=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="tokens_to_polymer_ligand_bonds"
-            ),
-            token_atoms_to_bonds=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="token_atoms_to_polymer_ligand_bonds"
-            ),
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            **self.tokens_to_polymer_ligand_bonds.as_dict(
-                key_prefix="tokens_to_polymer_ligand_bonds"
-            ),
-            **self.token_atoms_to_bonds.as_dict(
-                key_prefix="token_atoms_to_polymer_ligand_bonds"
-            ),
-        }
+    _GATHERS: ClassVar[dict[str, str]] = {
+        "tokens_to_polymer_ligand_bonds": "tokens_to_polymer_ligand_bonds",
+        "token_atoms_to_bonds": "token_atoms_to_polymer_ligand_bonds",
+    }
 
 
 @dataclasses.dataclass(frozen=True)
-class LigandLigandBondInfo:
-    """Contains information about the location of ligand-ligand bonds."""
+class LigandLigandBondInfo(_Group):
+    """Gather from tokens to ligand-ligand bonds, with optional bond orders."""
 
     tokens_to_ligand_ligand_bonds: atom_layout.GatherInfo
     #: One bond-order code per gather row (see ``bond_orders``), for the family
@@ -347,54 +265,26 @@ class LigandLigandBondInfo:
     #: ligand bond reads as single.
     bond_order: torch.Tensor | None = None
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            tokens_to_ligand_ligand_bonds=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="tokens_to_ligand_ligand_bonds"
-            ),
-            bond_order=batch.get(bond_orders.KEY),
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        orders = {} if self.bond_order is None else {bond_orders.KEY: self.bond_order}
-        return {
-            **self.tokens_to_ligand_ligand_bonds.as_dict(
-                key_prefix="tokens_to_ligand_ligand_bonds"
-            ),
-            **orders,
-        }
+    _GATHERS: ClassVar[dict[str, str]] = {
+        "tokens_to_ligand_ligand_bonds": "tokens_to_ligand_ligand_bonds",
+    }
+    _OPTIONAL: ClassVar[dict[str, str]] = {"bond_order": bond_orders.KEY}
 
 
 @dataclasses.dataclass(frozen=True)
-class PseudoBetaInfo:
-    """Contains information for extracting pseudo-beta and equivalent atoms."""
+class PseudoBetaInfo(_Group):
+    """Gather from dense token atoms to each token's pseudo-beta atom."""
 
     token_atoms_to_pseudo_beta: atom_layout.GatherInfo
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            token_atoms_to_pseudo_beta=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="token_atoms_to_pseudo_beta"
-            ),
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            **self.token_atoms_to_pseudo_beta.as_dict(
-                key_prefix="token_atoms_to_pseudo_beta"
-            ),
-        }
+    _GATHERS: ClassVar[dict[str, str]] = {
+        "token_atoms_to_pseudo_beta": "token_atoms_to_pseudo_beta",
+    }
 
 
 @dataclasses.dataclass(frozen=True)
-class AtomCrossAtt:
-    """Operate on flat atoms."""
+class AtomCrossAtt(_Group):
+    """Gathers between dense token atoms, flat query blocks and key windows."""
 
     token_atoms_to_queries: atom_layout.GatherInfo
     tokens_to_queries: atom_layout.GatherInfo
@@ -402,66 +292,27 @@ class AtomCrossAtt:
     queries_to_keys: atom_layout.GatherInfo
     queries_to_token_atoms: atom_layout.GatherInfo
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(
-            token_atoms_to_queries=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="token_atoms_to_queries"
-            ),
-            tokens_to_queries=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="tokens_to_queries"
-            ),
-            tokens_to_keys=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="tokens_to_keys"
-            ),
-            queries_to_keys=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="queries_to_keys"
-            ),
-            queries_to_token_atoms=atom_layout.GatherInfo.from_dict(
-                batch, key_prefix="queries_to_token_atoms"
-            ),
+    _GATHERS: ClassVar[dict[str, str]] = {
+        name: name
+        for name in (
+            "token_atoms_to_queries",
+            "tokens_to_queries",
+            "tokens_to_keys",
+            "queries_to_keys",
+            "queries_to_token_atoms",
         )
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {
-            **self.token_atoms_to_queries.as_dict(key_prefix="token_atoms_to_queries"),
-            **self.tokens_to_queries.as_dict(key_prefix="tokens_to_queries"),
-            **self.tokens_to_keys.as_dict(key_prefix="tokens_to_keys"),
-            **self.queries_to_keys.as_dict(key_prefix="queries_to_keys"),
-            **self.queries_to_token_atoms.as_dict(key_prefix="queries_to_token_atoms"),
-        }
+    }
 
 
 @dataclasses.dataclass(frozen=True)
-class ConvertModelOutput:
-    """Contains atom layout info."""
-
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:  # noqa: ARG003 - shared callback or fixture signature
-        """Construct atom layout object from dictionary."""
-        return cls(
-            #     batch.get('polymer_ligand_bonds', None)),
-            #     batch.get('ligand_ligand_bonds', None)),
-        )
-
-    def as_data_dict(self) -> BatchDict:
-        """Return an empty mapping: output structures stay outside Tensor batches."""
-        return {}
+class ConvertModelOutput(_Group):
+    """Placeholder group: output structures stay outside tensor batches."""
 
 
 @dataclasses.dataclass(frozen=True)
-class Frames:
-    """Features for backbone frames."""
+class Frames(_Group):
+    """Mask of tokens with a valid backbone frame."""
 
     mask: torch.Tensor
 
-    @classmethod
-    def from_data_dict(cls, batch: BatchDict) -> Self:
-        """Construct from data dict."""
-        return cls(mask=batch["frames_mask"])
-
-    def as_data_dict(self) -> BatchDict:
-        """Convert to data dict."""
-        return {"frames_mask": self.mask}
+    _KEYS: ClassVar[dict[str, str]] = {"mask": "frames_mask"}

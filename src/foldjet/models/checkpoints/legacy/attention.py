@@ -1,16 +1,8 @@
-# Optional chemistry/GPU backends load at the selected execution boundary.
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Released-layout pair and MSA attention (offline converter containers).
 
+Parameter names follow the released checkpoints.
+"""
 
-import einops
 import torch
 import torch.nn as nn
 
@@ -57,8 +49,22 @@ def _row_chunked_attention(
     return torch.concatenate(parts, dim=0)
 
 
+def _split_heads(x: torch.Tensor, heads: int) -> torch.Tensor:
+    """[b, n, h*d] -> [b, h, n, d]."""
+    return x.unflatten(-1, (heads, -1)).transpose(-2, -3)
+
+
+def _merge_heads(x: torch.Tensor) -> torch.Tensor:
+    """[b, h, n, d] -> [b, n, h*d]."""
+    return x.transpose(-2, -3).flatten(-2)
+
+
 class GridSelfAttention(nn.Module):
-    """Represent grid self attention."""
+    """Gated attention along the rows of the pair grid (columns when ``transpose``).
+
+    Each row i attends over j with a per-head bias projected from the pair
+    itself; the output is gated by a sigmoid of a pair projection.
+    """
 
     def __init__(
         self,
@@ -76,8 +82,7 @@ class GridSelfAttention(nn.Module):
         self.dual_output = dual_output
         self.c_pair = c_pair
         self.num_head = num_head
-        self.qkv_dim = qkv_dim or self.c_pair // self.num_head
-        hidden = self.num_head * self.qkv_dim
+        self.qkv_dim = qkv_dim or c_pair // num_head
         self.transpose = transpose
         self.transposed_bias = transpose and spec.transposed_column_pair_bias
         #: The ending-node direction is NOT turned back: the two directions are
@@ -86,82 +91,47 @@ class GridSelfAttention(nn.Module):
         self.untransposed_output = (
             transpose and spec.untransposed_column_pair_output and not dual_output
         )
-
-        self.act_norm = nn.LayerNorm(self.c_pair)
-        self.pair_bias_projection = nn.Linear(self.c_pair, self.num_head, bias=False)
-
-        self.q_projection = nn.Linear(self.c_pair, hidden, bias=False)
-        self.k_projection = nn.Linear(self.c_pair, hidden, bias=False)
-        self.v_projection = nn.Linear(self.c_pair, hidden, bias=False)
-
-        self.gating_query = nn.Linear(
-            self.c_pair, hidden, bias=spec.triangle_attention_bias
-        )
-        self.output_projection = nn.Linear(
-            hidden, self.c_pair, bias=spec.triangle_attention_bias
-        )
-        if self.dual_output:
-            self.output_projection_transposed = nn.Linear(
-                hidden, self.c_pair, bias=spec.triangle_attention_bias
-            )
+        width = num_head * self.qkv_dim
+        biased = spec.triangle_attention_bias
+        self.act_norm = nn.LayerNorm(c_pair)
+        self.pair_bias_projection = nn.Linear(c_pair, num_head, bias=False)
+        for name in ("q_projection", "k_projection", "v_projection"):
+            self.add_module(name, nn.Linear(c_pair, width, bias=False))
+        self.gating_query = nn.Linear(c_pair, width, bias=biased)
+        self.output_projection = nn.Linear(width, c_pair, bias=biased)
+        if dual_output:
+            self.output_projection_transposed = nn.Linear(width, c_pair, bias=biased)
 
     def _attention(
         self, pair: torch.Tensor, mask: torch.Tensor, bias: torch.Tensor
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        q = self.q_projection(pair)
-        k = self.k_projection(pair)
-        v = self.v_projection(pair)
-
-        q, k, v = (
-            einops.rearrange(t, "b n (h d) -> b h n d", h=self.num_head)
-            for t in [q, k, v]
-        )
-
-        weighted_avg = _row_chunked_attention(q, k, v, mask=mask, bias=bias)
-
-        weighted_avg = einops.rearrange(weighted_avg, "b h n d -> b n (h d)")
-
-        gate_values = self.gating_query(pair)
-
-        gated = torch.sigmoid(gate_values) * weighted_avg
+        heads = [
+            _split_heads(proj(pair), self.num_head)
+            for proj in (self.q_projection, self.k_projection, self.v_projection)
+        ]
+        mixed = _merge_heads(_row_chunked_attention(*heads, mask=mask, bias=bias))
+        gated = torch.sigmoid(self.gating_query(pair)) * mixed
         kept = self.output_projection(gated)
-        if not self.dual_output:
-            return kept
-        other = self.output_projection_transposed(gated)
-        return kept, other
+        if self.dual_output:
+            return kept, self.output_projection_transposed(gated)
+        return kept
 
     def forward(self, pair: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """Grid self attention over the pair rows (columns when ``transpose``).
-
-        Args:
-            pair (torch.Tensor): [N_token, N_token, c_pair]
-            mask (torch.Tensor): [N_token, N_token]
-
-        Returns:
-            torch.Tensor: [N_token, N_token, c_pair]
-
-        """
+        """Update [N, N, c_pair] for ``pair`` [N, N, c_pair] under ``mask`` [N, N]."""
         pair = self.act_norm(pair)
-        nonbatched_bias = self.pair_bias_projection(pair).permute(2, 0, 1)
+        bias = self.pair_bias_projection(pair).permute(2, 0, 1)
         if self.transposed_bias:
-            nonbatched_bias = nonbatched_bias.transpose(-1, -2)
-
-        if self.transpose:
-            pair = pair.permute(1, 0, 2)
-
-        out = self._attention(pair, mask, nonbatched_bias)
-
-        if isinstance(out, tuple):
-            kept, other = out
+            bias = bias.transpose(-1, -2)
+        rows = pair.permute(1, 0, 2) if self.transpose else pair
+        result = self._attention(rows, mask, bias)
+        if isinstance(result, tuple):
+            kept, other = result
             if self.transpose:
-                kept = kept.permute(1, 0, 2)
-                other = other.permute(1, 0, 2)
+                kept, other = kept.permute(1, 0, 2), other.permute(1, 0, 2)
             return kept + other.transpose(-2, -3)
-
         if self.transpose and not self.untransposed_output:
-            out = out.permute(1, 0, 2)
-
-        return out
+            return result.permute(1, 0, 2)
+        return result
 
     def residual(self, pair: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """``pair + forward(pair, mask)``.
@@ -172,7 +142,11 @@ class GridSelfAttention(nn.Module):
 
 
 class MSAAttention(nn.Module):
-    """Represent m s a attention."""
+    """MSA rows averaged along tokens with weights from the pair (no queries or keys).
+
+    The weights are a softmax over j of a per-head pair projection, the same
+    for every MSA row; the averaged values are gated by the MSA itself.
+    """
 
     def __init__(
         self,
@@ -182,45 +156,33 @@ class MSAAttention(nn.Module):
         value_dim: int | None = None,
     ) -> None:
         super().__init__()
-
         self.c_msa = c_msa
         self.c_pair = c_pair
         self.num_head = num_head
-
-        self.value_dim = value_dim or self.c_msa // self.num_head
-        hidden = self.num_head * self.value_dim
-
-        self.act_norm = nn.LayerNorm(self.c_msa)
-        self.pair_norm = nn.LayerNorm(self.c_pair)
-        self.pair_logits = nn.Linear(self.c_pair, self.num_head, bias=False)
-        self.v_projection = nn.Linear(
-            self.c_msa, self.num_head * self.value_dim, bias=False
-        )
-        self.gating_query = nn.Linear(self.c_msa, hidden, bias=False)
-        self.output_projection = nn.Linear(hidden, self.c_msa, bias=False)
+        self.value_dim = value_dim or c_msa // num_head
+        width = num_head * self.value_dim
+        self.act_norm = nn.LayerNorm(c_msa)
+        self.pair_norm = nn.LayerNorm(c_pair)
+        self.pair_logits = nn.Linear(c_pair, num_head, bias=False)
+        self.v_projection = nn.Linear(c_msa, width, bias=False)
+        self.gating_query = nn.Linear(c_msa, width, bias=False)
+        self.output_projection = nn.Linear(width, c_msa, bias=False)
 
     def forward(
         self, msa: torch.Tensor, msa_mask: torch.Tensor, pair: torch.Tensor
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """Return the update [S, N, c_msa] for ``msa``, its mask [S, N] and ``pair``."""
         msa = self.act_norm(msa)
-        pair = self.pair_norm(pair)
-        logits = self.pair_logits(pair)
-        logits = logits.permute(2, 0, 1)
-
-        # Masked MSA rows reach the pair only through the outer product mean,
-        # which masks them again, so a per-row value mask here is redundant.
+        logits = self.pair_logits(self.pair_norm(pair)).permute(2, 0, 1)
+        # A token no MSA row covers is a key nobody attends to. Masked MSA rows
+        # reach the pair only through the outer product mean, which masks them
+        # again, so a per-row value mask here is redundant.
         logits += 1e9 * (torch.max(msa_mask, dim=0).values - 1.0)
         weights = torch.softmax(logits, dim=-1)
-
-        v = self.v_projection(msa)
-        v = einops.rearrange(v, "b k (h c) -> b k h c", h=self.num_head)
-
-        v_avg = torch.einsum("hqk, bkhc -> bqhc", weights.to(v.dtype), v)
-        v_avg = torch.reshape(v_avg, (*v_avg.shape[:-2], -1))
-
-        gate_values = self.gating_query(msa)
-        return self.output_projection(torch.sigmoid(gate_values) * v_avg)
+        values = self.v_projection(msa).unflatten(-1, (self.num_head, -1))
+        mixed = torch.einsum("hqk, bkhc -> bqhc", weights.to(values.dtype), values)
+        mixed = mixed.flatten(-2)
+        return self.output_projection(torch.sigmoid(self.gating_query(msa)) * mixed)
 
     def residual(
         self, msa: torch.Tensor, msa_mask: torch.Tensor, pair: torch.Tensor

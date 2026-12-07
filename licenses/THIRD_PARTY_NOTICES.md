@@ -4,7 +4,7 @@ The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND CC-BY-NC-
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
-- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files and the AlphaFold 3 ranking functions below.
+- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, the AlphaFold 3 ranking functions and Fourier constants below.
 - **CC-BY-NC-SA-4.0**: the files derived from AlphaFold 3 v3.0.1 below, and the separate `foldjet-af3-data` package in
   `third_party/af3-data/`. **Non-commercial use only, share-alike.** Every predictor runs through these files (the dense AF3
   graph and the AF3 input featurisation), so in practice a FoldJet installation can be used only on these terms.
@@ -22,12 +22,16 @@ Upstream: https://github.com/google-deepmind/alphafold3, revision `231efc9bb9c13
   the original headers kept). Its own package, `foldjet-af3-data`.
 - PyTorch translations of AF3 model code, through xfold (https://github.com/Shenggan/xfold, revision
   `22bdeedfa309ef4ff6f9199910d8403915de69d6`; repository licence Apache-2.0, its AF3-derived files carry DeepMind's CC BY-NC-SA
-  header; pin and hashes: `src/foldjet/models/checkpoints/provenance/af3/`). Each file keeps the DeepMind header (under
-  `src/foldjet/`):
-  `models/architectures/af3.py`; `modules/dense/{atom_cross_attention,confidence,diffusion_head,diffusion_transformer,featurization,head,template,utils}.py`;
-  `models/checkpoints/legacy/{attention,haiku,pairformer,primitives,triangle_multiplication}.py`; `models/config/fourier.py`;
-  `data/constants/{atom_types,residue_names,side_chains}.py`; `data/features/{dense,dense_batch,dense_protein}.py`;
-  `utils/{atom_layout,dense_geometry}.py`; `diffusion/augmentation.py` (the part after its DeepMind header).
+  header; pin and hashes: `src/foldjet/models/checkpoints/provenance/af3/`). The files that still derive from it keep the
+  DeepMind header (under `src/foldjet/`): `models/architectures/af3.py`;
+  `modules/dense/{atom_cross_attention,diffusion_head,diffusion_transformer,head}.py`;
+  `models/checkpoints/legacy/haiku.py`.
+- Rewritten for FoldJet (MIT, no DeepMind header any more):
+  `models/checkpoints/legacy/{attention,pairformer,primitives,triangle_multiplication}.py`, `modules/dense/{confidence,featurization,template,utils}.py`,
+  `data/features/{dense,dense_batch,dense_protein}.py`, `utils/atom_layout.py`, the dense-layout part of
+  `diffusion/augmentation.py`; `utils/dense_geometry.py` is gone. `data/constants/{atom_types,residue_names,side_chains}.py` and the
+  index tables of `data/features/dense_protein.py` are no longer copies: they re-export `alphafold3.constants.*` and
+  `alphafold3.model.protein_data_processing` from the `foldjet-af3-data` dependency above.
 - `tests/references/*.json`: frozen forward-method bodies of the earlier ports (test oracles), the AF3 parts under the same terms.
 
 Upstream changed the AlphaFold 3 *code* licence to Apache-2.0 from v3.0.3 (2026-06-09). The files above derive from v3.0.1 and keep
@@ -48,11 +52,14 @@ Upstream: https://github.com/aurekaresearch/OpenDDE (pin: `src/foldjet/models/ch
 Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/inputs/validation.py`, the OpenDDE part of
 `src/foldjet/diffusion/augmentation.py` (headers).
 
-## AlphaFold 3 ranking functions (Apache-2.0)
+## AlphaFold 3 ranking functions and Fourier constants (Apache-2.0)
 
 `src/foldjet/eval/af3_ranking.py`: `fraction_disordered`, `has_clash`, `windowed_solvent_accessible_area` and `get_ranking_score`
 from `alphafold3/model/confidences.py` of the Apache-2.0 AlphaFold 3 code (v3.0.3 or later), Copyright 2024 DeepMind Technologies
 Limited, copied unchanged in logic (the module docstring says so).
+
+`src/foldjet/models/config/fourier.py`: the fixed Fourier-embedding constants of `alphafold3/model/network/noise_level_embeddings.py`
+(Apache-2.0 AlphaFold 3, google-deepmind/alphafold3 `1540398`), values unchanged; they are needed to read the AF3 checkpoints.
 
 ## ESM-C modelling code (Apache-2.0)
 

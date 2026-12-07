@@ -1,15 +1,7 @@
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
-
-
-# Fixed constants from AF3 source 1e9ece2cfb6e592f74fa2866b6f198763a4a56ed.
+# Fixed Fourier-embedding constants of AlphaFold 3, needed to read its checkpoints:
+# alphafold3/model/network/noise_level_embeddings.py of the Apache-2.0 AlphaFold 3
+# code (google-deepmind/alphafold3 1540398; Copyright 2024 DeepMind Technologies
+# Limited, Apache License 2.0). The values are unchanged.
 _WEIGHT = [
     0.45873642,
     0.06516238,

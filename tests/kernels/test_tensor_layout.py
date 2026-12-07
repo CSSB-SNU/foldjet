@@ -1,60 +1,44 @@
-"""Encoded atom layouts retain field identity, dtype and padding masks."""
-
-import dataclasses
+"""Gather tables move per-atom tensors between layouts and zero padding slots."""
 
 import pytest
 import torch
 
-from foldjet.utils.atom_layout import AtomLayout, Residues
+from foldjet.utils.atom_layout import GatherInfo, convert
 
 
-@pytest.mark.parametrize("dtype", [torch.int32, torch.int64])
-def test_layout_roundtrip_uses_documented_field_order(dtype):
-    fields = {
-        name: torch.arange(1, 5, dtype=dtype).reshape(2, 2) + 10 * i
-        for i, name in enumerate(
-            (
-                "atom_name",
-                "atom_element",
-                "res_name",
-                "res_id",
-                "chain_id",
-                "chain_type",
-            )
-        )
-    }
-    layout = AtomLayout(**fields)
-    packed = layout.to_array()
-    for index, value in enumerate(fields.values()):
-        torch.testing.assert_close(torch.from_numpy(packed[index]), value)
-    assert AtomLayout.from_array(packed) == layout
+def _info() -> GatherInfo:
+    idx = torch.tensor([[0, 5, 2], [7, 7, 1]])
+    mask = torch.tensor([[True, True, False], [True, False, True]])
+    return GatherInfo(idx, mask, (4, 2))
 
 
-def test_layout_padding_preserves_tensor_metadata_and_missing_fields():
-    values = torch.tensor([[1, 2], [3, 4]], dtype=torch.int32)
-    layout = AtomLayout(atom_name=values, res_id=values + 5, chain_id=values + 10)
-    padded = layout.copy_and_pad_to((3, 4))
-    for name in ("atom_name", "res_id", "chain_id"):
-        actual = getattr(padded, name)
-        assert actual.dtype == values.dtype
-        assert actual.device == values.device
-        torch.testing.assert_close(actual[:2, :2], getattr(layout, name))
-        assert not actual[2:].any()
-        assert not actual[:, 2:].any()
-    assert padded.atom_element is None
-    with pytest.raises(ValueError, match="smaller"):
-        layout.copy_and_pad_to((1, 2))
+def test_dict_roundtrip_keeps_static_shape():
+    info = _info()
+    flat = info.as_dict(key_prefix="t")
+    assert set(flat) == {"t:gather_idxs", "t:gather_mask", "t:input_shape"}
+    back = GatherInfo.from_dict(flat, key_prefix="t")
+    assert back.input_shape == (4, 2)
+    assert torch.equal(back.gather_idxs, info.gather_idxs)
+    assert back[1].shape == (3,)
 
 
-def test_residues_equality_accepts_missing_optional_fields():
-    values = torch.arange(3)
-    residue = Residues(
-        res_name=values,
-        res_id=values,
-        chain_id=values,
-        chain_type=values,
-        is_start_terminus=values.bool(),
-        is_end_terminus=values.bool(),
-    )
-    assert residue == dataclasses.replace(residue)
-    assert residue != dataclasses.replace(residue, smiles_string=values)
+@pytest.mark.parametrize("batch", [(), (2,), (2, 3)])
+def test_convert_matches_a_loop(batch):
+    info = _info()
+    arr = torch.randn(*batch, 4, 2, 5)
+    out = convert(info, arr, layout_axes=(len(batch), len(batch) + 1))
+    flat = arr.reshape(*batch, 8, 5)
+    assert out.shape == (*batch, 2, 3, 5)
+    for i in range(2):
+        for j in range(3):
+            want = flat[..., int(info.gather_idxs[i, j]), :] * info.gather_mask[i, j]
+            torch.testing.assert_close(out[..., i, j, :], want, rtol=0, atol=0)
+
+
+def test_convert_accepts_a_longer_first_axis_only():
+    info = _info()
+    assert convert(info, torch.zeros(6, 2), layout_axes=(0, 1)).shape == (2, 3)
+    with pytest.raises(ValueError, match="source layout"):
+        convert(info, torch.zeros(4, 3), layout_axes=(0, 1))
+    with pytest.raises(ValueError, match="consecutive"):
+        convert(info, torch.zeros(4, 1, 2), layout_axes=(0, 2))

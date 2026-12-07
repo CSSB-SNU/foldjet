@@ -1,13 +1,8 @@
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Input features of the dense trunk: MSA, target and relative-position encodings.
 
+The trunk's input projections read these in a fixed channel order (the checkpoints
+fix it); each builder below documents its order.
+"""
 
 from collections.abc import Sequence
 
@@ -24,45 +19,25 @@ def gumbel_noise(
     shape: Sequence[int],
     device: torch.device,
     eps: float = 1e-6,
-    generator=None,
+    generator: torch.Generator | None = None,
 ) -> torch.Tensor:
-    """Generate Gumbel Noise of given Shape.
-
-    This generates samples from Gumbel(0, 1).
-
-    Args:
-        shape: Shape of noise to return.
-
-    Returns:
-        Gumbel noise of given shape.
-    """
-    uniform_noise = torch.rand(
-        shape, dtype=torch.float32, device=device, generator=generator
-    )
-    gumbel = -torch.log(-torch.log(uniform_noise + eps) + eps)
-    return gumbel
+    """Standard Gumbel samples ``-log(eps - log(u + eps))`` with ``u ~ U[0, 1)`` (float32)."""
+    u = torch.rand(shape, dtype=torch.float32, device=device, generator=generator)
+    return -torch.log(eps - torch.log(u + eps))
 
 
 def gumbel_argsort_sample_idx(
     logits: torch.Tensor, generator: torch.Generator | None = None
 ) -> torch.Tensor:
-    """Sample with replacement from a distribution given by 'logits'.
+    """A random ordering of the last axis, drawn with weights ``exp(logits)``.
 
-    This uses Gumbel trick to implement the sampling an efficient manner. For a
-    distribution over k items this samples k times without replacement, so this
-    is effectively sampling a random permutation with probabilities over the
-    permutations derived from the logprobs.
-
-    Args:
-      key: prng key
-      logits: logarithm of probabilities to sample from, probabilities can be
-        unnormalized.
-
-    Returns:
-      Sample from logprobs in one-hot form.
+    Sorting ``logits + Gumbel noise`` in descending order draws the items one by
+    one without replacement, each with probability proportional to its weight.
     """
-    z = gumbel_noise(logits.shape, device=logits.device, generator=generator)
-    return torch.argsort(logits + z, dim=-1, descending=True)
+    perturbed = logits + gumbel_noise(
+        logits.shape, device=logits.device, generator=generator
+    )
+    return torch.argsort(perturbed, dim=-1, descending=True)
 
 
 #: Chains the vendor's paired-row feature distinguishes; more than any complex
@@ -75,13 +50,24 @@ _MSA_SOURCE_QUERY = 4
 _MSA_SOURCE_OTHER = 2
 
 
+def _deletion_channels(deletions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """(has a deletion, 2/pi * arctan(count / 3)), each with a trailing channel axis."""
+    present = deletions.clamp(0.0, 1.0)
+    scaled = torch.arctan(deletions / 3.0) * (2.0 / torch.pi)
+    return present[..., None], scaled[..., None]
+
+
 def create_msa_feat(
     msa: features.MSA,
     layout: str = "af3",
     is_ligand: torch.Tensor | None = None,
     asym_id: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Create and concatenate MSA features in the layout the weights expect."""
+    """Per-row, per-token MSA features in the channel order the weights expect.
+
+    ``af3``: residue one-hot (polymer classes + 1 mask class), has-deletion,
+    deletion value. ``chai1``: see the comments below.
+    """
     classes = residue_names.POLYMER_TYPES_NUM_WITH_UNKNOWN_AND_GAP + 1
     rows = msa.rows.to(dtype=torch.int64)
     if layout == "chai1" and is_ligand is not None:
@@ -95,22 +81,20 @@ def create_msa_feat(
         ligand = is_ligand.to(torch.bool)[None, :]
         query = torch.arange(rows.shape[0], device=rows.device)[:, None] == 0
         rows = torch.where(ligand, torch.where(query, unknown, mask_class), rows)
-    msa_1hot = torch.nn.functional.one_hot(rows, classes)
-    deletion_matrix = msa.deletion_matrix
-    has_deletion = torch.clip(deletion_matrix, 0.0, 1.0)[..., None]
-    deletion_value = (torch.arctan(deletion_matrix / 3.0) * (2.0 / torch.pi))[..., None]
+    residue = F.one_hot(rows, classes)
+    has_deletion, deletion_value = _deletion_channels(msa.deletion_matrix)
 
     if layout != "chai1":
-        return torch.concatenate([msa_1hot, has_deletion, deletion_value], dim=-1)
+        return torch.cat([residue, has_deletion, deletion_value], dim=-1)
 
     # Alphabetical feature order, and deletion VALUE precedes HAS-deletion --
     # the opposite of AF3's.
-    dtype = msa_1hot.dtype
-    depth, tokens = msa_1hot.shape[:2]
+    dtype = residue.dtype
+    depth, tokens = residue.shape[:2]
     if asym_id is not None:
         # A row is paired exactly when it covers tokens of more than one chain,
         # which is what pairing means. Zero throughout for a monomer.
-        chains = torch.nn.functional.one_hot(
+        chains = F.one_hot(
             asym_id.to(torch.int64).clamp(0, _PAIRED_CHAIN_BOUND - 1),
             _PAIRED_CHAIN_BOUND,
         ).to(torch.float32)
@@ -118,56 +102,51 @@ def create_msa_feat(
         paired = (covers.sum(-1) > 1).to(dtype)
         is_paired = paired[:, None, None].expand(depth, tokens, 1)
     else:
-        is_paired = msa_1hot.new_zeros((depth, tokens, 1))
+        is_paired = residue.new_zeros((depth, tokens, 1))
     source = torch.where(
         torch.arange(depth, device=rows.device) == 0,
         _MSA_SOURCE_QUERY,
         _MSA_SOURCE_OTHER,
     )
-    source = torch.nn.functional.one_hot(source, _MSA_SOURCE_CLASSES).to(dtype)
+    source = F.one_hot(source, _MSA_SOURCE_CLASSES).to(dtype)
     source = source[:, None, :].expand(depth, tokens, _MSA_SOURCE_CLASSES)
-    return torch.concatenate(
-        [is_paired, source, deletion_value, has_deletion, msa_1hot], dim=-1
-    )
+    return torch.cat([is_paired, source, deletion_value, has_deletion, residue], dim=-1)
 
 
 def truncate_msa_batch(msa: features.MSA, num_msa: int) -> features.MSA:
-    """Compute truncate msa batch."""
-    indices = torch.arange(num_msa, device=msa.rows.device, dtype=torch.int64)
-    return msa.index_msa_rows(indices)
+    """The first ``num_msa`` rows of the alignment."""
+    return msa.index_msa_rows(
+        torch.arange(num_msa, device=msa.rows.device, dtype=torch.int64)
+    )
 
 
 def create_target_feat(
     batch: feat_batch.Batch,
     append_per_atom_features: bool,
 ) -> torch.Tensor:
-    """Make target feat."""
-    token_features = batch.token_features
-    target_features = []
+    """Per-token target features, in channel order.
 
-    target_features.append(
-        torch.nn.functional.one_hot(
-            token_features.aatype.to(dtype=torch.int64),
+    Residue-type one-hot (31), MSA profile (31), mean deletion (1); with
+    ``append_per_atom_features`` also the mean element one-hot of the token's
+    reference atoms (128), the flattened reference positions and the reference
+    atom mask.
+    """
+    tokens = batch.token_features
+    parts = [
+        F.one_hot(
+            tokens.aatype.to(dtype=torch.int64),
             residue_names.POLYMER_TYPES_NUM_WITH_UNKNOWN_AND_GAP,
-        )
-    )
-    target_features.append(batch.msa.profile)
-    target_features.append(batch.msa.deletion_mean[..., None])
-
-    # Reference structure features
+        ),
+        batch.msa.profile,
+        batch.msa.deletion_mean[..., None],
+    ]
     if append_per_atom_features:
-        ref_mask = batch.ref_structure.mask
-        element_feat = torch.nn.functional.one_hot(batch.ref_structure.element, 128)
-        element_feat = utils.mask_mean(
-            mask=ref_mask[..., None], value=element_feat, dim=-2, eps=1e-6
-        )
-        target_features.append(element_feat)
-        pos_feat = batch.ref_structure.positions
-        pos_feat = pos_feat.reshape([pos_feat.shape[0], -1])
-        target_features.append(pos_feat)
-        target_features.append(ref_mask)
-
-    return torch.concatenate(target_features, dim=-1)
+        ref = batch.ref_structure
+        elements = F.one_hot(ref.element, 128)
+        parts.append(utils.mask_mean(ref.mask[..., None], elements, dim=-2, eps=1e-6))
+        parts.append(ref.positions.reshape(ref.positions.shape[0], -1))
+        parts.append(ref.mask)
+    return torch.cat(parts, dim=-1)
 
 
 def create_relative_encoding(
@@ -179,7 +158,15 @@ def create_relative_encoding(
     dtype: torch.dtype | None = None,
     rows: slice | None = None,
 ) -> torch.Tensor:
-    """Add relative position encodings.
+    """Pair features from token positions and chain bookkeeping, in channel order.
+
+    1. residue offset i - j, clipped to [-r, r], one class per offset plus one for
+       "different chain" (2r + 2 classes, r = ``max_relative_idx``);
+    2. token offset, clipped likewise, with the extra class for "not the same
+       residue of the same chain";
+    3. same entity (1 channel);
+    4. copy offset sym_i - sym_j clipped to [-c, c] (c = ``max_relative_chain``),
+       with the extra class for "different entity" (2c + 2 classes).
 
     ``dtype`` is the dtype of the result (int64 when None). The 0/1 values are the
     same either way; a caller that casts the result anyway asks for the dtype here and
@@ -191,111 +178,52 @@ def create_relative_encoding(
 
     def one_hot(index: torch.Tensor, classes: int) -> torch.Tensor:
         if dtype is None:
-            return torch.nn.functional.one_hot(index.to(dtype=torch.int64), classes)
-        classes_axis = torch.arange(classes, device=index.device, dtype=torch.int64)
-        return (index.to(dtype=torch.int64)[..., None] == classes_axis).to(dtype)
+            return F.one_hot(index.to(dtype=torch.int64), classes)
+        axis = torch.arange(classes, device=index.device, dtype=torch.int64)
+        return (index.to(dtype=torch.int64)[..., None] == axis).to(dtype)
 
-    rel_feats = []
-    token_index = seq_features.token_index
-    residue_index = seq_features.residue_index
-    asym_id = seq_features.asym_id
-    entity_id = seq_features.entity_id
-    sym_id = seq_features.sym_id
+    def pair(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """(row values [n, 1], column values [1, N])."""
+        return (x if rows is None else x[rows])[:, None], x[None, :]
 
-    def left(x: torch.Tensor) -> torch.Tensor:
-        return (x if rows is None else x[rows])[:, None]
+    def bucket(delta: torch.Tensor, keep: torch.Tensor, bound: int) -> torch.Tensor:
+        """``delta`` clipped to [-bound, bound] and shifted to a class; ``2 bound + 1`` where not ``keep``."""
+        clipped = torch.clip(delta + bound, min=0, max=2 * bound)
+        return torch.where(keep, clipped, (2 * bound + 1) * torch.ones_like(clipped))
 
-    left_asym_id = left(asym_id)
-    right_asym_id = asym_id[None, :]
+    chain_i, chain_j = pair(seq_features.asym_id)
+    res_i, res_j = pair(seq_features.residue_index)
+    tok_i, tok_j = pair(seq_features.token_index)
+    ent_i, ent_j = pair(seq_features.entity_id)
+    sym_i, sym_j = pair(seq_features.sym_id)
 
-    left_residue_index = left(residue_index)
-    right_residue_index = residue_index[None, :]
+    same_chain = chain_i == chain_j
+    same_entity = ent_i == ent_j
+    r, c = max_relative_idx, max_relative_chain
 
-    left_token_index = left(token_index)
-    right_token_index = token_index[None, :]
+    residue_class = one_hot(bucket(res_i - res_j, same_chain, r), 2 * r + 2)
+    same_residue = same_chain & (res_i == res_j)
+    token_class = one_hot(bucket(tok_i - tok_j, same_residue, r), 2 * r + 2)
+    entity_channel = same_entity.to(dtype=residue_class.dtype)[..., None]
 
-    left_entity_id = left(entity_id)
-    right_entity_id = entity_id[None, :]
-
-    left_sym_id = left(sym_id)
-    right_sym_id = sym_id[None, :]
-
-    # Embed relative positions using a one-hot embedding of distance along chain
-    offset = left_residue_index - right_residue_index
-    clipped_offset = torch.clip(
-        offset + max_relative_idx, min=0, max=2 * max_relative_idx
-    )
-    asym_id_same = left_asym_id == right_asym_id
-    final_offset = torch.where(
-        asym_id_same,
-        clipped_offset,
-        (2 * max_relative_idx + 1) * torch.ones_like(clipped_offset),
-    )
-    rel_pos = one_hot(final_offset, 2 * max_relative_idx + 2)
-    rel_feats.append(rel_pos)
-
-    # Embed relative token index as a one-hot embedding of distance along residue
-    token_offset = left_token_index - right_token_index
-    clipped_token_offset = torch.clip(
-        token_offset + max_relative_idx, min=0, max=2 * max_relative_idx
-    )
-    residue_same = (left_asym_id == right_asym_id) & (
-        left_residue_index == right_residue_index
-    )
-    final_token_offset = torch.where(
-        residue_same,
-        clipped_token_offset,
-        (2 * max_relative_idx + 1) * torch.ones_like(clipped_token_offset),
-    )
-    rel_token = one_hot(final_token_offset, 2 * max_relative_idx + 2)
-    rel_feats.append(rel_token)
-
-    # Embed same entity ID
-    entity_id_same = left_entity_id == right_entity_id
-    rel_feats.append(entity_id_same.to(dtype=rel_pos.dtype)[..., None])
-
-    # Embed relative chain ID inside each symmetry class
-    rel_sym_id = left_sym_id - right_sym_id
-
-    max_rel_chain = max_relative_chain
-
-    clipped_rel_chain = torch.clip(
-        rel_sym_id + max_rel_chain, min=0, max=2 * max_rel_chain
-    )
-
-    pad_class = (2 * max_rel_chain + 1) * torch.ones_like(clipped_rel_chain)
     if chain_bucket_on_same_chain:
         # Keyed on same-CHAIN, sending the MATCH to the pad class, where AF3
         # keys on same-ENTITY and sends the MISMATCH there. On a MONOMER this
         # flips every pair: same-chain is universally true, so one convention
         # makes the whole one-hot the pad class and the other the zero-offset
         # class -- a different constant column into a trained projection.
-        same_chain = left_asym_id == right_asym_id
-        final_rel_chain = torch.where(same_chain, pad_class, clipped_rel_chain)
+        copy_index = bucket(sym_i - sym_j, ~same_chain, c)
     else:
-        final_rel_chain = torch.where(entity_id_same, clipped_rel_chain, pad_class)
-    rel_chain = one_hot(final_rel_chain, 2 * max_relative_chain + 2)
+        copy_index = bucket(sym_i - sym_j, same_entity, c)
+    copy_class = one_hot(copy_index, 2 * c + 2)
 
-    rel_feats.append(rel_chain)
-
-    return torch.concatenate(rel_feats, dim=-1)
+    return torch.cat([residue_class, token_class, entity_channel, copy_class], dim=-1)
 
 
 def shuffle_msa(msa: features.MSA) -> features.MSA:
-    """Shuffle MSA randomly, return batch with shuffled MSA.
-
-    Args:
-      key: rng key for random number generation.
-      msa: MSA object to sample msa from.
-
-    Returns:
-      Protein with sampled msa.
-    """
-    # Sample uniformly among sequences with at least one non-masked position.
-    logits = (torch.clip(torch.sum(msa.mask, dim=-1), 0.0, 1.0) - 1.0) * 1e6
-    index_order = gumbel_argsort_sample_idx(logits)
-
-    return msa.index_msa_rows(index_order)
+    """The alignment rows in a random order; empty (fully masked) rows go last."""
+    has_any = torch.clip(torch.sum(msa.mask, dim=-1), 0.0, 1.0)
+    return msa.index_msa_rows(gumbel_argsort_sample_idx((has_any - 1.0) * 1e6))
 
 
 def subsample_msa_keep_query(msa: features.MSA, num_msa: int) -> features.MSA:

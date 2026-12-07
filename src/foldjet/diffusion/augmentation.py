@@ -191,63 +191,48 @@ def uniform_random_rotation(
     return torch.from_numpy(rotation.as_matrix()).float()
 
 
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-# This dense-layout augmentation is derived from AlphaFold 3, CC BY-NC-SA 4.0.
-# https://creativecommons.org/licenses/by-nc-sa/4.0/
+def _unit_rows(v: torch.Tensor) -> torch.Tensor:
+    return v / torch.clamp(torch.linalg.norm(v, dim=-1, keepdim=True), min=1e-10)
+
+
 def gram_schmidt_rotation(
     device: torch.device | str | None,
     dtype: torch.dtype | None,
     batch_shape: tuple[int, ...] | torch.Size = (),
 ) -> torch.Tensor:
-    """Draw random rotation matrices of shape ``(*batch_shape, 3, 3)``."""
-    # Create a random rotation (Gram-Schmidt orthogonalization of two
-    # random normal vectors)
-    v0, v1 = torch.randn(size=(*batch_shape, 2, 3), dtype=dtype, device=device).unbind(
-        -2
-    )
-    e0 = v0 / torch.clamp(torch.linalg.norm(v0, dim=-1, keepdim=True), min=1e-10)
-    v1 = v1 - e0 * (v1 * e0).sum(dim=-1, keepdim=True)
-    e1 = v1 / torch.clamp(torch.linalg.norm(v1, dim=-1, keepdim=True), min=1e-10)
-    e2 = torch.cross(e0, e1, dim=-1)
-    return torch.stack([e0, e1, e2], dim=-2)
+    """Random rotations ``(*batch_shape, 3, 3)`` from two Gaussian vectors.
+
+    The rows are the first vector normalised, the second made orthogonal to it
+    and normalised, and their cross product.
+    """
+    draws = torch.randn(size=(*batch_shape, 2, 3), dtype=dtype, device=device)
+    first, second = draws.unbind(-2)
+    x = _unit_rows(first)
+    y = _unit_rows(second - x * (second * x).sum(dim=-1, keepdim=True))
+    return torch.stack([x, y, torch.cross(x, y, dim=-1)], dim=-2)
 
 
 def masked_dense_rigid_motion(
     positions: torch.Tensor,
     mask: torch.Tensor,
 ) -> torch.Tensor:
-    """Apply random rigid augmentation.
+    """Centre, randomly rotate and translate dense atom positions ``(..., T, A, 3)``.
 
-    Args:
-      positions: atom positions of shape (<common_axes>, 3)
-      mask: per-atom mask of shape (<common_axes>,)
-
-    Returns:
-      Transformed positions with the same shape as input positions.
-
+    The centre is the mean of the atoms ``mask`` marks (over the token and slot
+    axes); the rotation (``gram_schmidt_rotation``) and a unit-Gaussian
+    translation are drawn per batch element, in that order. Masked-out atoms are
+    zero in the result.
     """
-    weights = mask[..., None]
-    center = (weights * positions).sum(dim=(-2, -3), keepdim=True) / weights.sum(
-        dim=(-2, -3), keepdim=True
-    ).clamp(min=1e-6)
-    batch_shape = positions.shape[:-3]
-    rot = gram_schmidt_rotation(
-        device=positions.device, dtype=positions.dtype, batch_shape=batch_shape
+    keep = mask[..., None]
+    total = (keep * positions).sum(dim=(-2, -3), keepdim=True)
+    count = keep.sum(dim=(-2, -3), keepdim=True).clamp(min=1e-6)
+    batch = positions.shape[:-3]
+    rotation = gram_schmidt_rotation(positions.device, positions.dtype, batch)
+    shift = torch.randn(
+        size=(*batch, 1, 1, 3), dtype=positions.dtype, device=positions.device
     )
-    translation = torch.randn(
-        size=(*batch_shape, 1, 1, 3), dtype=positions.dtype, device=positions.device
-    )
-
-    augmented_positions = (
-        torch.einsum(
-            "...nmi,...ij->...nmj",
-            positions - center,
-            rot,
-        )
-        + translation
-    )
-    return augmented_positions * mask[..., None]
+    moved = torch.einsum("...nmi,...ij->...nmj", positions - total / count, rotation)
+    return (moved + shift) * keep
 
 
 @torch.no_grad()

@@ -55,7 +55,7 @@ src/foldjet/
     features/          dense featurization, family conventions, structural tokens
     inputs/            MiniWorld input specs, FASTA/LMDB resources, validation
   eval/                references.py (the judge), structure I/O
-  utils/               atom_layout (gather tables), dense_geometry, seeding, tensor helpers
+  utils/               atom_layout (gather tables), seeding, tensor helpers
 ```
 
 ## Who owns what

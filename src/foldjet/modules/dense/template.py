@@ -1,13 +1,16 @@
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Template embedder: per-template pair features through a small pair stack, averaged.
+
+For each template the input pair features are (in the order of the
+``template_pair_embedding_<i>`` projections, which the checkpoints fix):
+
+0. a 39-class distogram of the pseudo-beta atoms, 1. its pair mask,
+2. / 3. the template residue types one-hot along rows / columns,
+4. - 6. the unit vector from residue i's backbone frame to residue j's origin,
+7. the backbone-frame pair mask, 8. the (normalised) query pair embedding.
+
+The nine projections are summed, run through the pair-stack blocks and a final
+norm; the templates are then averaged and projected to the pair channel.
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,13 +20,14 @@ import torch.nn as nn
 
 from foldjet.data.constants import residue_names
 from foldjet.data.features import dense as features
-from foldjet.data.features import dense_protein as protein_data_processing
+from foldjet.data.features import dense_protein
 from foldjet.modules.dense import confidence as scoring
 from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
 from foldjet.modules.engine import graph as engine_graph
 from foldjet.modules.engine import modules as engine_modules
-from foldjet.utils import dense_geometry as geometry
 from foldjet.utils.device_constants import on_device
+
+type _Vec = tuple[torch.Tensor, torch.Tensor, torch.Tensor]
 
 
 def template_embedding_mean(
@@ -58,112 +62,106 @@ def template_embedding_mean(
 
 @dataclass
 class DistogramFeaturesConfig:
-    # The left edge of the first bin.
-    """Represent distogram features config."""
+    """Distance classes of the template / head distogram features.
+
+    ``num_bins`` classes whose lower edges run linearly from ``min_bin`` to
+    ``max_bin`` angstrom; the last class is open-ended.
+    """
 
     min_bin: float = 3.25
-    # The left edge of the final bin. The final bin catches everything larger than
-    # `max_bin`.
     max_bin: float = 50.75
-    # The number of bins in the distogram.
     num_bins: int = 39
 
 
-def dgram_from_positions(positions, config: DistogramFeaturesConfig):
-    """Compute distogram from amino acid positions.
+def dgram_from_positions(
+    positions: torch.Tensor, config: DistogramFeaturesConfig
+) -> torch.Tensor:
+    """One-hot distance class [..., N, N, num_bins] of every pair of points [..., N, 3].
 
-    Args:
-      positions: (num_res, 3) Position coordinates.
-      config: Distogram bin configuration.
-
-    Returns:
-      Distogram with the specified number of bins.
+    Compared on squared distances: class k holds lower_k^2 < d^2 < lower_{k+1}^2,
+    and the last class has an upper edge of 1e8.
     """
-    lower_breaks = torch.linspace(
+    lower = torch.linspace(
         config.min_bin, config.max_bin, config.num_bins, device=positions.device
+    ).square()
+    upper = torch.cat([lower[1:], lower.new_full((1,), 1e8)])
+    delta = positions[..., :, None, :] - positions[..., None, :, :]
+    d2 = delta.square().sum(dim=-1, keepdim=True)
+    return (d2 > lower).float() * (d2 < upper).float()
+
+
+def _dot(u: _Vec, v: _Vec) -> torch.Tensor:
+    return u[0] * v[0] + u[1] * v[1] + u[2] * v[2]
+
+
+def _unit(u: _Vec, eps: float = 1e-6) -> _Vec:
+    sq = _dot(u, u)
+    length = torch.maximum(sq, torch.full_like(sq, eps * eps)).sqrt()
+    return (u[0] / length, u[1] / length, u[2] / length)
+
+
+def _sub(u: _Vec, v: _Vec) -> _Vec:
+    return (u[0] - v[0], u[1] - v[1], u[2] - v[2])
+
+
+def _axpy(u: _Vec, scale: torch.Tensor, v: _Vec) -> _Vec:
+    """u - scale * v."""
+    return (u[0] - v[0] * scale, u[1] - v[1] * scale, u[2] - v[2] * scale)
+
+
+def _cross(u: _Vec, v: _Vec) -> _Vec:
+    return (
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
     )
-    lower_breaks = torch.square(lower_breaks)
-    upper_breaks_last = torch.ones(1, device=lower_breaks.device) * 1e8
-    upper_breaks = torch.concatenate([lower_breaks[1:], upper_breaks_last], dim=-1)
-    dist2 = torch.sum(
-        torch.square(
-            torch.unsqueeze(positions, dim=-2) - torch.unsqueeze(positions, dim=-3)
-        ),
-        dim=-1,
-        keepdim=True,
-    )
-
-    dgram = (dist2 > lower_breaks).to(dtype=torch.float32) * (dist2 < upper_breaks).to(
-        dtype=torch.float32
-    )
-    return dgram
 
 
-def make_backbone_rigid(
-    positions: geometry.Vec3Array,
-    mask: torch.Tensor,
-    group_indices: torch.Tensor,
-) -> tuple[geometry.Rigid3Array, torch.Tensor]:
-    """Make backbone Rigid3Array and mask.
+def backbone_frame_directions(
+    positions: torch.Tensor, mask: torch.Tensor, aatype: torch.Tensor
+) -> tuple[_Vec, torch.Tensor]:
+    """Unit vectors [N, N] x3 from each residue's backbone frame to every residue's CA.
 
-    Args:
-      positions: (num_res, num_atoms) of atom positions as Vec3Array.
-      mask: (num_res, num_atoms) for atom mask.
-      group_indices: (num_res, num_group, 3) for atom indices forming groups.
-
-    Returns:
-      tuple of backbone Rigid3Array and mask (num_res,).
+    The frame of residue i has its origin at CA, its x axis along CA->C and its
+    xy plane through N (Gram-Schmidt); the vector to residue j is CA_j expressed
+    in that frame, normalised. Also returns the frame mask [N] (C, CA and N all
+    present, float). ``positions`` [N, 24, 3] and ``mask`` [N, 24] are dense.
     """
-    backbone_indices = group_indices[:, 0]
+    table = on_device(dense_protein.RESTYPE_RIGIDGROUP_DENSE_ATOM_IDX, aatype.device)
+    slots = table.long()[aatype.long()][:, 0]  # [N, 3]: dense slots of C, CA, N
 
-    # main backbone frames differ in sidechain frame convention.
-    # for sidechain it's (C, CA, N), for backbone it's (N, CA, C)
-    # Hence using c, b, a, each of shape (num_res,).
-    c, b, a = [backbone_indices[..., i] for i in range(3)]
-    c, b, a = [x.to(dtype=torch.int64).unsqueeze(1) for x in [c, b, a]]
+    def pick(values: torch.Tensor, k: int) -> torch.Tensor:
+        return torch.gather(values, 1, slots[:, k : k + 1]).squeeze(1)
 
-    # slice_index = jax.vmap(lambda x, i: x[i])
-    # rigid_mask = (
-    #     slice_index(mask, a) * slice_index(mask, b) * slice_index(mask, c)
-    # ).astype(jnp.float32)
+    frame_mask = pick(mask, 2) * pick(mask, 1) * pick(mask, 0)
+    xyz = [positions[..., axis] for axis in range(3)]
+    c_atom, ca_atom, n_atom = (tuple(pick(coord, k) for coord in xyz) for k in range(3))
 
-    rigid_mask = (
-        torch.gather(mask, 1, a).squeeze(1)
-        * torch.gather(mask, 1, b).squeeze(1)
-        * torch.gather(mask, 1, c).squeeze(1)
+    e0 = _unit(_sub(c_atom, ca_atom))
+    to_n = _sub(n_atom, ca_atom)
+    e1 = _unit(_axpy(to_n, _dot(to_n, e0), e0))
+    e2 = _cross(e0, e1)
+
+    # Frame i's rotation is the matrix with columns e0, e1, e2; its inverse is the
+    # transpose. CA_j in frame i is R_i^T CA_j + R_i^T (-CA_i).
+    rows = tuple(
+        tuple(axis[comp][:, None] for comp in range(3)) for axis in (e0, e1, e2)
     )
-
-    frame_positions = []
-    frame_positions.extend(
-        geometry.Vec3Array(
-            x=torch.gather(positions.x, 1, indices).squeeze(1),
-            y=torch.gather(positions.y, 1, indices).squeeze(1),
-            z=torch.gather(positions.z, 1, indices).squeeze(1),
-        )
-        for indices in [a, b, c]
-    )
-
-    rotation = geometry.Rot3Array.from_two_vectors(
-        frame_positions[2] - frame_positions[1],
-        frame_positions[0] - frame_positions[1],
-    )
-    rigid = geometry.Rigid3Array(rotation, frame_positions[1])
-
-    return rigid, rigid_mask.to(dtype=torch.float32)
+    origin = tuple(-c[:, None] for c in ca_atom)
+    shift = tuple(_dot(row, origin) for row in rows)
+    local = tuple(_dot(row, ca_atom) + s for row, s in zip(rows, shift, strict=True))
+    return _unit(local), frame_mask.float()
 
 
 class TemplateEmbedding(nn.Module):
-    """Embed a set of templates."""
+    """Average of the per-template embeddings, projected to the pair channel."""
 
     def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
         super().__init__()
-
         self.pair_channel = spec.pair_channel
         self.num_channels = spec.template_channel
-
         self.present_denominator = spec.template_present_denominator
         self.single_template_embedding = SingleTemplateEmbedding(spec)
-
         self.output_linear = nn.Linear(self.num_channels, self.pair_channel, bias=False)
 
     def forward(
@@ -173,17 +171,34 @@ class TemplateEmbedding(nn.Module):
         padding_mask_2d: torch.Tensor,
         multichain_mask_2d: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """Pair update [N, N, pair_channel] from all template slots."""
+        single = self.single_template_embedding
         count = templates.aatype.shape[0]
-        embed = lambda index: self.single_template_embedding(
-            query_embedding, templates[index], padding_mask_2d, multichain_mask_2d
-        )
-        if count > 1 and self.single_template_embedding.supports_batch():
+        if count > 1 and single.supports_batch():
             # One pair-stack call for all slots; the slots are still summed one by one below.
-            batched = self.single_template_embedding.forward_batch(
+            stacked = single.forward_batch(
                 query_embedding, templates, count, padding_mask_2d, multichain_mask_2d
             )
-            embed = lambda index: batched[index]
+
+            def embed(index: int) -> torch.Tensor:
+                return stacked[index]
+
+        else:
+
+            def embed(index: int) -> torch.Tensor:
+                return single(
+                    query_embedding,
+                    templates[index],
+                    padding_mask_2d,
+                    multichain_mask_2d,
+                )
+
+        present = None
+        if self.present_denominator:
+
+            def present(index: int) -> torch.Tensor:
+                return templates.atom_mask[index].any()
+
         return template_embedding_mean(
             count,
             embed=embed,
@@ -191,49 +206,37 @@ class TemplateEmbedding(nn.Module):
                 *query_embedding.shape[:-1], self.num_channels
             ),
             project=self.output_linear,
-            present=(
-                (lambda index: templates.atom_mask[index].any())
-                if self.present_denominator
-                else None
-            ),
+            present=present,
         )
 
 
 class SingleTemplateEmbedding(nn.Module):
-    """Embed a single template."""
+    """Pair features of one template through the template pair stack."""
+
+    # Input width of each feature projection, in feature order (see module docstring).
+    _FEATURE_WIDTHS = (39, 1, 31, 31, 1, 1, 1, 1, None)
 
     def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
         super().__init__()
-
         self.spec = spec
         self.num_channels = spec.template_channel
-        pair_channel = spec.pair_channel
         self.template_stack_num_layer = 2
-
         self.dgram_features_config = DistogramFeaturesConfig()
 
-        self.query_embedding_norm = engine_modules.layer_norm(pair_channel)
+        self.query_embedding_norm = engine_modules.layer_norm(spec.pair_channel)
         self.template_feature_bias = (
             nn.Parameter(torch.zeros(self.num_channels))
             if spec.template_feature_bias
             else None
         )
-        self.template_pair_embedding_0 = nn.Linear(39, self.num_channels, bias=False)
-        self.template_pair_embedding_1 = nn.Linear(1, self.num_channels, bias=False)
-        self.template_pair_embedding_2 = nn.Linear(31, self.num_channels, bias=False)
-        self.template_pair_embedding_3 = nn.Linear(31, self.num_channels, bias=False)
-        self.template_pair_embedding_4 = nn.Linear(1, self.num_channels, bias=False)
-        self.template_pair_embedding_5 = nn.Linear(1, self.num_channels, bias=False)
-        self.template_pair_embedding_6 = nn.Linear(1, self.num_channels, bias=False)
-        self.template_pair_embedding_7 = nn.Linear(1, self.num_channels, bias=False)
-        self.template_pair_embedding_8 = nn.Linear(
-            pair_channel, self.num_channels, bias=False
-        )
-
+        for i, width in enumerate(self._FEATURE_WIDTHS):
+            self.add_module(
+                f"template_pair_embedding_{i}",
+                nn.Linear(width or spec.pair_channel, self.num_channels, bias=False),
+            )
         self.template_embedding_iteration = nn.ModuleList(
             [self._block(spec) for _ in range(self.template_stack_num_layer)]
         )
-
         self.output_layer_norm = engine_modules.layer_norm(self.num_channels)
 
     def _block(self, spec: DenseSpec) -> nn.Module:
@@ -283,118 +286,75 @@ class SingleTemplateEmbedding(nn.Module):
             residue_names.POLYMER_TYPES_NUM_WITH_UNKNOWN_AND_GAP,
         ).to(dtype=dtype)
 
-    def construct_input(
-        self, query_embedding, templates: features.Templates, multichain_mask_2d
-    ) -> torch.Tensor:
-        # Compute distogram feature for the template.
-
-        """Compute construct input."""
+    def _feature_list(
+        self,
+        query_embedding: torch.Tensor,
+        templates: features.Templates,
+        multichain_mask_2d: torch.Tensor,
+    ) -> list[torch.Tensor]:
+        """The nine pair features of one template, each with a trailing channel axis."""
         dtype = query_embedding.dtype
+        atom_mask = templates.atom_mask
+        positions = templates.atom_positions
+        # In place, as the release did: the masked positions are what every
+        # later reader of this template slot sees.
+        positions *= atom_mask[..., None]
 
-        aatype = templates.aatype
-        dense_atom_mask = templates.atom_mask
-
-        dense_atom_positions = templates.atom_positions
-        dense_atom_positions *= dense_atom_mask[..., None]
-
-        pseudo_beta_positions, pseudo_beta_mask = scoring.pseudo_beta_fn(
-            templates.aatype, dense_atom_positions, dense_atom_mask
-        )
-        pseudo_beta_mask_2d = pseudo_beta_mask[:, None] * pseudo_beta_mask[None, :]
-        pseudo_beta_mask_2d *= multichain_mask_2d
+        beta, beta_mask = scoring.pseudo_beta_fn(templates.aatype, positions, atom_mask)
+        beta_pair = beta_mask[:, None] * beta_mask[None, :]
+        beta_pair *= multichain_mask_2d
         if self.spec.template_mask_class:
-            dgram = self._masked_class_distogram(
-                pseudo_beta_positions, pseudo_beta_mask_2d
-            ).to(dtype=dtype)
+            dgram = self._masked_class_distogram(beta, beta_pair).to(dtype=dtype)
         else:
-            dgram = dgram_from_positions(
-                pseudo_beta_positions, self.dgram_features_config
-            )
-            dgram *= pseudo_beta_mask_2d[..., None]
+            dgram = dgram_from_positions(beta, self.dgram_features_config)
+            dgram *= beta_pair[..., None]
             dgram = dgram.to(dtype=dtype)
-        pseudo_beta_mask_2d = pseudo_beta_mask_2d.to(dtype=dtype)
-        to_concat = [(dgram, 1), (pseudo_beta_mask_2d, 0)]
-
-        aatype = self._restype_one_hot(aatype, dense_atom_mask, dtype)
-        to_concat.append((aatype[None, :, :], 1))
-        to_concat.append((aatype[:, None, :], 1))
-
-        # Compute a feature representing the normalized vector between each
-        # backbone affine - i.e. in each residues local frame, what direction are
-        # each of the other residues.
-
-        template_group_indices = torch.take_along_dim(
-            on_device(
-                protein_data_processing.RESTYPE_RIGIDGROUP_DENSE_ATOM_IDX,
-                templates.aatype.device,
-            ),
-            templates.aatype.to(dtype=torch.int64)[..., None, None],
-            dim=0,
-        )
-
-        rigid, backbone_mask = make_backbone_rigid(
-            geometry.Vec3Array.from_array(dense_atom_positions),
-            dense_atom_mask,
-            template_group_indices.to(dtype=torch.int32),
-        )
-
-        points = rigid.translation
-
-        rigid.rotation = geometry.Rot3Array(
-            rigid.rotation.xx[:, None],
-            rigid.rotation.xy[:, None],
-            rigid.rotation.xz[:, None],
-            rigid.rotation.yx[:, None],
-            rigid.rotation.yy[:, None],
-            rigid.rotation.yz[:, None],
-            rigid.rotation.zx[:, None],
-            rigid.rotation.zy[:, None],
-            rigid.rotation.zz[:, None],
-        )
-        rigid.translation = geometry.Vec3Array(
-            rigid.translation.x[:, None],
-            rigid.translation.y[:, None],
-            rigid.translation.z[:, None],
-        )
-
-        rigid_vec = rigid.inverse().apply_to_point(points)
-        unit_vector = rigid_vec.normalized()
-        unit_vector = [unit_vector.x, unit_vector.y, unit_vector.z]
-
-        unit_vector = [x.to(dtype=dtype) for x in unit_vector]
-        backbone_mask = backbone_mask.to(dtype=dtype)
-
-        backbone_mask_2d = backbone_mask[:, None] * backbone_mask[None, :]
-        backbone_mask_2d *= multichain_mask_2d
-        unit_vector = [x * backbone_mask_2d for x in unit_vector]
-
-        # Note that the backbone_mask takes into account C, CA and N (unlike
-        # pseudo beta mask which just needs CB) so we add both masks as features.
-        to_concat.extend([(x, 0) for x in unit_vector])
-        to_concat.append((backbone_mask_2d, 0))
-
+        beta_pair = beta_pair.to(dtype=dtype)
         if self.spec.template_coverage_mask:
-            # Kept for the aggregation below: each template's normalised
-            # embedding is multiplied by its own coverage before the sum. Not a
-            # no-op, because the norm has a bias, so a pair the template does
-            # not cover is NONZERO after it.
-            self._coverage_2d = pseudo_beta_mask_2d
+            # Kept for the aggregation: each template's normalised embedding is
+            # multiplied by its own coverage before the sum. Not a no-op, because
+            # the norm has a bias, so a pair the template does not cover is
+            # NONZERO after it.
+            self._coverage_2d = beta_pair
 
-        query_embedding = self.query_embedding_norm(query_embedding)
+        restype = self._restype_one_hot(templates.aatype, atom_mask, dtype)
 
-        to_concat.append((query_embedding, 1))
+        direction, frame_mask = backbone_frame_directions(
+            positions, atom_mask, templates.aatype
+        )
+        frame_mask = frame_mask.to(dtype=dtype)
+        frame_pair = frame_mask[:, None] * frame_mask[None, :]
+        frame_pair *= multichain_mask_2d
+        direction = [d.to(dtype=dtype) * frame_pair for d in direction]
 
-        act = 0
+        return [
+            dgram,
+            beta_pair[..., None],
+            restype[None, :, :],
+            restype[:, None, :],
+            *(d[..., None] for d in direction),
+            frame_pair[..., None],
+            self.query_embedding_norm(query_embedding),
+        ]
 
-        for i, (raw_x, n_input_dims) in enumerate(to_concat):
-            x = raw_x
-            if n_input_dims == 0:
-                x = x[..., None]
-            act += self.get_submodule(f"template_pair_embedding_{i}")(x)
-
-        if not isinstance(act, torch.Tensor):
-            message = "Template embedding requires at least one feature"
-            raise TypeError(message)
+    def construct_input(
+        self,
+        query_embedding: torch.Tensor,
+        templates: features.Templates,
+        multichain_mask_2d: torch.Tensor,
+    ) -> torch.Tensor:
+        """Sum of the nine projected pair features of one template [N, N, C]."""
+        act = None
+        for i, x in enumerate(
+            self._feature_list(query_embedding, templates, multichain_mask_2d)
+        ):
+            term = self.get_submodule(f"template_pair_embedding_{i}")(x)
+            if act is None:
+                act = term
+            else:
+                act += term
+        if act is None:
+            raise TypeError("Template embedding requires at least one feature")
         if self.template_feature_bias is not None:
             # A fused feature projection's bias; nine bias-free Linears summed
             # cannot express it, so it is added once here.
@@ -407,6 +367,19 @@ class SingleTemplateEmbedding(nn.Module):
             getattr(block, "supports_template_batch", False)
             for block in self.template_embedding_iteration
         )
+
+    def _stack_and_norm(
+        self,
+        act: torch.Tensor,
+        padding_mask_2d: torch.Tensor,
+        coverage: torch.Tensor | None,
+    ) -> torch.Tensor:
+        for block in self.template_embedding_iteration:
+            act = engine_graph.run_block(block, act, padding_mask_2d)
+        act = self.output_layer_norm(act)
+        if coverage is not None:
+            act = act * coverage[..., None].to(act.dtype)
+        return act
 
     def forward_batch(
         self,
@@ -438,14 +411,10 @@ class SingleTemplateEmbedding(nn.Module):
             if self.spec.template_coverage_mask:
                 coverage.append(self._coverage_2d)
         if act is None:
-            message = "forward_batch needs at least one template slot"
-            raise ValueError(message)
-        for pairformer_block in self.template_embedding_iteration:
-            act = engine_graph.run_block(pairformer_block, act, padding_mask_2d)
-        act = self.output_layer_norm(act)
-        if self.spec.template_coverage_mask:
-            act = act * torch.stack(coverage)[..., None].to(act.dtype)
-        return act
+            raise ValueError("forward_batch needs at least one template slot")
+        return self._stack_and_norm(
+            act, padding_mask_2d, torch.stack(coverage) if coverage else None
+        )
 
     def forward(
         self,
@@ -454,13 +423,7 @@ class SingleTemplateEmbedding(nn.Module):
         padding_mask_2d: torch.Tensor,
         multichain_mask_2d: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """Embedding [N, N, C] of one template slot."""
         act = self.construct_input(query_embedding, templates, multichain_mask_2d)
-
-        for pairformer_block in self.template_embedding_iteration:
-            act = engine_graph.run_block(pairformer_block, act, padding_mask_2d)
-
-        act = self.output_layer_norm(act)
-        if self.spec.template_coverage_mask:
-            act = act * self._coverage_2d[..., None].to(act.dtype)
-        return act
+        coverage = self._coverage_2d if self.spec.template_coverage_mask else None
+        return self._stack_and_norm(act, padding_mask_2d, coverage)

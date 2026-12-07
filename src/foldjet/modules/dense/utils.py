@@ -1,52 +1,46 @@
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Small tensor helpers shared by the dense modules."""
 
-
-import numbers
-from collections import abc
+from collections.abc import Iterable
 
 import torch
 
 
-def mask_mean(mask, value, dim=None, keepdim: bool = False, eps: float = 1e-10):
-    """Masked mean."""
-    mask_shape = mask.shape
-    value_shape = value.shape
+def _reduced_axes(dim: int | Iterable[int] | None, rank: int) -> tuple[int, ...]:
+    if dim is None:
+        return tuple(range(rank))
+    if isinstance(dim, int):
+        return (dim,)
+    if isinstance(dim, Iterable):
+        return tuple(int(d) for d in dim)
+    raise TypeError("dim must be an int, an iterable of ints or None")
 
-    if len(mask_shape) != len(value_shape):
-        message = f"Shapes are not compatible, shapes: {mask_shape}, {value_shape}"
-        raise ValueError(message)
 
-    if isinstance(dim, numbers.Integral):
-        dim = [dim]
-    elif dim is None:
-        dim = list(range(len(mask_shape)))
-    if not (isinstance(dim, abc.Iterable)):
-        message = 'axis needs to be either an iterable, integer or "None"'
-        raise TypeError(message)
+def mask_mean(
+    mask: torch.Tensor,
+    value: torch.Tensor,
+    dim: int | Iterable[int] | None = None,
+    keepdim: bool = False,
+    eps: float = 1e-10,
+) -> torch.Tensor:
+    """Mean of ``value`` over ``dim`` counting only entries where ``mask`` is set.
 
-    dim = tuple(int(axis) for axis in dim)
-    broadcast_factor = 1.0
-    for dim_ in dim:
-        value_size = value_shape[dim_]
-        mask_size = mask_shape[dim_]
-        if mask_size == 1:
-            broadcast_factor *= value_size
-        else:
-            error = f"Shapes are not compatible, shapes: {mask_shape}, {value_shape}"
-            if mask_size != value_size:
-                message = error
-                raise ValueError(message)
-
-    return torch.sum(mask * value, keepdim=keepdim, dim=dim) / (
-        torch.clamp(
-            torch.sum(mask, keepdim=keepdim, dim=dim) * broadcast_factor, min=eps
-        )
-    )
+    ``mask`` has the rank of ``value``; along a reduced axis it either matches
+    ``value`` or has size 1, in which case it stands for every entry of that axis
+    (the denominator is scaled by the axis length). The denominator is clamped to
+    ``eps``.
+    """
+    if mask.ndim != value.ndim:
+        raise ValueError(f"mask rank {mask.ndim} != value rank {value.ndim}")
+    axes = _reduced_axes(dim, value.ndim)
+    scale = 1.0
+    for axis in axes:
+        m, v = mask.shape[axis], value.shape[axis]
+        if m == 1:
+            scale *= v
+        elif m != v:
+            raise ValueError(
+                f"mask {tuple(mask.shape)} does not fit value {tuple(value.shape)}"
+            )
+    numerator = (mask * value).sum(dim=axes, keepdim=keepdim)
+    count = mask.sum(dim=axes, keepdim=keepdim) * scale
+    return numerator / count.clamp(min=eps)
