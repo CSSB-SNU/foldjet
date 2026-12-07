@@ -27,9 +27,9 @@ Upstream: https://github.com/google-deepmind/alphafold3, revision `231efc9bb9c13
   `models/architectures/af3.py`, `models/checkpoints/legacy/{attention,haiku,pairformer,primitives,triangle_multiplication}.py`,
   `modules/dense/{atom_cross_attention,confidence,diffusion_head,diffusion_transformer,featurization,head,template,utils}.py`,
   `data/features/{dense,dense_batch,dense_protein}.py`, `utils/atom_layout.py`, the dense-layout part of
-  `diffusion/augmentation.py`; `utils/dense_geometry.py` is gone. `data/constants/{atom_types,residue_names,side_chains}.py` and the
-  index tables of `data/features/dense_protein.py` are no longer copies: they re-export `alphafold3.constants.*` and
-  `alphafold3.model.protein_data_processing` from the `foldjet-af3-data` dependency above.
+  `diffusion/augmentation.py`; `utils/dense_geometry.py` is gone. `data/constants/{atom_types,residue_names}.py` and the index
+  tables of `data/features/dense_protein.py` are FoldJet's own, built from wwPDB CCD atom order and the AlphaFold 2 (Apache-2.0)
+  residue and atom37 orders; `models/bucketing.py` builds the flat-atom gathers itself.
 - The AF3 test oracles (`tests/references/forward_oracles.json`, frozen forward bodies) are gone; the tests compare against
   stored output values (`tests/references/forward_fixtures.pt`, tensors only).
 

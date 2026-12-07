@@ -55,7 +55,7 @@ _CLASH_PENALIZATION_WEIGHT = 100.0
 
 def windowed_solvent_accessible_area(cif: str, window: int = 25) -> np.ndarray:
     """AlphaFold-RSA (https://www.ncbi.nlm.nih.gov/pmc/articles/PMC9601767): per-residue relative ASA from DSSP, windowed."""
-    from alphafold3.constants import residue_names
+    from foldjet.data.constants import residue_names
     from alphafold3.cpp import mkdssp
 
     result = mkdssp.get_dssp(cif, calculate_surface_accessibility=True)

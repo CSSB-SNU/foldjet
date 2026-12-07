@@ -229,7 +229,7 @@ def override_ref_conformers(example: dict[str, Any], conformers: dict) -> int:
     straight into a Linear, so it is not pose-invariant. Atoms whose names the
     table does not carry keep the coordinates they already had.
     """
-    from alphafold3.constants import residue_names  # noqa: PLC0415 - AF3 input
+    from foldjet.data.constants import residue_names  # noqa: PLC0415
 
     positions = np.array(example["ref_pos"])
     mask = np.asarray(example["ref_mask"])
