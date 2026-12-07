@@ -1,21 +1,22 @@
 # Licences and terms of use
 
-Short version: **FoldJet can be used for non-commercial work only.** Its own code is MIT, but every fold runs through code derived
-from AlphaFold 3 v3.0.1, which is CC BY-NC-SA 4.0 (non-commercial, share-alike), and each model's weights carry their own terms.
+Short version: the code is permissive (`MIT AND Apache-2.0`); **what restricts use is the model weights**. Each model's weights
+carry their own terms, and some of them (AF3's, for one) are non-commercial.
 
 ## The code in this repository
 
-The package licence expression is `MIT AND Apache-2.0 AND CC-BY-NC-SA-4.0`. Which file is under which licence, with the upstream
-pins: [licenses/THIRD_PARTY_NOTICES.md](../../licenses/THIRD_PARTY_NOTICES.md). In short:
+The package licence expression is `MIT AND Apache-2.0`. Which file is under which licence, with the upstream pins:
+[licenses/THIRD_PARTY_NOTICES.md](../../licenses/THIRD_PARTY_NOTICES.md). In short:
 
 | part | licence |
 |---|---|
-| FoldJet's own code (root [`LICENSE`](../../LICENSE)) | MIT |
-| the dense AF3 graph and AF3 input featurisation, derived from AlphaFold 3 v3.0.1 (24 files under `src/foldjet/`, `third_party/af3-data/`, the AF3 parts of `tests/references/`) | CC BY-NC-SA 4.0: **non-commercial**, share-alike |
-| files derived from Protenix, OpenDDE and a Biohub fork of Transformers (ESM-C) | Apache-2.0 |
+| FoldJet's own code (root [`LICENSE`](../../LICENSE)), including the dense AF3-family graph and the input featurisation, both written for FoldJet | MIT |
+| files derived from Protenix, OpenDDE and a Biohub fork of Transformers (ESM-C); data tables taken from the Apache-2.0 AlphaFold 3 code | Apache-2.0 |
 
-Every predictor runs through the AF3-derived files, so the non-commercial terms apply to every use of FoldJet. (Upstream moved the
-AlphaFold 3 *code* to Apache-2.0 from v3.0.3; FoldJet's files derive from v3.0.1 and keep its licence.)
+The `foldjet` package carries, vendors and imports no AlphaFold 3 code. Outside the package, the benchmark kits that run the
+released AlphaFold 3 as a baseline (`benchmarks/5i28_kits/`, `benchmarks/paper/F1_foldbench_af3/kit/`) install it in their own
+environments, and the one-time checkpoint conversion of some releases imports the Apache-2.0 converter of sokrypton/alphafold3 at conversion time
+([CHECKPOINTS.md](CHECKPOINTS.md)).
 
 ## Dependencies
 

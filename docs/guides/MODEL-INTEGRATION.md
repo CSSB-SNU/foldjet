@@ -33,8 +33,8 @@ Source pins and original licenses are retained in each model's `SOURCE.json` and
 `UPSTREAM-LICENSE`:
 
 - AF3 PyTorch: Xfold `22bdeedfa309ef4ff6f9199910d8403915de69d6`.
-- AF3 CPU feature package: official AlphaFold3 v3.0.1,
-  `231efc9bb9c13b45cc59e43f7107869084ee9624`, in `third_party/af3-data`.
+- AF3 input featurisation: FoldJet's own (`src/foldjet/data/featurise/`), checked
+  against official AlphaFold3 v3.0.1 (`231efc9bb9c13b45cc59e43f7107869084ee9624`).
 - Protenix: `4c355be4553512f72453ecbfb65e69f4c35d1413`.
 - OpenDDE: `ddfa1df8aff1babf1fddac4247b7d2351bd0ce9f`.
 - OpenDDE checkpoint and CCD assets: Hugging Face revision

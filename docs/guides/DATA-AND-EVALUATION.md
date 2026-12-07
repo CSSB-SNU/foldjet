@@ -11,7 +11,8 @@
 | Confidence decoding (pLDDT, PAE, PDE) | `modules/dense/confidence.py` |
 | Structure reading and comparison helpers | `eval/structure.py` |
 
-Featurization is AF3's (`alphafold3` from `third_party/af3-data`), applied once for
+Featurization is FoldJet's own `data/featurise/` (the AF3 input featurisation,
+re-implemented and checked feature-for-feature against it), applied once for
 every family; `data/features/dense_conventions.py` then applies the conventions a
 family's release needs (its reference conformer frame, dropped atoms, MSA
 deduplication, random reference pose, ...), all selected by `DenseSpec` fields.

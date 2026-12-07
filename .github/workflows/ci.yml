@@ -57,7 +57,6 @@ jobs:
           pixi run python -m venv .build-venv
           .build-venv/bin/python -m pip install build
           .build-venv/bin/python -m build --wheel --outdir wheelhouse .
-          .build-venv/bin/python -m build --wheel --outdir wheelhouse third_party/af3-data
       - name: Install and inspect wheels outside the source environment
         run: |
           pixi run python -m venv --system-site-packages .wheel-venv

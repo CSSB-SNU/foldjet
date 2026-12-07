@@ -1,26 +1,27 @@
 # Third-party notices
 
-The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND CC-BY-NC-SA-4.0`:
+The package licence expression of `foldjet` is `MIT AND Apache-2.0`:
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
-- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, the AlphaFold 3 ranking functions and Fourier constants below.
-- **CC-BY-NC-SA-4.0**: the files derived from AlphaFold 3 v3.0.1 below, and the separate `foldjet-af3-data` package in
-  `third_party/af3-data/`. **Non-commercial use only, share-alike.** Every predictor runs through these files (the dense AF3
-  graph and the AF3 input featurisation), so in practice a FoldJet installation can be used only on these terms.
+- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, and the data tables taken from the Apache-2.0 AlphaFold 3
+  code below.
 
-Model weights are not part of this repository; each model's weights follow the terms of its release
-([docs/guides/LICENSES.md](../docs/guides/LICENSES.md)).
+No AlphaFold 3 code is carried, vendored or imported by the package. Model weights are not part of this repository; each model's
+weights follow the terms of its release ([docs/guides/LICENSES.md](../docs/guides/LICENSES.md)).
 
-## AlphaFold 3 v3.0.1 (CC BY-NC-SA 4.0)
+## AlphaFold 3: what FoldJet no longer carries
 
-Upstream: https://github.com/google-deepmind/alphafold3, revision `231efc9bb9c13b45cc59e43f7107869084ee9624` (v3.0.1), Copyright
-2024 DeepMind Technologies Limited. Licence: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode (text:
-`third_party/af3-data/LICENSE`).
+Earlier FoldJet versions carried code of AlphaFold 3 v3.0.1 (https://github.com/google-deepmind/alphafold3, revision
+`231efc9bb9c13b45cc59e43f7107869084ee9624`, CC BY-NC-SA 4.0): a copied CPU featurisation package (`foldjet-af3-data`, formerly
+`third_party/af3-data/`) and PyTorch translations of the model code. Both are gone:
 
-- `third_party/af3-data/`: the CPU featurisation and structure-parsing subset of v3.0.1, copied (`SOURCE.json`: the module list;
-  the original headers kept). Its own package, `foldjet-af3-data`.
-- PyTorch translations of AF3 model code, through xfold (https://github.com/Shenggan/xfold, revision
+- The input featurisation (`src/foldjet/data/featurise/`: input JSON, structure assembly, tokenisation, MSA, templates, reference
+  conformers, bonds, frames, mmCIF reading and writing, CCD parsing) and the sample ranking (`src/foldjet/eval/ranking.py`) are
+  written for FoldJet (MIT) and checked against AlphaFold 3's outputs (the features identical; the ranking terms within the
+  agreement `benchmarks/foldbench/verify_ranking.py` reports); no AlphaFold 3 source was copied into them. The
+  mmCIF writer keeps AlphaFold 3's `_software` record value (`DeepMind Structure Class`) because downstream readers key on it.
+- The model code, through xfold (https://github.com/Shenggan/xfold, revision
   `22bdeedfa309ef4ff6f9199910d8403915de69d6`; repository licence Apache-2.0, its AF3-derived files carry DeepMind's CC BY-NC-SA
   header; pin and hashes: `src/foldjet/models/checkpoints/provenance/af3/`). No file under `src/foldjet/` derives from it any
   more: every one was rewritten for FoldJet (MIT, no DeepMind header), keeping the checkpoint parameter names and the numerics:
@@ -33,9 +34,7 @@ Upstream: https://github.com/google-deepmind/alphafold3, revision `231efc9bb9c13
 - The AF3 test oracles (`tests/references/forward_oracles.json`, frozen forward bodies) are gone; the tests compare against
   stored output values (`tests/references/forward_fixtures.pt`, tensors only).
 
-Upstream changed the AlphaFold 3 *code* licence to Apache-2.0 from v3.0.3 (2026-06-09). The files above derive from v3.0.1 and keep
-its licence; re-deriving them from v3.0.3 or later would change that. The AlphaFold 3 *model parameters* have their own
-non-commercial terms, unaffected by the code licence.
+The AlphaFold 3 *model parameters* have their own non-commercial terms, unaffected by any code licence.
 
 ## Protenix (Apache-2.0)
 
@@ -51,11 +50,10 @@ Upstream: https://github.com/aurekaresearch/OpenDDE (pin: `src/foldjet/models/ch
 Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/inputs/validation.py`, the OpenDDE part of
 `src/foldjet/diffusion/augmentation.py` (headers).
 
-## AlphaFold 3 ranking functions and Fourier constants (Apache-2.0)
+## AlphaFold 3 data tables (Apache-2.0)
 
-`src/foldjet/eval/af3_ranking.py`: `fraction_disordered`, `has_clash`, `windowed_solvent_accessible_area` and `get_ranking_score`
-from `alphafold3/model/confidences.py` of the Apache-2.0 AlphaFold 3 code (v3.0.3 or later), Copyright 2024 DeepMind Technologies
-Limited, copied unchanged in logic (the module docstring says so).
+Copyright 2024 DeepMind Technologies Limited; Apache-2.0 AlphaFold 3 code, https://github.com/google-deepmind/alphafold3. Plain
+data, no code:
 
 `src/foldjet/data/constants/one_letter_codes.json`: the `CCD_NAME_TO_ONE_LETTER` table of
 `alphafold3/constants/residue_names.py` (Apache-2.0 AlphaFold 3, google-deepmind/alphafold3 `1540398`), values unchanged, as

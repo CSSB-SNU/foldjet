@@ -3,7 +3,7 @@ authors = [{ name = "Sanggeun Park", email = "psk6950@snu.ac.kr" }]
 name = "foldjet"
 description = "Reusable structure prediction and staged test-time sampling"
 readme = "README.md"
-license = "MIT AND Apache-2.0 AND CC-BY-NC-SA-4.0"
+license = "MIT AND Apache-2.0"
 license-files = ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "src/foldjet/models/checkpoints/provenance/*/UPSTREAM-LICENSE",
                  "src/foldjet/models/checkpoints/provenance/esmfold2/input/UPSTREAM-LICENSE"]
 requires-python = ">=3.12,<3.13"
@@ -21,7 +21,6 @@ dependencies = [
   "lmdb>=1.7,<2",
   "biopython>=1.85,<2",
   "pydantic>=2,<3",
-  "foldjet-af3-data==3.0.2",
   "numpy>=2,<3",
   "scipy>=1.15,<2",
   "biotite>=1.4,<2",
@@ -101,7 +100,6 @@ index-strategy = "unsafe-best-match"
 # Retain the validated Torch-provided Triton binary in both CUDA environments.
 triton = { url = "https://download-r2.pytorch.org/whl/triton-3.7.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" }
 foldjet = { path = ".", editable = true, extras = ["weights", "language"] }
-foldjet-af3-data = { path = "third_party/af3-data" }
 # Match the reference ESMFold2 input processor.
 esm = { git = "https://github.com/Biohub/esm.git", rev = "fba1e42a8a0f8df2b7e08611c88807aa32a25d9c" }
 
@@ -109,7 +107,7 @@ esm = { git = "https://github.com/Biohub/esm.git", rev = "fba1e42a8a0f8df2b7e086
 [tool.ruff]
 line-length = 88
 target-version = "py312"
-extend-exclude = ["third_party", "tools/typings", "src/foldjet/modules/esmc"]
+extend-exclude = ["tools/typings", "src/foldjet/modules/esmc"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -189,7 +187,7 @@ markers = ["checkpoints: requires all registered checkpoint files; run on a prov
 [tool.pyright]
 include = ["src/foldjet"]
 # vendored ESM C stays excluded as in [tool.ruff]
-exclude = ["third_party", "src/foldjet/modules/esmc"]
+exclude = ["src/foldjet/modules/esmc"]
 stubPath = "tools/typings"
 venvPath = ".pixi/envs"
 venv = "default"

@@ -43,9 +43,8 @@ Against each release's own code, 37 of 38 family x condition rows pass in both m
 
 ## Install
 
-Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), [pixi](https://pixi.sh), `git`, and a C++20 host compiler on `PATH` or in
-`CC` / `CXX` (the AF3 data component, `third_party/af3-data`, is built from source during the install and fetches its C++
-dependencies from GitHub; GCC 12 works, the GCC 8 of RHEL 8 is too old). One environment, Python 3.12: torch 2.13.0+cu129,
+Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), [pixi](https://pixi.sh) and `git`; nothing is compiled during the install.
+One environment, Python 3.12: torch 2.13.0+cu129,
 foldjet-engine 1.0.1 with its prebuilt kernels, cuEquivariance 0.12, FlashAttention-4. About 11 GB for the environment.
 
 ```bash
@@ -66,11 +65,10 @@ under CUDA 13 every engine CUDA kernel is compiled on first use (minutes per ker
 
 On a shared Slurm cluster (install on a compute node, the host compiler for kernel builds, batch scripts): [docs/guides/CLUSTER.md](docs/guides/CLUSTER.md).
 
-Without pixi (Python 3.12 and a C++20 toolchain; the native AF3 data component is its own wheel):
+Without pixi (Python 3.12):
 
 ```bash
 python -m pip install --extra-index-url https://download.pytorch.org/whl/cu129 "torch==2.13.0"   # the CUDA 12.9 build
-python -m pip install ./third_party/af3-data
 python -m pip install --extra-index-url https://download.pytorch.org/whl/cu129 '.[weights,language]'  # `weights`: download / conversion; `language`: Transformers for ESM-C
 ```
 
@@ -162,7 +160,6 @@ docs/               user guides, validation verdicts, benchmark records, archive
 benchmarks/         paper experiments F1-F11, 5I28 and FoldBench harnesses        -> benchmarks/README.md
 tools/              environment, checks, audits, conversion, profiling utilities   -> tools/README.md
 scripts/            training drivers (Protenix v1 / AF3, MiniWorld fine-tune)      -> scripts/README.md
-third_party/        af3-data: the AF3 feature package (own wheel)
 ```
 
 Nothing machine-specific lives in the checkout. `$FOLDJET_HOME` (default `~/.cache/foldjet`) holds `checkpoints/`,
@@ -182,7 +179,7 @@ All documentation: [docs/README.md](docs/README.md).
 
 ## Licence
 
-`MIT AND Apache-2.0 AND CC-BY-NC-SA-4.0`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from AlphaFold 3 v3.0.1
-(the dense AF3 graph every predictor runs on, and `third_party/af3-data`) are CC BY-NC-SA 4.0, so **FoldJet as a whole is for
-non-commercial use**. Each model's weights follow the terms of their release. Per-file attributions:
+`MIT AND Apache-2.0`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
+of Transformers, and a few data tables taken from the Apache-2.0 AlphaFold 3 code, are Apache-2.0. No AlphaFold 3 code is carried
+or imported. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).
