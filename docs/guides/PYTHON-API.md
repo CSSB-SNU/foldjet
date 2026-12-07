@@ -141,7 +141,9 @@ Overlapping operations on the same predictor or state raise
 `ff.ConcurrentCallError` before preparation. Different predictors may be called
 from threads, but their operations serialize because engine policy, chemistry
 scopes, matmul precision and RNGs are process-global. Use worker processes for
-parallel predictions across GPUs. Caller settings and RNGs restore on failures too.
+parallel predictions across GPUs; `ff.predict_batch(inputs, out, model=...)` does that
+for a set of inputs (one worker process per GPU, outputs as `out=` writes them;
+[BATCH.md](BATCH.md)). Caller settings and RNGs restore on failures too.
 Library calls raise Python exceptions instead of exiting the process. Lifecycle and
 input errors have public `ff.FoldJetError` subclasses; missing resources retain
 standard filesystem exceptions and invalid configurations use Pydantic validation.

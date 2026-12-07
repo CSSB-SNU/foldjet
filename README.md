@@ -115,6 +115,15 @@ More inputs: [3ptb](docs/examples/inference/3ptb/3ptb.yaml) (protein + ion + lig
 [3ptb-smiles](docs/examples/inference/3ptb/3ptb-smiles.json) (a ligand as SMILES).
 Writing inputs, MSAs, and every output file: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md).
 
+Many inputs (a directory, a `.txt` list or files; YAML specs or AF3 JSON) on one or more GPUs, the model loaded once per GPU, each target's
+outputs as `foldjet fold` writes them (same predictions), resumable ([BATCH.md](docs/guides/BATCH.md)):
+
+```bash
+foldjet fold-batch boltz2 docs/examples/inference/{1ubq.yaml,3ptb/3ptb.yaml,1a1k/1a1k.yaml,5i28-msa/5i28-msa.yaml} \
+    --out boltz2-examples --seeds 1,2 --gpus 0,1 \
+    --config docs/examples/inference/compile-graph-buckets-bf16.yaml
+```
+
 From Python:
 
 ```python

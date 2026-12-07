@@ -1,0 +1,98 @@
+# Many inputs: `foldjet fold-batch` / `ff.predict_batch`
+
+`foldjet fold` loads the model, folds one input and exits. For a set of inputs (a directory, a list, a screen) use the batch runner: it
+loads the model once per GPU, keeps the GPUs busy and writes, for every input and seed, exactly the files `foldjet fold` writes. It is the
+pipeline of the FoldBench end-to-end runs ([benchmarks/foldbench](../../benchmarks/foldbench/README.md)), for any inputs.
+
+```bash
+# every *.yaml / *.json in inputs/, trunk seeds 1, 2, 3, on GPUs 0 and 1
+foldjet fold-batch af3 inputs/ --out screen-1 --seeds 1,2,3 --gpus 0,1 \
+    --config docs/examples/inference/compile-graph-buckets-bf16.yaml
+```
+
+```python
+import foldjet as ff
+
+result = ff.predict_batch("inputs/", "results/screen-1", model="af3", seeds=[1, 2, 3], gpus=[0, 1],
+                          config="docs/examples/inference/compile-graph-buckets-bf16.yaml")
+print(result.done, result.failed)            # target names
+print(result.target_dir("5i28") / "ranking.csv")
+```
+
+`predict_batch` blocks until every input is done or failed and returns a `BatchResult` (`out`, `done`, `failed`, `skipped`, `summary`).
+It needs no GPU in the calling process: the model runs in one worker process per GPU.
+
+## Inputs
+
+`INPUTS` / `inputs` are any mix of: a directory (its `*.yaml`, `*.yml` and `*.json` files), a `.txt` list (one path per line, relative to
+the list; `#` comments), single input files. Every input is a MiniWorld YAML spec or an AlphaFold 3 JSON input, the same files `foldjet fold`
+takes ([INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md)). All of them are loaded and validated before any GPU work starts, so a broken input
+fails the call at once. A target is named by its input's `name` (else the file name); two inputs with one name are an error.
+
+## Outputs
+
+```
+<out>/
+  <target>/
+    seed-<s>/            the files of `foldjet fold MODEL --spec INPUT --seed s --out ...` (CIFs, tensors, confidences, report, inputs)
+    ranking.csv          every sample of every seed, best first (AF3 ranking score, pTM, ipTM, disorder, clash, mean pLDDT, CIF)
+    batch.json           seeds, best sample, timings, the worker and its GPU
+    done
+  batch_index.tsv        every target: done / failed / pending, best seed, sample, score, CIF
+  failures.tsv           targets that failed (kind, message)
+  multi_events.log, multi_summary.json, multi_targets.tsv, workers/   scheduler log, per-GPU summary, per-target rows, worker logs
+```
+
+The CLI's `--out` follows `foldjet fold`: `NAME` is `<runs>/NAME` (`$FOLDJET_RUNS`). The Python `out` is any directory.
+
+**Same predictions as `foldjet fold`.** With the same configuration, seed and sample count, every structure and tensor file of
+`<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL --spec INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,
+`.npz`, the prepared inputs; checked for AF3 and Boltz-2 on protein, multi-chain, ligand by CCD and SMILES, DNA / RNA with modified
+residues, MSA + templates). The JSON run records differ only in run metadata: the report records the staged run (`stage`,
+`trunk_execution`, the engine modules observed during the diffusion stage), the absolute CIF paths and memory peaks, and
+`model.config.json` records the resolved MSA depth and `execution.deferred_finish: true`.
+
+## Seeds and samples
+
+- `--seeds 1,2,3` / `seeds=[1, 2, 3]`: one run per seed, each as `foldjet fold --seed s` (trunk seed = diffusion seed). `1:7` (CLI) or
+  `(1, 7)` (Python) sets the two seeds apart; that run's directory is `seed-1_7`. Default: the configuration's two seeds, once
+  (`trunk_seed`, `diffusion_seed`, both 0 by default), as `foldjet fold` without `--seed`.
+- `--samples N`: diffusion samples per seed for every input, as `foldjet fold --samples`; default each input's own.
+- `--group-seeds K` (default 1): the trunk seeds of a target up to `--group-max-tokens` (512) tokens are sampled K at a time in one sampler
+  run: faster on small targets, but the samples are other (equally valid) draws than one by one, so the byte equality above holds only for
+  the default 1.
+
+## Speed
+
+The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--recycles`, `--steps`, `--msa-depth`,
+`--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`). For more than a handful of inputs use CUDA
+graphs and size buckets (`docs/examples/inference/compile-graph-buckets-bf16.yaml`): a target's graphs are captured for its size bucket and
+replayed for every other target of that bucket, and the scheduler runs the targets bucket by bucket. `execution.scope: model` is not
+available (the batch runs the trunk and the sampler as separate stages), and `execution.benchmark_repeats` is set to 0 (timing repeats
+would re-run every forward).
+
+What the runner does around the model:
+
+- **Order.** Every input is sized (tokens, atoms) and put in its bucket; a worker keeps taking targets of its bucket (warm graphs), and
+  claims the bucket with the largest remaining work when its own is empty: big work first, small targets at the end. An idle GPU takes
+  queued work from a busy one. The cost of a target is estimated from its tokens.
+- **Overlap.** While the GPU runs one target, the next targets' inputs are loaded and featurised in forked CPU processes (YAML inputs;
+  AF3 JSON inputs are featurised on the GPU thread), and each seed's decoding and file writing run on a finishing thread
+  (`execution.deferred_finish`; `--no-overlap` turns it off, same outputs).
+- **Small targets** (`--small-concurrency K`): K workers per GPU for targets up to `--small-max-tokens` (512) tokens, under one CUDA MPS
+  daemon for the job (`--mps auto|on|off`). Each worker holds its own copy of the weights, so K is limited by GPU memory.
+
+## Failures and resuming
+
+A target that fails is retried once (`max_fails=2`); out of memory with CUDA graphs is retried without graphs (and its bucket runs without
+graphs from then on). A target failing twice gets `<target>/failed/marker` and a `failures.tsv` line; the others go on. A worker that dies
+or hangs is killed and restarted, and its targets go back to the queue. Running the same command again skips every target with `done` or
+`failed/marker` (delete `failed/` to retry it) and runs the rest.
+
+## Custom output layouts
+
+The worker writes through a layout object (`python -m foldjet.batch.worker --layout module:Class`; default
+`foldjet.batch.layout:StandardLayout`). The FoldBench runner uses its own (`benchmarks/foldbench/fb_layout.py`: FoldBench chain ids,
+its `ranking.csv` and `run.json`), through `foldjet.batch.runner.run` directly. Modules: `foldjet.batch` (inputs, sizes, `predict_batch`),
+`.runner` (parent process: scheduling, workers, failures), `.worker` (one GPU), `.schedule` (scheduler, cost model, dry-run simulation),
+`.sizes` (token / atom estimate), `.layout` (outputs), `.cli`.

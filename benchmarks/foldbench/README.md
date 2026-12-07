@@ -15,9 +15,9 @@ replaces it (bucket sort, one scheduler for all GPUs, no OOM-with-graphs tail, s
 | file | what |
 |---|---|
 | `build_specs.py` | FoldBench `inputs/<t>/data.yaml` -> FoldJet spec `<t>.yaml` + `<t>.chains.json` (FoldBench chain ids for the output CIFs) |
-| `fb_multi.py` | the parent: list, bucket sort, cost estimate, scheduler, worker processes, MPS, summary (no CUDA) |
-| `fb_multi_worker.py` | one worker: loads the model once, prefetches inputs / featurisations of its assigned targets, runs them, writes the outputs |
-| `fb_sched.py` | the scheduler and cost model (pure logic; also `fb_multi.py --simulate`) |
+| `fb_multi.py` | the FoldBench runner: the target list, exact sizes (`fast_sort.py`), measured costs, FoldBench defaults; runs `foldjet.batch.runner` (scheduler, worker processes, MPS, summary; no CUDA in the parent) |
+| `fb_layout.py` | the FoldBench output layout of the batch worker (`foldjet.batch.worker --layout fb_layout:FoldBenchLayout`): CIFs with FoldBench chain ids, `ranking.csv`, `run.json`, `done` |
+| `src/foldjet/batch/` | the generic pipeline (`foldjet fold-batch`, `ff.predict_batch`; [BATCH.md](../../docs/guides/BATCH.md)): `runner.py` parent, `worker.py` one GPU, `schedule.py` scheduler and cost model (also `fb_multi.py --simulate`) |
 | `fast_sort.py` | size + bucket of every target (`BucketShape.select(tokens, atoms, 1)`); `fast_sort.py build CCD_LMDB OUT_TSV` makes the CCD table |
 | `fb_data.py`, `fb_io.py` | featurisation of one (target, trunk_seed); CIF chain renaming + writing |
 | `foldbench_targets.txt` | the 1,522 targets |
@@ -56,7 +56,7 @@ benchmarks/foldbench/run_py.sh fb_multi.py af3 benchmarks/foldbench/foldbench_ta
 One job, any number of GPUs (`--gres=gpu:h100:N`; the example uses 2 with `-c 32 --mem=120G`). A walltime run is one continuous job: do
 not split it into time chunks. Resumable: a target with `<run dir>/<t>/done` (or `failed/marker`) is skipped on a resubmit. Arguments that
 `fb_multi.py` does not know go to the workers (`--recycles`, `--group-max-tokens`, `--seeds`, `--nd`, `--steps`, `--scope`, `--eager`, ...;
-see the top of `fb_multi_worker.py`). `PYTORCH_CUDA_ALLOC_CONF`: FoldJet's default `expandable_segments:True` unless you set it
+`python -m foldjet.batch.worker --help`; `fb_multi.py` sets the FoldBench defaults `--seeds 42,66,101,2024,8888 --nd 5 --steps 200 --group 5`). `PYTORCH_CUDA_ALLOC_CONF`: FoldJet's default `expandable_segments:True` unless you set it
 ([CONFIG.md](../../docs/guides/CONFIG.md)). `FF_ALLOW_SIZE_MISMATCH=1` skips the checkpoint blob size check in the workers (a local blob of
 another converter version; off by default).
 
@@ -66,7 +66,7 @@ another converter version; off by default).
   listed are counted from their spec files with `ccd_heavy_atoms.tsv`, < 1 s). Targets of one bucket share their compiled graphs.
 - **Cost.** Measured seconds from `foldbench_cost_s.tsv` (and `--calib-runs <earlier run dirs>`, whose `run.json` `total_s` override it);
   others `a * tokens^b` fitted on the measured targets >= 256 tokens.
-- **Assignment** (`fb_sched.Scheduler`): a worker keeps taking its bucket (affinity: its CUDA graphs stay warm); when the bucket is empty it
+- **Assignment** (`foldjet.batch.schedule.Scheduler`): a worker keeps taking its bucket (affinity: its CUDA graphs stay warm); when the bucket is empty it
   claims the unclaimed bucket with the largest remaining cost (`--order total`; `largest` = largest single target): big work first, the
   tail is small targets; with no unclaimed bucket left it shares (steals) the bucket with the largest remaining cost. Each worker holds its
   running target + `--lookahead` (2) assigned ones whose inputs load and trunk_seed featurisations start on assignment.
