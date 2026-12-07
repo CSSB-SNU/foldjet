@@ -27,8 +27,6 @@ def build_shard(job):
     si, codes = job
     sys.path.insert(0, AD)
     import fast_ref
-    from alphafold3.data.tools import rdkit_utils as ru
-    from alphafold3.model import features
 
     from foldjet import paths
     from foldjet.data.ccd import CCDDatabase
@@ -36,7 +34,7 @@ def build_shard(job):
     if "ccd" not in _ctx:
         db = CCDDatabase(paths.ccd_db())
         _ctx["db"] = db
-        _ctx["ccd"] = db.af3_ccd(None)
+        _ctx["ccd"] = db.chem_comps()
         _ctx["seeds"] = fast_ref.frames_seeds(K)
     ccd = _ctx["ccd"]
     seeds = _ctx["seeds"]
@@ -44,15 +42,15 @@ def build_shard(job):
     with _ctx["db"].activate():
         for code in codes:
             t = time.time()
-            e = fast_ref._entry(code, ccd, features, ru, None)
-            if e is None or e["mol"] is None:
+            mol = fast_ref.mol(code, ccd)
+            if mol is None:
                 print("shard", si, code, "no mol (skipped)", flush=True)
                 continue
             for s in seeds:
-                out[(code, s, None)] = fast_ref.embed(e["mol"], code, s, None)
+                out[(code, s, None)] = fast_ref.embed(mol, code, s, None)
             print(
                 "shard %d code %s atoms %d %.1fs"
-                % (si, code, e["mol"].GetNumAtoms(), time.time() - t),
+                % (si, code, mol.GetNumAtoms(), time.time() - t),
                 flush=True,
             )
     path = os.path.join(OUT, "conf_%05d_K%d.pkl" % (si, K))

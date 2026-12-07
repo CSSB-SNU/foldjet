@@ -83,7 +83,7 @@ class Converter:
         self._install_fast_ref()
         self.bond_rows, self.fixed_atoms = bond_rows, fixed_atoms
         self.db = CCDDatabase(ccd_root or paths.ccd_db())
-        self.ccd = self.db.af3_ccd(None)
+        self.ccd = self.db.chem_comps()
         from foldjet.models import entry
         from foldjet.modules.dense.spec import spec_for
 
@@ -97,16 +97,14 @@ class Converter:
     _parallel_embed = False
 
     def _install_fast_ref(self) -> None:
-        """Cached bit-identical get_reference (see fast_ref.py); FT_FAST_REF=0 disables it, FT_CONF_CACHE is the conformer cache directory."""
+        """Cached bit-identical reference conformers (see fast_ref.py); FT_FAST_REF=0 disables it, FT_CONF_CACHE is the conformer cache directory."""
         import os
-
-        from alphafold3.model import features
 
         if os.environ.get("FT_FAST_REF", "1") == "0":
             return
         import fast_ref
 
-        fast_ref.install(features)
+        fast_ref.install()
         self._parallel_embed = os.environ.get("FT_PARALLEL_EMBED", "1") == "1"
         cache = os.environ.get(
             "FT_CONF_CACHE", str(Path(__file__).resolve().parent.parent / "conf_cache")
@@ -116,8 +114,8 @@ class Converter:
 
     # ------------------------------------------------------------------------------------------------------------ layouts
     def flat_layout(self, raw) -> tuple[Any, np.ndarray]:
-        """AF3 flat layout of the cropped CIFMol atoms (and the per-atom chain type)."""
-        from alphafold3.model.atom_layout import atom_layout
+        """Flat atom layout of the cropped CIFMol atoms (and the per-atom chain type)."""
+        from foldjet.data.featurise import layout as atom_layout
 
         c = raw.cifmol
         atom_to_res = np.asarray(c.index_table.atom_to_res).astype(np.int64)
@@ -161,8 +159,8 @@ class Converter:
         """(polymer_ligand_bonds, ligand_ligand_bonds) AtomLayouts [n, 2] from the crop's covalent ``struct_conn`` (inter-residue); polymer-polymer
         bonds are dropped (AF3 ``remove_polymer_polymer_bonds``); intra-ligand bonds come from the CCD inside ``RefStructure.compute_features``.
         """
-        from alphafold3.constants import mmcif_names
-        from alphafold3.model.atom_layout import atom_layout
+        from foldjet.data.featurise import layout as atom_layout
+        from foldjet.data.featurise import structure as mmcif_names
 
         try:
             sc = raw.cifmol.atoms.struct_conn
@@ -309,18 +307,12 @@ class Converter:
 
     # ------------------------------------------------------------------------------------------------------------ the conversion
     def convert(self, raw, seed: int, conformer_seed: int | None = None) -> Converted:
-        from alphafold3.model import features
-        from alphafold3.model.atom_layout import atom_layout
-        from alphafold3.structure import chemical_components as struc_chem_comps
-
         from foldjet.data.ccd.database import (
             database_cache,  # noqa: F401  (keeps the import side effects of the inference path)
         )
         from foldjet.data.features import bond_orders, chirality, dense_conventions
-        from foldjet.models.io.dense_atoms import _install_reference_date_fallback
 
         t0 = time.perf_counter()
-        _install_reference_date_fallback()
         rs = np.random.SeedSequence(seed)
         conf_seed, pose_seed = (int(x) for x in rs.generate_state(2, dtype=np.uint32))
         if (
@@ -330,24 +322,18 @@ class Converter:
         flat, _ = self.flat_layout(raw)
         name = raw.item_id
         with self.db.activate():
-            from alphafold3.constants import chemical_component_sets
-
-            with chemical_component_sets.use_ccd_sets(self.db.chemical_component_sets):
-                return self._convert(
-                    raw,
-                    seed,
-                    conf_seed,
-                    pose_seed,
-                    flat,
-                    name,
-                    features,
-                    atom_layout,
-                    struc_chem_comps,
-                    bond_orders,
-                    chirality,
-                    dense_conventions,
-                    t0,
-                )
+            return self._convert(
+                raw,
+                seed,
+                conf_seed,
+                pose_seed,
+                flat,
+                name,
+                bond_orders,
+                chirality,
+                dense_conventions,
+                t0,
+            )
 
     def _convert(
         self,
@@ -357,21 +343,24 @@ class Converter:
         pose_seed,
         flat,
         name,
-        features,
-        atom_layout,
-        struc_chem_comps,
         bond_orders,
         chirality,
         dense_conventions,
         t0,
     ) -> Converted:
-        all_tokens, token_atoms, _standard_idx = features.tokenizer(
+        import datetime
+
+        from foldjet.data.featurise import layout as atom_layout
+        from foldjet.data.featurise import ref as featurise_ref
+        from foldjet.data.featurise import tokens as featurise_tokens
+
+        tok = featurise_tokens.tokenize(
             flat,
-            ccd=self.ccd,
+            self.ccd,
             max_atoms_per_token=ATOMS_PER_TOKEN,
             flatten_non_standard_residues=True,
-            logging_name=name,
         )
+        all_tokens, token_atoms = tok.all_tokens, tok.all_token_atoms_layout
         t_real = int(all_tokens.shape[0])
         n_flat = int(flat.shape[0])
         # AF3's token of every residue / ligand atom -> residue index of the cropped CIFMol (through the representative atom's uid). AF3 and MiniWorld
@@ -409,49 +398,37 @@ class Converter:
         n_mw_tokens = int(raw.batch.token_length)
         if t_real > self.tokens or n_flat > self.atoms:
             raise ConversionError(f"{t_real} tokens / {n_flat} atoms above the bucket")
-        padding = features.PaddingShapes(
+        padding = featurise_tokens.PaddingShapes(
             num_tokens=self.tokens,
             msa_size=self.msa_pool,
             num_chains=1000,
             num_templates=self.templates,
             num_atoms=self.atoms,
         )
-        cross = features.AtomCrossAtt.compute_features(
-            all_token_atoms_layout=token_atoms,
-            queries_subset_size=32,
-            keys_subset_size=128,
-            padding_shapes=padding,
-        )
-        token_feats = features.TokenFeatures.compute_features(
-            all_tokens=all_tokens, padding_shapes=padding
-        )
-        pred_info = features.PredictedStructureInfo.compute_features(
-            all_tokens=all_tokens,
-            all_token_atoms_layout=token_atoms,
-            padding_shapes=padding,
-        )
-        # polymer chemistry data for reference conformers (CCD components only: nothing user-defined in the PDB data)
-        chem = struc_chem_comps.populate_missing_ccd_data(
-            ccd=self.ccd,
-            chemical_components_data=struc_chem_comps.ChemicalComponentsData(
-                chem_comp={}
-            ),
-            populate_pdbx_smiles=True,
-        )
+        cross = featurise_tokens.atom_cross_att(token_atoms, padding, 32, 128)
+        token_feats = featurise_tokens.token_features(all_tokens, padding)
+        pred_info = featurise_tokens.predicted_structure_info(tok, padding)
+        # chemistry data for reference conformers: CCD components only (nothing user-defined in the PDB data), so no SMILES entries
+        chem: dict = {}
         pl_bonds, ll_bonds = self._bond_layouts(raw, flat)
         rng = np.random.RandomState(conf_seed)
-        ref_kw = {
-            "all_token_atoms_layout": token_atoms,
-            "ccd": self.ccd,
-            "padding_shapes": padding,
-            "chemical_components_data": chem,
-            "ref_max_modified_date": None,
-            "conformer_max_iterations": None,
-        }
+
+        def ref_structure(random_state, ligand_bonds):
+            return featurise_ref.ref_structure(
+                token_atoms,
+                self.ccd,
+                chem,
+                padding,
+                random_state,
+                max_modified=datetime.date.max,
+                max_iterations=None,
+                ligand_bonds=ligand_bonds,
+            )
+
         import fast_ref as _fr
 
         if self._parallel_embed and _fr.has_big_component(
-            np.unique(np.asarray(token_atoms.res_name)), self.ccd, features
+            np.unique(np.asarray(token_atoms.res_name)), self.ccd
         ):
             par = True
             # Recording passes + one thread pool for all the embeds of the example (bit-identical, see fast_ref.precompute): a rare example with ~50 ligand
@@ -460,11 +437,7 @@ class Converter:
 
             fast_ref.record_start()
             try:
-                features.RefStructure.compute_features(
-                    random_state=np.random.RandomState(conf_seed),
-                    ligand_ligand_bonds=ll_bonds,
-                    **ref_kw,
-                )
+                ref_structure(np.random.RandomState(conf_seed), ll_bonds)
             finally:
                 rec_sample = fast_ref.record_stop()
             with (
@@ -472,51 +445,32 @@ class Converter:
             ):  # only the conformer-cache misses of the frames pass are recorded
                 fast_ref.record_start()
                 try:
-                    features.RefStructure.compute_features(
-                        random_state=np.random.RandomState(DETERMINISTIC_FRAMES_SEED),
-                        ligand_ligand_bonds=None,
-                        **ref_kw,
-                    )
+                    ref_structure(np.random.RandomState(DETERMINISTIC_FRAMES_SEED), None)
                 finally:
                     rec_frames = fast_ref.record_stop()
             fast_ref.precompute(rec_sample + rec_frames)
         else:
             par = False
-        ref, ll_bonds = features.RefStructure.compute_features(
-            random_state=rng, ligand_ligand_bonds=ll_bonds, **ref_kw
-        )
+        ref, ll_bonds = ref_structure(rng, ll_bonds)
         with _frames_cacheable():
-            det_ref, _ = features.RefStructure.compute_features(
-                random_state=np.random.RandomState(DETERMINISTIC_FRAMES_SEED),
-                ligand_ligand_bonds=None,
-                **ref_kw,
+            det_ref, _ = ref_structure(
+                np.random.RandomState(DETERMINISTIC_FRAMES_SEED), None
             )
         if par:
             import fast_ref
 
             fast_ref._PRE.clear()
-        pl_info = features.PolymerLigandBondInfo.compute_features(
-            all_tokens=all_tokens,
-            all_token_atoms_layout=token_atoms,
-            bond_layout=pl_bonds,
-            padding_shapes=padding,
+        pl_info = featurise_tokens.polymer_ligand_bond_info(tok, pl_bonds, padding)
+        ll_info = featurise_tokens.ligand_ligand_bond_info(
+            all_tokens, ll_bonds, padding
         )
-        with bond_orders.capture(self.ccd) as orders:
-            ll_info = features.LigandLigandBondInfo.compute_features(
-                all_tokens, ll_bonds, padding
+        orders = bond_orders.ligand_ligand_orders(all_tokens, ll_info, self.ccd)
+        pseudo = featurise_tokens.pseudo_beta_info(token_atoms, self.ccd, padding)
+        frames = {
+            "frames_mask": featurise_ref.frames_mask(
+                all_tokens, token_atoms, det_ref["ref_pos"], det_ref["ref_mask"], padding
             )
-        pseudo = features.PseudoBetaInfo.compute_features(
-            all_token_atoms_layout=token_atoms,
-            ccd=self.ccd,
-            padding_shapes=padding,
-            logging_name=name,
-        )
-        frames = features.Frames.compute_features(
-            all_tokens=all_tokens,
-            all_token_atoms_layout=token_atoms,
-            ref_structure=det_ref,
-            padding_shapes=padding,
-        )
+        }
 
         example: dict[str, Any] = {}
         for part in (
@@ -529,10 +483,10 @@ class Converter:
             pseudo,
             frames,
         ):
-            example.update(part.as_data_dict())
-        is_protein = np.asarray(token_feats.is_protein)[:t_real]
-        is_ligand = np.asarray(token_feats.is_ligand)[:t_real]
-        aatype = np.asarray(token_feats.aatype)[:t_real]
+            example.update(part)
+        is_protein = np.asarray(token_feats["is_protein"])[:t_real]
+        is_ligand = np.asarray(token_feats["is_ligand"])[:t_real]
+        aatype = np.asarray(token_feats["aatype"])[:t_real]
         # consistency of the MiniWorld query row with AF3's token types (alphabet translation check)
         mw_query = MW_TO_AF3[
             np.clip(raw.msa.aligned_sequences[0, 0].numpy().astype(np.int64), 0, 31)
@@ -545,7 +499,7 @@ class Converter:
             )
         example.update(self.msa_rows(raw, tok_res, is_ligand, t_real))
         example.update(self.template_arrays(raw, tok_res, is_protein, t_real))
-        example[bond_orders.KEY] = orders[0]
+        example[bond_orders.KEY] = orders
 
         np.random.seed(
             pose_seed % (2**32)
@@ -554,7 +508,7 @@ class Converter:
         if self.spec.atom_chiral_features:
             example.update(
                 chirality.chiral_features(
-                    {**example, "token_atoms_layout": np.array(token_atoms, object)},
+                    {**example, "token_atoms_layout": atom_layout.wrap(token_atoms)},
                     self.ccd,
                 )
             )
