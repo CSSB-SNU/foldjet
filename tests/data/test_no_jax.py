@@ -56,7 +56,7 @@ def test_package_dependencies_exclude_jax_frameworks():
                 .replace("_", "-")
             )
             assert name not in forbidden, (path, requirement)
-    for requirement in importlib.metadata.requires("foldforge-af3-data") or []:
+    for requirement in importlib.metadata.requires("foldjet-af3-data") or []:
         name = (
             re.split(r"[<>=!~;\[ @]", requirement, maxsplit=1)[0]
             .lower()

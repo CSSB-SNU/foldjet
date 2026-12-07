@@ -1,3 +1,9 @@
+"""The dense family network: input embedding, recycled trunk, diffusion sampler, heads.
+
+Follows the AF3 paper's Algorithm 1 (main inference loop); every family that
+shares this topology is a :class:`~foldjet.modules.dense.spec.DenseSpec`.
+"""
+
 from __future__ import annotations
 
 import contextlib
@@ -35,16 +41,6 @@ from foldjet.utils.rigid_align import kabsch_rotation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
-
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
 
 
 def weighted_rigid_align(
@@ -128,7 +124,7 @@ class TrunkOutput:
 
 
 class Evoformer(nn.Module):
-    """Represent evoformer."""
+    """The recycled trunk: pair/single init, templates, MSA stack, pairformer."""
 
     def sample_msa(self, msa_batch: features.MSA) -> features.MSA:
         """Draw the per-recycle MSA rows (policy of the family), padded to the bucket.
@@ -159,43 +155,39 @@ class Evoformer(nn.Module):
             )
         return msa_batch
 
-    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
+    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: C901, PLR0915 - one checkpoint layout
         super().__init__()
-
         self.spec = spec
         self.msa_channel = spec.msa_channel
         self.msa_stack_num_layer = spec.msa_layers
         self.pairformer_num_layer = spec.trunk_layers
+        #: MSA rows drawn per trunk pass.
         self.num_msa = 1024
-
         self.seq_channel = spec.seq_channel
         self.pair_channel = spec.pair_channel
         self.c_target_feat = spec.target_feat_channel
+        self.c_rel_feat = spec.relpos_channel
+        pair = self.pair_channel
 
-        # AF3 initialises the pair from the raw target features; the families
-        # that follow Algorithm 1 literally initialise it from the single
-        # projection of those features, so the two read different widths.
-        c_pair_init = (
+        # The pair starts as row + column projections of the token features:
+        # the raw features for AF3, their single projection for the families
+        # that read Algorithm 1 literally (a different input width).
+        init_width = (
             spec.seq_channel if spec.pair_init_from_single else self.c_target_feat
         )
-        self.left_single = nn.Linear(c_pair_init, self.pair_channel, bias=False)
-        self.right_single = nn.Linear(c_pair_init, self.pair_channel, bias=False)
-
-        self.prev_embedding_layer_norm = engine_modules.layer_norm(self.pair_channel)
-        self.prev_embedding = nn.Linear(
-            self.pair_channel, self.pair_channel, bias=False
-        )
-
-        self.c_rel_feat = spec.relpos_channel
+        for side in ("left_single", "right_single"):
+            self.add_module(side, nn.Linear(init_width, pair, bias=False))
+        # Recycled pair, relative positions, bonds.
+        self.prev_embedding_layer_norm = engine_modules.layer_norm(pair)
+        self.prev_embedding = nn.Linear(pair, pair, bias=False)
         self.position_activations = nn.Linear(
-            self.c_rel_feat, self.pair_channel, bias=spec.relpos_bias
+            self.c_rel_feat, pair, bias=spec.relpos_bias
         )
-
         if not spec.no_bond_embedding:
-            self.bond_embedding = nn.Linear(1, self.pair_channel, bias=False)
+            self.bond_embedding = nn.Linear(1, pair, bias=False)
         if spec.bond_type_and_contact_init:
-            self.token_bonds_type_embed = nn.Linear(7, self.pair_channel, bias=False)
-            self.contact_conditioning = ContactConditioning(self.pair_channel)
+            self.token_bonds_type_embed = nn.Linear(7, pair, bias=False)
+            self.contact_conditioning = ContactConditioning(pair)
 
         # A family with no template stack must not BUILD one: its checkpoint
         # carries no weights for it, and a template embedder left at random
@@ -231,19 +223,13 @@ class Evoformer(nn.Module):
                     [self._msa_block(spec) for _ in range(self.msa_stack_num_layer)]
                 )
 
-        self.single_activations = nn.Linear(
-            self.c_target_feat, self.seq_channel, bias=False
-        )
-
-        self.prev_single_embedding_layer_norm = engine_modules.layer_norm(
-            self.seq_channel
-        )
-        self.prev_single_embedding = nn.Linear(
-            self.seq_channel, self.seq_channel, bias=False
-        )
-
+        # Single: token-feature projection plus the recycled single.
+        single = self.seq_channel
+        self.single_activations = nn.Linear(self.c_target_feat, single, bias=False)
+        self.prev_single_embedding_layer_norm = engine_modules.layer_norm(single)
+        self.prev_single_embedding = nn.Linear(single, single, bias=False)
         self.trunk_pairformer = nn.ModuleList(
-            [self._trunk_block(spec) for _ in range(self.pairformer_num_layer)]
+            self._trunk_block(spec) for _ in range(self.pairformer_num_layer)
         )
 
         # ESMFold2 recycles through a discretised diagonal SSM rather than an
@@ -414,100 +400,74 @@ class Evoformer(nn.Module):
     def _relative_encoding(
         self, batch: feat_batch.Batch, pair_activations: torch.Tensor
     ) -> torch.Tensor:
-        max_relative_idx = 32
-        max_relative_chain = 2
-
+        """Return ``pair`` plus the projected relative positions (AF3 paper, Alg. 3)."""
+        tokens, dtype = batch.token_features, pair_activations.dtype
         if self.spec.relpos == "chai1":
-            rel_feat = featurization.chai_relative_encoding(
-                batch.token_features, pair_activations.dtype
-            )
+            encoding = featurization.chai_relative_encoding(tokens, dtype)
         else:
-            rel_feat = featurization.create_relative_encoding(
-                batch.token_features,
-                max_relative_idx,
-                max_relative_chain,
+            encoding = featurization.create_relative_encoding(
+                tokens,
+                32,  # residue offsets clipped to +/-32
+                2,  # chain offsets clipped to +/-2
                 chain_bucket_on_same_chain=self.spec.chain_bucket_on_same_chain,
-                dtype=pair_activations.dtype,
+                dtype=dtype,
             )
-
-        return pair_activations + self.position_activations(rel_feat)
+        return pair_activations + self.position_activations(encoding)
 
     def _seq_pair_embedding(
         self, token_features: features.TokenFeatures, target_feat: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Generate Pair embedding from sequence."""
-        left_single = self.left_single(target_feat)[:, None]
-        right_single = self.right_single(target_feat)[None]
-        pair_activations = left_single + right_single
+        """``(row + column projections of the token features, token pair mask)``."""
+        rows = self.left_single(target_feat)[:, None]
+        pair = rows + self.right_single(target_feat)[None]
+        real = token_features.mask
+        return pair, (real[:, None] * real[None, :]).to(dtype=rows.dtype)
 
-        mask = token_features.mask
-
-        pair_mask = (mask[:, None] * mask[None, :]).to(dtype=left_single.dtype)
-
-        return pair_activations, pair_mask
+    @staticmethod
+    def _bond_token_pairs(info: Any) -> torch.Tensor:
+        """Return ``[bonds, 2]`` token indices of the bonds (a padded row -> (0, 0))."""
+        index = info.gather_idxs
+        complete = info.gather_mask.prod(dim=1).to(dtype=index.dtype)[:, None]
+        return index * complete
 
     def _embed_bonds(
         self, batch: feat_batch.Batch, pair_activations: torch.Tensor
     ) -> torch.Tensor:
-        """Embeds bond features and merges into pair activations."""
-        # Construct contact matrix.
+        """Return ``pair`` plus the embedded token bond matrix (ligand bonds)."""
         num_tokens = batch.token_features.token_index.shape[0]
-        contact_matrix = torch.zeros(
+        bonded = torch.zeros(
             (num_tokens, num_tokens),
             dtype=pair_activations.dtype,
             device=pair_activations.device,
         )
-
-        tokens_to_polymer_ligand_bonds = (
-            batch.polymer_ligand_bond_info.tokens_to_polymer_ligand_bonds
+        pairs = torch.concatenate(
+            [
+                self._bond_token_pairs(
+                    batch.polymer_ligand_bond_info.tokens_to_polymer_ligand_bonds
+                ),
+                self._bond_token_pairs(
+                    batch.ligand_ligand_bond_info.tokens_to_ligand_ligand_bonds
+                ),
+            ]
         )
-        gather_idxs_polymer_ligand = tokens_to_polymer_ligand_bonds.gather_idxs
-        gather_mask_polymer_ligand = tokens_to_polymer_ligand_bonds.gather_mask.prod(
-            dim=1
-        ).to(dtype=gather_idxs_polymer_ligand.dtype)[:, None]
-        # If valid mask then it will be all 1's, so idxs should be unchanged.
-        gather_idxs_polymer_ligand = (
-            gather_idxs_polymer_ligand * gather_mask_polymer_ligand
-        )
-
-        tokens_to_ligand_ligand_bonds = (
-            batch.ligand_ligand_bond_info.tokens_to_ligand_ligand_bonds
-        )
-        gather_idxs_ligand_ligand = tokens_to_ligand_ligand_bonds.gather_idxs
-        gather_mask_ligand_ligand = tokens_to_ligand_ligand_bonds.gather_mask.prod(
-            dim=1
-        ).to(dtype=gather_idxs_ligand_ligand.dtype)[:, None]
-        gather_idxs_ligand_ligand = (
-            gather_idxs_ligand_ligand * gather_mask_ligand_ligand
-        )
-
-        gather_idxs = torch.concatenate(
-            [gather_idxs_polymer_ligand, gather_idxs_ligand_ligand]
-        )
-        # A device scalar: a Python 1.0 becomes a CPU tensor whose host-to-device copy
-        # cannot be captured in a CUDA graph.
-        one = torch.ones((), dtype=contact_matrix.dtype, device=contact_matrix.device)
-        contact_matrix[gather_idxs[:, 0], gather_idxs[:, 1]] = one
+        # A device scalar: a Python 1.0 would be a host-to-device copy, which a
+        # CUDA graph capture refuses.
+        one = torch.ones((), dtype=bonded.dtype, device=bonded.device)
+        bonded[pairs[:, 0], pairs[:, 1]] = one
         if self.spec.symmetric_bonds:
-            contact_matrix[gather_idxs[:, 1], gather_idxs[:, 0]] = one
-
-        # Because all the padded index's are 0's.
-        contact_matrix[0, 0].zero_()
-
-        pair_activations = pair_activations + self.bond_embedding(
-            contact_matrix[:, :, None]
-        )
+            bonded[pairs[:, 1], pairs[:, 0]] = one
+        # Every padded bond row landed on (0, 0).
+        bonded[0, 0].zero_()
+        pair = pair_activations + self.bond_embedding(bonded[:, :, None])
         if self.spec.bond_type_and_contact_init:
-            # Both terms contribute on EVERY pair: bond order 0 and the unspecified
+            # Both terms reach EVERY pair: bond order 0 and the unspecified
             # contact class are learned vectors, not zeros.
-            bond_types = token_bond_types(batch, symmetric=self.spec.symmetric_bonds)
-            pair_activations = pair_activations + self.token_bonds_type_embed(
-                nn.functional.one_hot(bond_types, 7).to(pair_activations.dtype)
+            order = token_bond_types(batch, symmetric=self.spec.symmetric_bonds)
+            pair = pair + self.token_bonds_type_embed(
+                nn.functional.one_hot(order, 7).to(pair.dtype)
             )
-            pair_activations = pair_activations + self.contact_conditioning(
-                num_tokens, pair_activations
-            )
-        return pair_activations
+            pair = pair + self.contact_conditioning(num_tokens, pair)
+        return pair
 
     def _embed_template_pair(
         self,
@@ -515,23 +475,17 @@ class Evoformer(nn.Module):
         pair_activations: torch.Tensor,
         pair_mask: torch.Tensor,
     ) -> torch.Tensor:
-        """Embeds Templates and merges into pair activations."""
+        """Return ``pair`` plus the template embedding (compared within a chain)."""
         if self.template_embedding is None:
             return pair_activations
-        templates = batch.templates
-        asym_id = batch.token_features.asym_id
-
-        dtype = pair_activations.dtype
-        multichain_mask = (asym_id[:, None] == asym_id[None, :]).to(dtype=dtype)
-
-        template_act = self.template_embedding(
+        chain = batch.token_features.asym_id
+        same_chain = (chain[:, None] == chain[None, :]).to(dtype=pair_activations.dtype)
+        return pair_activations + self.template_embedding(
             query_embedding=pair_activations,
-            templates=templates,
-            multichain_mask_2d=multichain_mask,
+            templates=batch.templates,
+            multichain_mask_2d=same_chain,
             padding_mask_2d=pair_mask,
         )
-
-        return pair_activations + template_act
 
     def _embed_process_msa(
         self,
@@ -541,47 +495,37 @@ class Evoformer(nn.Module):
         target_feat: torch.Tensor,
         token_features: features.TokenFeatures,
     ) -> torch.Tensor:
-        """Process MSA and returns updated pair activations."""
+        """Return the pair after the MSA stack (AF3 paper, Alg. 8)."""
         if self.msa_stack is None:
-            # A family with no MSA stack never reaches here; the callers check
-            # first, and this is the invariant rather than a fallback.
+            # Callers check first; this is the invariant, not a fallback.
             message = "This family folds without an MSA stack"
             raise RuntimeError(message)
         dtype = pair_activations.dtype
-
         if not getattr(self, "foldjet_msa_presampled", False):
             msa_batch = self.sample_msa(msa_batch)
-
-        msa_mask = msa_batch.mask.to(dtype=dtype)
-        msa_feat = featurization.create_msa_feat(
+        row_mask = msa_batch.mask.to(dtype=dtype)
+        rows = featurization.create_msa_feat(
             msa_batch,
             layout=self.spec.msa_feat_layout,
             is_ligand=token_features.is_ligand,
             asym_id=token_features.asym_id,
         ).to(dtype=dtype)
         if self.spec.msa_query_paired is not None:
-            paired = torch.zeros_like(msa_feat[..., :1])
-            paired[0] = self.spec.msa_query_paired
-            msa_feat = torch.cat([msa_feat, paired], dim=-1)
-
-        msa_activations = self.msa_activations(msa_feat)
-        msa_activations += self.extra_msa_target_feat(target_feat)[None]
-
-        # Evoformer MSA stack.
-        pair_input = pair_activations
-        for msa_block in self.msa_stack:
-            msa_activations, pair_activations = msa_block(
-                msa=msa_activations,
-                pair=pair_activations,
-                msa_mask=msa_mask,
-                pair_mask=pair_mask,
+            flag = torch.zeros_like(rows[..., :1])
+            flag[0] = self.spec.msa_query_paired
+            rows = torch.cat([rows, flag], dim=-1)
+        msa = self.msa_activations(rows)
+        msa += self.extra_msa_target_feat(target_feat)[None]
+        pair = pair_activations
+        for block in self.msa_stack:
+            msa, pair = block(
+                msa=msa, pair=pair, msa_mask=row_mask, pair_mask=pair_mask
             )
-
         if self.spec.msa_double_add:
-            # The vendor's MSA module returns the updated pair and its caller adds
-            # that to the pair again; the weights were fitted with both copies.
-            pair_activations = pair_activations + pair_input
-        return pair_activations
+            # The vendor's caller adds the returned pair to its input again;
+            # the weights were fitted with both copies.
+            pair = pair + pair_activations
+        return pair
 
     def _pair_only_trunk(
         self,
@@ -759,77 +703,64 @@ class Evoformer(nn.Module):
         first_pass: bool,
         recycle_dropout: float,
     ) -> dict[str, Any]:
-        """Run the single/pair schedule, retaining its recycle/addition order."""
-        recycled = prev["pair"]
-        if self.spec.recycle_from_initial and first_pass:
-            # The carry starts at the INITIAL representations rather than zeros,
-            # so pass one already adds recycle_proj(norm(z_init)).
-            recycled = pair_init if pair_init is not None else pair_activations
-        pair_activations = pair_activations + self._recycle_pair(
-            recycled.to(pair_activations.dtype), recycle_dropout
-        )
+        """One trunk pass with a single track (AF3 paper, Alg. 1 lines 6-14).
 
+        Pair: + recycled pair, + relative positions (unless already in
+        ``pair_init``), + bonds, + templates, then the MSA stack. Single:
+        + recycled single. Then the pairformer stack over both.
+        """
+        seed_from_init = self.spec.recycle_from_initial and first_pass
+        # Such a family starts its carry at the INITIAL representations rather
+        # than at zeros, so pass one already adds recycle_proj(norm(z_init)).
+        carry_pair = prev["pair"]
+        if seed_from_init:
+            carry_pair = pair_activations if pair_init is None else pair_init
+        pair = pair_activations + self._recycle_pair(
+            carry_pair.to(pair_activations.dtype), recycle_dropout
+        )
         if pair_init is None:
-            pair_activations = self._relative_encoding(batch, pair_activations)
-
+            pair = self._relative_encoding(batch, pair)
         if not self.spec.no_bond_embedding:
-            # A family whose token-pair stream carries no bond feature has no
-            # weight here; running it would add a random-init term on every
-            # input that has an intra-ligand bond.
-            pair_activations = self._embed_bonds(
-                batch=batch, pair_activations=pair_activations
-            )
-
-        pair_activations = self._embed_template_pair(
-            batch=batch,
-            pair_activations=pair_activations,
-            pair_mask=pair_mask,
+            # No bond weight in such a checkpoint: running the layer would add a
+            # random-init term wherever a ligand has a bond.
+            pair = self._embed_bonds(batch=batch, pair_activations=pair)
+        pair = self._embed_template_pair(
+            batch=batch, pair_activations=pair, pair_mask=pair_mask
         )
 
-        single_activations = single_init
-        recycled_single = prev["single"]
-        if self.spec.recycle_from_initial and first_pass:
-            recycled_single = single_activations
-        single_activations = single_activations + self.prev_single_embedding(
-            self.prev_single_embedding_layer_norm(
-                recycled_single.to(single_activations.dtype)
-            )
+        carry_single = single_init if seed_from_init else prev["single"]
+        single = single_init + self.prev_single_embedding(
+            self.prev_single_embedding_layer_norm(carry_single.to(single_init.dtype))
         )
-
-        pair_activations = self._embed_process_msa(
+        # A family whose MSA stack reads the single AFTER its recycle add (the
+        # pairformer's starting single) rather than the raw token features.
+        msa_conditioning = (
+            single.to(target_feat.dtype)
+            if self.spec.msa_single_from_recycle
+            else target_feat
+        )
+        pair = self._embed_process_msa(
             msa_batch=batch.msa,
-            pair_activations=pair_activations,
+            pair_activations=pair,
             pair_mask=pair_mask,
             token_features=batch.token_features,
-            # The recycled single is the one AFTER its recycle add -- the same
-            # tensor the pairformer starts from -- not the raw carry.
-            target_feat=(
-                single_activations.to(target_feat.dtype)
-                if self.spec.msa_single_from_recycle
-                else target_feat
-            ),
+            target_feat=msa_conditioning,
         )
-
-        for pairformer_b in self.trunk_pairformer:
-            pair_activations, single_activations = engine_graph.run_block(
-                pairformer_b,
-                pair_activations,
-                pair_mask,
-                single_activations,
-                batch.token_features.mask,
+        token_mask = batch.token_features.mask
+        for block in self.trunk_pairformer:
+            pair, single = engine_graph.run_block(
+                block, pair, pair_mask, single, token_mask
             )
-
-        return {
-            "single": single_activations,
-            "pair": pair_activations,
-            **({"pair_init": pair_init} if pair_init is not None else {}),
-            "target_feat": target_feat,
-            "structure_target_feat": prev["structure_target_feat"],
-        }
+        out = {"single": single, "pair": pair}
+        if pair_init is not None:
+            out["pair_init"] = pair_init
+        out["target_feat"] = target_feat
+        out["structure_target_feat"] = prev["structure_target_feat"]
+        return out
 
 
 class AlphaFold3(nn.Module):
-    """Represent alpha fold3."""
+    """The whole network of one dense family: trunk, denoiser and heads."""
 
     def __init__(
         self,

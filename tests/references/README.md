@@ -1,18 +1,15 @@
-# Released forward oracles
+# Frozen references
 
-Immutable forward bodies from the pre-unification FoldJet AF-family ports,
-snapshotted 2026-09-13. File SHA256 values identify the precise local source.
-Original source provenance and licenses are recorded in each model's
-`SOURCE.json` and `UPSTREAM-LICENSE` (AF3 CC BY-NC-SA 4.0; Protenix/OpenDDE Apache 2.0).
-
-Tests instantiate the current checkpoint-compatible class definitions and replace
-the listed methods with these frozen bodies in an isolated test module. This
-keeps the original operation ordering independent of the new composition code,
-without maintaining another complete model tree or requiring an external checkout.
-Unchanged primitive operators and constructors are shared; these are composition
-and checkpoint-mapping tests, not an independent reimplementation of all primitives.
+`forward_fixtures.pt` holds reference OUTPUTS (bf16 tensors, no weights) of
+three released-layout compositions -- the diffusion token transformer, the MSA
+block and the template embedding -- produced once, on 2026-12-07, by the
+pre-unification AF-family port. That port's source is not kept here.
+`tests/models/test_forward_equivalence.py` rebuilds the same parameters and
+inputs from fixed CPU seeds and compares the production modules against these
+values, so the operation order is pinned without carrying the port's code.
 
 `attention_oracles.json` freezes the pre-MiniWorld-format Protenix/OpenDDE
-`_attention` functions. Their licenses and pinned upstream source identities are
-those already recorded for the corresponding ported model trees. The tests load
-these bodies into isolated namespaces; they do not read a mutable "old" checkout.
+`_attention` functions and `layout_oracles.json` the Protenix layout helpers
+(both Apache-2.0, provenance in the corresponding model trees). The tests load
+these bodies into isolated namespaces; they do not read a mutable "old"
+checkout.

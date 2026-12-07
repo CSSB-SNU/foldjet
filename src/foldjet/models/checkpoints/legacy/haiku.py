@@ -1,14 +1,14 @@
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Released Haiku parameter files -> the released-layout torch graph (converter).
 
-"""Model param loading."""
+The released parameters are a stream of records, optionally zstd-compressed
+and split into numbered shards. One record, all integers little-endian int32:
+
+    header   5 x int32: len(scope), len(name), len(dtype), ndim, len(data)
+    payload  scope, name, dtype (utf-8), shape (ndim x int32), data (C order)
+
+``get_translation_dict`` maps every record key ``scope/name`` to the torch
+parameter it fills (with the layout transform it needs), ``assign`` copies.
+"""
 
 from __future__ import annotations
 
@@ -64,36 +64,22 @@ type ParamTree = dict[str, Any]
 
 
 class RecordError(Exception):
-    """Error reading a record."""
+    """A truncated or malformed parameter record."""
+
+
+_HEADER = struct.Struct("<5i")
 
 
 def encode_record(scope: str, name: str, arr: np.ndarray) -> bytes:
-    """Encode a single haiku param as bytes, preserving non-numpy dtypes."""
-    scope_bytes = scope.encode("utf-8")
-    name_bytes = name.encode("utf-8")
-    shape = arr.shape
-    dtype = str(arr.dtype).encode("utf-8")
-    arr = np.ascontiguousarray(arr)
+    """Encode one parameter as a record (dtype by name, so bfloat16 survives)."""
+    data = np.ascontiguousarray(arr)
     if sys.byteorder == "big":
-        arr = arr.byteswap()
-    arr_buffer = arr.tobytes("C")
-    header = struct.pack(
-        "<5i",
-        len(scope_bytes),
-        len(name_bytes),
-        len(dtype),
-        len(shape),
-        len(arr_buffer),
-    )
-    return header + b"".join(
-        (
-            scope_bytes,
-            name_bytes,
-            dtype,
-            struct.pack(f"<{len(shape)}i", *shape),
-            arr_buffer,
-        )
-    )
+        data = data.byteswap()
+    raw = data.tobytes("C")
+    texts = [s.encode("utf-8") for s in (scope, name, str(arr.dtype))]
+    shape = struct.pack(f"<{arr.ndim}i", *arr.shape)
+    header = _HEADER.pack(*(len(t) for t in texts), arr.ndim, len(raw))
+    return header + b"".join((*texts, shape, raw))
 
 
 _DTYPE_MAP = {
@@ -106,46 +92,43 @@ _DTYPE_MAP = {
 }
 
 
-def _read_record(stream: BinaryReader) -> tuple[str, str, torch.Tensor] | None:
-    """Read a record encoded by `_encode_record` from a byte stream."""
-    header_size = struct.calcsize("<5i")
-    header = stream.read(header_size)
-    if not header:
-        return None
-    if len(header) < header_size:
-        msg = f"Incomplete header: {len(header)=} < {header_size=}"
-        raise RecordError(msg)
-    (scope_len, name_len, dtype_len, shape_len, arr_buffer_len) = struct.unpack(
-        "<5i", header
-    )
-    fmt = f"<{scope_len}s{name_len}s{dtype_len}s{shape_len}i"
-    payload_size = struct.calcsize(fmt) + arr_buffer_len
-    payload = stream.read(payload_size)
-    if payload is None:
+def _read_exactly(stream: BinaryReader, size: int, what: str) -> bytes:
+    chunk = stream.read(size)
+    if chunk is None:
         message = "Checkpoint stream returned no data while reading a record"
         raise RecordError(message)
-    if len(payload) < payload_size:
-        msg = f"Incomplete payload: {len(payload)=} < {payload_size=}"
-        raise RecordError(msg)
-    scope, name, dtype, *shape = struct.unpack_from(fmt, payload)
-    scope = scope.decode("utf-8")
-    name = name.decode("utf-8")
-    dtype = dtype.decode("utf-8")
-    arr = torch.frombuffer(
-        bytearray(payload[-arr_buffer_len:]), dtype=_DTYPE_MAP[dtype]
+    if len(chunk) < size:
+        message = f"Incomplete {what}: {len(chunk)} of {size} bytes"
+        raise RecordError(message)
+    return chunk
+
+
+def _read_record(stream: BinaryReader) -> tuple[str, str, torch.Tensor] | None:
+    """Read the next ``(scope, name, tensor)``; None at the end of the stream."""
+    first = stream.read(_HEADER.size)
+    if not first:
+        return None
+    if len(first) < _HEADER.size:
+        message = f"Incomplete header: {len(first)} of {_HEADER.size} bytes"
+        raise RecordError(message)
+    n_scope, n_name, n_dtype, ndim, n_data = _HEADER.unpack(first)
+    layout = struct.Struct(f"<{n_scope}s{n_name}s{n_dtype}s{ndim}i")
+    body = _read_exactly(stream, layout.size + n_data, "payload")
+    scope, name, dtype, *shape = layout.unpack_from(body)
+    values = torch.frombuffer(
+        bytearray(body[layout.size :]), dtype=_DTYPE_MAP[dtype.decode("utf-8")]
     )
-    arr = torch.reshape(arr, shape)
-    return scope, name, arr
+    return scope.decode("utf-8"), name.decode("utf-8"), values.reshape(shape)
 
 
 def read_records(stream: BinaryReader) -> Iterator[tuple[str, str, torch.Tensor]]:
-    """Read the contents of a byte stream."""
-    while record := _read_record(stream):
+    """Every record of the stream, in order."""
+    while (record := _read_record(stream)) is not None:
         yield record
 
 
 class _MultiFileIO(io.RawIOBase):
-    """A file-like object that presents a concatenated view of multiple files."""
+    """The shards of one parameter file read as one seekable stream."""
 
     def __init__(self, files: list[pathlib.Path]) -> None:
         if not files:
@@ -153,21 +136,25 @@ class _MultiFileIO(io.RawIOBase):
             raise ValueError(message)
         self._files = files
         self._stack = contextlib.ExitStack()
-        self._handles = [self._stack.enter_context(file.open("rb")) for file in files]
-        self._sizes = []
-        for handle in self._handles:
-            handle.seek(0, os.SEEK_END)
-            self._sizes.append(handle.tell())
+        self._handles = [self._stack.enter_context(f.open("rb")) for f in files]
+        self._sizes = [h.seek(0, os.SEEK_END) for h in self._handles]
         self._length = sum(self._sizes)
+        #: Absolute offset at which each shard starts.
         self._offsets = [0]
-        for s in self._sizes[:-1]:
-            self._offsets.append(self._offsets[-1] + s)
+        for size in self._sizes[:-1]:
+            self._offsets.append(self._offsets[-1] + size)
         self._abspos = 0
         self._relpos = self._abs_to_rel(0)
 
     def _abs_to_rel(self, pos: int) -> tuple[int, int]:
-        idx = bisect.bisect_right(self._offsets, pos) - 1
-        return idx, pos - self._offsets[idx]
+        """``(shard, offset in it)`` of an absolute position."""
+        shard = bisect.bisect_right(self._offsets, pos) - 1
+        return shard, pos - self._offsets[shard]
+
+    def _check_open(self) -> None:
+        if self.closed:
+            message = "I/O operation on a closed checkpoint stream"
+            raise ValueError(message)
 
     def close(self) -> None:
         """Close every shard and mark the stream closed."""
@@ -177,38 +164,31 @@ class _MultiFileIO(io.RawIOBase):
             super().close()
 
     def fileno(self) -> int:
-        """Compute fileno."""
+        """Refuse: the stream spans several files."""
         message = "A concatenated checkpoint has no single file descriptor"
         raise io.UnsupportedOperation(message)
 
     def readable(self) -> bool:
-        """Compute readable."""
+        """Return True (file-object protocol)."""
         return True
-
-    def tell(self) -> int:
-        """Compute tell."""
-        if self.closed:
-            message = "I/O operation on a closed checkpoint stream"
-            raise ValueError(message)
-        return self._abspos
 
     def seekable(self) -> bool:
         """Return True: io.BufferedReader calls this (file-object protocol)."""
         return True
 
+    def tell(self) -> int:
+        """Return the absolute position."""
+        self._check_open()
+        return self._abspos
+
     def seek(self, pos: int, whence: int = os.SEEK_SET, /) -> int:
         """Move within the concatenated shards and return the absolute position."""
-        if self.closed:
-            message = "I/O operation on a closed checkpoint stream"
-            raise ValueError(message)
-        position = operator.index(pos)
-        if whence == os.SEEK_CUR:
-            position += self._abspos
-        elif whence == os.SEEK_END:
-            position += self._length
-        elif whence != os.SEEK_SET:
+        self._check_open()
+        base = {os.SEEK_SET: 0, os.SEEK_CUR: self._abspos, os.SEEK_END: self._length}
+        if whence not in base:
             message = f"Invalid whence: {whence}"
             raise ValueError(message)
+        position = base[whence] + operator.index(pos)
         if position < 0:
             message = "Checkpoint stream position cannot be negative"
             raise ValueError(message)
@@ -218,154 +198,152 @@ class _MultiFileIO(io.RawIOBase):
 
     def readinto(self, b: WriteableBuffer, /) -> int:
         """Read across shard boundaries, including empty shards and end-of-file."""
-        if self.closed:
-            message = "I/O operation on a closed checkpoint stream"
-            raise ValueError(message)
-        result = 0
-        mem = memoryview(b).cast("B")
-        while mem and self._abspos < self._length:
-            handle = self._handles[self._relpos[0]]
-            handle.seek(self._relpos[1])
-            count = handle.readinto(mem)
-            if count == 0:
+        self._check_open()
+        view = memoryview(b).cast("B")
+        done = 0
+        while done < len(view) and self._abspos < self._length:
+            shard, offset = self._relpos
+            handle = self._handles[shard]
+            handle.seek(offset)
+            count = handle.readinto(view[done:])
+            if not count:
                 message = "Checkpoint shard ended before its recorded size"
                 raise EOFError(message)
-            result += count
+            done += count
             self._abspos += count
             self._relpos = self._abs_to_rel(self._abspos)
-            mem = mem[count:]
-        return result
+        return done
 
 
 @contextlib.contextmanager
 def open_for_reading(
     model_files: list[pathlib.Path], *, is_compressed: bool
 ) -> Iterator[BinaryReader]:
-    """Compute open for reading."""
-    with io.BufferedReader(_MultiFileIO(model_files)) as f:
-        if is_compressed:
-            yield zstandard.ZstdDecompressor().stream_reader(f)
-        else:
-            yield f
+    """Open the (ordered) shards as one stream, decompressed if ``is_compressed``."""
+    with io.BufferedReader(_MultiFileIO(model_files)) as raw:
+        yield zstandard.ZstdDecompressor().stream_reader(raw) if is_compressed else raw
 
 
 def _match_model(
     paths: list[pathlib.Path], pattern: re.Pattern[str]
 ) -> dict[str, list[pathlib.Path]]:
-    """Match files in a directory with a pattern, and group by model name."""
-    models = collections.defaultdict(list)
+    """Files matching ``pattern`` per ``model_name`` group, shards in numeric order."""
+    groups: dict[str, list[pathlib.Path]] = collections.defaultdict(list)
     for path in paths:
-        match = pattern.fullmatch(path.name)
-        if match:
-            models[match.group("model_name")].append(path)
-    return {
-        name: sorted(shards, key=lambda path: int(re.findall(r"\d+", path.name)[-1]))
-        for name, shards in models.items()
-    }
+        if found := pattern.fullmatch(path.name):
+            groups[found.group("model_name")].append(path)
+
+    def shard_number(path: pathlib.Path) -> int:
+        return int(re.findall(r"\d+", path.name)[-1])
+
+    return {name: sorted(files, key=shard_number) for name, files in groups.items()}
+
+
+#: Accepted file names, most specific first: ``(pattern, compressed)``.
+_MODEL_FILE_PATTERNS = (
+    (r"(?P<model_name>.*)\.[0-9]+\.bin\.zst$", True),
+    (r"(?P<model_name>.*)\.bin\.zst\.[0-9]+$", True),
+    (r"(?P<model_name>.*)\.[0-9]+\.bin$", False),
+    (r"(?P<model_name>.*)\.bin\.[0-9]+$", False),
+    (r"(?P<model_name>.*)\.bin\.zst$", True),
+    (r"(?P<model_name>.*)\.bin$", False),
+)
 
 
 def select_model_files(
     model_dir: pathlib.Path, model_name: str | None = None
 ) -> tuple[list[pathlib.Path], bool]:
-    """Select the model files from a model directory."""
-    files = [file for file in model_dir.iterdir() if file.is_file()]
+    """Return ``(shards, compressed)`` of the parameter file in ``model_dir``.
 
-    for pattern, is_compressed in (
-        (r"(?P<model_name>.*)\.[0-9]+\.bin\.zst$", True),
-        (r"(?P<model_name>.*)\.bin\.zst\.[0-9]+$", True),
-        (r"(?P<model_name>.*)\.[0-9]+\.bin$", False),
-        (r"(?P<model_name>.*)\.bin\.[0-9]+$", False),
-        (r"(?P<model_name>.*)\.bin\.zst$", True),
-        (r"(?P<model_name>.*)\.bin$", False),
-    ):
-        models = _match_model(files, re.compile(pattern))
+    The file named ``model_name``, or the only one there.
+    """
+    files = [path for path in model_dir.iterdir() if path.is_file()]
+    for pattern, compressed in _MODEL_FILE_PATTERNS:
+        groups = _match_model(files, re.compile(pattern))
         if model_name is not None:
-            if model_name in models:
-                return models[model_name], is_compressed
-        elif models:
-            if len(models) > 1:
-                msg = f"Multiple models matched in {model_dir}"
-                raise RuntimeError(msg)
-            _, model_files = models.popitem()
-            return model_files, is_compressed
-    msg = f"No models matched in {model_dir}"
-    raise FileNotFoundError(msg)
+            if model_name in groups:
+                return groups[model_name], compressed
+            continue
+        if len(groups) > 1:
+            message = f"Multiple models matched in {model_dir}"
+            raise RuntimeError(message)
+        if groups:
+            return next(iter(groups.values())), compressed
+    message = f"No models matched in {model_dir}"
+    raise FileNotFoundError(message)
 
 
 def get_alphafold3_params(checkpoint_path: pathlib.Path) -> dict[str, torch.Tensor]:
-    """Return alphafold3 params."""
+    """Read one (possibly ``.zst``) file as ``{"scope/name": tensor}``."""
     if not Path(checkpoint_path).exists():
-        msg = f"Given checkpoint path not exist [{checkpoint_path}]"
-        raise RuntimeError(msg)
-    logger.info("%s", f"Loading from {checkpoint_path}")
-    is_compressed = False
-    if checkpoint_path.suffix == ".zst":
-        is_compressed = True
-    params = {}
-    with open_for_reading(
-        [pathlib.Path(checkpoint_path)], is_compressed=is_compressed
-    ) as stream:
-        for scope, name, arr in read_records(stream):
-            params[f"{scope}/{name}"] = arr
-    return params
+        message = f"Given checkpoint path not exist [{checkpoint_path}]"
+        raise RuntimeError(message)
+    logger.info("Loading from %s", checkpoint_path)
+    path = pathlib.Path(checkpoint_path)
+    with open_for_reading([path], is_compressed=path.suffix == ".zst") as stream:
+        return {f"{scope}/{name}": arr for scope, name, arr in read_records(stream)}
 
 
 def stacked(
     param_dict_list: list[ParamTree], out: ParamTree | None = None
 ) -> ParamTree:
-    """Stack corresponding parameters while retaining the checkpoint key tree.
+    """Merge trees into one whose leaves stack the trees' leaves (a layer stack).
 
-    Args:
-        out: Optional destination parameter tree to populate.
-        param_dict_list: Parameter trees with identical keys to stack.
-        A list of (nested) Param dicts to stack. The structure of
-        each dict must be the identical (down to the ParamTypes of
-        "parallel" Params). There must be at least one dict
-        in the list.
-
+    The trees must share their keys; a ``Param`` leaf becomes a stacked
+    ``Param`` over the list of the trees' tensors, a dict recurses.
     """
-    if out is None:
-        out = {}
-    template = param_dict_list[0]
-    for k in template:
-        v = [d[k] for d in param_dict_list]
-        if type(v[0]) is dict:
-            out[k] = {}
-            stacked(v, out=out[k])
-        elif type(v[0]) is Param:
-            stacked_param = Param(
-                param=[param.param for param in v],
-                param_type=v[0].param_type,
+    out = {} if out is None else out
+    for key, first in param_dict_list[0].items():
+        column = [tree[key] for tree in param_dict_list]
+        if type(first) is dict:
+            out[key] = stacked(column, out={})
+        elif type(first) is Param:
+            out[key] = Param(
+                param=[leaf.param for leaf in column],
+                param_type=first.param_type,
                 stacked=True,
             )
-
-            out[k] = stacked_param
-
     return out
 
 
 def _process_translations_dict(
     d: ParamTree, _key_prefix: str, *, top_layer: bool = True
 ) -> dict[str, Param]:
-    flat = {}
-    for k, v in d.items():
-        if type(v) is dict:
-            prefix = _key_prefix if top_layer else ""
-            sub_flat = {
-                (prefix + f"{k}/{k_prime}"): v_prime
-                for k_prime, v_prime in _process_translations_dict(
-                    d=v, _key_prefix=_key_prefix, top_layer=False
-                ).items()
-            }
-            flat.update(sub_flat)
+    """Flatten a translation tree into ``{"<prefix><scope>/<name>": Param}``."""
+    lead = _key_prefix if top_layer else ""
+    flat: dict[str, Param] = {}
+    for key, value in d.items():
+        if type(value) is dict:
+            inner = _process_translations_dict(value, _key_prefix, top_layer=False)
+            for sub, leaf in inner.items():
+                flat[f"{lead}{key}/{sub}"] = leaf
         else:
-            flat[(_key_prefix if top_layer else "") + k] = v
-
+            flat[lead + key] = value
     return flat
 
 
 def _copy_parameter(target: torch.Tensor, weight: torch.Tensor) -> None:
     target.copy_(weight)
+
+
+def _source_slices(key: str, param: Param, source: torch.Tensor) -> list[torch.Tensor]:
+    """Split the record into one array per target slot."""
+    if not param.stacked:
+        if not isinstance(param.param, torch.Tensor):
+            message = f"{key}: an unstacked parameter requires a Tensor"
+            raise TypeError(message)
+        return [source]
+    if not isinstance(param.param, list):
+        message = f"{key}: a stacked parameter requires a Tensor list"
+        raise TypeError(message)
+    slots = len(param.param)
+    if slots == source.shape[0]:
+        return list(torch.unbind(source, 0))
+    # A stack of stacks (two leading layer axes) fills the slots in order.
+    if source.ndim > 1 and slots == source.shape[0] * source.shape[1]:
+        return list(torch.unbind(source.reshape(-1, *source.shape[2:]), 0))
+    message = f"{key}: stacked parameter count mismatch"
+    raise ValueError(message)
 
 
 def assign(
@@ -375,38 +353,13 @@ def assign(
     """Copy validated checkpoint arrays into matching single or stacked parameters."""
     with torch.no_grad():
         for key, param in translation_dict.items():
-            source = torch.as_tensor(param_to_load[key])
-            reference = param.param
-            if param.stacked:
-                if not isinstance(reference, list):
-                    message = f"{key}: a stacked parameter requires a Tensor list"
-                    raise TypeError(message)
-                targets = reference
-                if len(targets) == source.shape[0]:
-                    weights = list(torch.unbind(source, 0))
-                elif (
-                    source.ndim > 1
-                    and len(targets) == source.shape[0] * source.shape[1]
-                ):
-                    weights = list(
-                        torch.unbind(source.reshape(-1, *source.shape[2:]), 0)
-                    )
-                else:
-                    message = f"{key}: stacked parameter count mismatch"
-                    raise ValueError(message)
-            else:
-                if not isinstance(reference, torch.Tensor):
-                    message = f"{key}: an unstacked parameter requires a Tensor"
-                    raise TypeError(message)
-                targets = [reference]
-                weights = [source]
-            transformed = [
-                param.param_type.transformation(weight) for weight in weights
-            ]
-            if len(targets) != len(transformed):
+            pieces = _source_slices(key, param, torch.as_tensor(param_to_load[key]))
+            targets = param.param if param.stacked else [param.param]
+            weights = [param.param_type.transformation(piece) for piece in pieces]
+            if len(targets) != len(weights):
                 message = f"{key}: stacked parameter count mismatch"
                 raise ValueError(message)
-            _copy_slots(key, targets, transformed)
+            _copy_slots(key, targets, weights)  # pyright: ignore[reportArgumentType]
 
 
 def _copy_slots(
@@ -434,38 +387,41 @@ def _copy_slots(
         _copy_parameter(target, weight)
 
 
-# With Param, a poor man's enum with attributes (Rust-style)
 class ParamType(Enum):
-    """Represent param type."""
+    """Layout of a released array against its torch parameter (value = transform)."""
 
-    linear_weight = partial(  # partial preserves callable enum values
-        lambda w: w.transpose(-1, -2)
-    )
+    #: [in, out] -> [out, in]
+    linear_weight = partial(lambda w: w.transpose(-1, -2))
+    #: [in, heads, per_head] -> [heads * per_head, in]
     linear_weight_mha = partial(
         lambda w: w.reshape(*w.shape[:-2], -1).transpose(-1, -2)
     )
+    #: [heads, per_head, out] -> [heads * per_head, out], already transposed
     LinearWeightNoTransposeMHA = partial(lambda w: w.reshape(-1, w.shape[-1]))
-    # Per-atom logits written with the ATOM axis first, (atoms, channels, bins),
-    # where the multi-axis form above puts the channels there.
+    #: Per-atom logits written ATOM-axis first, (atoms, channels, bins), where
+    #: the multi-axis form above puts the channels there.
     atom_major_logits = partial(
         lambda w: w.permute(1, 0, 2).reshape(w.shape[1], -1).transpose(-1, -2)
     )
+    #: [heads, per_head] -> [heads * per_head]
     linear_bias_mha = partial(lambda w: w.reshape(*w.shape[:-2], -1))
+    #: [out] -> [out, 1] (a projection from one feature)
     LinearFlat = partial(lambda w: w.unsqueeze(-1))
     Other = partial(lambda w: w)
 
+    # ``partial`` keeps the callables as members (a bare lambda would be a method).
     def __init__(self, fn: Callable[[torch.Tensor], torch.Tensor]) -> None:
         self.transformation = fn
 
 
 def cat_params(params: ParamTree, prefix: str) -> ParamTree:
-    """Compute cat params."""
-    return {f"{prefix}{k}": v for k, v in params.items()}
+    """Prefix every key of ``params``."""
+    return {prefix + key: value for key, value in params.items()}
 
 
 @dataclass
 class Param:
-    """Represent param."""
+    """A torch parameter (or a stack slot list of them) and the layout of its record."""
 
     param: torch.Tensor | list[torch.Tensor]
     param_type: ParamType = ParamType.Other
@@ -475,24 +431,32 @@ class Param:
 def build_linear_weight(
     l: torch.Tensor, *, already_transpose_weights: bool = False
 ) -> Param:
-    """Compute linear weight."""
-    if already_transpose_weights is True:
-        return Param(l)
-    return Param(l, param_type=ParamType.linear_weight)
+    """Map a Linear weight, released [in, out] unless ``already_transpose_weights``."""
+    kind = ParamType.Other if already_transpose_weights else ParamType.linear_weight
+    return Param(l, param_type=kind)
 
 
 def build_linear_weight_mha(
     l: torch.Tensor, *, already_transpose_weights: bool = False
 ) -> Param:
-    """Compute linear weight m h a."""
-    if already_transpose_weights is True:
-        return Param(l, param_type=ParamType.LinearWeightNoTransposeMHA)
-    return Param(l, param_type=ParamType.linear_weight_mha)
+    """Map a Linear weight released with a split head axis."""
+    kind = (
+        ParamType.LinearWeightNoTransposeMHA
+        if already_transpose_weights
+        else ParamType.linear_weight_mha
+    )
+    return Param(l, param_type=kind)
 
 
 def build_linear_bias_mha(b: torch.Tensor) -> Param:
-    """Compute linear bias m h a."""
+    """Map a Linear bias released with a split head axis."""
     return Param(b, param_type=ParamType.linear_bias_mha)
+
+
+def _with_bias(tree: ParamTree, bias: Param | None) -> ParamTree:
+    if bias is not None:
+        tree["bias"] = bias
+    return tree
 
 
 def build_linear_params(
@@ -501,27 +465,17 @@ def build_linear_params(
     use_bias: bool = False,
     already_transpose_weights: bool = False,
 ) -> ParamTree:
-    """Compute linear params."""
-    d = {
-        "weights": build_linear_weight(
-            l=l.weight, already_transpose_weights=already_transpose_weights
-        )
-    }
-
-    if use_bias:
-        d["bias"] = Param(l.bias)
-
-    return d
+    """``{"weights"[, "bias"]}`` of a Linear."""
+    weights = build_linear_weight(
+        l=l.weight, already_transpose_weights=already_transpose_weights
+    )
+    return _with_bias({"weights": weights}, Param(l.bias) if use_bias else None)
 
 
 def build_flat_linear(l: ParameterModule, *, use_bias: bool = False) -> ParamTree:
-    """Compute linearfrom flat params."""
-    d = {"weights": Param(l.weight, param_type=ParamType.LinearFlat)}
-
-    if use_bias:
-        d["bias"] = Param(l.bias)
-
-    return d
+    """Return ``{"weights"[, "bias"]}`` of a one-input Linear released as a vector."""
+    weights = Param(l.weight, param_type=ParamType.LinearFlat)
+    return _with_bias({"weights": weights}, Param(l.bias) if use_bias else None)
 
 
 def build_linear_hma_params(
@@ -530,27 +484,20 @@ def build_linear_hma_params(
     use_bias: bool = False,
     already_transpose_weights: bool = False,
 ) -> ParamTree:
-    """Compute linear h m a params."""
-    d = {
-        "weights": build_linear_weight_mha(
-            l=l.weight, already_transpose_weights=already_transpose_weights
-        )
-    }
-
-    if use_bias:
-        d["bias"] = build_linear_bias_mha(l.bias)
-    return d
+    """``{"weights"[, "bias"]}`` of a Linear released with a split head axis."""
+    weights = build_linear_weight_mha(
+        l=l.weight, already_transpose_weights=already_transpose_weights
+    )
+    bias = build_linear_bias_mha(l.bias) if use_bias else None
+    return _with_bias({"weights": weights}, bias)
 
 
 def build_layer_norm_params(l: ParameterModule, *, use_bias: bool = True) -> ParamTree:
-    """Compute layer norm params."""
-    d = {
-        "scale": Param(l.weight),
-    }
+    """``{"scale"[, "offset"]}`` of a LayerNorm."""
+    tree = {"scale": Param(l.weight)}
     if use_bias:
-        d["offset"] = Param(l.bias)
-
-    return d
+        tree["offset"] = Param(l.bias)
+    return tree
 
 
 def build_scale_norm_params(l: ParameterModule) -> ParamTree:

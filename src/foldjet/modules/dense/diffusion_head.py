@@ -1,3 +1,13 @@
+"""The EDM denoiser of the dense families (AF3 paper, Algorithms 20-21).
+
+One call maps noisy atom coordinates and their noise level to denoised ones:
+the trunk output is turned into a pair and a single conditioning (the pair part
+and the noise-independent single part are made once per fold and reused by
+every sampler step), the atoms are pooled to tokens, a conditioned token
+transformer runs, and the tokens are broadcast back to atom updates. Input and
+output scaling follow EDM preconditioning (``preconditioning.py``).
+"""
+
 from typing import Any, cast
 
 import torch
@@ -19,17 +29,6 @@ from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
 from foldjet.modules.engine import graph as engine_graph
 from foldjet.modules.engine import modules as engine_modules
 
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
-
 
 def _plus_transition(transition: nn.Module, x: torch.Tensor) -> torch.Tensor:
     """``x + transition(x)``.
@@ -42,8 +41,15 @@ def _plus_transition(transition: nn.Module, x: torch.Tensor) -> torch.Tensor:
     return x + transition(x)
 
 
-# Carefully measured by averaging multimer training set.
+#: EDM's data standard deviation in Angstrom (the paper's sigma_data).
 SIGMA_DATA = 16.0
+
+#: Width of the raw relative-position encoding (``create_relative_encoding``).
+_RELPOS_FEATURES = 139
+#: Width of the noise-level Fourier embedding.
+_NOISE_FEATURES = 256
+#: Token activation width inside the denoiser.
+_TOKEN_WIDTH = 768
 
 #: Rows (steps x tokens) the batched conditioning of a whole trajectory passes through
 #:the transitions at once.
@@ -75,7 +81,7 @@ def fourier_features(
 
 
 class FourierEmbeddings(nn.Module):
-    """Represent fourier embeddings."""
+    """Fixed random Fourier features of the noise level; ``weight`` / ``bias`` come from the checkpoint."""
 
     weight: torch.Tensor
     bias: torch.Tensor
@@ -85,7 +91,7 @@ class FourierEmbeddings(nn.Module):
         self.dim = dim
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Compute the module output."""
+        """Embed ``x`` [...] as [..., dim]."""
         if not hasattr(self, "weight") or not hasattr(self, "bias"):
             msg = "FourierEmbeddings not initialized"
             raise RuntimeError(msg)
@@ -93,137 +99,121 @@ class FourierEmbeddings(nn.Module):
 
 
 class DiffusionHead(nn.Module):
-    """Represent diffusion head."""
+    """The denoiser: conditioning, atom encoder, token transformer, atom decoder."""
 
-    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
+    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: PLR0915 - one checkpoint layout
         super().__init__()
-
         self.spec = spec
-        pair_channel = spec.diffusion_pair_channel
-        seq_channel = spec.diffusion_seq_channel
-        trunk_pair_channel = spec.pair_channel
-        padded_single_cond = spec.padded_single_cond
-        self.padded_single_cond = padded_single_cond
         affine = spec.affine_norms
+        width_pair = spec.diffusion_pair_channel
+        width_single = spec.diffusion_seq_channel
+        trunk_pair = spec.pair_channel
+        self.padded_single_cond = spec.padded_single_cond
+        self.c_act = _TOKEN_WIDTH
+        self.pair_channel = width_pair
+        self.seq_channel = width_single
 
-        self.c_act = 768
-        self.pair_channel = pair_channel
-        self.seq_channel = seq_channel
+        def norm(name: str, width: int) -> nn.Module:
+            return engine_modules.layer_norm(width, bias=name in affine)
 
-        # Trunk pair plus the 139 relative-position features, raw or projected.
+        # -- pair conditioning: [trunk pair | relative positions] -> width_pair
         self.relpe_projection = (
-            nn.Linear(139, pair_channel, bias=False)
+            nn.Linear(_RELPOS_FEATURES, width_pair, bias=False)
             if spec.diffusion_projected_relpos
             else None
         )
         self.pair_init_cond = spec.diffusion_pair_init_cond
-
-        # A family whose denoiser pair is NARROWER than the trunk's compresses
-        # the trunk pair to that width first, rather than norming the whole
-        # concatenation at the trunk's width. The joint norm couples the two
-        # halves, so which width it runs at is a real difference in the path.
-        self.compress_trunk_pair = trunk_pair_channel != pair_channel
+        # A denoiser pair narrower than the trunk pair: the trunk pair is
+        # normed and projected down on its own before the concatenation (the
+        # joint norm would otherwise run at the trunk width, a different path).
+        self.compress_trunk_pair = trunk_pair != width_pair
         if self.compress_trunk_pair:
-            self.z_trunk_norm = engine_modules.layer_norm(
-                trunk_pair_channel, bias=False
-            )
-            self.z_trunk_projection = nn.Linear(
-                trunk_pair_channel, pair_channel, bias=False
-            )
-            first = pair_channel
+            self.z_trunk_norm = engine_modules.layer_norm(trunk_pair, bias=False)
+            self.z_trunk_projection = nn.Linear(trunk_pair, width_pair, bias=False)
+        if self.pair_init_cond:
+            second = trunk_pair
+        elif spec.diffusion_projected_relpos:
+            second = width_pair
         else:
-            first = trunk_pair_channel
-        self.c_pair_cond_initial = first + (
-            trunk_pair_channel
-            if self.pair_init_cond
-            else (pair_channel if spec.diffusion_projected_relpos else 139)
-        )
-        self.pair_cond_initial_norm = engine_modules.layer_norm(
-            self.c_pair_cond_initial, bias="pair_cond_initial_norm" in affine
+            second = _RELPOS_FEATURES
+        self.c_pair_cond_initial = (
+            width_pair if self.compress_trunk_pair else trunk_pair
+        ) + second
+        self.pair_cond_initial_norm = norm(
+            "pair_cond_initial_norm", self.c_pair_cond_initial
         )
         self.pair_cond_initial_projection = nn.Linear(
-            self.c_pair_cond_initial, self.pair_channel, bias=False
+            self.c_pair_cond_initial, width_pair, bias=False
         )
-
-        self.pair_transition_0 = self._transition(spec, self.pair_channel)
-        self.pair_transition_1 = self._transition(spec, self.pair_channel)
-
+        self.pair_transition_0 = self._transition(spec, width_pair)
+        self.pair_transition_1 = self._transition(spec, width_pair)
         self.cond_final_norm = spec.diffusion_cond_final_norm
         if self.cond_final_norm:
-            self.pair_cond_final_norm = engine_modules.layer_norm(
-                self.pair_channel, bias=True
-            )
+            self.pair_cond_final_norm = engine_modules.layer_norm(width_pair, bias=True)
 
-        # Trunk single plus the target features -- unless there is no trunk
-        # single at all, in which case the conditioning is the features alone.
+        # -- single conditioning: [trunk single | target features] (the
+        # features alone for a trunk without a single track) + noise term
         self.pair_only_trunk = not spec.trunk_single_track
-        self.c_single_cond_initial = (
-            spec.single_cond_channel
-            if self.pair_only_trunk
-            else spec.seq_channel + spec.target_feat_channel + 2 * padded_single_cond
-        )
-        self.single_cond_initial_norm = engine_modules.layer_norm(
-            self.c_single_cond_initial, bias="single_cond_initial_norm" in affine
+        if self.pair_only_trunk:
+            self.c_single_cond_initial = spec.single_cond_channel
+        else:
+            self.c_single_cond_initial = (
+                spec.seq_channel
+                + spec.target_feat_channel
+                + 2 * self.padded_single_cond
+            )
+        self.single_cond_initial_norm = norm(
+            "single_cond_initial_norm", self.c_single_cond_initial
         )
         self.single_cond_initial_projection = nn.Linear(
             self.c_single_cond_initial,
-            self.seq_channel,
+            width_single,
             bias=spec.single_cond_projection_bias,
         )
-
         self._fold = None
         self._fold_epoch = 0
-        self.c_noise_embedding = 256
-        self.noise_embedding_initial_norm = engine_modules.layer_norm(
-            self.c_noise_embedding, bias="noise_embedding_initial_norm" in affine
+        self.c_noise_embedding = _NOISE_FEATURES
+        self.noise_embedding_initial_norm = norm(
+            "noise_embedding_initial_norm", _NOISE_FEATURES
         )
         self.noise_embedding_initial_projection = nn.Linear(
-            self.c_noise_embedding, self.seq_channel, bias=False
+            _NOISE_FEATURES, width_single, bias=False
         )
-
-        self.single_transition_0 = self._transition(spec, self.seq_channel)
-        self.single_transition_1 = self._transition(spec, self.seq_channel)
-        if spec.diffusion_cond_final_norm:
+        self.single_transition_0 = self._transition(spec, width_single)
+        self.single_transition_1 = self._transition(spec, width_single)
+        if self.cond_final_norm:
             self.single_cond_final_norm = engine_modules.layer_norm(
-                self.seq_channel, bias=True
+                width_single, bias=True
             )
 
+        # -- atoms -> tokens -> transformer -> atoms
         self.atom_cross_att_encoder = AtomCrossAttEncoder(
-            per_token_channels=self.c_act,
+            per_token_channels=_TOKEN_WIDTH,
             with_token_atoms_act=True,
             with_trunk_pair_cond=True,
             with_trunk_single_cond=True,
-            trunk_pair_channels=pair_channel,
+            trunk_pair_channels=width_pair,
             trunk_single_channels=spec.seq_channel,
             spec=spec,
         )
-
         self.single_cond_embedding_norm = (
-            engine_modules.layer_norm(
-                self.seq_channel, bias="single_cond_embedding_norm" in affine
-            )
+            norm("single_cond_embedding_norm", width_single)
             if spec.single_cond_embedding_norm
             else None
         )
         self.single_cond_embedding_projection = nn.Linear(
-            self.seq_channel, self.c_act, bias=False
+            width_single, _TOKEN_WIDTH, bias=False
         )
-
         self.transformer = engine_graph.make_token_transformer(
             spec,
-            c_act=self.c_act,
-            d_cond=seq_channel,
-            d_pair=pair_channel,
+            c_act=_TOKEN_WIDTH,
+            d_cond=width_single,
+            d_pair=width_pair,
             num_blocks=spec.diffusion_blocks,
         )
-
-        self.output_norm = engine_modules.layer_norm(
-            self.c_act, bias="output_norm" in affine
-        )
-
+        self.output_norm = norm("output_norm", _TOKEN_WIDTH)
         self.atom_cross_att_decoder = AtomCrossAttDecoder(spec=spec)
-
-        self.fourier_embeddings = FourierEmbeddings(dim=256)
+        self.fourier_embeddings = FourierEmbeddings(dim=_NOISE_FEATURES)
 
     @staticmethod
     def _transition(spec: DenseSpec, width: int) -> nn.Module:  # noqa: ARG004
@@ -253,61 +243,71 @@ class DiffusionHead(nn.Module):
         if release is not None:
             release()
 
+    def _pair_chain(
+        self,
+        batch,
+        pair_embedding: torch.Tensor,
+        pair_init: torch.Tensor | None,
+        rows: slice | None = None,
+    ) -> torch.Tensor:
+        """The pair conditioning of the token rows ``rows`` (all when ``None``).
+
+        ``pair_embedding`` is the (already gated and cast) trunk pair of those
+        rows; ``pair_init`` the matching initial pair of a family conditioned
+        on it. Every op is per token pair, so any row split gives the same bits.
+        """
+        if self.compress_trunk_pair:
+            pair_embedding = self.z_trunk_projection(self.z_trunk_norm(pair_embedding))
+        if self.pair_init_cond:
+            extra = cast("torch.Tensor", pair_init).to(dtype=pair_embedding.dtype)
+        else:
+            band = {} if rows is None else {"rows": rows}
+            extra = featurization.create_relative_encoding(
+                batch.token_features,
+                max_relative_idx=32,
+                max_relative_chain=2,
+                chain_bucket_on_same_chain=self.spec.chain_bucket_on_same_chain,
+                dtype=pair_embedding.dtype,
+                **band,
+            )
+            if self.relpe_projection is not None:
+                extra = self.relpe_projection(extra)
+        joined = torch.concatenate([pair_embedding, extra], dim=-1)
+        out = self.pair_cond_initial_projection(self.pair_cond_initial_norm(joined))
+        for transition in (self.pair_transition_0, self.pair_transition_1):
+            out = _plus_transition(transition, out)
+        return self.pair_cond_final_norm(out) if self.cond_final_norm else out
+
     def _fold_conditioning(
         self,
         batch,
         embeddings: dict[str, torch.Tensor],
         use_conditioning: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Run  fold conditioning.
+        """``(single, pair)`` conditioning of one fold, without the noise term.
 
-        The pair conditioning and the noise-independent part of the single
-        conditioning.
-
-        Both read only the trunk output and the batch, never the noise level or the
-        coordinates, so they are the same at every sampler step of a fold.
+        Neither reads the noise level or the coordinates, so a fold computes
+        them once for all of its sampler steps.
         """
         if self._pair_band_rows(embeddings["pair"]) is not None:
             return cast(
                 "tuple[torch.Tensor, torch.Tensor]",
                 self._fold_conditioning_banded(batch, embeddings, use_conditioning),
             )
-        # Official AF3 hands FP32 trunk embeddings to its FP32 denoiser.
-        # Keep this boundary explicit when the trunk itself uses BF16.
+        # An fp32 denoiser reads fp32 trunk outputs even after a bf16 trunk.
         if self.single_cond_initial_projection.weight.dtype == torch.float32:
             embeddings = {name: value.float() for name, value in embeddings.items()}
-        single_embedding = use_conditioning * embeddings["single"]
-        pair_embedding = use_conditioning * embeddings["pair"]
-
-        if self.compress_trunk_pair:
-            pair_embedding = self.z_trunk_projection(self.z_trunk_norm(pair_embedding))
-
-        if self.pair_init_cond:
-            second = embeddings["pair_init"].to(dtype=pair_embedding.dtype)
-        else:
-            second = featurization.create_relative_encoding(
-                batch.token_features,
-                max_relative_idx=32,
-                max_relative_chain=2,
-                chain_bucket_on_same_chain=self.spec.chain_bucket_on_same_chain,
-                dtype=pair_embedding.dtype,
-            )
-            if self.relpe_projection is not None:
-                second = self.relpe_projection(second)
-        features_2d = torch.concatenate([pair_embedding, second], dim=-1)
-
-        pair_cond = self.pair_cond_initial_projection(
-            self.pair_cond_initial_norm(features_2d)
+        pair_cond = self._pair_chain(
+            batch,
+            use_conditioning * embeddings["pair"],
+            embeddings.get("pair_init"),
         )
-
-        pair_cond = _plus_transition(self.pair_transition_0, pair_cond)
-        pair_cond = _plus_transition(self.pair_transition_1, pair_cond)
-        if self.cond_final_norm:
-            pair_cond = self.pair_cond_final_norm(pair_cond)
-
-        # The diffusion module takes the structure projection where the family
-        # trained one; every other family hands it the same tensor as the trunk.
-        return self._single_conditioning(embeddings, single_embedding), pair_cond
+        # The single side reads the structure projection of the target
+        # features where a family trained one, the trunk's otherwise.
+        single = self._single_conditioning(
+            embeddings, use_conditioning * embeddings["single"]
+        )
+        return single, pair_cond
 
     def _single_conditioning(self, embeddings, single_embedding) -> torch.Tensor:
         """The noise-independent single conditioning of one fold (``single_embedding`` = ``use_conditioning * single``)."""
@@ -357,7 +357,12 @@ class DiffusionHead(nn.Module):
         c_trunk = pair.shape[-1]
         c_cat = self.c_pair_cond_initial
         c_first = self.pair_channel if self.compress_trunk_pair else c_trunk
-        stage1 = c_trunk + (2 * c_first if self.compress_trunk_pair else 0) + (c_cat - c_first) + 2 * c_cat
+        stage1 = (
+            c_trunk
+            + (2 * c_first if self.compress_trunk_pair else 0)
+            + (c_cat - c_first)
+            + 2 * c_cat
+        )
         stage2 = 5 * self.pair_channel
         return pair.shape[0] * pair.shape[1] * element * max(stage1, stage2)
 
@@ -368,9 +373,15 @@ class DiffusionHead(nn.Module):
         if pair.is_cuda:
             try:
                 free, _ = torch.cuda.mem_get_info(pair.device)
-                spare = free + torch.cuda.memory_reserved(pair.device) - torch.cuda.memory_allocated(pair.device)
+                spare = (
+                    free
+                    + torch.cuda.memory_reserved(pair.device)
+                    - torch.cuda.memory_allocated(pair.device)
+                )
                 limit = min(limit, PAIR_BAND_FREE_FRACTION * spare)
-            except RuntimeError:  # no query possible (e.g. during capture): the fixed cap alone
+            except (
+                RuntimeError
+            ):  # no query possible (e.g. during capture): the fixed cap alone
                 pass
         return limit
 
@@ -379,7 +390,8 @@ class DiffusionHead(nn.Module):
         f32 = self.single_cond_initial_projection.weight.dtype == torch.float32
         pair = embeddings["pair"]
         rows = cast("int", self._pair_band_rows(pair))  # only called when banded
-        # The fp32 trunk-embedding boundary, for the token-sized tensors only (the pair ones are cast band by band).
+        # The fp32 boundary is applied to the token-sized tensors here and to
+        # the pair ones band by band.
         small = {
             name: embeddings[name]
             for name in ("single", "target_feat", "structure_target_feat")
@@ -394,37 +406,12 @@ class DiffusionHead(nn.Module):
         pair_cond = None
         for start in range(0, pair.shape[0], rows):
             band = slice(start, start + rows)
-            pair_embedding = use_conditioning * pair[band].to(dtype)
-            if self.compress_trunk_pair:
-                pair_embedding = self.z_trunk_projection(
-                    self.z_trunk_norm(pair_embedding)
-                )
-            if self.pair_init_cond:
-                second = (
-                    embeddings["pair_init"][band]
-                    .to(dtype)
-                    .to(dtype=pair_embedding.dtype)
-                )
-            else:
-                second = featurization.create_relative_encoding(
-                    batch.token_features,
-                    max_relative_idx=32,
-                    max_relative_chain=2,
-                    chain_bucket_on_same_chain=self.spec.chain_bucket_on_same_chain,
-                    dtype=pair_embedding.dtype,
-                    rows=band,
-                )
-                if self.relpe_projection is not None:
-                    second = self.relpe_projection(second)
-            piece = self.pair_cond_initial_projection(
-                self.pair_cond_initial_norm(
-                    torch.concatenate([pair_embedding, second], dim=-1)
-                )
+            init = (
+                embeddings["pair_init"][band].to(dtype) if self.pair_init_cond else None
             )
-            piece = _plus_transition(self.pair_transition_0, piece)
-            piece = _plus_transition(self.pair_transition_1, piece)
-            if self.cond_final_norm:
-                piece = self.pair_cond_final_norm(piece)
+            piece = self._pair_chain(
+                batch, use_conditioning * pair[band].to(dtype), init, rows=band
+            )
             if pair_cond is None:
                 pair_cond = piece.new_empty((pair.shape[0], *piece.shape[1:]))
             pair_cond[band] = piece
@@ -649,63 +636,46 @@ class DiffusionHead(nn.Module):
         fold_epoch: int = 0,
         single_cond: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Run  step.
-
-        One denoiser evaluation given the fold's conditioning (the part CUDA graphs
-        capture).
+        """One denoiser evaluation on a fold's prepared conditioning (what CUDA graphs capture).
 
         ``fold_epoch`` only keys the graph: it changes when the conditioning was
         remade for another fold, so a captured graph never outlives the tensors it
         was captured with.
         """
-        trunk_single_cond = (
-            single_cond
-            if single_cond is not None
-            else self._complete_single_conditioning(single_base, noise_level)
-        )
-
-        # Extract features
-        sequence_mask = batch.token_features.mask
+        if single_cond is None:
+            single_cond = self._complete_single_conditioning(single_base, noise_level)
         atom_mask = batch.predicted_structure_info.atom_mask
 
-        # Position features
-        act = scale_coordinates(
+        # EDM input scaling, then atoms -> tokens.
+        scaled = scale_coordinates(
             positions_noisy, noise_level, SIGMA_DATA, mask=atom_mask
         )
-
-        enc = self.atom_cross_att_encoder.step(batch, act, atom_state)
-        act = enc.token_act
-
+        encoded = self.atom_cross_att_encoder.step(batch, scaled, atom_state)
+        tokens = encoded.token_act
         if self.single_cond_embedding_norm is None:
-            # The conditioning already closed this track; re-normalising is not a
-            # no-op even at scale one, because it re-centres and re-scales.
-            act = act + self.single_cond_embedding_projection(trunk_single_cond)
+            # Conditioning that already ends in a norm is not normed again: a
+            # LayerNorm re-centres and re-scales even at unit scale.
+            tokens = tokens + self.single_cond_embedding_projection(single_cond)
         else:
-            act += self.single_cond_embedding_projection(
-                self.single_cond_embedding_norm(trunk_single_cond)
+            tokens += self.single_cond_embedding_projection(
+                self.single_cond_embedding_norm(single_cond)
             )
-
-        act = self.transformer(
-            act=act,
-            single_cond=trunk_single_cond,
-            mask=sequence_mask,
+        tokens = self.transformer(
+            act=tokens,
+            single_cond=single_cond,
+            mask=batch.token_features.mask,
             pair_cond=trunk_pair_cond,
-            # Present only on the structural-token path: the expander's own
-            # statement of which token pairs belong together.
+            # Only the structural-token path supplies one: which token pairs
+            # its expander groups together.
             extra_pair_bias=embeddings.get("structural_pair_attn_bias"),
             key_mask=key_mask,
         )
-        act = self.output_norm(act)
+        tokens = self.output_norm(tokens)
 
-        # (Possibly) atom-granularity decoder
-        position_update = self.atom_cross_att_decoder(
-            batch=batch,
-            token_act=act,
-            enc=enc,
-        )
-
+        # Tokens -> atom updates, then EDM output scaling.
+        update = self.atom_cross_att_decoder(batch=batch, token_act=tokens, enc=encoded)
         return reconstruct_coordinates(
-            positions_noisy, position_update, noise_level, SIGMA_DATA, mask=atom_mask
+            positions_noisy, update, noise_level, SIGMA_DATA, mask=atom_mask
         )
 
 

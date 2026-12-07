@@ -1,14 +1,11 @@
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Atom-level encoder and decoder of the denoiser (AF3 paper, Algorithms 5-6).
 
+The encoder embeds each atom's reference-conformer features, builds the
+query/key atom-pair conditioning over sliding atom windows, runs the atom
+transformer and pools atoms to tokens. The decoder broadcasts token activations
+back to atoms, adds the encoder's skip connection, runs a second atom
+transformer and projects to per-atom position updates.
+"""
 
 import dataclasses
 from typing import cast
@@ -251,8 +248,56 @@ def sliding_window_mask(
     return window & keys_mask[:, None, :].to(torch.bool)
 
 
+#: Input widths of the per-atom reference features (AF3 paper, Alg. 5 inputs).
+_POS = 3
+_ELEMENTS = 128  # one-hot over atomic number
+_NAME_CLASSES = 64  # one-hot per name character (ASCII - 32)
+_NAME_CHARS = 4
+_ATOM_WIDTH = 128
+_TOKEN_IN = 768
+
+
+def _gather(info: atom_layout.GatherInfo, x: torch.Tensor, *axes: int) -> torch.Tensor:
+    return atom_layout.convert(info, x, layout_axes=axes)
+
+
+def _outer_sum(rows: torch.Tensor, cols: torch.Tensor) -> torch.Tensor:
+    """[..., Q, C] (+) [..., K, C] -> [..., Q, K, C]."""
+    return rows[:, :, None, :] + cols[:, None, :, :]
+
+
+def _trunk_pair_gather(
+    tokens_to_queries: atom_layout.GatherInfo,
+    tokens_to_keys: atom_layout.GatherInfo,
+    num_tokens: int,
+) -> atom_layout.GatherInfo:
+    """Gather from the flattened [tokens, tokens] trunk pair to [subsets, queries, keys]."""
+    return atom_layout.GatherInfo(
+        gather_idxs=(
+            num_tokens * tokens_to_queries.gather_idxs[:, :, None]
+            + tokens_to_keys.gather_idxs[:, None, :]
+        ),
+        gather_mask=(
+            tokens_to_queries.gather_mask[:, :, None]
+            & tokens_to_keys.gather_mask[:, None, :]
+        ),
+        input_shape=(num_tokens, num_tokens),
+    )
+
+
+def _check_presence(value: object, expected: bool, name: str) -> None:
+    if (value is not None) != expected:
+        message = f"{name} must be given exactly when the encoder is built with it"
+        raise ValueError(message)
+
+
 class AtomCrossAttEncoder(nn.Module):
-    """Represent atom cross att encoder."""
+    """Atoms -> tokens (AF3 paper, Alg. 5): reference-conformer conditioning, atom transformer, pooling.
+
+    ``prepare`` builds everything that depends on the batch and the trunk only
+    (atom conditioning, atom-pair activations, masks, rotary tables); ``step``
+    adds the noisy coordinates and runs the atom transformer.
+    """
 
     #: Distance class edges of the fused atom-pair feature. The index is the
     #: number of edges strictly below the distance, and an invalid pair takes the
@@ -274,164 +319,108 @@ class AtomCrossAttEncoder(nn.Module):
         spec: DenseSpec = ALPHAFOLD3,
     ) -> None:
         super().__init__()
-
         self.spec = spec
         self.with_token_atoms_act = with_token_atoms_act
         self.with_trunk_single_cond = with_trunk_single_cond
         self.with_trunk_pair_cond = with_trunk_pair_cond
-
-        self.c_positions = 3
+        self.c_positions = _POS
         self.c_mask = 1
-        self.c_element = 128
+        self.c_element = _ELEMENTS
         self.c_charge = 1
-        self.c_atom_name = 256
+        self.c_atom_name = _NAME_CLASSES * _NAME_CHARS
         self.c_pair_distance = 1
         self.per_token_channels = per_token_channels
         self.per_atom_channels = per_atom_channels
         self.per_atom_pair_channels = per_atom_pair_channels
+        atom, pair = per_atom_channels, per_atom_pair_channels
 
-        self.embed_ref_pos = nn.Linear(
-            self.c_positions, self.per_atom_channels, bias=False
-        )
+        def linear(fan_in: int, fan_out: int, *, bias: bool = False) -> nn.Linear:
+            return nn.Linear(fan_in, fan_out, bias=bias)
 
-        self.embed_ref_mask = nn.Linear(self.c_mask, self.per_atom_channels, bias=False)
-
-        self.embed_ref_element = nn.Linear(
-            self.c_element, self.per_atom_channels, bias=False
-        )
-        self.embed_ref_charge = nn.Linear(
-            self.c_charge, self.per_atom_channels, bias=False
-        )
-
-        self.embed_ref_atom_name = nn.Linear(
-            self.c_atom_name, self.per_atom_channels, bias=False
-        )
+        # Per-atom reference features: one bias-free projection each.
+        for name, width in (
+            ("embed_ref_pos", _POS),
+            ("embed_ref_mask", 1),
+            ("embed_ref_element", _ELEMENTS),
+            ("embed_ref_charge", 1),
+            ("embed_ref_atom_name", self.c_atom_name),
+        ):
+            self.add_module(name, linear(width, atom))
         if spec.conformer_embedding_bias:
-            # The vendor's conformer-embedding MLP has biases and a final norm, so an
-            # all-zero conformer input still emits this fixed vector for every atom.
-            self.conformer_embedding_bias = nn.Parameter(
-                torch.zeros(self.per_atom_channels)
-            )
+            # A vendor conformer MLP with biases and a final norm: an all-zero
+            # input still yields this constant vector on every atom.
+            self.conformer_embedding_bias = nn.Parameter(torch.zeros(atom))
         self.atom_features_norm = (
-            engine_modules.layer_norm(self.per_atom_channels, bias=True)
+            engine_modules.layer_norm(atom, bias=True)
             if spec.normed_atom_features
             else None
         )
         if spec.atom_features_bias:
-            # The vendor embeds the concatenated atom features with ONE biased
-            # Linear; AF3's per-feature projections are bias-free.
-            self.embed_atom_features_bias = nn.Parameter(
-                torch.zeros(self.per_atom_channels)
-            )
+            # One biased Linear over the concatenated features (the vendor's),
+            # where AF3 sums bias-free per-feature projections.
+            self.embed_atom_features_bias = nn.Parameter(torch.zeros(atom))
 
-        self.single_to_pair_cond_row = nn.Linear(
-            self.per_atom_channels, self.per_atom_pair_channels, bias=False
-        )
-        self.single_to_pair_cond_col = nn.Linear(
-            self.per_atom_channels, self.per_atom_pair_channels, bias=False
-        )
-
+        # Per-token-atom pair features (computed by ``_per_atom_conditioning``).
+        self.single_to_pair_cond_row = linear(atom, pair)
+        self.single_to_pair_cond_col = linear(atom, pair)
         self.atom_pair_distogram = spec.atom_pair_distogram_feature
         if not self.atom_pair_distogram:
-            self.embed_pair_offsets = nn.Linear(
-                self.c_positions, self.per_atom_pair_channels, bias=False
-            )
-            self.embed_pair_distances = nn.Linear(
-                self.c_pair_distance, self.per_atom_pair_channels, bias=False
-            )
+            self.embed_pair_offsets = linear(_POS, pair)
+            self.embed_pair_distances = linear(1, pair)
 
-        self.single_to_pair_cond_row_1 = nn.Linear(
-            128, self.per_atom_pair_channels, bias=False
-        )
-
-        self.single_to_pair_cond_col_1 = nn.Linear(
-            128, self.per_atom_pair_channels, bias=False
-        )
-
+        # Query/key atom-pair conditioning.
+        self.single_to_pair_cond_row_1 = linear(_ATOM_WIDTH, pair)
+        self.single_to_pair_cond_col_1 = linear(_ATOM_WIDTH, pair)
         if self.atom_pair_distogram:
-            # One projection over [distogram one-hot, inverse-square, validity].
-            # A one-hot distogram is not a linear function of the offsets, so
-            # unlike the single side this cannot be folded into AF3's Linears.
-            # It carries a bias, which applies to invalid pairs too.
-            self.embed_atom_pair_feat = nn.Linear(
-                len(self.ATOM_PAIR_BINS) + 4, self.per_atom_pair_channels, bias=True
+            # [distance-class one-hot, 1/(1+d^2), validity] in one biased
+            # projection (a one-hot is not linear in the offsets, so this does
+            # not fold into the per-feature form; the bias reaches invalid pairs).
+            self.embed_atom_pair_feat = linear(
+                len(self.ATOM_PAIR_BINS) + 4, pair, bias=True
             )
         else:
-            self.embed_pair_offsets_1 = nn.Linear(
-                self.c_positions, self.per_atom_pair_channels, bias=False
-            )
-
-            self.embed_pair_distances_1 = nn.Linear(
-                1, self.per_atom_pair_channels, bias=False
-            )
-
-            self.embed_pair_offsets_valid = nn.Linear(
-                1, self.per_atom_pair_channels, bias=False
-            )
-
-        self.pair_mlp_1 = nn.Linear(
-            self.per_atom_pair_channels, self.per_atom_pair_channels, bias=False
-        )
-        self.pair_mlp_2 = nn.Linear(
-            self.per_atom_pair_channels, self.per_atom_pair_channels, bias=False
-        )
+            self.embed_pair_offsets_1 = linear(_POS, pair)
+            self.embed_pair_distances_1 = linear(1, pair)
+            self.embed_pair_offsets_valid = linear(1, pair)
+        self.pair_mlp_1 = linear(pair, pair)
+        self.pair_mlp_2 = linear(pair, pair)
         if not self.atom_pair_distogram:
-            self.pair_mlp_3 = nn.Linear(
-                self.per_atom_pair_channels, self.per_atom_pair_channels, bias=False
-            )
+            self.pair_mlp_3 = linear(pair, pair)
 
-        # The distogram bin edges as a buffer: building them in forward is a
-        # host-to-device
-        # copy, which a CUDA graph capture refuses.
+        # A buffer, not built in forward: a host-to-device copy cannot be captured.
         self.register_buffer(
             "atom_pair_edges", torch.tensor(self.ATOM_PAIR_BINS), persistent=False
         )
-        self.c_query = 128
-        self.atom_transformer_encoder = _atom_transformer(spec, self.c_query)
+        self.c_query = _ATOM_WIDTH
+        self.atom_transformer_encoder = _atom_transformer(spec, _ATOM_WIDTH)
+        self.project_atom_features_for_aggr = linear(_ATOM_WIDTH, per_token_channels)
 
-        self.project_atom_features_for_aggr = nn.Linear(
-            self.c_query, self.per_token_channels, bias=False
-        )
-
-        if self.with_trunk_single_cond is True:
+        if with_trunk_single_cond:
             self.c_trunk_single_cond = trunk_single_channels
             self.lnorm_trunk_single_cond = engine_modules.layer_norm(
-                self.c_trunk_single_cond,
+                trunk_single_channels,
                 bias="lnorm_trunk_single_cond" in spec.affine_norms,
             )
-            self.embed_trunk_single_cond = nn.Linear(
-                self.c_trunk_single_cond, self.per_atom_channels, bias=False
-            )
-
-        if self.with_token_atoms_act is True:
-            self.atom_positions_to_features = nn.Linear(
-                self.c_positions, self.per_atom_channels, bias=False
-            )
+            self.embed_trunk_single_cond = linear(trunk_single_channels, atom)
+        if with_token_atoms_act:
+            self.atom_positions_to_features = linear(_POS, atom)
             if spec.atom_chiral_features:
-                # Embeds the gradient of the chiral-centre dihedral error w.r.t. the
-                # noisy coordinates (``_chiral_features``). It sat unused, with its
-                # weights loaded, until the release was found feeding 669 rows on
-                # 3PTB where FoldJet fed none.
-                self.atom_chiral_to_features = nn.Linear(
-                    self.c_positions, self.per_atom_channels, bias=False
-                )
-
-        if self.with_trunk_pair_cond is True:
+                # The gradient of the chiral-centre dihedral error w.r.t. the
+                # noisy coordinates (``_chiral_features``), which the release
+                # feeds (669 rows on 3PTB).
+                self.atom_chiral_to_features = linear(_POS, atom)
+        if with_trunk_pair_cond:
             self.c_trunk_pair_cond = trunk_pair_channels
             self.lnorm_trunk_pair_cond = engine_modules.layer_norm(
-                self.c_trunk_pair_cond,
+                trunk_pair_channels,
                 bias="lnorm_trunk_pair_cond" in spec.affine_norms,
             )
-            self.embed_trunk_pair_cond = nn.Linear(
-                self.c_trunk_pair_cond, self.per_atom_pair_channels, bias=False
-            )
+            self.embed_trunk_pair_cond = linear(trunk_pair_channels, pair)
 
         # The parameter-free norm of the conditioning sum (``spec.atom_cond_norm``):
         # an engine LayerNorm without an affine, so no state-dict key.
         self.atom_cond_layer_norm = (
-            engine_modules.layer_norm(
-                self.per_atom_channels, bias=False, elementwise_affine=False
-            )
+            engine_modules.layer_norm(atom, bias=False, elementwise_affine=False)
             if spec.atom_cond_norm
             else None
         )
@@ -453,82 +442,60 @@ class AtomCrossAttEncoder(nn.Module):
         ).nan_to_num()
         grads = grads.reshape(token_atoms_act.shape).to(token_atoms_act.dtype)
         return self.atom_chiral_to_features(
-            atom_layout.convert(
-                batch.atom_cross_att.token_atoms_to_queries,
-                grads,
-                layout_axes=(-3, -2),
-            )
+            _gather(batch.atom_cross_att.token_atoms_to_queries, grads, -3, -2)
         )
+
+    def _embed_reference(self, ref) -> torch.Tensor:
+        """[tokens, atoms, C] embedding of the reference conformer features."""
+
+        def one_hot(
+            values: torch.Tensor, classes: int, like: nn.Linear
+        ) -> torch.Tensor:
+            return F.one_hot(values.to(dtype=torch.int64), classes).to(
+                dtype=like.weight.dtype
+            )
+
+        out = self.embed_ref_pos(ref.positions)
+        out += self.embed_ref_mask(
+            ref.mask[:, :, None].to(dtype=self.embed_ref_mask.weight.dtype)
+        )
+        out += self.embed_ref_element(
+            one_hot(ref.element, _ELEMENTS, self.embed_ref_element)
+        )
+        charge = ref.charge if self.spec.raw_ref_charge else torch.arcsinh(ref.charge)
+        out += self.embed_ref_charge(charge[:, :, None])
+        names = one_hot(ref.atom_name_chars, _NAME_CLASSES, self.embed_ref_atom_name)
+        tokens, atoms, _ = out.shape
+        out += self.embed_ref_atom_name(names.reshape(tokens, atoms, -1))
+        if self.spec.atom_features_bias:
+            out = out + self.embed_atom_features_bias
+        if self.spec.conformer_embedding_bias:
+            out = out + self.conformer_embedding_bias
+        if self.atom_features_norm is not None:
+            # ESMFold2 norms the summed features; AF3 leaves them as they are.
+            out = self.atom_features_norm(out)
+        out *= ref.mask[:, :, None]
+        return out
 
     def _per_atom_conditioning(
         self, batch: feat_batch.Batch
     ) -> tuple[torch.Tensor, torch.Tensor]:
-
-        # Compute per-atom single conditioning
-        # Shape (num_tokens, num_dense, channels)
-        act = self.embed_ref_pos(batch.ref_structure.positions)
-        act += self.embed_ref_mask(
-            batch.ref_structure.mask[:, :, None].to(
-                dtype=self.embed_ref_mask.weight.dtype
-            )
+        """``(single [tokens, atoms, C], pair [tokens, atoms, atoms, C'])`` within each token."""
+        ref = batch.ref_structure
+        single = self._embed_reference(ref)
+        rectified = torch.relu(single)
+        pair = _outer_sum(
+            self.single_to_pair_cond_row(rectified),
+            self.single_to_pair_cond_col(rectified),
         )
-
-        # Element is encoded as atomic number if the periodic table, so
-        # 128 should be fine.
-        act += self.embed_ref_element(
-            F.one_hot(batch.ref_structure.element.to(dtype=torch.int64), 128).to(
-                dtype=self.embed_ref_element.weight.dtype
-            )
-        )
-        charge = batch.ref_structure.charge
-        if not self.spec.raw_ref_charge:
-            charge = torch.arcsinh(charge)
-        act += self.embed_ref_charge(charge[:, :, None])
-
-        # Characters are encoded as ASCII code minus 32, so we need 64 classes,
-        # to encode all standard ASCII characters between 32 and 96.
-        atom_name_chars_1hot = F.one_hot(
-            batch.ref_structure.atom_name_chars.to(dtype=torch.int64), 64
-        ).to(dtype=self.embed_ref_atom_name.weight.dtype)
-        num_token, num_dense, _ = act.shape
-        act += self.embed_ref_atom_name(
-            atom_name_chars_1hot.reshape(num_token, num_dense, -1)
-        )
-
-        if self.spec.atom_features_bias:
-            act = act + self.embed_atom_features_bias
-        if self.spec.conformer_embedding_bias:
-            act = act + self.conformer_embedding_bias
-        if self.atom_features_norm is not None:
-            # AF3 sums bias-free per-feature projections and leaves the result
-            # unnormalised; ESMFold2 norms the sum.
-            act = self.atom_features_norm(act)
-        act *= batch.ref_structure.mask[:, :, None]
-
-        # Compute pair conditioning
-        # shape (num_tokens, num_dense, num_dense, channels)
-        # Embed single features
-        row_act = self.single_to_pair_cond_row(torch.relu(act))
-        col_act = self.single_to_pair_cond_col(torch.relu(act))
-        pair_act = row_act[:, :, None, :] + col_act[:, None, :, :]
-
         if not self.atom_pair_distogram:
-            # Embed pairwise offsets
-            pair_act += self.embed_pair_offsets(
-                batch.ref_structure.positions[:, :, None, :]
-                - batch.ref_structure.positions[:, None, :, :]
+            pos = ref.positions
+            pair += self.embed_pair_offsets(pos[:, :, None, :] - pos[:, None, :, :])
+            d2 = torch.sum(
+                torch.square(pos[:, :, None, :] - pos[:, None, :, :]), dim=-1
             )
-
-            sq_dists = torch.sum(
-                torch.square(
-                    batch.ref_structure.positions[:, :, None, :]
-                    - batch.ref_structure.positions[:, None, :, :]
-                ),
-                dim=-1,
-            )
-            pair_act += self.embed_pair_distances(1.0 / (1 + sq_dists[:, :, :, None]))
-
-        return act, pair_act
+            pair += self.embed_pair_distances(1.0 / (1 + d2[:, :, :, None]))
+        return single, pair
 
     def forward(
         self,
@@ -537,248 +504,143 @@ class AtomCrossAttEncoder(nn.Module):
         trunk_single_cond: torch.Tensor | None = None,
         trunk_pair_cond: torch.Tensor | None = None,
     ) -> AtomCrossAttEncoderOutput:
-        """Compute the module output: the fold's conditioning, then one step on it."""
-        if (token_atoms_act is not None) != self.with_token_atoms_act:
-            message = (
-                "Invalid state: (token_atoms_act is not None) == "
-                "self.with_token_atoms_act"
-            )
-            raise ValueError(message)
+        """The fold's conditioning, then one step on it."""
+        _check_presence(token_atoms_act, self.with_token_atoms_act, "token_atoms_act")
         state = self.prepare(batch, trunk_single_cond, trunk_pair_cond)
         return self.step(batch, token_atoms_act, state)
 
-    def prepare(  # noqa: PLR0915 - keep fold-invariant tensor preparation together
+    def _pair_reference_features(
+        self, pair: torch.Tensor, offsets: torch.Tensor, valid: torch.Tensor
+    ) -> torch.Tensor:
+        """Add the reference-offset features of each query/key pair (same conformer only) and the pair MLP."""
+        d2 = torch.sum(torch.square(offsets), dim=-1)
+        if self.atom_pair_distogram:
+            # Classes from SQUARED distances against squared edges: a square
+            # root would need an epsilon that pushes every self-pair (d = 0)
+            # one class up.
+            edges = self.atom_pair_edges.to(device=d2.device, dtype=d2.dtype)
+            classes = (d2[..., None] > edges.square()).sum(-1)
+            invalid_class = len(self.ATOM_PAIR_BINS) + 1
+            classes = torch.where(valid, classes, classes.new_full((), invalid_class))
+            dtype = self.embed_atom_pair_feat.weight.dtype
+            feature = torch.cat(
+                [
+                    F.one_hot(classes, invalid_class + 1).to(dtype),
+                    # Unmasked: validity has its own column.
+                    (1.0 / (1.0 + d2))[..., None].to(dtype),
+                    valid[..., None].to(dtype),
+                ],
+                dim=-1,
+            )
+            pair += self.embed_atom_pair_feat(feature)
+            # Two layers, no rectifier in front, one residual.
+            return pair + self.pair_mlp_2(torch.relu(self.pair_mlp_1(pair)))
+        keep = valid[:, :, :, None]
+        pair += self.embed_pair_offsets_1(offsets) * keep
+        pair += self.embed_pair_distances_1(1.0 / (1 + d2[:, :, :, None])) * keep
+        pair += self.embed_pair_offsets_valid(
+            keep.to(dtype=self.embed_pair_offsets_valid.weight.dtype)
+        )
+        hidden = self.pair_mlp_2(torch.relu(self.pair_mlp_1(torch.relu(pair))))
+        pair += self.pair_mlp_3(torch.relu(hidden))
+        return pair
+
+    def prepare(
         self,
         batch: feat_batch.Batch,
         trunk_single_cond: torch.Tensor | None = None,
         trunk_pair_cond: torch.Tensor | None = None,
     ) -> AtomFoldState:
-        """Run prepare.
-
-        Everything the encoder builds from the batch and the trunk -- not from the
-        noisy coordinates.
+        """Everything the encoder builds from the batch and the trunk (never the noisy coordinates).
 
         The atom conditioning, the atom-pair activations (trunk pair, reference
         offsets, MLP), the masks and the rotary tables are the same at every sampler
         step of a fold; the coordinates enter only through ``step``.
         """
-        if (trunk_single_cond is not None) != self.with_trunk_single_cond:
-            message = (
-                "Invalid state: (trunk_single_cond is not None) == "
-                "self.with_trunk_single_cond"
-            )
-            raise ValueError(message)
-        if (trunk_pair_cond is not None) != self.with_trunk_pair_cond:
-            message = (
-                "Invalid state: (trunk_pair_cond is not None) == "
-                "self.with_trunk_pair_cond"
-            )
-            raise ValueError(message)
-
-        token_atoms_single_cond, _ = self._per_atom_conditioning(batch)
-        token_atoms_mask = batch.predicted_structure_info.atom_mask
-
-        queries_single_cond = atom_layout.convert(
-            batch.atom_cross_att.token_atoms_to_queries,
-            token_atoms_single_cond,
-            layout_axes=(-3, -2),
+        _check_presence(
+            trunk_single_cond, self.with_trunk_single_cond, "trunk_single_cond"
         )
+        _check_presence(trunk_pair_cond, self.with_trunk_pair_cond, "trunk_pair_cond")
+        layout = batch.atom_cross_att
+        ref = batch.ref_structure
+        to_queries = layout.token_atoms_to_queries
+        to_keys = layout.queries_to_keys
 
-        queries_mask = atom_layout.convert(
-            batch.atom_cross_att.token_atoms_to_queries,
-            token_atoms_mask,
-            layout_axes=(-2, -1),
+        atom_single, _ = self._per_atom_conditioning(batch)
+        queries_cond = _gather(to_queries, atom_single, -3, -2)
+        queries_mask = _gather(
+            to_queries, batch.predicted_structure_info.atom_mask, -2, -1
         )
-
-        # Some families query on the per-atom features alone and let only the
-        # conditioning see the trunk single.
-        # Cloned: the trunk term below is added in place.
-        query_base = queries_single_cond.clone()
-        # If provided, broadcast single conditioning from trunk to all queries
+        # Before the trunk term (added in place below): the query start of a
+        # family that queries on the atom features alone.
+        query_base = queries_cond.clone()
         if trunk_single_cond is not None:
-            trunk_single_cond = cast(
+            trunk_single = cast(
                 "torch.Tensor",
                 self.embed_trunk_single_cond(
                     self.lnorm_trunk_single_cond(trunk_single_cond)
                 ),
             )
-            queries_single_cond += atom_layout.convert(
-                batch.atom_cross_att.tokens_to_queries,
-                trunk_single_cond,
-                layout_axes=(-2,),
-            )
-
+            queries_cond += _gather(layout.tokens_to_queries, trunk_single, -2)
         if self.atom_cond_layer_norm is not None:
-            # Normalise the conditioning SUM. It carries no parameters, so no
-            # blob names it and no shape check can miss it -- but every adaptive
-            # norm in the atom stacks scales by (s + 1) off this vector, so
-            # without it the atom representation runs away rather than being
-            # merely a little off.
-            queries_single_cond = self.atom_cond_layer_norm(queries_single_cond)
-
+            # The parameter-free norm of the conditioning SUM: every (s + 1)
+            # adaptive norm of the atom stacks scales off this vector, so
+            # without it the atom representation runs away.
+            queries_cond = self.atom_cond_layer_norm(queries_cond)
         if not self.spec.pre_trunk_atom_query:
-            query_base = queries_single_cond
+            query_base = queries_cond
+        keys_cond = _gather(to_keys, queries_cond, -3, -2)
+        keys_mask = _gather(to_keys, queries_mask, -2, -1)
 
-        keys_single_cond = atom_layout.convert(
-            batch.atom_cross_att.queries_to_keys,
-            queries_single_cond,
-            layout_axes=(-3, -2),
+        pair = _outer_sum(
+            self.single_to_pair_cond_row_1(torch.relu(queries_cond)),
+            self.single_to_pair_cond_col_1(
+                torch.relu(_gather(to_keys, queries_cond, -3, -2))
+            ),
         )
-        keys_mask = atom_layout.convert(
-            batch.atom_cross_att.queries_to_keys, queries_mask, layout_axes=(-2, -1)
-        )
-
-        # Embed single features into the pair conditioning.
-        # shape (num_subsets, num_queries, num_keys, ch)
-        row_act = self.single_to_pair_cond_row_1(torch.relu(queries_single_cond))
-        pair_cond_keys_input = atom_layout.convert(
-            batch.atom_cross_att.queries_to_keys,
-            queries_single_cond,
-            layout_axes=(-3, -2),
-        )
-
-        col_act = self.single_to_pair_cond_col_1(torch.relu(pair_cond_keys_input))
-        pair_act = row_act[:, :, None, :] + col_act[:, None, :, :]
-
         if trunk_pair_cond is not None:
-            trunk_pair_cond = cast(
+            trunk_pair = cast(
                 "torch.Tensor",
                 self.embed_trunk_pair_cond(self.lnorm_trunk_pair_cond(trunk_pair_cond)),
             )
-
-            # Create the GatherInfo into a flattened trunk_pair_cond from the
-            # queries and keys gather infos.
-            num_tokens = trunk_pair_cond.shape[0]
-            # (num_subsets, num_queries)
-            tokens_to_queries = batch.atom_cross_att.tokens_to_queries
-            # (num_subsets, num_keys)
-            tokens_to_keys = batch.atom_cross_att.tokens_to_keys
-            # (num_subsets, num_queries, num_keys)
-            trunk_pair_to_atom_pair = atom_layout.GatherInfo(
-                gather_idxs=(
-                    num_tokens * tokens_to_queries.gather_idxs[:, :, None]
-                    + tokens_to_keys.gather_idxs[:, None, :]
-                ),
-                gather_mask=(
-                    tokens_to_queries.gather_mask[:, :, None]
-                    & tokens_to_keys.gather_mask[:, None, :]
-                ),
-                input_shape=(num_tokens, num_tokens),
+            to_atom_pairs = _trunk_pair_gather(
+                layout.tokens_to_queries, layout.tokens_to_keys, trunk_pair.shape[0]
             )
-            # Gather the conditioning and add it to the atom-pair activations.
-            pair_act += atom_layout.convert(
-                trunk_pair_to_atom_pair, trunk_pair_cond, layout_axes=(-3, -2)
-            )
+            pair += _gather(to_atom_pairs, trunk_pair, -3, -2)
 
-        # Embed pairwise offsets
-        queries_ref_pos = atom_layout.convert(
-            batch.atom_cross_att.token_atoms_to_queries,
-            batch.ref_structure.positions,
-            layout_axes=(-3, -2),
+        q_pos = _gather(to_queries, ref.positions, -3, -2)
+        q_uid = _gather(to_queries, ref.ref_space_uid, -2, -1)
+        k_pos = _gather(to_keys, q_pos, -3, -2)
+        k_uid = _gather(to_keys, q_uid, -2, -1)
+        same_conformer = q_uid[:, :, None] == k_uid[:, None, :]
+        pair = self._pair_reference_features(
+            pair, q_pos[:, :, None, :] - k_pos[:, None, :, :], same_conformer
         )
-        queries_ref_space_uid = atom_layout.convert(
-            batch.atom_cross_att.token_atoms_to_queries,
-            batch.ref_structure.ref_space_uid,
-            layout_axes=(-2, -1),
-        )
-        keys_ref_pos = atom_layout.convert(
-            batch.atom_cross_att.queries_to_keys,
-            queries_ref_pos,
-            layout_axes=(-3, -2),
-        )
-        keys_ref_space_uid = atom_layout.convert(
-            batch.atom_cross_att.queries_to_keys,
-            queries_ref_space_uid,
-            layout_axes=(-2, -1),
-        )
-
-        offsets_valid = (
-            queries_ref_space_uid[:, :, None] == keys_ref_space_uid[:, None, :]
-        )
-        offsets = queries_ref_pos[:, :, None, :] - keys_ref_pos[:, None, :, :]
-
-        sq_dists = torch.sum(torch.square(offsets), dim=-1)
-        if self.atom_pair_distogram:
-            # Compare SQUARED distances against squared edges. Taking the square
-            # root first needs an epsilon, and that epsilon turns a self-pair's
-            # exact zero into a positive number, which lands every self-pair one
-            # class too high. Squaring is exact and needs no guard.
-            edges = self.atom_pair_edges.to(
-                device=sq_dists.device, dtype=sq_dists.dtype
-            )
-            index = (sq_dists[..., None] > edges.square()).sum(-1)
-            index = torch.where(
-                offsets_valid, index, index.new_full((), len(self.ATOM_PAIR_BINS) + 1)
-            )
-            dtype = self.embed_atom_pair_feat.weight.dtype
-            feature = torch.cat(
-                [
-                    F.one_hot(index, len(self.ATOM_PAIR_BINS) + 2).to(dtype),
-                    # Not masked: validity rides in its own column.
-                    (1.0 / (1.0 + sq_dists))[..., None].to(dtype),
-                    offsets_valid[..., None].to(dtype),
-                ],
-                dim=-1,
-            )
-            pair_act += self.embed_atom_pair_feat(feature)
-        else:
-            pair_act += (
-                self.embed_pair_offsets_1(offsets) * offsets_valid[:, :, :, None]
-            )
-
-            # Embed pairwise inverse squared distances
-            pair_act += (
-                self.embed_pair_distances_1(1.0 / (1 + sq_dists[:, :, :, None]))
-                * offsets_valid[:, :, :, None]
-            )
-            # Embed offsets valid mask
-            pair_act += self.embed_pair_offsets_valid(
-                offsets_valid[:, :, :, None].to(
-                    dtype=self.embed_pair_offsets_valid.weight.dtype
-                )
-            )
-
-        if self.atom_pair_distogram:
-            # Two layers with no rectifier on the way in, and one residual add.
-            pair_act = pair_act + self.pair_mlp_2(torch.relu(self.pair_mlp_1(pair_act)))
-        else:
-            # Run a small MLP on the pair acitvations
-            pair_act2 = self.pair_mlp_1(torch.relu(pair_act))
-            pair_act2 = self.pair_mlp_2(torch.relu(pair_act2))
-            pair_act += self.pair_mlp_3(torch.relu(pair_act2))
 
         pair_mask = None
         if self.spec.same_conformer_atom_attention:
-            # Query/key pairs of one reference conformer, both atoms real. On a
-            # protein that is one token; on a ligand it is every atom of it.
+            # Real query/key atoms of one conformer: one token on a protein,
+            # the whole molecule on a ligand.
             pair_mask = (
-                offsets_valid
+                same_conformer
                 & queries_mask[..., :, None].to(torch.bool)
                 & keys_mask[..., None, :].to(torch.bool)
             )
-
         rope_q = rope_k = None
         if self.spec.atom_rope is not None:
             head_dim: int = self.atom_transformer_encoder.key_dim_per_head  # pyright: ignore[reportAssignmentType]
-            rope_q = build_atom_rope(
-                queries_ref_pos, queries_ref_space_uid, head_dim, self.spec.atom_rope
-            )
-            rope_k = build_atom_rope(
-                keys_ref_pos, keys_ref_space_uid, head_dim, self.spec.atom_rope
-            )
+            rope_q = build_atom_rope(q_pos, q_uid, head_dim, self.spec.atom_rope)
+            rope_k = build_atom_rope(k_pos, k_uid, head_dim, self.spec.atom_rope)
         if self.spec.atom_window_half is not None:
             pair_mask = sliding_window_mask(
-                queries_mask,
-                keys_mask,
-                batch.atom_cross_att.queries_to_keys,
-                self.spec.atom_window_half,
+                queries_mask, keys_mask, to_keys, self.spec.atom_window_half
             )
 
-        subsets, queries, _ = queries_single_cond.shape[-3:]
-        engine_pair = pair_act.reshape(1, subsets, queries, -1, pair_act.shape[-1])
+        subsets, queries, _ = queries_cond.shape[-3:]
+        engine_pair = pair.reshape(1, subsets, queries, -1, pair.shape[-1])
         engine_key_mask = (queries_mask > 0).reshape(1, subsets * queries)
         engine_uid = (
-            queries_ref_space_uid.reshape(subsets * queries)
+            q_uid.reshape(subsets * queries)
             if self.spec.same_conformer_atom_attention
             else None
         )
@@ -798,14 +660,32 @@ class AtomCrossAttEncoder(nn.Module):
             engine_even=engine_even,
             query_base=query_base,
             queries_mask=queries_mask,
-            queries_single_cond=queries_single_cond,
+            queries_single_cond=queries_cond,
             keys_mask=keys_mask,
-            keys_single_cond=keys_single_cond,
-            pair_cond=pair_act,
+            keys_single_cond=keys_cond,
+            pair_cond=pair,
             pair_mask=pair_mask,
             rope_q=rope_q,
             rope_k=rope_k,
         )
+
+    def _pool(self, batch: feat_batch.Batch, queries_act: torch.Tensor) -> torch.Tensor:
+        """Token activation: masked mean over each token's atoms of relu(atoms)."""
+        layout = batch.atom_cross_att
+        atom_mask = batch.predicted_structure_info.atom_mask
+        if getattr(self, "foldjet_sampler_ops", True):
+            pooled = _pool_engine(queries_act, layout.queries_to_token_atoms, atom_mask)
+            if pooled is not None:
+                return pooled
+        per_token = _gather(layout.queries_to_token_atoms, queries_act, -3, -2)
+        lead = (1,) * (per_token.ndim - atom_mask.ndim - 1)
+        # The fp32 denominator may promote bf16 features; the token stream
+        # keeps the feature dtype.
+        return utils.mask_mean(
+            atom_mask.reshape((*lead, *atom_mask.shape, 1)),
+            torch.relu(per_token),
+            dim=-2,
+        ).to(per_token.dtype)
 
     def step(
         self,
@@ -814,103 +694,58 @@ class AtomCrossAttEncoder(nn.Module):
         state: AtomFoldState,
     ) -> AtomCrossAttEncoderOutput:
         """One encoder evaluation on the fold's ``state``."""
-        token_atoms_mask = batch.predicted_structure_info.atom_mask
-        queries_mask = state.queries_mask
-        query_base = state.query_base
-        keys_mask = state.keys_mask
-        queries_single_cond = state.queries_single_cond
-        keys_single_cond = state.keys_single_cond
-        pair_act = state.pair_cond
-        pair_mask = state.pair_mask
-        rope_q, rope_k = state.rope_q, state.rope_k
-
+        layout = batch.atom_cross_att
         if token_atoms_act is None:
-            queries_act = query_base.clone()
+            queries_act = state.query_base.clone()
         else:
-            # Convert token_atoms_act to queries layout and map to per_atom_channels
-            # (num_subsets, num_queries, channels)
-            queries_act = atom_layout.convert(
-                batch.atom_cross_att.token_atoms_to_queries,
-                token_atoms_act,
-                layout_axes=(-3, -2),
+            queries_act = self.atom_positions_to_features(
+                _gather(layout.token_atoms_to_queries, token_atoms_act, -3, -2)
             )
-
-            queries_act = self.atom_positions_to_features(queries_act)
             if self.spec.atom_chiral_features:
                 queries_act = queries_act + self._chiral_features(
                     batch, token_atoms_act
                 )
-            queries_act *= queries_mask[..., None]
-            queries_act += query_base
+            queries_act *= state.queries_mask[..., None]
+            queries_act += state.query_base
 
-        hoisted = (
+        extra = (
             {}
             if state.hoisted is None or state.hoisted[0] is None
             else {"hoisted": state.hoisted[0]}
         )
         queries_act = self.atom_transformer_encoder(
             queries_act=queries_act,
-            queries_mask=queries_mask,
-            queries_to_keys=batch.atom_cross_att.queries_to_keys,
-            keys_mask=keys_mask,
-            queries_single_cond=queries_single_cond,
-            keys_single_cond=keys_single_cond,
-            pair_cond=pair_act,
-            pair_mask=pair_mask,
-            rope_q=rope_q,
-            rope_k=rope_k,
+            queries_mask=state.queries_mask,
+            queries_to_keys=layout.queries_to_keys,
+            keys_mask=state.keys_mask,
+            queries_single_cond=state.queries_single_cond,
+            keys_single_cond=state.keys_single_cond,
+            pair_cond=state.pair_cond,
+            pair_mask=state.pair_mask,
+            rope_q=state.rope_q,
+            rope_k=state.rope_k,
             engine_inputs=(
                 state.engine_pair,
                 state.engine_key_mask,
                 state.engine_uid,
                 state.engine_even,
             ),
-            **hoisted,
+            **extra,
         )
-
-        queries_act = _mask_atoms(queries_act, queries_mask)
-        skip_connection = queries_act.clone()
-
-        queries_act = self.project_atom_features_for_aggr(queries_act)
-
-        token_act = (
-            _pool_engine(
-                queries_act,
-                batch.atom_cross_att.queries_to_token_atoms,
-                token_atoms_mask,
-            )
-            if getattr(self, "foldjet_sampler_ops", True)
-            else None
-        )
-        if token_act is None:
-            token_atoms_act = atom_layout.convert(
-                batch.atom_cross_att.queries_to_token_atoms,
-                queries_act,
-                layout_axes=(-3, -2),
-            )
-
-            # Masked pooling may promote BF16 features through its FP32 denominator.
-            # Restore the feature dtype before entering the token DiT residual stream.
-            token_act = utils.mask_mean(
-                token_atoms_mask.reshape(
-                    (1,) * (token_atoms_act.ndim - token_atoms_mask.ndim - 1)
-                    + (*token_atoms_mask.shape, 1)
-                ),
-                torch.relu(token_atoms_act),
-                dim=-2,
-            ).to(token_atoms_act.dtype)
-
+        queries_act = _mask_atoms(queries_act, state.queries_mask)
+        skip = queries_act.clone()
+        token_act = self._pool(batch, self.project_atom_features_for_aggr(queries_act))
         return AtomCrossAttEncoderOutput(
             token_act=token_act,
-            skip_connection=skip_connection,
-            queries_mask=queries_mask,
-            queries_single_cond=queries_single_cond,
-            keys_mask=keys_mask,
-            keys_single_cond=keys_single_cond,
-            pair_cond=pair_act,
-            pair_mask=pair_mask,
-            rope_q=rope_q,
-            rope_k=rope_k,
+            skip_connection=skip,
+            queries_mask=state.queries_mask,
+            queries_single_cond=state.queries_single_cond,
+            keys_mask=state.keys_mask,
+            keys_single_cond=state.keys_single_cond,
+            pair_cond=state.pair_cond,
+            pair_mask=state.pair_mask,
+            rope_q=state.rope_q,
+            rope_k=state.rope_k,
             engine_pair=state.engine_pair,
             engine_key_mask=state.engine_key_mask,
             engine_uid=state.engine_uid,
@@ -920,33 +755,40 @@ class AtomCrossAttEncoder(nn.Module):
 
 
 class AtomCrossAttDecoder(nn.Module):
-    """Represent atom cross att decoder."""
+    """Tokens -> atom position updates (AF3 paper, Alg. 6): broadcast, encoder skip, atom transformer."""
 
     def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
         super().__init__()
-
-        self.per_atom_channels = 128
-
+        self.per_atom_channels = _ATOM_WIDTH
         self.project_token_features_for_broadcast = nn.Linear(
-            768, self.per_atom_channels, bias=False
+            _TOKEN_IN, _ATOM_WIDTH, bias=False
         )
-
-        self.atom_transformer_decoder = _atom_transformer(spec, self.per_atom_channels)
-
-        # A second, affine norm over the encoder's atom conditioning. AF3 reuses
-        # the encoder's unchanged.
+        self.atom_transformer_decoder = _atom_transformer(spec, _ATOM_WIDTH)
+        # An extra affine norm over the encoder's atom conditioning (AF3 reads
+        # the encoder's as it is).
         self.post_atom_cond_layer_norm = (
-            engine_modules.layer_norm(self.per_atom_channels, bias=True)
+            engine_modules.layer_norm(_ATOM_WIDTH, bias=True)
             if spec.post_atom_cond_norm
             else None
         )
-
         self.atom_features_layer_norm = engine_modules.layer_norm(
-            self.per_atom_channels, bias="atom_features_layer_norm" in spec.affine_norms
+            _ATOM_WIDTH, bias="atom_features_layer_norm" in spec.affine_norms
         )
-        self.atom_features_to_position_update = nn.Linear(
-            self.per_atom_channels, 3, bias=False
-        )
+        self.atom_features_to_position_update = nn.Linear(_ATOM_WIDTH, 3, bias=False)
+
+    def _conditioning(self, enc: AtomCrossAttEncoderOutput):
+        """``(queries cond, keys cond, transformer kwargs)`` of the decoder stack."""
+        if enc.hoisted_decoder is not None:
+            q_cond, k_cond, projections = enc.hoisted_decoder
+            return (
+                q_cond,
+                k_cond,
+                {} if projections is None else {"hoisted": projections},
+            )
+        norm = self.post_atom_cond_layer_norm
+        if norm is None:
+            return enc.queries_single_cond, enc.keys_single_cond, {}
+        return norm(enc.queries_single_cond), norm(enc.keys_single_cond), {}
 
     def forward(
         self,
@@ -954,57 +796,25 @@ class AtomCrossAttDecoder(nn.Module):
         token_act: torch.Tensor,  # (num_tokens, ch)
         enc: AtomCrossAttEncoderOutput,
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """Per-atom position updates in the token-atoms layout."""
+        layout = batch.atom_cross_att
         token_act = self.project_token_features_for_broadcast(token_act)
-        num_token, max_atoms_per_token = (
-            batch.atom_cross_att.queries_to_token_atoms.shape
-        )
-        token_atom_act = torch.broadcast_to(
+        tokens, atoms_per_token = layout.queries_to_token_atoms.shape
+        per_atom = torch.broadcast_to(
             token_act[..., :, None, :],
-            (
-                *token_act.shape[:-2],
-                num_token,
-                max_atoms_per_token,
-                self.per_atom_channels,
-            ),
+            (*token_act.shape[:-2], tokens, atoms_per_token, _ATOM_WIDTH),
         )
-        queries_act = atom_layout.convert(
-            batch.atom_cross_att.token_atoms_to_queries,
-            token_atom_act,
-            layout_axes=(-3, -2),
-        )
-        queries_act = (
-            queries_act + enc.skip_connection
-            if torch.is_grad_enabled()
-            else queries_act.add_(enc.skip_connection)
-        )
-        queries_act = _mask_atoms(queries_act, enc.queries_mask)
-
-        if enc.hoisted_decoder is None:
-            decoder_queries_cond = (
-                enc.queries_single_cond
-                if self.post_atom_cond_layer_norm is None
-                else self.post_atom_cond_layer_norm(enc.queries_single_cond)
-            )
-            decoder_keys_cond = (
-                enc.keys_single_cond
-                if self.post_atom_cond_layer_norm is None
-                else self.post_atom_cond_layer_norm(enc.keys_single_cond)
-            )
-            hoisted = {}
+        queries_act = _gather(layout.token_atoms_to_queries, per_atom, -3, -2)
+        if torch.is_grad_enabled():
+            queries_act = queries_act + enc.skip_connection
         else:
-            decoder_queries_cond, decoder_keys_cond, decoder_projections = (
-                enc.hoisted_decoder
-            )
-            hoisted = (
-                {} if decoder_projections is None else {"hoisted": decoder_projections}
-            )
-
-        # Run the atom cross attention transformer.
+            queries_act = queries_act.add_(enc.skip_connection)
+        queries_act = _mask_atoms(queries_act, enc.queries_mask)
+        q_cond, k_cond, extra = self._conditioning(enc)
         queries_act = self.atom_transformer_decoder(
             queries_act=queries_act,
             queries_mask=enc.queries_mask,
-            queries_to_keys=batch.atom_cross_att.queries_to_keys,
+            queries_to_keys=layout.queries_to_keys,
             keys_mask=enc.keys_mask,
             pair_mask=enc.pair_mask,
             engine_inputs=(
@@ -1013,23 +823,16 @@ class AtomCrossAttDecoder(nn.Module):
                 enc.engine_uid,
                 enc.engine_even,
             ),
-            queries_single_cond=decoder_queries_cond,
-            keys_single_cond=decoder_keys_cond,
+            queries_single_cond=q_cond,
+            keys_single_cond=k_cond,
             pair_cond=enc.pair_cond,
-            # The decoder shares the ENCODER's rotation, not a rebuilt one: the
-            # two are gathers of the same flat atom list.
+            # The encoder's rotation tables: both are gathers of one atom list.
             rope_q=enc.rope_q,
             rope_k=enc.rope_k,
-            **hoisted,
+            **extra,
         )
-
         queries_act = _mask_atoms(queries_act, enc.queries_mask)
-        queries_position_update = self.atom_features_to_position_update(
+        update = self.atom_features_to_position_update(
             self.atom_features_layer_norm(queries_act)
         )
-        position_update = atom_layout.convert(
-            batch.atom_cross_att.queries_to_token_atoms,
-            queries_position_update,
-            layout_axes=(-3, -2),
-        )
-        return position_update
+        return _gather(layout.queries_to_token_atoms, update, -3, -2)

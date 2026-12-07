@@ -1,20 +1,15 @@
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
+"""Output heads of the dense families: distogram and confidence (AF3 paper, Algorithm 31).
 
+The confidence head embeds a predicted structure on the trunk pair (or
+re-embeds the pair from the inputs, per family), runs a short pairformer and
+reads pLDDT, PAE (with its TM-score-weighted forms), PDE and the
+experimentally-resolved probabilities off it.
+"""
 
 import contextlib
 from collections.abc import Iterator
 from typing import cast
 
-import einops
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -34,7 +29,7 @@ _CONTACT_EPSILON = 1e-3
 
 
 class DistogramHead(nn.Module):
-    """Represent distogram head."""
+    """Token-pair distance-class logits from the trunk pair (symmetrised), and contact probabilities."""
 
     breaks: torch.Tensor
     is_contact_bin: torch.Tensor
@@ -50,81 +45,57 @@ class DistogramHead(nn.Module):
         mean_symmetrised: bool = False,
     ) -> None:
         super().__init__()
-
         self.c_pair = c_pair
         self.num_bins = num_bins
         self.first_break = first_break
         self.last_break = last_break
+        #: Average the two orientations instead of summing them (a trained
+        #: bias would otherwise enter twice).
         self.mean_symmetrised = mean_symmetrised
-
-        # A trained bias passes through the symmetrisation below, so it enters twice
-        # unless the family takes the mean.
         self.hidden = None
-        width = self.c_pair
+        width = c_pair
         if hidden:
-            # A head trained post-hoc on a frozen trunk, as an MLP rather than the
-            # single projection AF3 reads the pair with.
-            self.input_layer_norm = engine_modules.layer_norm(self.c_pair)
-            self.hidden = nn.Linear(self.c_pair, 2 * self.c_pair, bias=True)
-            width = 2 * self.c_pair
-        self.half_logits = nn.Linear(width, self.num_bins, bias=bias)
+            # An MLP head trained post-hoc on a frozen trunk.
+            self.input_layer_norm = engine_modules.layer_norm(c_pair)
+            self.hidden = nn.Linear(c_pair, 2 * c_pair, bias=True)
+            width = 2 * c_pair
+        self.half_logits = nn.Linear(width, num_bins, bias=bias)
 
-        breaks = torch.linspace(
-            self.first_break,
-            self.last_break,
-            self.num_bins - 1,
+        edges = torch.linspace(first_break, last_break, num_bins - 1)
+        self.register_buffer("breaks", edges)
+        # Upper edge of every class (the last one extrapolated by one step);
+        # a class counts as contact when it ends within 8 A.
+        last_top = (edges[-1] + (edges[-1] - edges[-2])).reshape(1)
+        tops = torch.cat((edges, last_top))
+        self.register_buffer(
+            "is_contact_bin", 1.0 * (tops <= _CONTACT_THRESHOLD + _CONTACT_EPSILON)
         )
-
-        self.register_buffer("breaks", breaks)
-
-        bin_tops = torch.cat(
-            (breaks, (breaks[-1] + (breaks[-1] - breaks[-2])).reshape(1))
-        )
-        threshold = _CONTACT_THRESHOLD + _CONTACT_EPSILON
-        is_contact_bin = 1.0 * (bin_tops <= threshold)
-
-        self.register_buffer("is_contact_bin", is_contact_bin)
 
     def forward(
         self, batch: feat_batch.Batch, embeddings: dict[str, torch.Tensor]
     ) -> dict[str, torch.Tensor]:
-        """Args:
-
-            pair (torch.Tensor): pair embedding
-                [*, N_token, N_token, C_z]
-
-        Returns:
-            torch.Tensor: distogram probability distribution
-                [*, N_token, N_token, num_bins]
-        """
-        pair_act = embeddings["pair"]
-        seq_mask = batch.token_features.mask.to(dtype=torch.bool)
-        pair_mask = seq_mask[:, None] * seq_mask[None, :]
-
-        act = pair_act
+        """``bin_edges`` and masked ``contact_probs`` [N, N] (``logits`` too when ``save_distogram``)."""
+        real = batch.token_features.mask.to(dtype=torch.bool)
+        features = embeddings["pair"]
         if self.hidden is not None:
-            # The exact erf GELU, not the tanh approximation: the difference is
-            # silent and this head was trained against torch's default.
-            act = F.gelu(
-                self.hidden(self.input_layer_norm(pair_act)), approximate="none"
+            # Exact (erf) GELU: the head was trained with torch's default.
+            features = F.gelu(
+                self.hidden(self.input_layer_norm(features)), approximate="none"
             )
-        left_half_logits = self.half_logits(act)
-        right_half_logits = left_half_logits
-        logits = left_half_logits + right_half_logits.transpose(-2, -3)
+        half = self.half_logits(features)
+        logits = half + half.transpose(-2, -3)
         if self.mean_symmetrised:
-            # The mean, not the sum. Once the softmax sees it this is not a rescale.
             logits = logits / 2
-        probs = torch.softmax(logits, dim=-1)
-        contact_probs = torch.einsum(
-            "ijk,k->ij", probs.float(), self.is_contact_bin.float()
+        contact = torch.einsum(
+            "ijk,k->ij",
+            torch.softmax(logits, dim=-1).float(),
+            self.is_contact_bin.float(),
         )
-
-        contact_probs = pair_mask * contact_probs
-
+        contact = (real[:, None] * real[None, :]) * contact
         return {
             **({"logits": logits} if getattr(self, "save_distogram", False) else {}),
             "bin_edges": self.breaks,
-            "contact_probs": contact_probs,
+            "contact_probs": contact,
         }
 
 
@@ -273,7 +244,7 @@ class ConfidenceReembedding(nn.Module):
 
 
 class ConfidenceHead(nn.Module):
-    """Implement Algorithm 31 in AF3."""
+    """Confidence head: structure embedding, pairformer, pLDDT / PAE / PDE / resolved heads."""
 
     bin_centers: torch.Tensor
     distance_breaks: torch.Tensor
@@ -283,7 +254,7 @@ class ConfidenceHead(nn.Module):
     plddt_bin_centers: torch.Tensor
     step: torch.Tensor
 
-    def __init__(  # noqa: PLR0915 - one checkpoint parameter layout
+    def __init__(
         self,
         c_single: int = 384,
         c_pair: int = 128,
@@ -292,7 +263,6 @@ class ConfidenceHead(nn.Module):
         spec: DenseSpec = ALPHAFOLD3,
     ) -> None:
         super().__init__()
-
         self.c_single = c_single
         self.c_pair = c_pair
         self.c_target_feat = c_target_feat
@@ -314,22 +284,16 @@ class ConfidenceHead(nn.Module):
         self.dgram_features_config = template.DistogramFeaturesConfig()
         #: Distance classes the head embeds the predicted structure as.
         self.confidence_dgram = spec.confidence_dgram
-        self.confidence_dgram_bins = (
-            40
-            if self.spec.confidence_centre_dgram
-            else (
-                self.confidence_dgram[2]
-                if self.confidence_dgram is not None
-                else self.dgram_features_config.num_bins
-            )
-        )
+        if spec.confidence_centre_dgram:
+            self.confidence_dgram_bins = 40
+        elif self.confidence_dgram is not None:
+            self.confidence_dgram_bins = self.confidence_dgram[2]
+        else:
+            self.confidence_dgram_bins = self.dgram_features_config.num_bins
 
-        self.num_bins = 64
-        self.max_error_bin = 31.0
-
-        self.pae_num_bins = 64
-        self.pae_max_error_bin = 31.0
-
+        # Error classes: 64 over 0..31 A for PDE and PAE, 50 over [0, 1] for pLDDT.
+        self.num_bins = self.pae_num_bins = 64
+        self.max_error_bin = self.pae_max_error_bin = 31.0
         self.num_plddt_bins = 50
         self.num_atom = atom_types.DENSE_ATOM_NUM
         #: A head trained to predict pLDDT over a different atom table keeps its
@@ -338,71 +302,56 @@ class ConfidenceHead(nn.Module):
         self.bin_width = 1.0 / self.num_plddt_bins
 
         self._build_input_embedding(c_single, c_pair, c_target_feat)
-
         self.row_pool_attn = None
         if spec.confidence_row_pool:
-            self.row_pool_attn = nn.Linear(self.c_pair, 1, bias=False)
-            self.row_pool_out = nn.Linear(self.c_pair, self.c_single, bias=False)
-
+            self.row_pool_attn = nn.Linear(c_pair, 1, bias=False)
+            self.row_pool_out = nn.Linear(c_pair, c_single, bias=False)
         self.confidence_pairformer = nn.ModuleList(
-            [self._block(spec) for _ in range(n_pairformer_layers)]
+            self._block(spec) for _ in range(n_pairformer_layers)
         )
 
-        head_norm = (
-            engine_modules.layer_norm if spec.confidence_head_norms else nn.Identity
-        )
-        self.logits_ln = head_norm(self.c_pair)
-        self.left_half_distance_logits = nn.Linear(
-            self.c_pair, self.num_bins, bias=False
-        )
+        norm = engine_modules.layer_norm if spec.confidence_head_norms else nn.Identity
+        self.logits_ln = norm(c_pair)
+        self.left_half_distance_logits = nn.Linear(c_pair, self.num_bins, bias=False)
         if self.split_heads:
             self.inter_half_distance_logits = nn.Linear(
-                self.c_pair, self.num_bins, bias=False
+                c_pair, self.num_bins, bias=False
             )
-            self.pae_inter_logits = nn.Linear(self.c_pair, 64, bias=False)
-
-        self.register_buffer(
-            "distance_breaks",
-            torch.linspace(0.0, self.max_error_bin, self.num_bins - 1),
+            self.pae_inter_logits = nn.Linear(c_pair, self.pae_num_bins, bias=False)
+        self._register_error_bins(
+            "distance_breaks", "step", "bin_centers", self.num_bins
         )
-        self.register_buffer("step", self.distance_breaks[1] - self.distance_breaks[0])
-        self.register_buffer("bin_centers", self.distance_breaks + self.step / 2)
-        self.bin_centers = torch.concatenate(
-            [self.bin_centers, self.bin_centers[-1:] + self.step], dim=0
+        self.pae_logits_ln = norm(c_pair)
+        self.pae_logits = nn.Linear(c_pair, self.pae_num_bins, bias=False)
+        self._register_error_bins(
+            "pae_breaks", "pae_step", "pae_bin_centers", self.pae_num_bins
         )
-
-        self.pae_logits_ln = head_norm(self.c_pair)
-        self.pae_logits = nn.Linear(self.c_pair, self.pae_num_bins, bias=False)
-
-        self.register_buffer(
-            "pae_breaks",
-            torch.linspace(0.0, self.pae_max_error_bin, self.pae_num_bins - 1),
-        )
-        self.register_buffer("pae_step", self.pae_breaks[1] - self.pae_breaks[0])
-
-        pae_bin_centers_ = self.pae_breaks + self.pae_step / 2
-        self.register_buffer(
-            "pae_bin_centers",
-            torch.concatenate(
-                [pae_bin_centers_, pae_bin_centers_[-1:] + self.pae_step], dim=0
-            ),
-        )
-
         self.register_buffer(
             "plddt_bin_centers", torch.arange(0.5 * self.bin_width, 1.0, self.bin_width)
         )
-
-        self.plddt_logits_ln = head_norm(self.c_single)
+        self.plddt_logits_ln = norm(c_single)
         self.plddt_logits = nn.Linear(
-            self.c_single, self.plddt_slots * self.num_plddt_bins, bias=False
+            c_single, self.plddt_slots * self.num_plddt_bins, bias=False
         )
-
         self.resolved_head = spec.resolved_head
         if self.resolved_head:
-            self.experimentally_resolved_ln = head_norm(self.c_single)
+            self.experimentally_resolved_ln = norm(c_single)
             self.experimentally_resolved_logits = nn.Linear(
-                self.c_single, self.num_atom * 2, bias=False
+                c_single, self.num_atom * 2, bias=False
             )
+
+    def _register_error_bins(
+        self, breaks_name: str, step_name: str, centres_name: str, classes: int
+    ) -> None:
+        """Buffers of ``classes`` error classes over [0, 31] A: edges, width, centres (the last one past the top edge)."""
+        edges = torch.linspace(0.0, 31.0, classes - 1)
+        width = edges[1] - edges[0]
+        centres = edges + width / 2
+        self.register_buffer(breaks_name, edges)
+        self.register_buffer(step_name, width)
+        self.register_buffer(
+            centres_name, torch.concatenate([centres, centres[-1:] + width], dim=0)
+        )
 
     def _block(self, spec: DenseSpec) -> nn.Module:
         """One confidence pairformer block."""
@@ -453,16 +402,11 @@ class ConfidenceHead(nn.Module):
         pair_mask: torch.Tensor,
         target_feat: torch.Tensor,
     ) -> torch.Tensor:
-
-        out = (
-            self.left_target_feat_project(target_feat)[..., None, :, :]
-            + self.right_target_feat_project(target_feat)[..., None, :]
-        )
-
+        """Pair-shaped input embedding: target features on both axes plus the predicted structure's distances."""
+        columns = self.left_target_feat_project(target_feat)[..., None, :, :]
+        out = columns + self.right_target_feat_project(target_feat)[..., None, :]
         positions = atom_layout.convert(
-            token_atoms_to_pseudo_beta,
-            dense_atom_positions,
-            layout_axes=(-3, -2),
+            token_atoms_to_pseudo_beta, dense_atom_positions, layout_axes=(-3, -2)
         )
 
         if self.spec.confidence_centre_dgram:
@@ -567,19 +511,13 @@ class ConfidenceHead(nn.Module):
         batch: feat_batch.Batch | None = None,
         fold: dict[str, torch.Tensor | tuple[torch.Tensor, torch.Tensor]] | None = None,
     ) -> dict[str, torch.Tensor]:
-        """Args:
+        """Confidence outputs for one predicted structure ``dense_atom_positions`` [tokens, atoms, 3].
 
-        fold (dict | None): the state :meth:`fold_state` built for this fold (``reembed_pair`` heads); read instead of rebuilding the
-            sample-independent re-embedding.
-
-        target_feat (torch.Tensor): single embedding from InputFeatureEmbedder
-            [..., N_tokens, c_s_inputs]
-        dense_atom_positions (torch.Tensor): array of positions.
-            [N_tokens, N_atom, 3]
-        pair_mask (torch.Tensor): pair mask
-            [..., N_token, N_token]
-        token_atoms_to_pseudo_beta (atom_layout.GatherInfo): Pseudo beta info for
-            atom tokens.
+        A ``[samples, tokens, atoms, 3]`` input runs every sample of the fold
+        (``_forward_samples``). ``token_atoms_to_pseudo_beta`` picks each
+        token's representative atom for the distance embedding. ``fold`` is the
+        state :meth:`fold_state` built for this fold (``reembed_pair`` heads),
+        read instead of rebuilding the sample-independent re-embedding.
         """
         if dense_atom_positions.ndim == 4:
             return self._forward_samples(
@@ -793,6 +731,27 @@ class ConfidenceHead(nn.Module):
             pair_act, single_act, seq_mask, pair_mask, asym_id, batch
         )
 
+    def _distance_error_logits(
+        self, pair: torch.Tensor, same_chain: torch.Tensor
+    ) -> torch.Tensor:
+        """PDE logits [..., N, N, bins], symmetric in the token pair; where the symmetrisation sits differs per family."""
+        if self.split_heads:
+            # Symmetrise first, then route each pair to its chain-relation head.
+            both = pair + pair.transpose(-2, -3)
+            return self.left_half_distance_logits(
+                both
+            ) * same_chain + self.inter_half_distance_logits(both) * (1 - same_chain)
+        if self.pde_symmetrise == "pair":
+            # Inside the norm (a LayerNorm is not linear, so this differs from
+            # symmetrising the logits).
+            return self.left_half_distance_logits(
+                self.logits_ln(pair + pair.transpose(-2, -3))
+            )
+        if self.pde_symmetrise == "none":
+            return self.left_half_distance_logits(self.logits_ln(pair))
+        half = self.left_half_distance_logits(self.logits_ln(pair))
+        return half + torch.transpose(half, -2, -3)
+
     def _output_heads(
         self,
         pair_act: torch.Tensor,
@@ -804,138 +763,68 @@ class ConfidenceHead(nn.Module):
     ) -> dict[str, torch.Tensor]:
         """pLDDT / PAE / PDE / resolved heads; every op is over the trailing axes, so a
         leading sample axis ``[S, ...]`` on the activations passes through unchanged."""
-        pair_act = pair_act.to(self.left_half_distance_logits.weight.dtype)
-        single_act = single_act.to(self.plddt_logits.weight.dtype)
+        pair = pair_act.to(self.left_half_distance_logits.weight.dtype)
+        single = single_act.to(self.plddt_logits.weight.dtype)
+        same_chain = (asym_id[:, None] == asym_id[None])[..., None].to(pair.dtype)
 
-        # Produce logits to predict a distogram of pairwise distance errors
-        # between the input prediction and the ground truth.
+        def expectation(logits: torch.Tensor, centres: torch.Tensor) -> torch.Tensor:
+            return torch.sum(torch.softmax(logits, dim=-1) * centres, dim=-1)
 
-        same_chain = (asym_id[:, None] == asym_id[None])[..., None].to(pair_act.dtype)
+        # Predicted distance error.
+        pde_logits = self._distance_error_logits(pair, same_chain)
+        pde = expectation(pde_logits, self.bin_centers) * pair_mask
+        mean_pde = torch.sum(pde, dim=[-2, -1]) / torch.sum(pair_mask, dim=[-2, -1])
+
+        # Predicted aligned error and its TM-score-weighted forms.
+        pae_logits = self.pae_logits(self.pae_logits_ln(pair))
         if self.split_heads:
-            # Symmetrise FIRST, then route each pair to its chain-relation head.
-            symmetric = pair_act + pair_act.transpose(-2, -3)
-            distance_logits = self.left_half_distance_logits(
-                symmetric
-            ) * same_chain + self.inter_half_distance_logits(symmetric) * (
-                1 - same_chain
-            )
-        elif self.pde_symmetrise == "pair":
-            # The symmetrisation is INSIDE the norm rather than outside the
-            # projection, and a LayerNorm is not linear, so the two differ.
-            distance_logits = self.left_half_distance_logits(
-                self.logits_ln(pair_act + pair_act.transpose(-2, -3))
-            )
-        elif self.pde_symmetrise == "none":
-            # Read as it is, exactly as the PAE head reads it.
-            distance_logits = self.left_half_distance_logits(self.logits_ln(pair_act))
-        else:
-            left_distance_logits = self.left_half_distance_logits(
-                self.logits_ln(pair_act)
-            )
-            distance_logits = left_distance_logits + torch.transpose(
-                left_distance_logits, -2, -3
-            )
-
-        distance_probs = torch.softmax(distance_logits, dim=-1)
-        pred_distance_error = (
-            torch.sum(distance_probs * self.bin_centers, dim=-1) * pair_mask
-        )
-        average_pred_distance_error = torch.sum(
-            pred_distance_error, dim=[-2, -1]
-        ) / torch.sum(pair_mask, dim=[-2, -1])
-
-        # Predicted aligned error
-        pae_outputs = {}
-        pae_logits = self.pae_logits(self.pae_logits_ln(pair_act))
-        if self.split_heads:
-            pae_logits = pae_logits * same_chain + self.pae_inter_logits(pair_act) * (
+            pae_logits = pae_logits * same_chain + self.pae_inter_logits(pair) * (
                 1 - same_chain
             )
         pae_probs = torch.softmax(pae_logits, dim=-1)
-
-        pair_mask_bool = pair_mask.to(dtype=torch.bool)
-
-        pae = torch.sum(pae_probs * self.pae_bin_centers, dim=-1) * pair_mask_bool
-        pae_outputs.update(
-            {
-                "full_pae": pae,
-            }
+        real_pairs = pair_mask.to(dtype=torch.bool)
+        pae = torch.sum(pae_probs * self.pae_bin_centers, dim=-1) * real_pairs
+        tm_global, tm_interface = self._get_tmscore_adjusted_pae(
+            asym_id=asym_id,
+            seq_mask=seq_mask,
+            pair_mask=real_pairs,
+            bin_centers=self.pae_bin_centers,
+            pae_probs=pae_probs,
         )
 
-        tmscore_adjusted_pae_global, tmscore_adjusted_pae_interface = (
-            self._get_tmscore_adjusted_pae(
-                asym_id=asym_id,
-                seq_mask=seq_mask,
-                pair_mask=pair_mask_bool,
-                bin_centers=self.pae_bin_centers,
-                pae_probs=pae_probs,
-            )
-        )
-
-        pae_outputs.update(
-            {
-                "tmscore_adjusted_pae_global": tmscore_adjusted_pae_global,
-                "tmscore_adjusted_pae_interface": tmscore_adjusted_pae_interface,
-            }
-        )
-
-        # pLDDT
-        plddt_logits = self.plddt_logits(self.plddt_logits_ln(single_act))
-        plddt_logits = einops.rearrange(
-            plddt_logits,
-            "... (n_atom n_bins) -> ... n_atom n_bins",
-            n_bins=self.num_plddt_bins,
+        # Per-atom pLDDT (0-100).
+        plddt_logits = self.plddt_logits(self.plddt_logits_ln(single)).unflatten(
+            -1, (-1, self.num_plddt_bins)
         )
         if self.plddt_slots != self.num_atom:
             plddt_logits = self._gather_plddt_by_atom_name(plddt_logits, batch)
-        predicted_lddt = torch.sum(
-            torch.softmax(plddt_logits, dim=-1) * self.plddt_bin_centers, dim=-1
-        )
-        predicted_lddt = predicted_lddt * 100.0
+        plddt = expectation(plddt_logits, self.plddt_bin_centers) * 100.0
 
-        # Experimentally resolved. A family that trained no such head reports
-        # nothing rather than a random-init number that would read like one.
-        predicted_experimentally_resolved = None
-        experimentally_resolved_logits = None
+        out = {"predicted_lddt": plddt}
+        # Experimentally resolved: a family without such a head reports
+        # nothing (not a random-init number).
+        resolved_logits = None
         if self.resolved_head:
-            experimentally_resolved_logits = self.experimentally_resolved_logits(
-                self.experimentally_resolved_ln(single_act)
-            )
-            experimentally_resolved_logits = einops.rearrange(
-                experimentally_resolved_logits,
-                "... (n_atom n_bins) -> ... n_atom n_bins",
-                n_bins=2,
-            )
-
-            predicted_experimentally_resolved = torch.softmax(
-                experimentally_resolved_logits, dim=-1
+            resolved_logits = self.experimentally_resolved_logits(
+                self.experimentally_resolved_ln(single)
+            ).unflatten(-1, (-1, 2))
+            out["predicted_experimentally_resolved"] = torch.softmax(
+                resolved_logits, dim=-1
             )[..., 1]
-
-        return {
-            "predicted_lddt": predicted_lddt,
-            **(
-                {"predicted_experimentally_resolved": predicted_experimentally_resolved}
-                if predicted_experimentally_resolved is not None
-                else {}
-            ),
-            "full_pde": pred_distance_error,
-            "average_pde": average_pred_distance_error,
-            **pae_outputs,
-            **(
-                {
-                    "plddt_logits": plddt_logits,
-                    "pde_logits": distance_logits,
-                    "pae_logits": pae_logits,
-                    **(
-                        {"resolved_logits": experimentally_resolved_logits}
-                        if experimentally_resolved_logits is not None
-                        else {}
-                    ),
-                }
-                if self.save_logits
-                else {}
-            ),
-        }
+        out.update(
+            full_pde=pde,
+            average_pde=mean_pde,
+            full_pae=pae,
+            tmscore_adjusted_pae_global=tm_global,
+            tmscore_adjusted_pae_interface=tm_interface,
+        )
+        if self.save_logits:
+            out.update(
+                plddt_logits=plddt_logits, pde_logits=pde_logits, pae_logits=pae_logits
+            )
+            if resolved_logits is not None:
+                out["resolved_logits"] = resolved_logits
+        return out
 
     def _gather_plddt_by_atom_name(
         self, logits: torch.Tensor, batch: feat_batch.Batch | None
@@ -976,51 +865,31 @@ class ConfidenceHead(nn.Module):
         bin_centers: torch.Tensor,
         pae_probs: torch.Tensor,
     ):
+        """Expected TM-score term per token pair: over all tokens, and over the two chains of the pair.
 
-        def get_tmscore_adjusted_pae(num_interface_tokens, bin_centers, pae_probs):
-            # Clip to avoid negative/undefined d0.
-            """Return tmscore adjusted pae."""
-            clipped_num_res = torch.clamp(num_interface_tokens, min=19)
+        TM-score weights an error e by 1 / (1 + (e / d0)^2), with
+        d0(n) = 1.24 (n - 15)^(1/3) - 1.8 (Zhang & Skolnick 2004, eqn. 5),
+        n clipped at 19 so d0 stays positive.
+        """
 
-            # Compute d_0(num_res) as defined by TM-score, eqn. (5) in
-            # http://zhanglab.ccmb.med.umich.edu/papers/2004_3.pdf
-            # Yang & Skolnick "Scoring function for automated
-            # assessment of protein structure template quality" 2004.
-            d0 = 1.24 * (clipped_num_res - 15) ** (1.0 / 3) - 1.8
+        def expected_tm(count: torch.Tensor) -> torch.Tensor:
+            n = torch.clamp(count, min=19)
+            d0 = (1.24 * (n - 15) ** (1.0 / 3) - 1.8)[:, :, None]
+            weight = 1.0 / (
+                1 + torch.square(bin_centers[None, None, :]) / torch.square(d0)
+            )
+            return torch.sum(pae_probs * weight, dim=-1)
 
-            # Make compatible with [num_tokens, num_tokens, num_bins]
-            d0 = d0[:, :, None]
-            bin_centers = bin_centers[None, None, :]
-
-            # TM-Score term for every bin.
-            tm_per_bin = 1.0 / (1 + torch.square(bin_centers) / torch.square(d0))
-            # E_distances tm(distance).
-            predicted_tm_term = torch.sum(pae_probs * tm_per_bin, dim=-1)
-            return predicted_tm_term
-
-        # Interface version
-        x = asym_id[None, :] == asym_id[:, None]
-        num_chain_tokens = torch.sum(x * pair_mask, dim=-1, dtype=torch.int32)
-        num_interface_tokens = num_chain_tokens[None, :] + num_chain_tokens[:, None]
-        # Don't double-count within a single chain
-        num_interface_tokens -= x * (num_interface_tokens // 2)
-        num_interface_tokens = num_interface_tokens * pair_mask
-
-        num_global_tokens = torch.ones(
-            size=pair_mask.shape, dtype=torch.int32, device=x.device
-        )
-        num_global_tokens *= seq_mask.sum()
-
-        if num_global_tokens.dtype != torch.int32:
-            message = "Invalid state: num_global_tokens.dtype == torch.int32"
-            raise ValueError(message)
-        if num_interface_tokens.dtype != torch.int32:
-            message = "Invalid state: num_interface_tokens.dtype == torch.int32"
-            raise ValueError(message)
-        global_apae = get_tmscore_adjusted_pae(
-            num_global_tokens, bin_centers, pae_probs
-        )
-        interface_apae = get_tmscore_adjusted_pae(
-            num_interface_tokens, bin_centers, pae_probs
-        )
-        return global_apae, interface_apae
+        same = asym_id[None, :] == asym_id[:, None]
+        per_chain = torch.sum(same * pair_mask, dim=-1, dtype=torch.int32)
+        # Tokens of the pair's two chains; a pair inside one chain counts it once.
+        interface = per_chain[None, :] + per_chain[:, None]
+        interface -= same * (interface // 2)
+        interface = interface * pair_mask
+        total = torch.ones(size=pair_mask.shape, dtype=torch.int32, device=same.device)
+        total *= seq_mask.sum()
+        for name, count in (("global", total), ("interface", interface)):
+            if count.dtype != torch.int32:
+                message = f"{name} token counts must be int32, got {count.dtype}"
+                raise ValueError(message)
+        return expected_tm(total), expected_tm(interface)

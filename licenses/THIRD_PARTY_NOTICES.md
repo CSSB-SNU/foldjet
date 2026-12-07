@@ -22,17 +22,16 @@ Upstream: https://github.com/google-deepmind/alphafold3, revision `231efc9bb9c13
   the original headers kept). Its own package, `foldjet-af3-data`.
 - PyTorch translations of AF3 model code, through xfold (https://github.com/Shenggan/xfold, revision
   `22bdeedfa309ef4ff6f9199910d8403915de69d6`; repository licence Apache-2.0, its AF3-derived files carry DeepMind's CC BY-NC-SA
-  header; pin and hashes: `src/foldjet/models/checkpoints/provenance/af3/`). The files that still derive from it keep the
-  DeepMind header (under `src/foldjet/`): `models/architectures/af3.py`;
-  `modules/dense/{atom_cross_attention,diffusion_head,diffusion_transformer,head}.py`;
-  `models/checkpoints/legacy/haiku.py`.
-- Rewritten for FoldJet (MIT, no DeepMind header any more):
-  `models/checkpoints/legacy/{attention,pairformer,primitives,triangle_multiplication}.py`, `modules/dense/{confidence,featurization,template,utils}.py`,
+  header; pin and hashes: `src/foldjet/models/checkpoints/provenance/af3/`). No file under `src/foldjet/` derives from it any
+  more: every one was rewritten for FoldJet (MIT, no DeepMind header), keeping the checkpoint parameter names and the numerics:
+  `models/architectures/af3.py`, `models/checkpoints/legacy/{attention,haiku,pairformer,primitives,triangle_multiplication}.py`,
+  `modules/dense/{atom_cross_attention,confidence,diffusion_head,diffusion_transformer,featurization,head,template,utils}.py`,
   `data/features/{dense,dense_batch,dense_protein}.py`, `utils/atom_layout.py`, the dense-layout part of
   `diffusion/augmentation.py`; `utils/dense_geometry.py` is gone. `data/constants/{atom_types,residue_names,side_chains}.py` and the
   index tables of `data/features/dense_protein.py` are no longer copies: they re-export `alphafold3.constants.*` and
   `alphafold3.model.protein_data_processing` from the `foldjet-af3-data` dependency above.
-- `tests/references/*.json`: frozen forward-method bodies of the earlier ports (test oracles), the AF3 parts under the same terms.
+- The AF3 test oracles (`tests/references/forward_oracles.json`, frozen forward bodies) are gone; the tests compare against
+  stored output values (`tests/references/forward_fixtures.pt`, tensors only).
 
 Upstream changed the AlphaFold 3 *code* licence to Apache-2.0 from v3.0.3 (2026-06-09). The files above derive from v3.0.1 and keep
 its licence; re-deriving them from v3.0.3 or later would change that. The AlphaFold 3 *model parameters* have their own

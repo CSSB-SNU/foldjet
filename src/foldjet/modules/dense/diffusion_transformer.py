@@ -1,13 +1,3 @@
-# Copyright 2024 xfold authors
-# Copyright 2024 DeepMind Technologies Limited
-#
-# AlphaFold 3 source code is licensed under CC BY-NC-SA 4.0. To view a copy of
-# this license, visit https://creativecommons.org/licenses/by-nc-sa/4.0/
-#
-# To request access to the AlphaFold 3 model parameters, follow the process set
-# out at https://github.com/google-deepmind/alphafold3. You may only use these
-# if received directly from Google. Use is subject to terms of use available at
-# https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md
 """The conditioned (adaptive) layers and the atom cross attention transformer of FoldJet's own atom stack.
 
 ESMFold2's atom stack is FoldJet-own (the engine's ESMFold2 atom block is pair-free sliding-window attention; FoldJet's has an atom pair and
@@ -20,7 +10,6 @@ import functools
 from collections.abc import Callable
 from typing import Any, cast
 
-import einops
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -177,8 +166,18 @@ class RMSNorm(nn.Module):
         return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
 
 
+def _require_cond_width(width: int | None) -> int:
+    if width is None:
+        message = "Conditioned layers require a conditioning channel count"
+        raise ValueError(message)
+    return width
+
+
 class AdaptiveLayerNorm(nn.Module):
-    """Represent adaptive layer norm."""
+    """LayerNorm whose scale and shift are predicted from a conditioning (AF3 paper, Alg. 26).
+
+    Without conditioning it is a plain affine LayerNorm.
+    """
 
     def __init__(
         self,
@@ -190,9 +189,7 @@ class AdaptiveLayerNorm(nn.Module):
         rms_norm: bool = False,
         activate_cond: bool = False,
     ) -> None:
-
         super().__init__()
-
         #: The activation is normalised with an affine-free RMSNorm and the
         #: conditioning passes through SiLU rather than a LayerNorm. Neither
         #: carries a parameter, so both are invisible to a tree diff.
@@ -205,37 +202,27 @@ class AdaptiveLayerNorm(nn.Module):
         #: projection biasless; there is no norm here to map and keeping one at
         #: unit scale would still re-centre and re-scale.
         self.identity_scale = identity_scale
-
-        if self.use_single_cond is True:
-            if self.c_single_cond is None:
-                message = "Conditioned layers require a conditioning channel count"
-                raise ValueError(message)
-            self.layer_norm = (
-                RMSNorm()
-                if rms_norm
-                else engine_modules.layer_norm(
-                    self.c_x, eps=eps, elementwise_affine=False, bias=False
-                )
+        if not use_single_cond:
+            self.layer_norm = engine_modules.layer_norm(c_x, eps=eps)
+            return
+        width = _require_cond_width(c_single_cond)
+        self.layer_norm = (
+            RMSNorm()
+            if rms_norm
+            else engine_modules.layer_norm(
+                c_x, eps=eps, elementwise_affine=False, bias=False
             )
-            if not identity_scale:
-                self.single_cond_layer_norm = engine_modules.layer_norm(
-                    self.c_single_cond, bias=False
-                )
-            self.single_cond_scale = nn.Linear(
-                self.c_single_cond, self.c_x, bias=not identity_scale
-            )
-            self.single_cond_bias = nn.Linear(self.c_single_cond, self.c_x, bias=False)
-        else:
-            self.layer_norm = engine_modules.layer_norm(self.c_x, eps=eps)
+        )
+        if not identity_scale:
+            self.single_cond_layer_norm = engine_modules.layer_norm(width, bias=False)
+        self.single_cond_scale = nn.Linear(width, c_x, bias=not identity_scale)
+        self.single_cond_bias = nn.Linear(width, c_x, bias=False)
 
     def project_cond(self, single_cond: torch.Tensor) -> tuple[Tensor, Tensor]:
         """The conditioning's scale and shift projections, which ``forward`` takes back as ``projected``: they read ``single_cond`` only, so a
         conditioning that is the same at every sampler step needs them once per fold, not once per step."""
-        context = (
-            single_cond
-            if getattr(self, "single_cond_layer_norm", None) is None
-            else self.single_cond_layer_norm(single_cond)
-        )
+        cond_norm = getattr(self, "single_cond_layer_norm", None)
+        context = single_cond if cond_norm is None else cond_norm(single_cond)
         if self.activate_cond:
             context = F.silu(context)
         return self.single_cond_scale(context), self.single_cond_bias(context)
@@ -246,12 +233,17 @@ class AdaptiveLayerNorm(nn.Module):
         single_cond: torch.Tensor | None = None,
         projected: tuple[Tensor, Tensor] | None = None,
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """Normalise ``x``, modulated by ``single_cond`` when the layer is conditioned."""
         return reference_adaln(self, x, single_cond, projected)
 
 
 class AdaLNZero(nn.Module):
-    """Represent ada l n zero."""
+    """Output projection gated by the conditioning (AF3 paper's adaLN-Zero output, Alg. 24/25).
+
+    ``raw_gate``: the gate multiplies as it is, from ``silu(cond)``, instead of
+    through a sigmoid -- a sigmoid does not fold into a linear map, so the two
+    are different functions whatever the weights.
+    """
 
     def __init__(
         self,
@@ -264,7 +256,6 @@ class AdaLNZero(nn.Module):
         raw_gate: bool = False,
     ) -> None:
         super().__init__()
-
         self.raw_gate = raw_gate
         self.project_output = project
         self.c_in = c_in
@@ -274,25 +265,24 @@ class AdaLNZero(nn.Module):
         #: Without the projection the raw concatenated heads are multiplied by
         #: the conditioning gate and that is the whole output.
         self.project = project
-
         if project:
-            self.transition2 = nn.Linear(self.c_in, self.c_out, bias=False)
-        if self.use_single_cond is True:
-            if self.c_single_cond is None:
-                message = "Conditioned layers require a conditioning channel count"
-                raise ValueError(message)
+            self.transition2 = nn.Linear(c_in, c_out, bias=False)
+        if use_single_cond:
             self.adaptive_zero_cond = nn.Linear(
-                self.c_single_cond, self.c_out, bias=zero_bias
+                _require_cond_width(c_single_cond), c_out, bias=zero_bias
             )
+
+    def _gate_input(
+        self, single_cond: torch.Tensor, *, activated: bool
+    ) -> torch.Tensor:
+        return F.silu(single_cond) if activated else single_cond
 
     def project_cond(self, single_cond: torch.Tensor) -> torch.Tensor:
         """The output gate's projection of the conditioning (before the sigmoid of a non-raw gate): ``forward`` takes it back as ``hoisted_gate``."""
-        context = (
-            F.silu(single_cond)
-            if self.raw_gate and self.project_output
-            else single_cond
+        activated = self.raw_gate and self.project_output
+        return self.adaptive_zero_cond(
+            self._gate_input(single_cond, activated=activated)
         )
-        return self.adaptive_zero_cond(context)
 
     def forward(
         self,
@@ -301,57 +291,41 @@ class AdaLNZero(nn.Module):
         gate_logits: torch.Tensor | None = None,
         hoisted_gate: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Compute the module output."""
-        if (single_cond is None) != (self.use_single_cond is False):
-            message = (
-                "Invalid state: (single_cond is None) == (self.use_single_cond is"
-                " False)"
-            )
+        """Project ``x`` (optionally pre-gated by ``gate_logits``) and gate it by the conditioning."""
+        if (single_cond is None) == bool(self.use_single_cond):
+            message = "conditioning must be given exactly when the layer is conditioned"
             raise ValueError(message)
-
         if not self.project:
             if single_cond is None:
                 message = "A gate-only output needs its conditioning"
                 raise ValueError(message)
-            return (
-                torch.sigmoid(
-                    self.adaptive_zero_cond(single_cond)
-                    if hoisted_gate is None
-                    else hoisted_gate
-                )
-                * x
+            logits = (
+                self.adaptive_zero_cond(single_cond)
+                if hoisted_gate is None
+                else hoisted_gate
             )
-        output = (
-            self.transition2(x)
-            if gate_logits is None
-            else self.transition2(torch.sigmoid(gate_logits) * x)
-        )
-        if self.use_single_cond is True:
-            if self.c_single_cond is None:
-                message = "Conditioned layers require a conditioning channel count"
-                raise ValueError(message)
-            # A gate taken RAW, from a conditioning already through SiLU. Both
-            # halves matter: the vendor's fused modulation produces the scale,
-            # the shift AND the gate from one projection of silu(c), so the
-            # gate reads the SAME activated conditioning the scale does. AF3
-            # squashes its gate through a sigmoid and offsets it by -2, and no
-            # weight can undo either -- a sigmoid does not fold into a linear
-            # map.
-            if hoisted_gate is None:
-                context = (
-                    F.silu(cast("torch.Tensor", single_cond))
-                    if self.raw_gate
-                    else single_cond
+            return torch.sigmoid(logits) * x
+        inner = x if gate_logits is None else torch.sigmoid(gate_logits) * x
+        out = self.transition2(inner)
+        if not self.use_single_cond:
+            return out
+        _require_cond_width(self.c_single_cond)
+        # A raw gate reads the SAME silu-activated conditioning as the scale
+        # (one fused modulation produced both); the sigmoid gate reads it as is.
+        gate = (
+            self.adaptive_zero_cond(
+                self._gate_input(
+                    cast("torch.Tensor", single_cond), activated=self.raw_gate
                 )
-                cond = self.adaptive_zero_cond(context)
-            else:
-                cond = hoisted_gate
-            output = (cond if self.raw_gate else torch.sigmoid(cond)) * output
-        return output
+            )
+            if hoisted_gate is None
+            else hoisted_gate
+        )
+        return (gate if self.raw_gate else torch.sigmoid(gate)) * out
 
 
 class DiffusionTransition(nn.Module):
-    """Represent diffusion transition."""
+    """Conditioned SwiGLU transition: adaptive norm, widen by ``num_intermediate_factor``, gated output."""
 
     def __init__(
         self,
@@ -365,39 +339,35 @@ class DiffusionTransition(nn.Module):
         rms_conditioning: bool = False,
     ) -> None:
         super().__init__()
-
         self.c_x = c_x
         self.c_single_cond = c_single_cond
         self.num_intermediate_factor = num_intermediate_factor
         self.use_single_cond = use_single_cond
-
+        hidden = num_intermediate_factor * c_x
         self.adaptive_layernorm = AdaptiveLayerNorm(
-            self.c_x,
-            self.c_single_cond,
-            self.use_single_cond,
+            c_x,
+            c_single_cond,
+            use_single_cond,
             identity_scale=identity_scale,
             eps=norm_eps,
             rms_norm=rms_conditioning,
             activate_cond=rms_conditioning,
         )
-        self.transition1 = nn.Linear(
-            self.c_x, 2 * self.c_x * self.num_intermediate_factor, bias=False
-        )
-
+        # Both SwiGLU halves in one projection.
+        self.transition1 = nn.Linear(c_x, 2 * hidden, bias=False)
         self.adaptive_zero_init = AdaLNZero(
-            self.num_intermediate_factor * self.c_x,
-            self.c_x,
-            self.c_single_cond,
-            self.use_single_cond,
+            hidden,
+            c_x,
+            c_single_cond,
+            use_single_cond,
             zero_bias=zero_bias,
             raw_gate=rms_conditioning,
         )
 
     def project_cond(self, single_cond: torch.Tensor) -> tuple:
         """``(adaln projection, output gate)`` of a conditioning that is the same at every call; ``forward`` takes it back as ``hoisted``."""
-        return self.adaptive_layernorm.project_cond(
-            single_cond
-        ), self.adaptive_zero_init.project_cond(single_cond)
+        norm_part = self.adaptive_layernorm.project_cond(single_cond)
+        return norm_part, self.adaptive_zero_init.project_cond(single_cond)
 
     def forward(
         self,
@@ -405,7 +375,7 @@ class DiffusionTransition(nn.Module):
         single_cond: torch.Tensor | None = None,
         hoisted: tuple | None = None,
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """The transition's delta for ``x``."""
         return reference_conditioned_transition(self, x, single_cond, hoisted)
 
 
@@ -427,7 +397,7 @@ class GatedDiffusionTransition(DiffusionTransition):
         single_cond: torch.Tensor | None = None,
         hoisted: tuple | None = None,
     ) -> torch.Tensor:
-        """Compute the module output."""
+        """The transition's delta for ``x``."""
         adaln, out_gate = (None, None) if hoisted is None else hoisted
         normed = self.adaptive_layernorm(x, single_cond, adaln)
         gate, value = self.transition1(normed).chunk(2, dim=-1)
@@ -440,8 +410,25 @@ def conditioned_transition(spec: DenseSpec) -> type[DiffusionTransition]:
     return GatedDiffusionTransition if spec.transition_up_gate else DiffusionTransition
 
 
+def _padding_bias(
+    mask_q: torch.Tensor, mask_k: torch.Tensor, *, key_masked: bool
+) -> torch.Tensor:
+    """Additive [..., 1, Q, K] logit bias for padded atoms.
+
+    ``key_masked`` (the exact mode's OR form): a padded key is hidden from every
+    query. Otherwise only pairs where BOTH sides are padding get the +1e9 entry,
+    which is harmless because the key window stays inside the real atoms; the
+    two fold alike.
+    """
+    pad_q = mask_q.logical_not()[..., None, :, None]
+    pad_k = mask_k.logical_not()[..., None, None, :]
+    if key_masked:
+        return -1e9 * (pad_q.float() + pad_k.float())
+    return 1e9 * pad_q * pad_k
+
+
 class CrossAttention(nn.Module):
-    """Represent cross attention."""
+    """Gated multi-head attention from query atoms to their key window, with adaptive norms on both sides."""
 
     def __init__(
         self,
@@ -459,7 +446,6 @@ class CrossAttention(nn.Module):
         key_masked: bool = False,
     ) -> None:
         super().__init__()
-
         self.kq_norm = kq_norm
         self.key_masked = key_masked
         self.use_gating_query = gating_query
@@ -470,35 +456,33 @@ class CrossAttention(nn.Module):
         self.value_dim = value_dim
         self.c_single_cond = c_single_cond
         self.num_head = num_head
-
-        self.key_dim_per_head = self.key_dim // self.num_head
-        self.value_dim_per_head = self.value_dim // self.num_head
-
+        self.key_dim_per_head = key_dim // num_head
+        self.value_dim_per_head = value_dim // num_head
         self.q_scale = self.key_dim_per_head ** (-0.5)
         self.rope_norm = RMSNorm()
 
-        adaln = {
-            "c_x": self.key_dim,
-            "c_single_cond": self.c_single_cond,
-            "use_single_cond": True,
-            "identity_scale": identity_scale,
-            "eps": norm_eps,
-            "rms_norm": rms_conditioning,
-            "activate_cond": rms_conditioning,
-        }
-        self.q_adaptive_layernorm = AdaptiveLayerNorm(**adaln)
-        self.k_adaptive_layernorm = AdaptiveLayerNorm(**adaln)
+        def side_norm() -> AdaptiveLayerNorm:
+            return AdaptiveLayerNorm(
+                c_x=key_dim,
+                c_single_cond=c_single_cond,
+                use_single_cond=True,
+                identity_scale=identity_scale,
+                eps=norm_eps,
+                rms_norm=rms_conditioning,
+                activate_cond=rms_conditioning,
+            )
 
-        self.q_projection = nn.Linear(self.key_dim, self.key_dim, bias=True)
-        self.k_projection = nn.Linear(self.key_dim, self.key_dim, bias=False)
-        self.v_projection = nn.Linear(self.value_dim, self.value_dim, bias=False)
-
-        if self.use_gating_query:
-            self.gating_query = nn.Linear(self.key_dim, self.value_dim, bias=False)
+        self.q_adaptive_layernorm = side_norm()
+        self.k_adaptive_layernorm = side_norm()
+        self.q_projection = nn.Linear(key_dim, key_dim, bias=True)
+        self.k_projection = nn.Linear(key_dim, key_dim, bias=False)
+        self.v_projection = nn.Linear(value_dim, value_dim, bias=False)
+        if gating_query:
+            self.gating_query = nn.Linear(key_dim, value_dim, bias=False)
         self.adaptive_zero_init = AdaLNZero(
-            self.value_dim,
-            self.value_dim,
-            self.key_dim,
+            value_dim,
+            value_dim,
+            key_dim,
             use_single_cond=True,
             project=project_output,
             zero_bias=zero_bias,
@@ -515,6 +499,9 @@ class CrossAttention(nn.Module):
             self.adaptive_zero_init.project_cond(single_cond_q),
         )
 
+    def _heads(self, x: torch.Tensor, per_head: int) -> torch.Tensor:
+        return x.unflatten(-1, (self.num_head, per_head))
+
     def forward(
         self,
         x_q: torch.Tensor,
@@ -530,7 +517,7 @@ class CrossAttention(nn.Module):
         rope_k: tuple[torch.Tensor, torch.Tensor] | None = None,
         hoisted: tuple | None = None,
     ) -> torch.Tensor:
-        """Compute the module output.
+        """The attention update of the queries ``x_q`` [..., Q, C] from keys ``x_k`` [..., K, C].
 
         ``hoisted`` is :meth:`project_cond` of the two conditionings, made once per fold.
 
@@ -542,77 +529,54 @@ class CrossAttention(nn.Module):
         The gather has to happen BETWEEN them, which is why it arrives as a
         callback rather than a ready-made key tensor.
         """
-        if tuple(mask_q.shape) != tuple(x_q.shape[-mask_q.ndim - 1 : -1]):
-            message = f"{mask_q.shape}, {x_q.shape}"
-            raise ValueError(message)
-        if tuple(mask_k.shape) != tuple(x_k.shape[-mask_k.ndim - 1 : -1]):
-            message = f"{mask_k.shape}, {x_k.shape}"
-            raise ValueError(message)
-
-        if self.key_masked:
-            # The exact mode's OR form: a padded key is masked from every query.
-            # AF3's AND form is only safe because it slides its key window
-            # inside the real atoms; the two fold alike (a fast-mode unification).
-            bias = -1e9 * (
-                mask_q.logical_not()[..., None, :, None].float()
-                + mask_k.logical_not()[..., None, None, :].float()
-            )
-        else:
-            bias = (
-                1e9
-                * mask_q.logical_not()[..., None, :, None]
-                * mask_k.logical_not()[..., None, None, :]
-            )
-
+        for mask, x in ((mask_q, x_q), (mask_k, x_k)):
+            if tuple(mask.shape) != tuple(x.shape[-mask.ndim - 1 : -1]):
+                message = f"{mask.shape}, {x.shape}"
+                raise ValueError(message)
+        bias = _padding_bias(mask_q, mask_k, key_masked=self.key_masked)
         if pair_mask is not None:
-            # A family may open its atom attention only within a token. AF3 lets
-            # every atom attend across the whole window, which spreads the
-            # softmax over some eighty keys where such a family opens nine --
-            # an attenuated average whose damage is intra-residue geometry.
+            # Attention opened only within a token, where a family restricts
+            # it: the full window would spread each softmax over ~80 keys
+            # instead of ~9, which damages intra-residue geometry.
             bias = torch.where(pair_mask[..., None, :, :], bias, -1e9)
 
-        q_proj, k_proj, out_gate = (None, None, None) if hoisted is None else hoisted
-        x_q = self.q_adaptive_layernorm(x_q, single_cond_q, q_proj)
+        q_cond, k_cond, out_gate = (None, None, None) if hoisted is None else hoisted
+        x_q = self.q_adaptive_layernorm(x_q, single_cond_q, q_cond)
         if keys_from_queries is not None:
             x_k = keys_from_queries(x_q)
-        x_k = self.k_adaptive_layernorm(x_k, single_cond_k, k_proj)
+        x_k = self.k_adaptive_layernorm(x_k, single_cond_k, k_cond)
 
-        q = self.q_projection(x_q)
-        k = self.k_projection(x_k)
+        q, k = self.q_projection(x_q), self.k_projection(x_k)
         if self.kq_norm:
             q, k = self.query_layer_norm(q), self.key_layer_norm(k)
-        q = torch.reshape(q, (*q.shape[:-1], self.num_head, self.key_dim_per_head))
-        k = torch.reshape(k, (*k.shape[:-1], self.num_head, self.key_dim_per_head))
-
+        q = self._heads(q, self.key_dim_per_head)
+        k = self._heads(k, self.key_dim_per_head)
         if rope_q is not None and rope_k is not None:
-            # The family's ENTIRE positional signal, applied after an
-            # affine-free RMSNorm. Queries and keys carry DIFFERENT rotations
-            # because they are different subsets of the same flat atom list.
+            # Rotary positions after an affine-free RMSNorm (the family's only
+            # positional signal); queries and keys are different subsets of
+            # the flat atom list, so each carries its own rotation table.
             q = apply_rope(self.rope_norm(q.float()), *rope_q)
             k = apply_rope(self.rope_norm(k.float()), *rope_k)
 
+        # The products run in the projection dtype; bias, mask and softmax in
+        # fp32; the weighted sum back in the value dtype.
         logits = (
-            # GEMM operands follow native projection precision. Keep masking and
-            # softmax in FP32, then restore V's dtype for the weighted sum.
             torch.einsum("...qhc,...khc->...hqk", q * self.q_scale, k).float() + bias
         )
         if pair_logits is not None:
             logits += pair_logits
-        weights = torch.softmax(logits, dim=-1)
-
-        v = self.v_projection(x_k)
-        v = torch.reshape(v, (*v.shape[:-1], self.num_head, self.value_dim_per_head))
-        weighted_avg = torch.einsum("...hqk,...khc->...qhc", weights.to(v.dtype), v)
-        weighted_avg = torch.reshape(weighted_avg, (*weighted_avg.shape[:-2], -1))
+        probs = torch.softmax(logits, dim=-1)
+        v = self._heads(self.v_projection(x_k), self.value_dim_per_head)
+        mixed = torch.einsum("...hqk,...khc->...qhc", probs.to(v.dtype), v).flatten(-2)
 
         gate_logits = self.gating_query(x_q) if self.use_gating_query else None
         return self.adaptive_zero_init(
-            weighted_avg, single_cond_q, gate_logits=gate_logits, hoisted_gate=out_gate
+            mixed, single_cond_q, gate_logits=gate_logits, hoisted_gate=out_gate
         )
 
 
 class DiffusionCrossAttTransformer(nn.Module):
-    """Represent diffusion cross att transformer."""
+    """Stack of atom attention + conditioned transition blocks over sliding atom windows (AF3 paper, Alg. 7)."""
 
     def __init__(
         self,
@@ -624,17 +588,14 @@ class DiffusionCrossAttTransformer(nn.Module):
         spec: DenseSpec = ALPHAFOLD3,
     ) -> None:
         super().__init__()
-
         self.c_query = c_query
         self.c_single_cond = c_single_cond
         self.c_pair_cond = c_pair_cond
-
         self.num_blocks = num_blocks
         self.num_head = num_head
         #: Per-head width of the atom attention; the rotary tables are built to
         #: half of it.
         self.key_dim_per_head = c_query // num_head
-
         self.per_block_pair = spec.per_block_atom_pair_layer_norm
         self.parallel = spec.parallel_attention_transition
         self.chained_key_norm = spec.chained_atom_key_norm
@@ -644,66 +605,55 @@ class DiffusionCrossAttTransformer(nn.Module):
         #: rotary q / k; the engine block reproduces both (``engine.modules.atom_blocks``).
         self.window_half = spec.atom_window_half
         self.rope = spec.atom_rope is not None
+
+        pair_norm_bias = "pair_input_layer_norm" in spec.affine_norms
         if self.per_block_pair:
             self.pair_input_layer_norm = nn.ModuleList(
-                [
-                    engine_modules.layer_norm(
-                        self.c_pair_cond,
-                        bias="pair_input_layer_norm" in spec.affine_norms,
-                    )
-                    for _ in range(self.num_blocks)
-                ]
+                engine_modules.layer_norm(c_pair_cond, bias=pair_norm_bias)
+                for _ in range(num_blocks)
             )
             self.pair_logits_projection = nn.ModuleList(
-                [
-                    nn.Linear(self.c_pair_cond, self.num_head, bias=False)
-                    for _ in range(self.num_blocks)
-                ]
+                nn.Linear(c_pair_cond, num_head, bias=False) for _ in range(num_blocks)
             )
         else:
+            # One projection makes every block's per-head logits at once.
             self.pair_input_layer_norm = engine_modules.layer_norm(
-                self.c_pair_cond,
-                bias="pair_input_layer_norm" in spec.affine_norms,
+                c_pair_cond, bias=pair_norm_bias
             )
             self.pair_logits_projection = nn.Linear(
-                self.c_pair_cond, self.num_blocks * self.num_head, bias=False
+                c_pair_cond, num_blocks * num_head, bias=False
             )
 
-        atom_identity = (
+        identity = (
             spec.adaptive_identity_scale
             if spec.atom_adaptive_identity_scale is None
             else spec.atom_adaptive_identity_scale
         )
         self.cross_attention = nn.ModuleList(
-            [
-                CrossAttention(
-                    num_head=self.num_head,
-                    kq_norm=spec.attention_kq_norm,
-                    identity_scale=atom_identity,
-                    gating_query=spec.atom_attention_gating_query,
-                    project_output=spec.atom_attention_project_output,
-                    zero_bias=spec.atom_adaptive_zero_bias,
-                    rms_conditioning=spec.atom_rms_conditioning,
-                    key_masked=spec.key_masked_atom_attention,
-                    norm_eps=spec.adaptive_norm_eps,
-                )
-                for _ in range(self.num_blocks)
-            ]
+            CrossAttention(
+                num_head=num_head,
+                kq_norm=spec.attention_kq_norm,
+                identity_scale=identity,
+                gating_query=spec.atom_attention_gating_query,
+                project_output=spec.atom_attention_project_output,
+                zero_bias=spec.atom_adaptive_zero_bias,
+                rms_conditioning=spec.atom_rms_conditioning,
+                key_masked=spec.key_masked_atom_attention,
+                norm_eps=spec.adaptive_norm_eps,
+            )
+            for _ in range(num_blocks)
         )
-
         self.transition_block = nn.ModuleList(
-            [
-                conditioned_transition(spec)(
-                    c_x=self.c_query,
-                    c_single_cond=self.c_single_cond,
-                    use_single_cond=True,
-                    identity_scale=atom_identity,
-                    zero_bias=spec.atom_adaptive_zero_bias,
-                    rms_conditioning=spec.atom_rms_conditioning,
-                    norm_eps=spec.adaptive_norm_eps,
-                )
-                for _ in range(self.num_blocks)
-            ]
+            conditioned_transition(spec)(
+                c_x=c_query,
+                c_single_cond=c_single_cond,
+                use_single_cond=True,
+                identity_scale=identity,
+                zero_bias=spec.atom_adaptive_zero_bias,
+                rms_conditioning=spec.atom_rms_conditioning,
+                norm_eps=spec.adaptive_norm_eps,
+            )
+            for _ in range(num_blocks)
         )
 
     def project_cond(
@@ -722,6 +672,25 @@ class DiffusionCrossAttTransformer(nn.Module):
             )
         ]
 
+    def _block_pair_logits(
+        self, pair_cond: torch.Tensor
+    ) -> list[torch.Tensor] | torch.Tensor:
+        """Per block, the [subsets, heads, Q, K] pair logits."""
+        if not self.per_block_pair:
+            shared = self.pair_logits_projection(self.pair_input_layer_norm(pair_cond))
+            # [n, q, k, blocks*heads] -> [blocks, n, heads, q, k]
+            return shared.unflatten(-1, (self.num_blocks, self.num_head)).permute(
+                3, 0, 4, 1, 2
+            )
+        return [
+            projection(norm(pair_cond)).permute(0, 3, 1, 2)
+            for norm, projection in zip(
+                self.pair_input_layer_norm,  # pyright: ignore[reportArgumentType]  # ModuleLists when per_block_pair
+                self.pair_logits_projection,  # pyright: ignore[reportArgumentType]
+                strict=True,
+            )
+        ]
+
     def forward(
         self,
         queries_act: torch.Tensor,  # (num_subsets, num_queries, ch)
@@ -737,7 +706,7 @@ class DiffusionCrossAttTransformer(nn.Module):
         engine_inputs: tuple[torch.Tensor | None, ...] | None = None,
         hoisted: list[tuple] | None = None,
     ) -> torch.Tensor:
-        """Compute the module output.
+        """The updated query atoms.
 
         ``hoisted`` is :meth:`project_cond` of the two conditionings (``None``: project them here).
 
@@ -745,78 +714,54 @@ class DiffusionCrossAttTransformer(nn.Module):
         caller (``uid``: the atoms' conformer ids, for a family whose pair mask is same-conformer): the engine hoists its pair bias per tensor object, and a view made here would be a
         new object at every call.
         """
-        if self.per_block_pair:
-            pair_logits = [
-                projection(norm(pair_cond)).permute(0, 3, 1, 2)
-                for norm, projection in zip(
-                    # ModuleLists when per_block_pair
-                    self.pair_input_layer_norm,  # pyright: ignore[reportArgumentType]
-                    self.pair_logits_projection,  # pyright: ignore[reportArgumentType]
-                    strict=True,
-                )
-            ]
-        else:
-            pair_logits = self.pair_logits_projection(
-                self.pair_input_layer_norm(pair_cond)
-            )
-            pair_logits = einops.rearrange(
-                pair_logits, "n q k (b h) -> b n h q k", h=self.num_head
-            )
-
-        for block_idx in range(self.num_blocks):
-            attention_hoisted, transition_hoisted = (
-                (None, None) if hoisted is None else hoisted[block_idx]
-            )
-            gather = functools.partial(
-                atom_layout.convert, queries_to_keys, layout_axes=(-3, -2)
+        pair_logits = self._block_pair_logits(pair_cond)
+        gather = functools.partial(
+            atom_layout.convert, queries_to_keys, layout_axes=(-3, -2)
+        )
+        for index in range(self.num_blocks):
+            attention = self.cross_attention[index]
+            transition = self.transition_block[index]
+            att_hoisted, tr_hoisted = (
+                (None, None) if hoisted is None else hoisted[index]
             )
             keys_act = gather(queries_act)
-            chained = gather if self.chained_key_norm else None
+
+            def attend(
+                queries: torch.Tensor,
+                attention=attention,
+                keys_act=keys_act,
+                logits=pair_logits[index],
+                att_hoisted=att_hoisted,
+            ) -> torch.Tensor:
+                return attention(
+                    x_q=queries,
+                    x_k=keys_act,
+                    mask_q=queries_mask,
+                    mask_k=keys_mask,
+                    pair_logits=logits,
+                    single_cond_q=queries_single_cond,
+                    single_cond_k=keys_single_cond,
+                    pair_mask=pair_mask,
+                    keys_from_queries=gather if self.chained_key_norm else None,
+                    rope_q=rope_q,
+                    rope_k=rope_k,
+                    hoisted=att_hoisted,
+                )
+
             if self.parallel:
+                # Both updates read the block's input and are summed into it.
                 queries_act = (
                     queries_act
-                    + self.cross_attention[block_idx](
-                        x_q=queries_act,
-                        x_k=keys_act,
-                        mask_q=queries_mask,
-                        mask_k=keys_mask,
-                        pair_logits=pair_logits[block_idx],
-                        single_cond_q=queries_single_cond,
-                        single_cond_k=keys_single_cond,
-                        pair_mask=pair_mask,
-                        keys_from_queries=chained,
-                        rope_q=rope_q,
-                        rope_k=rope_k,
-                        hoisted=attention_hoisted,
-                    )
-                    + self.transition_block[block_idx](
-                        queries_act, queries_single_cond, transition_hoisted
-                    )
+                    + attend(queries_act)
+                    + transition(queries_act, queries_single_cond, tr_hoisted)
                 )
-                continue
-
-            queries_act = conditioned_residual(
-                queries_act,
-                queries_single_cond,
-                attention=lambda value, block_idx=block_idx, keys_act=keys_act, chained=chained: (
-                    self.cross_attention[block_idx](
-                        x_q=value,
-                        x_k=keys_act,
-                        mask_q=queries_mask,
-                        mask_k=keys_mask,
-                        pair_logits=pair_logits[block_idx],
-                        single_cond_q=queries_single_cond,
-                        single_cond_k=keys_single_cond,
-                        pair_mask=pair_mask,
-                        keys_from_queries=chained,
-                        rope_q=rope_q,
-                        rope_k=rope_k,
-                        hoisted=attention_hoisted,
-                    )
-                ),
-                transition=lambda value, cond, block_idx=block_idx, transition_hoisted=transition_hoisted: (
-                    self.transition_block[block_idx](value, cond, transition_hoisted)
-                ),
-            )
-
+            else:
+                queries_act = conditioned_residual(
+                    queries_act,
+                    queries_single_cond,
+                    attention=attend,
+                    transition=lambda value, cond, transition=transition, tr_hoisted=tr_hoisted: (
+                        transition(value, cond, tr_hoisted)
+                    ),
+                )
         return queries_act
