@@ -236,7 +236,7 @@ def ideal_ligands(target: str) -> dict[str, np.ndarray]:
     database = CCDDatabase(spec.spec.ccd_db)
     ideal = {}
     with database.activate():
-        ccd = database.af3_ccd()
+        ccd = database.chem_comps()
         for chain in spec.chains:
             if len(chain.ccds) != 1:
                 continue

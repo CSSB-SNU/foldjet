@@ -251,3 +251,17 @@ def fill_in_optional_fields(
         res_name=take(reference_atoms.res_name),
         chain_type=take(reference_atoms.chain_type),
     )
+
+
+def wrap(value: Any) -> np.ndarray:
+    """Return ``value`` as a 0-d object array (numpy never iterates into it)."""
+    out = np.empty((), dtype=object)
+    out[()] = value
+    return out
+
+
+def unwrap(value: Any) -> Any:
+    """Return the object a 0-d object array holds, anything else unchanged."""
+    if isinstance(value, np.ndarray) and value.ndim == 0 and value.dtype == object:
+        return value.item()
+    return value

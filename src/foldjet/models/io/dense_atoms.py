@@ -23,13 +23,13 @@ if TYPE_CHECKING:
 
 
 # --- CPU featurisation that can run ahead of the GPU ---------------------------------
-# `featurise_input` (+ the layout / bond-order captures) is pure CPU and takes 40-50 %
+# Featurisation (`featurise.pipeline` + the bond orders) is pure CPU and takes 40-50 %
 # of a trunk call on a mid-size target. A staged caller that already knows the next
 # trunk_seed calls `prefetch_features` while the GPU works on the current one;
 # `_prepare` then takes the finished result instead of featurising itself. The result
 # is used only if the payload it was built from is byte-identical to the one
-# `_prepare` builds. `capture_layouts` / `bond_orders.capture` patch AF3 classmethods
-# process-wide, so every featurisation (prefetched or not) holds one lock.
+# `_prepare` builds. One featurisation runs at a time (prefetched or not), so a
+# prefetch never competes with the GPU thread's own for the CPU.
 _FEATURISE_LOCK = threading.Lock()
 _PREFETCH: dict[tuple, Any] = {}
 _PREFETCH_LOCK = threading.Lock()
@@ -100,40 +100,30 @@ def _featurise(
     structural: bool,  # noqa: FBT001 - private helper, called positionally
     verbose: bool,  # noqa: FBT001 - private helper, called positionally
 ) -> tuple[list, list, list]:
-    """AF3 featurisation of one input with the structural-layout / bond-order captures.
+    """Featurise one input; also the structural-layout captures and the bond orders.
 
-    Returns (examples, captures, orders).
+    Returns (examples, captures, orders). ``ccd`` is the input's `ChemComps` (the
+    database's records, its glycan sets and the input's user CCD); ``database`` is
+    kept for the callers' signature.
     """
-    import contextlib
-
-    from alphafold3.constants import chemical_component_sets
-    from alphafold3.data import featurisation
-
-    from foldjet.data.features import bond_orders, structural_tokens
+    from foldjet.data.features import bond_orders
+    from foldjet.data.featurise import pipeline
     from foldjet.models.bucketing import TOKEN_SHAPES
 
-    _install_reference_date_fallback()
-    # a prefetch thread runs outside `prepare`'s own scope, so it opens the glycan sets
-    # itself; a database object without them (a test double) adds none
-    sets = getattr(database, "chemical_component_sets", None)
-    with (
-        _FEATURISE_LOCK,
-        chemical_component_sets.use_ccd_sets(sets)
-        if sets is not None
-        else contextlib.nullcontext(),
-        structural_tokens.capture_layouts()
-        if structural
-        else contextlib.nullcontext([]) as captures,
-        bond_orders.capture(ccd) as orders,
-    ):
-        examples = list(
-            featurisation.featurise_input(
-                fold_input,
-                ccd,
-                buckets=TOKEN_SHAPES if bucketing else None,
-                verbose=verbose,
-            )
+    del database
+    with _FEATURISE_LOCK:
+        done = pipeline.featurise(
+            fold_input,
+            ccd,
+            buckets=TOKEN_SHAPES if bucketing else None,
+            verbose=verbose,
         )
+    examples = [item.example for item in done]
+    captures = [item.capture for item in done] if structural else []
+    orders = [
+        bond_orders.ligand_ligand_orders(item.capture["all_tokens"], item.example, ccd)
+        for item in done
+    ]
     return examples, captures, orders
 
 
@@ -149,17 +139,17 @@ def _prefetch_job(
     Runs in whichever thread or forked process the executor runs it. Module-level so
     it pickles.
     """
-    from alphafold3.common import folding_input
-
     from foldjet.data.ccd import CCDDatabase
+    from foldjet.data.featurise.ccd import ChemComps
+    from foldjet.data.featurise.query import FoldInput
     from foldjet.models import entry
     from foldjet.modules.dense.spec import SPECS
 
     payload = target.af3(trunk_seed)
     payload["modelSeeds"] = [trunk_seed]
-    fold_input = folding_input.Input.from_json(json.dumps(payload), json_path=None)
+    fold_input = FoldInput.from_json(json.dumps(payload), json_path=None)
     database = CCDDatabase(ccd_db)
-    ccd = database.af3_ccd(user_ccd=fold_input.user_ccd)
+    ccd = ChemComps.from_database(database, fold_input.user_ccd)
     family = entry(model).family
     return (
         _payload_key(payload, bucketing),
@@ -246,11 +236,8 @@ def _attach_chemistry(example: dict, orders: Any, spec: Any, ccd: Any) -> None:
 
 
 def prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:
-    """Prepare ."""
-    from alphafold3.constants import chemical_component_sets
-
-    with chemical_component_sets.use_ccd_sets(database.chemical_component_sets):
-        yield from _prepare(args, database, runtime)
+    """Featurise the request's input and yield one runnable case per trunk seed."""
+    yield from _prepare(args, database, runtime)
 
 
 def _log_checkpoint(report: Any, *, verbose: bool) -> None:
@@ -262,10 +249,10 @@ def _log_checkpoint(report: Any, *, verbose: bool) -> None:
 def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:  # noqa: PLR0915, C901, PLR0912 - case tensors stay alive through the decode closure
     import numpy as np
     import torch
-    from alphafold3.common import folding_input
-    from alphafold3.model import feat_batch
-    from alphafold3.model.atom_layout import atom_layout
 
+    from foldjet.data.featurise.ccd import ChemComps
+    from foldjet.data.featurise.layout import compute_gather_idxs, convert, unwrap
+    from foldjet.data.featurise.query import FoldInput
     from foldjet.models.io.confidence import from_af3
 
     if args.input is None:
@@ -306,10 +293,8 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
         )
         # Input/feature seed is controlled by the request, including legacy JSON.
         payload["modelSeeds"] = [args.trunk_seed]
-        fold_input = folding_input.Input.from_json(
-            json.dumps(payload), json_path=args.input
-        )
-    ccd = database.af3_ccd(user_ccd=fold_input.user_ccd)
+        fold_input = FoldInput.from_json(json.dumps(payload), json_path=args.input)
+    ccd = ChemComps.from_database(database, fold_input.user_ccd)
     from foldjet.data.features import structural_tokens
     from foldjet.models import entry
     from foldjet.models.bucketing import bucket_af3
@@ -506,21 +491,16 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
             if not np.isfinite(positions).all():
                 msg = "non-finite AF3 coordinates"
                 raise FloatingPointError(msg)
-            batch = feat_batch.Batch.from_data_dict(example)
-            layout = batch.convert_model_output
-            gather = atom_layout.compute_gather_idxs(
-                source_layout=layout.token_atoms_layout,
-                target_layout=layout.flat_output_layout,
+            gather = compute_gather_idxs(
+                source_layout=unwrap(example["token_atoms_layout"]),
+                target_layout=unwrap(example["flat_output_layout"]),
             )
             if not np.all(gather.gather_mask):
-                msg = "AF3 output contains unmapped atoms"
+                msg = "the output contains unmapped atoms"
                 raise ValueError(msg)
-            coords = atom_layout.convert(
-                gather_info=gather, arr=positions, layout_axes=(-3, -2)
-            )
-            plddt = atom_layout.convert(
-                gather_info=gather, arr=cpu["predicted_lddt"], layout_axes=(-2, -1)
-            )
+            coords = convert(gather, positions, layout_axes=(-3, -2))
+            plddt = convert(gather, cpu["predicted_lddt"], layout_axes=(-2, -1))
+            empty = unwrap(example["empty_output_struc"])
             name = target_name(fold_input.name)
             canonical = from_af3(
                 result,
@@ -546,7 +526,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
             )
             cifs = []
             for i, xyz in enumerate(coords):
-                structure = layout.empty_output_struc.copy_and_update_atoms(
+                structure = empty.with_atoms(
                     atom_x=xyz[:, 0],
                     atom_y=xyz[:, 1],
                     atom_z=xyz[:, 2],
@@ -608,7 +588,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
 
 
 def install_msa_feature_cache(max_entries: int = 24) -> None:
-    """Memoise AF3's ``extract_msa_features`` by the content of its MSA.
+    """Memoise the MSA row extraction (`featurise.msa.extract_features`) by content.
 
     It is a pure function of (the MSA sequences, the polymer type) and the dominant CPU
     cost of featurising a target with deep MSAs (a few seconds for 20k-row chains). One
@@ -619,26 +599,26 @@ def install_msa_feature_cache(max_entries: int = 24) -> None:
     """
     import collections
 
-    from alphafold3.data import msa_features
+    from foldjet.data.featurise import msa
 
-    if getattr(msa_features.extract_msa_features, "_ff_cached", False):
+    if getattr(msa.extract_features, "_ff_cached", False):
         return
-    original = msa_features.extract_msa_features
+    original = msa.extract_features
     cache: collections.OrderedDict = collections.OrderedDict()
     lock = threading.Lock()
 
-    def cached(msa_sequences: Any, chain_poly_type: str) -> tuple:
+    def cached(sequences: Any, chain_type: str) -> tuple:
         digest = hashlib.blake2b(digest_size=16)
-        for sequence in msa_sequences:
+        for sequence in sequences:
             digest.update(sequence.encode())
             digest.update(b"\n")
-        key = (digest.digest(), chain_poly_type, len(msa_sequences))
+        key = (digest.digest(), chain_type, len(sequences))
         with lock:
             hit = cache.get(key)
             if hit is not None:
                 cache.move_to_end(key)
         if hit is None:
-            hit = original(msa_sequences=msa_sequences, chain_poly_type=chain_poly_type)
+            hit = original(sequences, chain_type)
             with lock:
                 cache[key] = hit
                 while len(cache) > max_entries:
@@ -646,7 +626,7 @@ def install_msa_feature_cache(max_entries: int = 24) -> None:
         return hit[0].copy(), hit[1].copy()
 
     cached._ff_cached = True  # type: ignore[attr-defined]  # noqa: SLF001 - our own marker attribute on the patch
-    msa_features.extract_msa_features = cached
+    msa.extract_features = cached
 
 
 def provide_features(slot: tuple, key: str, result: tuple) -> None:
@@ -670,31 +650,3 @@ def provide_features_by_signature(signature: str, result: tuple) -> None:
     """
     with _PREFETCH_LOCK:
         _PROVIDED[signature] = result
-
-
-def _install_reference_date_fallback() -> None:
-    """Let AF3's reference-date guard read a None cutoff as "no restriction".
-
-    A CCD component whose ideal coordinates are '?' takes its reference from the
-    experimental model coordinates if its entry is older than ``ref_max_modified_date``
-    (AF3's data-leakage guard); that date is the featuriser's ``max_template_date``,
-    which is None for "no cutoff", and ``date < None`` raises. None means no
-    restriction, i.e. every entry counts as old enough. (``max_template_date`` itself
-    must stay None: it also filters templates by their release date, and explicitly
-    supplied templates carry a far-future placeholder.)
-    """
-    import datetime
-
-    from alphafold3.model import features
-
-    original = features._get_reference_positions_from_ccd_cif  # noqa: SLF001 - patched AF3 internal
-    if getattr(original, "_ff_patched", False):
-        return
-
-    def patched(*args: Any, **kwargs: Any) -> Any:
-        if kwargs.get("ref_max_modified_date", 0) is None:
-            kwargs["ref_max_modified_date"] = datetime.date.max
-        return original(*args, **kwargs)
-
-    patched._ff_patched = True  # type: ignore[attr-defined]  # noqa: SLF001 - our own marker attribute on the patch
-    features._get_reference_positions_from_ccd_cif = patched  # noqa: SLF001 - patched AF3 internal

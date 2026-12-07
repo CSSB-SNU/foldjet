@@ -1,7 +1,4 @@
-# AF3's featurisation is heavy and only one family reaches this module, so its
-# imports stay inside the functions that need them.
-# ruff: noqa: PLC0415
-"""Re-tokenise an AF3 residue-level example onto OpenDDE's structural tokens.
+"""Re-tokenise a residue-level example onto OpenDDE's structural tokens.
 
 OpenDDE folds on structural tokens, not residues: each standard protein residue
 becomes a BACKBONE token (N, CA, C, O, OXT; representative CA) and a SIDECHAIN
@@ -11,8 +8,8 @@ an empty split stay one token, and a non-standard residue becomes one token per
 atom.
 
 The trunk still runs on residues. Only the diffusion and the confidence heads see
-the expanded set, so this module produces a SECOND feature set -- the same AF3
-dataclasses over the structural layout -- alongside the residue one, plus the
+the expanded set, so this module produces a SECOND feature set -- the same
+features over the structural layout -- alongside the residue one, plus the
 bookkeeping the expander needs to carry the trunk's output across.
 
 Every array here is numpy and per-example: this is featurisation, and it runs
@@ -21,15 +18,17 @@ once per input, before anything reaches the graph.
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
-import inspect
+import datetime
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from foldjet.data.featurise import ref, tokens
+from foldjet.data.featurise.layout import AtomLayout, GatherInfo, compute_gather_idxs
+
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Sequence
 
 #: Role ids, from opendde's tokenizer: an atomised token is 0, then backbone and
 #: child alternate per polymer class.
@@ -136,8 +135,6 @@ def build_structural_layout(  # noqa: C901, PLR0912, PLR0915 - one pass over a t
     chain-adjacent parents the expander reads, and the two gathers that bring a
     structural prediction back to the residue layout.
     """
-    from alphafold3.model.atom_layout import atom_layout
-
     n_res, max_atoms = all_token_atoms_layout.shape
     layout = all_token_atoms_layout
 
@@ -206,13 +203,13 @@ def build_structural_layout(  # noqa: C901, PLR0912, PLR0915 - one pass over a t
     parent_idx = np.array(parent, dtype=np.int64)
     role_id = np.array(role, dtype=np.int64)
 
-    struct_atoms = atom_layout.AtomLayout(
+    struct_atoms = AtomLayout(
         **{
             field: np.stack([row[field] for row in rows], axis=0)
             for field in _LAYOUT_FIELDS
         }
     )
-    struct_tokens = atom_layout.AtomLayout(
+    struct_tokens = AtomLayout(
         **{
             field: np.array(
                 [
@@ -280,18 +277,36 @@ def build_structural_layout(  # noqa: C901, PLR0912, PLR0915 - one pass over a t
     }
 
 
+_CROSS_ATT = (
+    "token_atoms_to_queries",
+    "tokens_to_queries",
+    "tokens_to_keys",
+    "queries_to_keys",
+    "queries_to_token_atoms",
+)
+
+
+def _gather(example: dict[str, Any], name: str) -> GatherInfo:
+    """Return the example's ``name`` gather as a `GatherInfo`."""
+    return GatherInfo(
+        gather_idxs=np.asarray(example[f"{name}:gather_idxs"]),
+        gather_mask=np.asarray(example[f"{name}:gather_mask"]),
+        input_shape=np.asarray(example[f"{name}:input_shape"]),
+    )
+
+
 def _relabel_atom_cross_att(
-    residue: Any,
+    residue: dict[str, Any],
     residue_atom_gather: np.ndarray,
     *,
     struct_num_tokens: int,
     max_atoms: int,
     num_residue_tokens: int,
-) -> Any:
-    """Build the structural AtomCrossAtt by relabelling the residue-level one.
+) -> dict[str, np.ndarray]:
+    """Build the structural atom cross attention by relabelling the residue-level one.
 
-    THE ATOM AXIS IS THE SAME. AF3 cuts its query and key windows on the flat
-    atom list, which it gets by flattening the (token, slot) layout ROW-MAJOR.
+    THE ATOM AXIS IS THE SAME. The query and key windows are cut on the flat
+    atom list, which comes from flattening the (token, slot) layout ROW-MAJOR.
     OpenDDE instead keeps the structure's own atom order and has each token index
     into it -- and that order is exactly the row-major flatten of the RESIDUE
     layout. The two differ under a structural flatten, because a token's atoms
@@ -303,15 +318,14 @@ def _relabel_atom_cross_att(
 
     No ordering of the two tokens fixes that, since the backbone set interleaves.
     But because the axis OpenDDE wants is the residue layout's own, the windows
-    AF3 builds for the residue layout are already the right ones -- every atom
-    sits at the same place on the axis, and the windows are cut on the axis.
-    Only the gathers that name a TOKEN change, and `residue_atom_gather` is the
+    built for the residue layout are already the right ones -- every atom sits
+    at the same place on the axis, and the windows are cut on the axis. Only the
+    gathers that name a TOKEN change, and `residue_atom_gather` is the
     relabelling: it maps each residue (token, slot) to the structural one holding
     the same atom.
-    """
-    from alphafold3.model import features
-    from alphafold3.model.atom_layout import atom_layout
 
+    ``residue`` is the example holding the residue-level gathers.
+    """
     # Pad the relabelling to the residue TOKEN bucket the gathers were built at:
     # a padded row holds no atom and is masked out everywhere below.
     padded_gather = np.full((num_residue_tokens, max_atoms), -1, dtype=np.int64)
@@ -319,15 +333,15 @@ def _relabel_atom_cross_att(
     padded_gather[:rows] = residue_atom_gather[:rows]
     flat_gather = padded_gather.reshape(-1)
 
-    def to_struct(info: atom_layout.GatherInfo) -> tuple[np.ndarray, np.ndarray]:
+    def to_struct(info: GatherInfo) -> tuple[np.ndarray, np.ndarray]:
         """Residue flat slots named by ``info`` to structural flat slots."""
         safe = np.clip(info.gather_idxs, 0, flat_gather.shape[0] - 1)
         struct = flat_gather[safe]
         mask = np.asarray(info.gather_mask) & (struct >= 0)
         return np.where(mask, struct, 0), mask
 
-    queries_idxs, queries_mask = to_struct(residue.token_atoms_to_queries)
-    token_atoms_to_queries = atom_layout.GatherInfo(
+    queries_idxs, queries_mask = to_struct(_gather(residue, "token_atoms_to_queries"))
+    token_atoms_to_queries = GatherInfo(
         gather_idxs=queries_idxs,
         gather_mask=queries_mask,
         input_shape=np.array((struct_num_tokens, max_atoms)),
@@ -335,19 +349,19 @@ def _relabel_atom_cross_att(
 
     # The keys are a gather OF the queries, so the same relabelling reaches them
     # through `queries_to_keys` rather than being recomputed.
-    queries_to_keys = residue.queries_to_keys
+    queries_to_keys = _gather(residue, "queries_to_keys")
     flat_queries = queries_idxs.reshape(-1)
     flat_queries_mask = queries_mask.reshape(-1)
     key_safe = np.clip(queries_to_keys.gather_idxs, 0, flat_queries.shape[0] - 1)
     keys_idxs = flat_queries[key_safe]
     keys_mask = np.asarray(queries_to_keys.gather_mask) & flat_queries_mask[key_safe]
 
-    tokens_to_queries = atom_layout.GatherInfo(
+    tokens_to_queries = GatherInfo(
         gather_idxs=np.where(queries_mask, queries_idxs // max_atoms, 0),
         gather_mask=queries_mask,
         input_shape=np.array((struct_num_tokens,)),
     )
-    tokens_to_keys = atom_layout.GatherInfo(
+    tokens_to_keys = GatherInfo(
         gather_idxs=np.where(keys_mask, keys_idxs // max_atoms, 0),
         gather_mask=keys_mask,
         input_shape=np.array((struct_num_tokens,)),
@@ -355,33 +369,34 @@ def _relabel_atom_cross_att(
 
     # queries_to_token_atoms points the other way, so it is a SCATTER: each
     # residue slot hands its query position to the structural slot holding it.
-    source = residue.queries_to_token_atoms
+    source = _gather(residue, "queries_to_token_atoms")
     scatter_idxs = np.zeros((struct_num_tokens, max_atoms), dtype=np.int64)
     scatter_mask = np.zeros((struct_num_tokens, max_atoms), dtype=bool)
     valid = np.asarray(source.gather_mask) & (padded_gather >= 0)
     token, slot = np.divmod(padded_gather[valid], max_atoms)
     scatter_idxs[token, slot] = np.asarray(source.gather_idxs)[valid]
     scatter_mask[token, slot] = True
-    queries_to_token_atoms = atom_layout.GatherInfo(
+    queries_to_token_atoms = GatherInfo(
         gather_idxs=scatter_idxs,
         gather_mask=scatter_mask,
         input_shape=np.asarray(source.input_shape),
     )
-
-    # AF3's feature dataclasses reach us without type information, so the
-    # checker cannot see these field names.
-    return features.AtomCrossAtt(
-        token_atoms_to_queries=token_atoms_to_queries,  # pyright: ignore[reportCallIssue]
-        tokens_to_queries=tokens_to_queries,  # pyright: ignore[reportCallIssue]
-        tokens_to_keys=tokens_to_keys,  # pyright: ignore[reportCallIssue]
-        queries_to_keys=queries_to_keys,  # pyright: ignore[reportCallIssue]
-        queries_to_token_atoms=queries_to_token_atoms,  # pyright: ignore[reportCallIssue]
+    built = (
+        token_atoms_to_queries,
+        tokens_to_queries,
+        tokens_to_keys,
+        queries_to_keys,
+        queries_to_token_atoms,
     )
+    out: dict[str, np.ndarray] = {}
+    for name, info in zip(_CROSS_ATT, built, strict=True):
+        out.update(info.as_dict(name))
+    return out
 
 
 def build_structural_batch(
     capture: dict[str, Any],
-    residue_atom_cross_att: Any,
+    residue: dict[str, Any],
     num_residue_tokens: int,
     *,
     struct_num_tokens: int | None = None,
@@ -391,18 +406,19 @@ def build_structural_batch(
     """Build the diffusion-facing feature set over structural tokens.
 
     ``capture`` carries the residue-level AtomLayouts and the builder arguments
-    taken while the example was featurised -- see `capture_layouts`. Everything
-    but the atom cross attention is built by AF3's own feature builders, driven
-    on the structural layout; the cross attention is relabelled instead, because
-    its windows are cut on an atom axis the structural layout does not change.
+    taken while the example was featurised (`pipeline.Featurised.capture`).
+    Everything but the atom cross attention is built by the featuriser's own
+    builders, driven on the structural layout; the cross attention is relabelled
+    instead, because its windows are cut on an atom axis the structural layout
+    does not change.
 
-    ``residue_atom_cross_att`` is the example's CURRENT residue cross attention,
-    not the captured one: bucketing rebuilds those gathers on a different atom
+    ``residue`` is the example's CURRENT residue feature set, not the captured
+    one: bucketing rebuilds the cross-attention gathers on a different atom
     bucket, and the relabelling has to follow the axis actually in play.
-    """
-    from alphafold3.model import features
-    from alphafold3.model.atom_layout import atom_layout
 
+    Returns the six replaced feature groups under ``features`` (flat example
+    keys) and the expander bookkeeping.
+    """
     info = build_structural_layout(
         capture["all_tokens"], capture["all_token_atoms_layout"]
     )
@@ -421,52 +437,54 @@ def build_structural_batch(
         num_tokens=struct_num_tokens,
         # The padded atom count is the query layout's own size: bucketing may
         # have rebuilt it at a different one than the capture saw.
-        num_atoms=int(
-            np.asarray(residue_atom_cross_att.token_atoms_to_queries.gather_idxs).size
-        ),
+        num_atoms=int(np.asarray(residue["token_atoms_to_queries:gather_idxs"]).size),
     )
 
-    atom_cross_att = _relabel_atom_cross_att(
-        residue_atom_cross_att,
-        info["residue_atom_gather"],
-        struct_num_tokens=struct_num_tokens,
-        max_atoms=max_atoms,
-        num_residue_tokens=num_residue_tokens,
+    features: dict[str, Any] = {}
+    features.update(tokens.token_features(struct_tokens, padding))
+    max_modified = capture["ref_max_modified_date"]
+    ref_structure, _ = ref.ref_structure(
+        struct_atoms,
+        capture["ccd"],
+        capture["chemical_components_data"],
+        padding,
+        np.random.RandomState(random_seed),
+        max_modified=datetime.date.max if max_modified is None else max_modified,
+        max_iterations=capture["conformer_max_iterations"],
     )
-    token_features = features.TokenFeatures.compute_features(
-        all_tokens=struct_tokens, padding_shapes=padding
+    features.update(ref_structure)
+    features.update(
+        tokens.predicted_structure_info(
+            tokens.Tokens(struct_tokens, struct_atoms, np.arange(n_struct)), padding
+        )
     )
-    predicted_structure_info = features.PredictedStructureInfo.compute_features(
-        all_tokens=struct_tokens,
-        all_token_atoms_layout=struct_atoms,
-        padding_shapes=padding,
-    )
-    # AF3 re-derives the pseudo-beta atom from a token's own atoms and res_name:
+    # The pseudo-beta atom is re-derived from a token's own atoms and res_name:
     # CB or CA for protein, and for a nucleic token the ring atoms C4 or C2. A
     # structural token holds only the backbone OR only the base, so a nucleic
     # BACKBONE token contains neither and falls through to its first atom, P.
     # We already chose the right representative when the tokens were built, and
     # `struct_tokens` IS that one-atom-per-token layout, so gather from it.
-    pseudo_beta_info = features.PseudoBetaInfo(
-        token_atoms_to_pseudo_beta=atom_layout.compute_gather_idxs(  # pyright: ignore[reportCallIssue]
+    features.update(
+        compute_gather_idxs(
             source_layout=struct_atoms,
             target_layout=struct_tokens.copy_and_pad_to((struct_num_tokens,)),
+        ).as_dict("token_atoms_to_pseudo_beta")
+    )
+    features.update(
+        _relabel_atom_cross_att(
+            residue,
+            info["residue_atom_gather"],
+            struct_num_tokens=struct_num_tokens,
+            max_atoms=max_atoms,
+            num_residue_tokens=num_residue_tokens,
         )
     )
-    ref_structure, _ = features.RefStructure.compute_features(
-        all_token_atoms_layout=struct_atoms,
-        ccd=capture["ccd"],
-        padding_shapes=padding,
-        chemical_components_data=capture["chemical_components_data"],
-        random_state=np.random.RandomState(random_seed),
-        ref_max_modified_date=capture["ref_max_modified_date"],
-        conformer_max_iterations=capture["conformer_max_iterations"],
-    )
-    frames = features.Frames.compute_features(
-        all_tokens=struct_tokens,
-        all_token_atoms_layout=struct_atoms,
-        ref_structure=ref_structure,
-        padding_shapes=padding,
+    features["frames_mask"] = ref.frames_mask(
+        struct_tokens,
+        struct_atoms,
+        ref_structure["ref_pos"],
+        ref_structure["ref_mask"],
+        padding,
     )
 
     def pad_tokens(array: np.ndarray, fill: int = 0) -> np.ndarray:
@@ -475,12 +493,7 @@ def build_structural_batch(
         return out
 
     return {
-        "atom_cross_att": atom_cross_att,
-        "token_features": token_features,
-        "predicted_structure_info": predicted_structure_info,
-        "pseudo_beta_info": pseudo_beta_info,
-        "ref_structure": ref_structure,
-        "frames": frames,
+        "features": features,
         # Padded tokens are inert: their parent and role read 0, and the token
         # mask discards them everywhere.
         "parent_residue_idx": pad_tokens(info["parent_residue_idx"]),
@@ -518,33 +531,24 @@ def attach(
     what it needs. The residue-level keys are untouched: the trunk still runs on
     them.
     """
-    from alphafold3.model import feat_batch, features
+    from foldjet.data.featurise.pipeline import EXAMPLE_KEYS  # noqa: PLC0415 - RDKit
 
-    residue = feat_batch.Batch.from_data_dict(example)
     built = build_structural_batch(
         capture,
-        features.AtomCrossAtt.from_data_dict(example),
+        example,
         int(np.asarray(example["aatype"]).shape[0]),
         struct_num_tokens=struct_num_tokens,
         pad_multiple=pad_multiple,
     )
-    # The diffusion and the confidence heads read only these six; MSA, templates,
-    # bonds and the output conversion are never reached on this path, so they
-    # carry over untouched rather than being rebuilt on a token set they do not
-    # describe.
-    structural = dataclasses.replace(
-        residue,  # pyright: ignore[reportArgumentType]
-        token_features=built["token_features"],
-        ref_structure=built["ref_structure"],
-        predicted_structure_info=built["predicted_structure_info"],
-        pseudo_beta_info=built["pseudo_beta_info"],
-        atom_cross_att=built["atom_cross_att"],
-        frames=built["frames"],
-    )
-
+    # The diffusion and the confidence heads read only the token, reference,
+    # predicted-structure, pseudo-beta, cross-attention and frame features; MSA,
+    # templates, bonds and the output objects are never reached on this path, so
+    # they carry over untouched rather than being rebuilt on a token set they do
+    # not describe.
+    replaced = built["features"]
     out = dict(example)
-    for key, value in structural.as_data_dict().items():
-        out["struct/" + key] = value
+    for key in EXAMPLE_KEYS:
+        out["struct/" + key] = replaced[key] if key in replaced else example[key]
     out["struct/ref_pos"] = _residue_ref_pos_onto_structural(
         np.asarray(example["ref_pos"]),
         np.asarray(out["struct/ref_pos"]),
@@ -589,75 +593,3 @@ def _residue_ref_pos_onto_structural(
     out = structural.reshape(-1, 3).copy()
     out[index[keep]] = rows[keep]
     return out.reshape(structural.shape).astype(structural.dtype)
-
-
-@contextlib.contextmanager
-def capture_layouts() -> Iterator[list[dict[str, Any]]]:
-    """Record what the structural layout has to be rebuilt from, while featurising.
-
-    AF3's featurisation keeps its AtomLayouts internal and publishes only the
-    arrays it derives from them, so there is nothing in the example dict to
-    re-tokenise. Rather than featurise a second time to get at them, this takes
-    them from the one call that already happens: the tokenizer's output, and the
-    arguments the reference-structure and cross-attention builders were given.
-
-    Yields a list that fills with one capture per example, in featurisation order.
-    """
-    from alphafold3.model import features
-
-    captured: list[dict[str, Any]] = []
-    tokenizer = features.tokenizer
-    cross_att = features.AtomCrossAtt.compute_features.__func__
-    ref_structure = features.RefStructure.compute_features.__func__
-
-    def tokenize(flat_output_layout: Any, **kwargs: Any) -> Any:
-        all_tokens, all_token_atoms_layout, standard_token_idxs = tokenizer(
-            flat_output_layout, **kwargs
-        )
-        # One capture per TOKENISED example. The builders below are each called
-        # more than once per example (the reference structure is rebuilt for the
-        # templates), so they update this entry rather than opening a new one.
-        captured.append(
-            {
-                "all_tokens": all_tokens,
-                "all_token_atoms_layout": all_token_atoms_layout,
-            }
-        )
-        return all_tokens, all_token_atoms_layout, standard_token_idxs
-
-    def build_cross_att(
-        cls: Any, all_token_atoms_layout: Any, *args: Any, **kwargs: Any
-    ) -> Any:
-        built = cross_att(cls, all_token_atoms_layout, *args, **kwargs)
-        bound = inspect.signature(cross_att).bind(
-            cls, all_token_atoms_layout, *args, **kwargs
-        )
-        captured[-1]["atom_cross_att"] = built
-        captured[-1]["padding_shapes"] = bound.arguments["padding_shapes"]
-        return built
-
-    def build_ref_structure(
-        cls: Any, all_token_atoms_layout: Any, *args: Any, **kwargs: Any
-    ) -> Any:
-        bound = inspect.signature(ref_structure).bind(
-            cls, all_token_atoms_layout, *args, **kwargs
-        )
-        bound.apply_defaults()
-        for name in (
-            "ccd",
-            "chemical_components_data",
-            "ref_max_modified_date",
-            "conformer_max_iterations",
-        ):
-            captured[-1][name] = bound.arguments[name]
-        return ref_structure(cls, all_token_atoms_layout, *args, **kwargs)
-
-    features.tokenizer = tokenize
-    features.AtomCrossAtt.compute_features = classmethod(build_cross_att)  # pyright: ignore[reportAttributeAccessIssue]
-    features.RefStructure.compute_features = classmethod(build_ref_structure)  # pyright: ignore[reportAttributeAccessIssue]
-    try:
-        yield captured
-    finally:
-        features.tokenizer = tokenizer
-        features.AtomCrossAtt.compute_features = classmethod(cross_att)  # pyright: ignore[reportAttributeAccessIssue]
-        features.RefStructure.compute_features = classmethod(ref_structure)  # pyright: ignore[reportAttributeAccessIssue]

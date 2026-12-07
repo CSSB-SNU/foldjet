@@ -19,9 +19,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from alphafold3.constants.chemical_components import Ccd
     from biotite.structure.io.pdbx import CIFBlock
     from rdkit.Chem.rdchem import Mol
+
+    from foldjet.data.featurise.ccd import ChemComps
 
 from pydantic import BaseModel, ConfigDict
 
@@ -74,32 +75,18 @@ class CCDDatabase:
     @functools.cached_property
     def component_records(self) -> Mapping:
         """Flat mmCIF mapping of components (``"_chem_comp_atom.atom_id": [..]``)."""
-        return _AF3View(self)
+        return _FlatView(self)
 
     @functools.cached_property
     def molecules(self) -> Mapping:
         """Lazy references; no whole-database pickle is loaded at runtime."""
         return _MoleculeView(self)
 
-    def af3_ccd(self, user_ccd: str | None = None) -> Ccd:
-        """AF3 mapping over the exact same records, with explicit user overrides."""
-        from alphafold3.constants.chemical_components import Ccd
-        from alphafold3.cpp import cif_dict
+    def chem_comps(self, user_ccd: str | None = None) -> ChemComps:
+        """Return the featuriser's components: records, glycan sets, user overrides."""
+        from foldjet.data.featurise.ccd import ChemComps
 
-        view: Mapping = _AF3View(self)
-        if user_ccd is not None:
-            if not user_ccd:
-                msg = "User CCD cannot be empty"
-                raise ValueError(msg)
-            overrides = {
-                k: {c: tuple(v) for c, v in record.items()}
-                for k, record in cif_dict.parse_multi_data_cif(user_ccd).items()
-            }
-            view = _OverlayView(overrides, view)
-        # Ccd's public Mapping contract is retained, without reading a pickle.
-        result = Ccd.__new__(Ccd)
-        result._dict = view  # noqa: SLF001 - shared runtime integration hook
-        return result
+        return ChemComps.from_database(self, user_ccd)
 
     @property
     def chemical_component_sets(self) -> dict[str, frozenset[str]]:
@@ -172,8 +159,8 @@ class _RecordView(Mapping):
         return len(self.database.lookup)
 
 
-class _AF3View(_RecordView):
-    """Represent a f3 view."""
+class _FlatView(_RecordView):
+    """Each component as a flat mmCIF mapping (``"_chem_comp_atom.atom_id": [..]``)."""
 
     def __getitem__(self, key: str) -> dict[str, list[str]]:
         metadata = self.database.lookup.ccdmol(key).metadata
@@ -261,23 +248,3 @@ def default_path() -> Path:
     from foldjet import paths
 
     return paths.ccd_db()
-
-
-class _OverlayView(Mapping):
-    """Read user overrides ahead of lazy CCD records without materializing the DB."""
-
-    def __init__(self, overrides: Mapping, base: Mapping) -> None:
-        self.overrides = overrides
-        self.base = base
-
-    def __getitem__(self, key: str) -> Any:
-        if key in self.overrides:
-            return self.overrides[key]
-        return self.base[key]
-
-    def __iter__(self) -> Iterator[str]:
-        yield from self.overrides
-        yield from (key for key in self.base if key not in self.overrides)
-
-    def __len__(self) -> int:
-        return len(self.base) + sum(key not in self.base for key in self.overrides)

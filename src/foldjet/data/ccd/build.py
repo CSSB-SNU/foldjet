@@ -213,9 +213,9 @@ def prepare(components: Path, rdkit: Path, destination: Path) -> None:
         tempfile.mkdtemp(prefix=destination.name + ".building-", dir=destination.parent)
     )
     try:
-        from alphafold3.cpp import cif_dict
+        from foldjet.data.featurise import cif as cif_text
 
-        af3_records = cif_dict.parse_multi_data_cif(components.read_bytes())
+        flat_records = cif_text.parse_blocks(components.read_text())
         cif = CIFFile.read(components)
         # Explicit migration from the caller's existing trusted local asset.
         with rdkit.open("rb") as handle:
@@ -229,7 +229,7 @@ def prepare(components: Path, rdkit: Path, destination: Path) -> None:
                 with env.begin(write=True) as txn:
                     for name in names:
                         mol = record(
-                            name, cif[name], molecules.get(name), af3_records[name]
+                            name, cif[name], molecules.get(name), flat_records[name]
                         )
                         txn.put(name.encode(), mol.to_bytes())
                         if not mol.metadata["fragmentation_available"]:

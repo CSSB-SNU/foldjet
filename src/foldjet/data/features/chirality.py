@@ -41,15 +41,16 @@ def _dihedral(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> flo
 
 def _component_plane_pairs(ccd: Any, name: str) -> list[tuple[tuple[str, ...], float]]:
     """(atom names c, i, j, k; signed target) for one CCD component."""
-    from alphafold3.data.tools import rdkit_utils  # noqa: PLC0415 - optional dep
     from rdkit import Chem  # noqa: PLC0415 - optional dep
     from rdkit.Chem import AllChem  # noqa: PLC0415 - optional dep
+
+    from foldjet.data.featurise.ref import mol_from_ccd  # noqa: PLC0415 - RDKit
 
     cif = ccd.get(name)
     if cif is None:
         return []
     try:
-        mol = rdkit_utils.mol_from_ccd_cif(cif, remove_hydrogens=False)
+        mol = mol_from_ccd(cif)
         Chem.SanitizeMol(mol)
         if mol.GetNumConformers() == 0:
             AllChem.EmbedMolecule(mol, randomSeed=0)  # pyright: ignore[reportAttributeAccessIssue]  # rdkit re-exports it at runtime
@@ -88,10 +89,9 @@ def _component_plane_pairs(ccd: Any, name: str) -> list[tuple[tuple[str, ...], f
 
 def chiral_features(example: dict[str, Any], ccd: Any) -> dict[str, np.ndarray]:
     """Flat dense-layout indices (n, 4) and signed targets (n,) for ``example``."""
-    from alphafold3.model import feat_batch  # noqa: PLC0415 - optional dep
+    from foldjet.data.featurise.layout import unwrap  # noqa: PLC0415 - one lookup
 
-    layout = feat_batch.Batch.from_data_dict(example).convert_model_output
-    layout = layout.token_atoms_layout
+    layout = unwrap(example["token_atoms_layout"])
     names = np.asarray(layout.atom_name)
     slots = names.shape[-1]
     residues: dict[tuple[str, int], dict[str, int]] = {}

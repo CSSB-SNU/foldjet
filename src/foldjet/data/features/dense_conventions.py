@@ -8,9 +8,12 @@ silently as a worse fold. Each is a field of the family's ``DenseSpec``.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from foldjet.data.featurise.layout import unwrap, wrap
 
 if TYPE_CHECKING:
     from foldjet.modules.dense.spec import DenseSpec
@@ -91,10 +94,6 @@ def drop_atoms(example: dict[str, Any], names: tuple[str, ...]) -> int:
     not only masked: a masked hole would shift every 32-atom attention block after
     it and leave the output asking for an atom the model no longer predicts.
     """
-    import dataclasses  # noqa: PLC0415
-
-    from alphafold3.model import features  # noqa: PLC0415 - AF3 input dependency
-
     chars = np.asarray(example["ref_atom_name_chars"])
     ref_mask = np.array(example["ref_mask"]).astype(bool)
     real = ref_mask.sum(axis=1)
@@ -123,8 +122,7 @@ def drop_atoms(example: dict[str, Any], names: tuple[str, ...]) -> int:
         example[f"{beta}:gather_mask"]
     ) & ~np.isin(np.asarray(example[f"{beta}:gather_idxs"]), flat)
 
-    # an AF3 AtomLayout (untyped `_unwrap` infers ndarray)
-    layout: Any = features._unwrap(example["token_atoms_layout"])  # noqa: SLF001
+    layout = unwrap(example["token_atoms_layout"])
     atom_names = np.array(layout.atom_name, copy=True)
     gone = set()
     for token, atom in drop:
@@ -137,26 +135,11 @@ def drop_atoms(example: dict[str, Any], names: tuple[str, ...]) -> int:
         )
         atom_names[token, atom] = ""
     layout = dataclasses.replace(layout, atom_name=atom_names)
-    example["token_atoms_layout"] = np.array(layout, object)
-
-    queries = np.asarray(example["token_atoms_to_queries:gather_idxs"])
+    example["token_atoms_layout"] = wrap(layout)
     keys = np.asarray(example["queries_to_keys:gather_idxs"]).shape[1]
-    example.update(
-        features.AtomCrossAtt.compute_features(
-            all_token_atoms_layout=layout,
-            queries_subset_size=queries.shape[1],
-            keys_subset_size=keys,
-            padding_shapes=features.PaddingShapes(
-                num_tokens=layout.shape[0],
-                msa_size=0,
-                num_chains=0,
-                num_templates=0,
-                num_atoms=queries.size,
-            ),
-        ).as_data_dict()
-    )
+    _rebuild_cross_att(example, layout, keys)
 
-    output: Any = features._unwrap(example["flat_output_layout"])  # noqa: SLF001
+    output = unwrap(example["flat_output_layout"])
     keep = np.array(
         [
             (str(chain), int(residue), str(atom)) not in gone
@@ -166,10 +149,25 @@ def drop_atoms(example: dict[str, Any], names: tuple[str, ...]) -> int:
         ]
     )
     if not keep.all():
-        example["flat_output_layout"] = np.array(output[keep], object)
-        structure: Any = features._unwrap(example["empty_output_struc"])  # noqa: SLF001
-        example["empty_output_struc"] = np.array(structure.filter(mask=keep), object)
+        example["flat_output_layout"] = wrap(output[keep])
+        structure = unwrap(example["empty_output_struc"])
+        example["empty_output_struc"] = wrap(structure.filter_atoms(keep))
     return len(drop)
+
+
+def _rebuild_cross_att(example: dict[str, Any], layout: Any, keys: int) -> None:
+    """Rebuild the atom cross-attention gathers of ``layout`` at the example's sizes."""
+    from foldjet.data.featurise import tokens  # noqa: PLC0415 - featuriser
+
+    queries = np.asarray(example["token_atoms_to_queries:gather_idxs"])
+    padding = tokens.PaddingShapes(
+        num_tokens=layout.shape[0],
+        msa_size=0,
+        num_chains=0,
+        num_templates=0,
+        num_atoms=queries.size,
+    )
+    example.update(tokens.atom_cross_att(layout, padding, queries.shape[1], keys))
 
 
 def widen_key_subset(example: dict[str, Any], keys: int) -> None:
@@ -180,24 +178,7 @@ def widen_key_subset(example: dict[str, Any], keys: int) -> None:
     needs a subset that contains it, or the mask reaches past the keys the
     gather supplies and the window is silently truncated at the block edges.
     """
-    from alphafold3.model import features  # noqa: PLC0415 - AF3 input dependency
-
-    layout = features._unwrap(example["token_atoms_layout"])  # noqa: SLF001
-    queries = np.asarray(example["token_atoms_to_queries:gather_idxs"])
-    example.update(
-        features.AtomCrossAtt.compute_features(
-            all_token_atoms_layout=layout,  # pyright: ignore[reportArgumentType]
-            queries_subset_size=queries.shape[1],
-            keys_subset_size=keys,
-            padding_shapes=features.PaddingShapes(
-                num_tokens=layout.shape[0],
-                msa_size=0,
-                num_chains=0,
-                num_templates=0,
-                num_atoms=queries.size,
-            ),
-        ).as_data_dict()
-    )
+    _rebuild_cross_att(example, unwrap(example["token_atoms_layout"]), keys)
 
 
 def single_atoms_at_origin(example: dict[str, Any]) -> int:
