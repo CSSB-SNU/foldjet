@@ -124,13 +124,33 @@ def embed_chains(
     return out
 
 
+class _UnfusedTower(nn.Module):
+    """Run a TorchScript tower with the JIT fusers off, so every call is its first.
+
+    The profiling executor runs a traced graph as written on its first call per
+    shape, then swaps in a fused graph whose fp16 elementwise kernels round
+    differently (up to 0.023 on the ESM2 3B tower's hidden states). A tower kept
+    across folds would then give a later fold other embeddings than the same fold
+    alone, and the diffusion turns that into different structures. With fusion off
+    every call reproduces the first-call numbers.
+    """
+
+    def __init__(self, tower: torch.jit.ScriptModule) -> None:
+        super().__init__()
+        self.tower = tower
+
+    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+        with torch.jit.fuser("none"):
+            return self.tower(tokens)
+
+
 def load_traced(path: str | Path, device: torch.device | None = None) -> TokenEmbedder:
-    """Load a released TorchScript tower, frozen and in eval mode."""
+    """Load a released TorchScript tower, frozen, in eval mode and unfused."""
     model = torch.jit.load(str(path), map_location=device or "cpu")
     model.eval()
     for parameter in model.parameters():
         parameter.requires_grad_(requires_grad=False)
-    return model
+    return _UnfusedTower(model).eval()
 
 
 class PairShim(torch.nn.Module):
