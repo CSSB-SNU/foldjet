@@ -369,9 +369,12 @@ def _fake_engine_capture(monkeypatch, **attributes: Any) -> None:
     for name, value in attributes.items():
         setattr(module, name, value)
     monkeypatch.setitem(sys.modules, "foldjet_engine.capture", module)
-    parent = sys.modules.get("miniworld_engine")
-    if parent is not None:
-        monkeypatch.setattr(parent, "capture", module, raising=False)
+    # `from foldjet_engine import capture` reads the attribute of an already imported
+    # package before sys.modules: patch it there too (miniworld_engine = the old name)
+    for parent_name in ("foldjet_engine", "miniworld_engine"):
+        parent = sys.modules.get(parent_name)
+        if parent is not None:
+            monkeypatch.setattr(parent, "capture", module, raising=False)
 
 
 def test_an_engine_without_the_refresh_api_gets_no_cache(monkeypatch) -> None:
