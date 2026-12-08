@@ -450,6 +450,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                 example,
                 captures[example_index],
                 pad_multiple=128 if args.execution.bucketing else 32,
+                random_seed=int(seed),
             )
         example = dense_conventions.apply_after_bucketing(example, model.spec)
         start = time.monotonic()

@@ -570,15 +570,24 @@ def compute_lm_hidden_states(
         )
         batch = input_ids.shape[0]
         width = -(-2 // pad_to_multiple) * pad_to_multiple if pad_to_multiple else 2
-        minimal = torch.full((batch, width), PAD, device=input_ids.device, dtype=input_ids.dtype)
+        minimal = torch.full(
+            (batch, width), PAD, device=input_ids.device, dtype=input_ids.dtype
+        )
         minimal[:, 0], minimal[:, 1] = BOS, EOS
-        minimal_sequence_id = ((minimal == BOS).cumsum(dim=1) - 1).masked_fill(minimal == PAD, -1)
-        output = language_model(minimal, sequence_id=minimal_sequence_id, output_hidden_states=True)
+        minimal_sequence_id = ((minimal == BOS).cumsum(dim=1) - 1).masked_fill(
+            minimal == PAD, -1
+        )
+        output = language_model(
+            minimal, sequence_id=minimal_sequence_id, output_hidden_states=True
+        )
         if output.hidden_states is None:
             message = "Language model did not return requested hidden states"
             raise ValueError(message)
         hidden = torch.stack(list(output.hidden_states))
-        return scatter_lm_hidden_states(hidden, torch.full(input_ids.shape, -1, device=input_ids.device, dtype=torch.long)).detach()
+        return scatter_lm_hidden_states(
+            hidden,
+            torch.full(input_ids.shape, -1, device=input_ids.device, dtype=torch.long),
+        ).detach()
     lm_input_ids, sequence_id, position_map = build_lm_inputs(
         input_ids, asym_id, residue_index, is_protein, mask, pad_to_multiple
     )
@@ -659,19 +668,32 @@ def _esmc_from_port(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     """The Transformers-port layout (``esmc.layers.{i}.self_attn.q_proj`` ...: the ``biohub/ESMC-*`` repos since transformers 5.x) in the
     vendored model's names (``transformer.blocks.{i}.attn.layernorm_qkv`` ...): q / k / v stack into the fused qkv projection and
     gate / up into ``fc1`` (the order the model's ``chunk`` reads them back). Other entries (the masked-LM head) are dropped."""
-    out = {"embed.weight": state["esmc.embed_tokens.weight"], "transformer.norm.weight": state["esmc.norm.weight"]}
+    out = {
+        "embed.weight": state["esmc.embed_tokens.weight"],
+        "transformer.norm.weight": state["esmc.norm.weight"],
+    }
     i = 0
     while f"esmc.layers.{i}.self_attn.q_proj.weight" in state:
         src, dst = f"esmc.layers.{i}.", f"transformer.blocks.{i}."
-        out[dst + "attn.layernorm_qkv.layer_norm_weight"] = state[src + "input_layernorm.weight"]
-        out[dst + "attn.layernorm_qkv.layer_norm_bias"] = state[src + "input_layernorm.bias"]
-        out[dst + "attn.layernorm_qkv.weight"] = torch.cat([state[src + f"self_attn.{x}_proj.weight"] for x in "qkv"])
+        out[dst + "attn.layernorm_qkv.layer_norm_weight"] = state[
+            src + "input_layernorm.weight"
+        ]
+        out[dst + "attn.layernorm_qkv.layer_norm_bias"] = state[
+            src + "input_layernorm.bias"
+        ]
+        out[dst + "attn.layernorm_qkv.weight"] = torch.cat(
+            [state[src + f"self_attn.{x}_proj.weight"] for x in "qkv"]
+        )
         out[dst + "attn.out_proj.weight"] = state[src + "self_attn.o_proj.weight"]
         out[dst + "attn.q_ln.weight"] = state[src + "self_attn.q_norm.weight"]
         out[dst + "attn.k_ln.weight"] = state[src + "self_attn.k_norm.weight"]
-        out[dst + "ffn.layer_norm_weight"] = state[src + "post_attention_layernorm.weight"]
+        out[dst + "ffn.layer_norm_weight"] = state[
+            src + "post_attention_layernorm.weight"
+        ]
         out[dst + "ffn.layer_norm_bias"] = state[src + "post_attention_layernorm.bias"]
-        out[dst + "ffn.fc1_weight"] = torch.cat([state[src + "mlp.gate_proj.weight"], state[src + "mlp.up_proj.weight"]])
+        out[dst + "ffn.fc1_weight"] = torch.cat(
+            [state[src + "mlp.gate_proj.weight"], state[src + "mlp.up_proj.weight"]]
+        )
         out[dst + "ffn.fc2_weight"] = state[src + "mlp.down_proj.weight"]
         i += 1
     return out
@@ -697,13 +719,21 @@ def _load_esmc_weights(model_class: type, path: str) -> nn.Module:
         state = _esmc_from_port(state)
     else:
         prefix = model_class.base_model_prefix + "."
-        state = {k.removeprefix(prefix): v for k, v in state.items() if not k.startswith("lm_head.")}
+        state = {
+            k.removeprefix(prefix): v
+            for k, v in state.items()
+            if not k.startswith("lm_head.")
+        }
     config = model_class.config_class.from_pretrained(path)
-    model, info = model_class.from_pretrained(None, config=config, state_dict=state, output_loading_info=True)
+    model, info = model_class.from_pretrained(
+        None, config=config, state_dict=state, output_loading_info=True
+    )
     missing = [k for k in info["missing_keys"] if not k.endswith("inv_freq")]
     if missing or info["unexpected_keys"] or info["mismatched_keys"]:
-        message = (f"ESM-C weights at {path} do not match the model: missing {missing[:5]}, unexpected {info['unexpected_keys'][:5]}, "
-                   f"mismatched {info['mismatched_keys'][:5]}")
+        message = (
+            f"ESM-C weights at {path} do not match the model: missing {missing[:5]}, unexpected {info['unexpected_keys'][:5]}, "
+            f"mismatched {info['mismatched_keys'][:5]}"
+        )
         raise ValueError(message)
     return model.eval()
 

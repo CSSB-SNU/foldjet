@@ -523,8 +523,13 @@ def attach(
     *,
     struct_num_tokens: int | None = None,
     pad_multiple: int = 32,
+    random_seed: int = 0,
 ) -> dict[str, Any]:
     """Return ``example`` with the structural feature set attached.
+
+    ``random_seed`` is the fold's trunk seed, the seed the residue batch was
+    featurised with, so the structural conformers follow it like every other
+    model's.
 
     The structural batch goes under `struct/` and the expander bookkeeping under
     `structbook/`, so both ride the ordinary example dict and the graph pulls out
@@ -539,6 +544,7 @@ def attach(
         int(np.asarray(example["aatype"]).shape[0]),
         struct_num_tokens=struct_num_tokens,
         pad_multiple=pad_multiple,
+        random_seed=random_seed,
     )
     # The diffusion and the confidence heads read only the token, reference,
     # predicted-structure, pseudo-beta, cross-attention and frame features; MSA,
