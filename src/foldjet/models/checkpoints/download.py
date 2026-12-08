@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Any
 
 from foldjet import paths
 from foldjet.models.checkpoints import DEFAULT_FILES
-from foldjet.models.checkpoints.converters import REGISTRY
 from foldjet.models.checkpoints.lock import (
     CheckpointMismatchError,
     Pin,
@@ -34,8 +33,6 @@ from foldjet.models.checkpoints.lock import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
-REFERENCE_URL = "https://github.com/sokrypton/alphafold3.git"
-REFERENCE_REVISION = "301430b3cbf9122912663c67eb19628fd6feec3e"
 _CATALOG = Path(__file__).with_name("sources.json")
 
 
@@ -175,48 +172,10 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
     return destination
 
 
-def _reference(cache: Path) -> Path:
-    checkout = cache / "converters" / REFERENCE_REVISION
-    if not checkout.exists():
-        checkout.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=checkout.parent) as temporary:
-            staging = Path(temporary) / "reference"
-            _git("init", str(staging))
-            _git(
-                "-C",
-                str(staging),
-                "fetch",
-                "--depth=1",
-                REFERENCE_URL,
-                REFERENCE_REVISION,
-            )
-            _git("-C", str(staging), "checkout", "--detach", "FETCH_HEAD")
-            staging.rename(checkout)
-    if (
-        _git("-C", str(checkout), "rev-parse", "HEAD").strip() != REFERENCE_REVISION
-        or _git(
-            "-C", str(checkout), "status", "--porcelain", "--untracked-files=normal"
-        ).strip()
-    ):
-        message = f"Converter checkout is modified: {checkout}; remove it and retry."
-        raise RuntimeError(message)
-    return checkout
-
-
-def _git(*arguments: str) -> str:
-    return subprocess.run(  # noqa: S603 - argument list, no shell
-        ["git", *arguments],  # noqa: S607 - user's Git installation
-        check=True,
-        text=True,
-        capture_output=True,
-        timeout=180,
-    ).stdout
-
-
-def _convert(model: str, source: Path, output: Path, cache: Path) -> None:
+def _convert(model: str, source: Path, output: Path) -> None:
     with (output / "conversion.log").open("w") as log:
         try:
-            _run_converter(model, source, output, cache, log)
+            _run_converter(model, source, output, log)
         except subprocess.CalledProcessError as error:
             message = (
                 f"Conversion failed for {model}; see {output / 'conversion.log'}. "
@@ -226,12 +185,8 @@ def _convert(model: str, source: Path, output: Path, cache: Path) -> None:
             raise RuntimeError(message) from error
 
 
-def _run_converter(
-    model: str, source: Path, output: Path, cache: Path, log: Any
-) -> None:
-    # In-repo converters need nothing fetched; the rest still read the
-    # external key maps until they are ported (converters.REGISTRY).
-    reference = [] if model in REGISTRY else ["--reference", str(_reference(cache))]
+def _run_converter(model: str, source: Path, output: Path, log: Any) -> None:
+    # FoldJet's own converters: nothing is fetched besides the release.
     subprocess.run(  # noqa: S603 - fixed module and explicit arguments
         [
             sys.executable,
@@ -241,7 +196,6 @@ def _run_converter(
             model,
             "--checkpoint",
             str(source),
-            *reference,
             "--out",
             str(output),
         ],
@@ -301,7 +255,7 @@ def _from_release(
     output = cache / "converted" / model
     output.mkdir(parents=True, exist_ok=True)
     report(f"Converting {model} on CPU; log: {output / 'conversion.log'}")
-    _convert(spec["converter"], raw / spec["checkpoint"], output, cache)
+    _convert(spec["converter"], raw / spec["checkpoint"], output)
     _verify(output / Path(pin.path).name, pin)
     for artifact in extras:
         if (target.parent / artifact.name).exists():

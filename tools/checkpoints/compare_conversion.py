@@ -143,7 +143,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--checkpoint", type=Path, help="original release (override)")
     parser.add_argument("--blob", type=Path, help="locked blob to compare against")
-    parser.add_argument("--reference", type=Path, help="external key maps (unported)")
     parser.add_argument(
         "--skip-convert", action="store_true", help="compare an existing --out blob"
     )
@@ -172,8 +171,6 @@ def main(argv: list[str] | None = None) -> int:
             "--out",
             str(args.out),
         ]
-        if args.reference is not None:
-            command += ["--reference", str(args.reference)]
         print("$", " ".join(command), flush=True)
         subprocess.run(command, check=True)  # noqa: S603 - explicit arguments
 

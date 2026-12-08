@@ -32,10 +32,11 @@ refuses a blob whose size is not the locked one.
 
 ## Converting
 
-The conversion runs in FoldJet: `src/foldjet/models/checkpoints/converters/` holds one module per release family
-(`intellifold2`, `protenix` for `protenix1` / `protenix2`, `opendde`), listed in its `REGISTRY`. `foldjet weights download`
-calls it on CPU; nothing is fetched besides the release files. To convert by hand, and to check a conversion against the locked
-blob (records compared one at a time, then the file hash against the lock files):
+Every model converts in FoldJet: `src/foldjet/models/checkpoints/converters/` holds one module per release family (`boltz2`,
+`chai1`, `esmfold2` for `esmfold2` / `esmfold2_fast`, `intellifold2`, `opendde`, `openfold3` for `openfold3` / `openbind0`,
+`protenix` for `protenix1` / `protenix2`, `rosettafold3`), listed in its `REGISTRY`. `foldjet weights download` runs it on the
+CPU; nothing is fetched besides the release files, and no other repository is needed. To convert by hand, and to check a
+conversion against the locked blob (records compared one at a time, then the file hash against the lock files):
 
 ```bash
 source tools/activate_env.sh
@@ -45,20 +46,9 @@ python tools/checkpoints/compare_conversion.py <model> --out <scratch dir> [--ch
 foldjet checkpoints verify
 ```
 
-Models not yet in the registry (`boltz2`, `chai1`, `esmfold2`, `esmfold2_fast`, `openfold3`, `openbind0`, `rosettafold3`) still
-use the external key maps of sokrypton/alphafold3, branch `af3-any-model`, at `301430b3cbf9122912663c67eb19628fd6feec3e`, which
-`foldjet weights download` fetches for them; by hand, pass the checkout with `--reference`:
-
-```bash
-git clone -b af3-any-model https://github.com/sokrypton/alphafold3 ../refs/alphafold3-any-model
-git -C ../refs/alphafold3-any-model checkout 301430b3cbf9122912663c67eb19628fd6feec3e
-python tools/convert_dense_checkpoint.py --model <model> --checkpoint <release file> \
-  --reference ../refs/alphafold3-any-model --out $FOLDJET_HOME/checkpoints/<dir>
-```
-
-Adding a model to the in-repo converters: write `converters/<family>.py` with `MODELS` and
-`convert(model, checkpoint, output) -> Path` (built from `blocks`, `tensors`, `alphabets`, `release`, written by
-`records.write_blob`), add one `REGISTRY` line, and run `compare_conversion.py` until its records are equal to the locked blob.
+Adding a model: write `converters/<family>.py` with `MODELS` and `convert(model, checkpoint, output) -> Path` (built from
+`blocks`, `tensors`, `alphabets`, `release`, written by `records.write_blob`), add one `REGISTRY` line, and run
+`compare_conversion.py` until its records equal the locked blob.
 
 ## Per model
 

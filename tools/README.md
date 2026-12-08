@@ -15,9 +15,9 @@ Paper benchmark harnesses live in [`../benchmarks/`](../benchmarks/README.md); t
 | `typings/` | quality | Pyright stubs (`biotite-stubs`), `stubPath` in `pyproject.toml` |
 | `references/` | validation | regenerate the release-reference structures in `tests/release_references/` ([its README](../tests/release_references/README.md)) |
 | `fold_esmfold2.py` / `.sbatch` | inference | legacy `--target` entry point for `foldjet fold esmfold2` |
-| `convert_dense_checkpoint.py` | checkpoints | checkout entry point of `foldjet weights convert` |
+| `convert_dense_checkpoint.py` | checkpoints | checkout entry point of the release converter (`python -m foldjet.models.checkpoints.convert`; every model converts in FoldJet) |
 | `diff_dense_checkpoint.py` | checkpoints | diff a released parameter blob against a family's expected tree |
-| `checkpoints/compare_conversion.py` | checkpoints | convert a cached release with the in-repo converter and compare its records with the locked blob |
+| `checkpoints/compare_conversion.py` | checkpoints | convert a cached release with FoldJet's converter and compare its records (and LM sidecar) with the locked blob and the lock files |
 | `compare_dense_module.py` | checkpoints | run one dense-graph module on saved inputs against a reference dump |
 | `check_live_inputs.py` | checks | is every input stream a model reads actually connected |
 | `compare_backends.py` | checks | each backend against PyTorch for one model and input |

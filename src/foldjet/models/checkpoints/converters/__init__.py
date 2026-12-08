@@ -12,8 +12,7 @@ model. A module exposes ``MODELS`` (the names it converts) and
 * :mod:`.release`: release-versus-spec checks.
 
 Adding a model: write ``<family>.py`` with ``MODELS`` and ``convert`` and add
-one line here. The key maps were derived from reading the Apache-2.0
-converters of sokrypton/alphafold3 (see ``licenses/THIRD_PARTY_NOTICES.md``).
+one line here. Provenance of the key maps: ``licenses/THIRD_PARTY_NOTICES.md``.
 Importing this package loads no NumPy and no Torch.
 """
 

@@ -255,47 +255,58 @@ def test_registry_import_loads_no_numpy_or_torch():
     assert not [m for m in added if m.split(".")[0] in {"numpy", "torch"}]
 
 
-def test_cli_converts_registered_model_without_reference(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", sorted(converters.REGISTRY))
+def test_cli_converts_every_model_in_repo(model, tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(convert_cli, "_conversion_profile", lambda: None)
     monkeypatch.setattr(
         converters,
         "convert",
-        lambda model, checkpoint, output: calls.append(model) or output / "x",
+        lambda name, checkpoint, output: calls.append(name) or output / "x",
     )
-    assert (
-        convert_cli.main(
-            ["--model", "protenix1", "--checkpoint", "raw.pt", "--out", str(tmp_path)]
-        )
-        == 0
-    )
-    assert calls == ["protenix1"]
+    argv = ["--model", model, "--checkpoint", "raw.pt", "--out", str(tmp_path)]
+    assert convert_cli.main(argv) == 0
+    assert calls == [model]
 
 
-def _unported() -> str:
-    """A model the in-repo converters do not cover yet (skips once none is left)."""
-    left = [model for model in convert_cli.MODELS if model not in converters.REGISTRY]
-    if not left:
-        pytest.skip("every model has an in-repo converter")
-    return left[0]
-
-
-def test_cli_requires_reference_for_unported_model(tmp_path, monkeypatch):
-    model = _unported()
-    monkeypatch.setattr(convert_cli, "_conversion_profile", lambda: None)
+def test_cli_takes_no_external_key_maps(tmp_path):
     with pytest.raises(SystemExit):
         convert_cli.main(
-            ["--model", model, "--checkpoint", "raw.pt", "--out", str(tmp_path)]
+            [
+                "--model",
+                "protenix1",
+                "--checkpoint",
+                "raw.pt",
+                "--reference",
+                "elsewhere",
+                "--out",
+                str(tmp_path),
+            ]
         )
 
 
-@pytest.mark.parametrize("fetched", [False, True])
-def test_download_fetches_reference_only_for_unported(fetched, tmp_path, monkeypatch):
-    model = _unported() if fetched else "protenix1"
-    seen = {}
-    monkeypatch.setattr(download, "_reference", lambda cache: tmp_path / "ref")
+def test_every_catalog_converter_is_in_repo():
+    names = {
+        spec["converter"]
+        for spec in download.catalog()["models"].values()
+        if spec.get("converter")
+    }
+    assert names
+    assert names <= set(converters.REGISTRY)
+    assert set(convert_cli.MODELS) == set(converters.REGISTRY)
+
+
+@pytest.mark.parametrize("model", sorted(converters.REGISTRY))
+def test_download_conversion_fetches_no_external_repository(
+    model, tmp_path, monkeypatch
+):
+    commands = []
     monkeypatch.setattr(
-        download.subprocess, "run", lambda command, **_: seen.setdefault("c", command)
+        download.subprocess, "run", lambda command, **_: commands.append(command)
     )
-    download._run_converter(model, tmp_path / "raw", tmp_path / "out", tmp_path, None)
-    assert ("--reference" in seen["c"]) is fetched
+    download._run_converter(model, tmp_path / "raw", tmp_path / "out", None)
+    assert len(commands) == 1
+    (command,) = commands
+    assert command[:3] == [sys.executable, "-m", "foldjet.models.checkpoints.convert"]
+    assert "--reference" not in command
+    assert not hasattr(download, "_reference")

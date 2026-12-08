@@ -132,7 +132,7 @@ def test_manual_failure_does_not_stop_other_models(tmp_path, tiny_catalog, monke
         result.write_bytes(raw if item.name == "raw.pt" else lm)
         return result
 
-    def convert(_model, source, output, _cache) -> None:
+    def convert(_model, source, output) -> None:
         assert (source).read_bytes() == raw
         (output / "boltz2.bin.zst").write_bytes(blob)
         (output / "adapter.npz").write_bytes(sidecar)
@@ -152,7 +152,7 @@ def test_invalid_conversion_stays_out_of_inference_tree(
     source.write_bytes(tiny_catalog[-1])
     monkeypatch.setattr(weights, "_fetch", lambda *_: source)
 
-    def convert(_model, _source, output, _cache) -> None:
+    def convert(_model, _source, output) -> None:
         (output / "boltz2.bin.zst").write_bytes(b"wrong converter output")
 
     monkeypatch.setattr(weights, "_convert", convert)
