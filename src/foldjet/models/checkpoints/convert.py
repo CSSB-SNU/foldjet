@@ -1,10 +1,12 @@
 """Convert a released AF3-family checkpoint into the AF3 parameter blob.
 
-Offline provenance step, not part of inference. The key maps are the Apache-2.0
-converters of sokrypton/alphafold3 (branch af3-any-model); pass that checkout with
---reference. They are imported, never copied, and they write through FoldJet's
-own record codec. Release dimensions and sampler settings are checked against
-FoldJet's specs without importing JAX, Haiku or the reference graph.
+Offline provenance step, not part of inference. A model listed in
+``foldjet.models.checkpoints.converters.REGISTRY`` is converted by FoldJet's own
+key maps. The models not ported yet still use the Apache-2.0 converters of
+sokrypton/alphafold3 (branch af3-any-model), passed with --reference: imported,
+never copied, writing through FoldJet's own record codec. Release dimensions
+and sampler settings are checked against FoldJet's specs without importing
+JAX, Haiku or the reference graph.
 """
 
 # ruff: noqa: PLC0415 - converter setup keeps optional imports lazy
@@ -210,40 +212,6 @@ def _add_chai1_release_records(chai1: types.ModuleType) -> None:
     chai1.map_pair_init = map_pair_init  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
 
 
-def _convert_protenix(
-    converter: types.ModuleType, model: str, checkpoint: Path, output: Path
-) -> Path:
-    """Validate the PyTorch release against FoldJet's own graph dimensions.
-
-    The external v1 entry point imports a JAX AF3 model just to construct these
-    four constants. The v2 entry point has no equivalent check. Apply the same
-    independent checkpoint-versus-graph check to both releases, without JAX.
-    """
-    from foldjet.modules.dense.spec import SPECS
-
-    spec = SPECS[model]
-    state = converter.load_protenix_checkpoint(checkpoint)
-    dimensions = converter.derive_dims(state)
-    expected = {
-        "n_pairformer": spec.trunk_layers,
-        "n_msa": spec.msa_layers,
-        "n_diff_token": spec.diffusion_blocks,
-        "c_z": spec.pair_channel,
-    }
-    differences = [
-        f"{name} is {dimensions[name]}, expected {value}"
-        for name, value in expected.items()
-        if dimensions[name] != value
-    ]
-    if differences:
-        message = f"Checkpoint does not match {model}: " + "; ".join(differences)
-        raise ValueError(message)
-    params = converter.map_protenix2_to_af3(state)
-    return Path(
-        converter.C.write_params_blob(output, f"{model}.bin.zst", params, add_meta=True)
-    )
-
-
 def _prepare_esmfold2(converter: types.ModuleType) -> None:
     """Keep both release guards while replacing reference JAX config imports."""
     from foldjet.modules.dense.spec import SPECS, DenseSpec
@@ -333,48 +301,48 @@ def _conversion_profile() -> None:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
 
 
-def _convert_intellifold2(
-    converter: types.ModuleType, checkpoint: Path, output: Path
+def _convert_with_reference(
+    model: str, checkpoint: Path, reference: Path, output: Path
 ) -> Path:
-    """Keep release tensors at FP32 in the shared, versioned blob container."""
-    params = converter.map_intellifold2_to_af3(converter.load_pt(checkpoint))
-    return Path(converter.C.write_params_blob(output, "intellifold2.bin.zst", params))
+    """Run a model not yet ported to ``converters`` through the external key maps."""
+    # Full precision everywhere; the runtime's precision policy decides the rest.
+    os.environ["IF2_FP32_BLOB"] = "1"
+    _seed_reference_params(reference)
+    sys.path.insert(0, str(reference))
+    converters = importlib.import_module("converters")
+    if model in {"esmfold2", "esmfold2_fast"}:
+        _prepare_esmfold2(importlib.import_module("converters.esmfold2"))
+    if model == "chai1":
+        _unfold_chai1_chain_features(importlib.import_module("converters.chai1"))
+        _add_chai1_release_records(importlib.import_module("converters.chai1"))
+    return converters.CONVERTERS[model](checkpoint, output)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run a selected release converter in this dedicated interpreter."""
+    """Convert one release in this dedicated interpreter."""
+    from foldjet.models.checkpoints.converters import REGISTRY
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, choices=MODELS)
     parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument(
+        "--reference",
+        type=Path,
+        help="external key-map checkout; only models without an in-repo converter",
+    )
     parser.add_argument("--out", type=Path, required=True, help="output directory")
     args = parser.parse_args(argv)
     _conversion_profile()
-    # Full precision everywhere; the runtime's precision policy decides the rest.
-    os.environ["IF2_FP32_BLOB"] = "1"
-    _seed_reference_params(args.reference)
-    sys.path.insert(0, str(args.reference))
-    converters = importlib.import_module("converters")
-    if args.model in {"esmfold2", "esmfold2_fast"}:
-        _prepare_esmfold2(importlib.import_module("converters.esmfold2"))
-    if args.model == "chai1":
-        _unfold_chai1_chain_features(importlib.import_module("converters.chai1"))
-        _add_chai1_release_records(importlib.import_module("converters.chai1"))
-    if args.model in {"protenix1", "protenix2"}:
-        result = _convert_protenix(
-            importlib.import_module("converters.protenix2"),
-            args.model,
-            args.checkpoint,
-            args.out,
-        )
-    elif args.model == "intellifold2":
-        result = _convert_intellifold2(
-            importlib.import_module("converters.intellifold2"),
-            args.checkpoint,
-            args.out,
-        )
+    if args.model in REGISTRY:
+        from foldjet.models.checkpoints.converters import convert
+
+        result = convert(args.model, args.checkpoint, args.out)
+    elif args.reference is None:
+        parser.error(f"--reference is required for {args.model}")
     else:
-        result = converters.CONVERTERS[args.model](args.checkpoint, args.out)
+        result = _convert_with_reference(
+            args.model, args.checkpoint, args.reference, args.out
+        )
     print(f"{args.model}: {result}")  # noqa: T201 - CLI output contract
     return 0
 

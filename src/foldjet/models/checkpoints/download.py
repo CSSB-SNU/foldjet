@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from foldjet import paths
 from foldjet.models.checkpoints import DEFAULT_FILES
+from foldjet.models.checkpoints.converters import REGISTRY
 from foldjet.models.checkpoints.lock import (
     CheckpointMismatchError,
     Pin,
@@ -228,6 +229,9 @@ def _convert(model: str, source: Path, output: Path, cache: Path) -> None:
 def _run_converter(
     model: str, source: Path, output: Path, cache: Path, log: Any
 ) -> None:
+    # In-repo converters need nothing fetched; the rest still read the
+    # external key maps until they are ported (converters.REGISTRY).
+    reference = [] if model in REGISTRY else ["--reference", str(_reference(cache))]
     subprocess.run(  # noqa: S603 - fixed module and explicit arguments
         [
             sys.executable,
@@ -237,8 +241,7 @@ def _run_converter(
             model,
             "--checkpoint",
             str(source),
-            "--reference",
-            str(_reference(cache)),
+            *reference,
             "--out",
             str(output),
         ],

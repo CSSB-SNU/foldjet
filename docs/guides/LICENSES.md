@@ -16,7 +16,8 @@ The package licence expression is `MIT AND Apache-2.0 AND BSD-2-Clause`. Which f
 
 The `foldjet` package carries, vendors and imports no AlphaFold 3 code. Outside the package, the benchmark kits that run the
 released AlphaFold 3 as a baseline (`benchmarks/5i28_kits/`, `benchmarks/paper/F1_foldbench_af3/kit/`) install it in their own
-environments, and the one-time checkpoint conversion of some releases imports the Apache-2.0 converter of sokrypton/alphafold3 at conversion time
+environments, and the one-time checkpoint conversion of the releases not yet ported to FoldJet's own converters imports the Apache-2.0 converter of
+sokrypton/alphafold3 at conversion time
 ([CHECKPOINTS.md](CHECKPOINTS.md)).
 
 ## Dependencies

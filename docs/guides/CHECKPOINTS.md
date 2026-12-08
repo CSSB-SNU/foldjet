@@ -32,18 +32,33 @@ refuses a blob whose size is not the locked one.
 
 ## Converting
 
-The converter is sokrypton/alphafold3, branch `af3-any-model`, at
-`301430b3cbf9122912663c67eb19628fd6feec3e` (public), driven by FoldJet's
-`tools/convert_dense_checkpoint.py`, which runs in FoldJet's environment:
+The conversion runs in FoldJet: `src/foldjet/models/checkpoints/converters/` holds one module per release family
+(`intellifold2`, `protenix` for `protenix1` / `protenix2`, `opendde`), listed in its `REGISTRY`. `foldjet weights download`
+calls it on CPU; nothing is fetched besides the release files. To convert by hand, and to check a conversion against the locked
+blob (records compared one at a time, then the file hash against the lock files):
+
+```bash
+source tools/activate_env.sh
+python tools/convert_dense_checkpoint.py --model <model> --checkpoint <release file> \
+  --out $FOLDJET_HOME/checkpoints/<dir>
+python tools/checkpoints/compare_conversion.py <model> --out <scratch dir> [--checkpoint <release file>]
+foldjet checkpoints verify
+```
+
+Models not yet in the registry (`boltz2`, `chai1`, `esmfold2`, `esmfold2_fast`, `openfold3`, `openbind0`, `rosettafold3`) still
+use the external key maps of sokrypton/alphafold3, branch `af3-any-model`, at `301430b3cbf9122912663c67eb19628fd6feec3e`, which
+`foldjet weights download` fetches for them; by hand, pass the checkout with `--reference`:
 
 ```bash
 git clone -b af3-any-model https://github.com/sokrypton/alphafold3 ../refs/alphafold3-any-model
 git -C ../refs/alphafold3-any-model checkout 301430b3cbf9122912663c67eb19628fd6feec3e
-source tools/activate_env.sh
 python tools/convert_dense_checkpoint.py --model <model> --checkpoint <release file> \
   --reference ../refs/alphafold3-any-model --out $FOLDJET_HOME/checkpoints/<dir>
-foldjet checkpoints verify
 ```
+
+Adding a model to the in-repo converters: write `converters/<family>.py` with `MODELS` and
+`convert(model, checkpoint, output) -> Path` (built from `blocks`, `tensors`, `alphabets`, `release`, written by
+`records.write_blob`), add one `REGISTRY` line, and run `compare_conversion.py` until its records are equal to the locked blob.
 
 ## Per model
 
@@ -54,15 +69,15 @@ foldjet checkpoints verify
 |---|---|---|---|
 | `esmfold2` | `biohub/ESMFold2` `model.safetensors` (HF), **revision `8fc3ff4710`** (sha256 `138fd435...`, 939,505,228 bytes) | `esmfold2/esmfold2.bin.zst` + `.lm.npz` | bit-identical |
 | `esmfold2_fast` | `biohub/ESMFold2-Fast` `model.safetensors` (`60ca19f28981`) | `esmfold2-fast/esmfold2_fast.bin.zst` + `.lm.npz` | bit-identical |
-| `opendde` | `opendde.pt` from the OpenDDE release bucket (`7b826620390a`) | `opendde/opendde.bin.zst` | bit-identical |
+| `opendde` | `opendde.pt` from the OpenDDE release bucket (`7b826620390a`) | `opendde/opendde.bin.zst` | in-repo converter (2026-12-08): byte-identical to `checkpoints.lock` |
 | `rosettafold3` | `rf3_foundry_01_24_latest_remapped.ckpt` (`364ef592fd80`) | `rosettafold3/rosettafold3.bin.zst` | bit-identical |
 | `openfold3` | `of3-p2-155k.pt`, https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt (`3ae79a701f55`) | `openfold3/openfold3.bin.zst` | bit-identical |
 | `openbind0` | `of3-ob-2025-06-30-174k.pt` (`bd43301c011d`) | `openfold3/openbind0.bin.zst` | bit-identical |
 | `boltz2` | `boltz2_conf.ckpt`, `boltz-community/boltz-2` (HF) | `boltz2/boltz2.bin.zst` | bit-identical |
-| `intellifold2` | `intellifold_v2.pt` (`8ee1c03344a9`) | `intellifold2/intellifold2.bin.zst` | weights identical; the current converter writes a content hash as the blob identifier where the locked blob has the name |
+| `intellifold2` | `intellifold_v2.pt` (`8ee1c03344a9`) | `intellifold2/intellifold2.bin.zst` | in-repo converter (2026-12-08): byte-identical to the `conversions.lock` blob |
 | `chai1` | chai-lab `models_v2/` (`trunk.pt`, `token_embedder.pt`, `diffusion_module.pt`, `confidence_head.pt`, `feature_embedding.pt`) plus `distogram_head.pt` from sokrypton/chai-lab `dgram` @ `849f990db241f4ea400be287ae12e5217bb70d26` (`6ba2e198e421`) placed in `models_v2/` | `chai1/chai1.bin.zst` | one record differs by 6e-6 (fp32 rounding in the chain/entity unfold) |
-| `protenix2` | `protenix-v2.pt` (`8f931f9774a3`) | `protenix/protenix2.bin.zst` | two records differ by 2e-5 (fp32 rounding) |
-| `protenix1` | `protenix_base_default_v1.0.0.pt` (`2b7d5a8b3049`) | `protenix/protenix1.bin.zst` | needs the reference's JAX environment (its guard imports haiku) |
+| `protenix2` | `protenix-v2.pt` (`8f931f9774a3`) | `protenix/protenix2.bin.zst` | in-repo converter (2026-12-08): byte-identical to the `conversions.lock` blob |
+| `protenix1` | `protenix_base_default_v1.0.0.pt` (`2b7d5a8b3049`) | `protenix/protenix1.bin.zst` | in-repo converter (2026-12-08): byte-identical to the `conversions.lock` blob |
 | AF3 | DeepMind's `af3.bin.zst`, on request | `af3/af3.bin.zst` | the release file itself |
 
 **Pin the Hugging Face revisions.** On 2026-09-14 `biohub/ESMFold2` and `biohub/ESMC-6B` were both restructured (the single

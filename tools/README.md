@@ -17,6 +17,7 @@ Paper benchmark harnesses live in [`../benchmarks/`](../benchmarks/README.md); t
 | `fold_esmfold2.py` / `.sbatch` | inference | legacy `--target` entry point for `foldjet fold esmfold2` |
 | `convert_dense_checkpoint.py` | checkpoints | checkout entry point of `foldjet weights convert` |
 | `diff_dense_checkpoint.py` | checkpoints | diff a released parameter blob against a family's expected tree |
+| `checkpoints/compare_conversion.py` | checkpoints | convert a cached release with the in-repo converter and compare its records with the locked blob |
 | `compare_dense_module.py` | checkpoints | run one dense-graph module on saved inputs against a reference dump |
 | `check_live_inputs.py` | checks | is every input stream a model reads actually connected |
 | `compare_backends.py` | checks | each backend against PyTorch for one model and input |

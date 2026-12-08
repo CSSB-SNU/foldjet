@@ -110,7 +110,10 @@ of the Biohub ESM code FoldJet's ESMFold2 input preparation follows.
 
 Boltz-2, Chai-1, OpenFold3, RoseTTAFold3 and IntelliFold2 are expressed as differences from the AF3 graph
 (`src/foldjet/modules/dense/spec.py`), written for FoldJet; no source file of those releases is carried. The AF3 checkpoint converter
-of https://github.com/sokrypton/alphafold3 (Apache-2.0) is imported at conversion time, not copied.
+of https://github.com/sokrypton/alphafold3 (Apache-2.0) is imported at conversion time, not copied, for the models not yet
+ported to FoldJet's own converters. The parameter key maps of `src/foldjet/models/checkpoints/converters/` were derived from
+reading the sokrypton/alphafold3 converters (Apache-2.0, branch `af3-any-model`, `301430b`); written for FoldJet, no file or function
+copied.
 
 ## Data
 
