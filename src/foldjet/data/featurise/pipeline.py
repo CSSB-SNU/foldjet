@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from foldjet.data.featurise.ccd import ChemComps
+    from foldjet.data.featurise.layout import AtomLayout
     from foldjet.data.featurise.query import FoldInput
 
 _LOG = logging.getLogger(__name__)
@@ -161,9 +162,14 @@ def featurise_seed(
     buckets: Sequence[int] | None = None,
     max_modified: datetime.date | None = None,
     max_iterations: int | None = None,
+    glycan_leaving: str = "drop",
 ) -> Featurised:
-    """Featurise ``query`` for one RNG seed."""
-    asm = assembly.assemble(query, ccd)
+    """Featurise ``query`` for one RNG seed.
+
+    ``glycan_leaving`` is the family's glycan leaving-atom rule
+    (``DenseSpec.glycan_leaving_atoms``, :func:`assembly.assemble`).
+    """
+    asm = assembly.assemble(query, ccd, glycan_leaving=glycan_leaving)
     tok = tokens.tokenize(asm.flat_output_layout, ccd)
     layout = tok.all_token_atoms_layout
     padding = padding_shapes(tok.all_tokens.shape[0], buckets)
@@ -226,6 +232,8 @@ def featurise_seed(
     example["frames_mask"] = ref.frames_mask(
         tok.all_tokens, layout, fixed["ref_pos"], fixed["ref_mask"], padding
     )
+    if asm.masked_atoms:
+        _mask_leaving_atoms(example, layout, asm)
     example = {key: example[key] for key in EXAMPLE_KEYS}
     for name, value in example.items():
         if value.dtype.kind in "biufc" and np.isnan(np.sum(value)):
@@ -247,6 +255,38 @@ def featurise_seed(
     return Featurised(example, capture)
 
 
+def _mask_leaving_atoms(
+    example: dict[str, Any], layout: AtomLayout, asm: assembly.Assembly
+) -> None:
+    """Mask ``asm.masked_atoms`` in place; their slots and tokens stay.
+
+    chai-lab keeps a leaving atom the same way, with ``atom_exists_mask`` off.
+    The atom keeps its reference features (``ref_mask`` stays on) but is not
+    predicted, attended or pooled (``pred_dense_atom_mask`` off), and the output
+    layout loses it (``empty_output_struc`` is built without it).
+    """
+    names = layout.atom_name
+    mask = np.array(example["pred_dense_atom_mask"], copy=True)
+    for token, slot in zip(*np.nonzero(names.astype(bool)), strict=True):
+        atom = (
+            str(layout.chain_id[token, slot]),
+            int(layout.res_id[token, slot]),
+            str(names[token, slot]),
+        )
+        if atom in asm.masked_atoms:
+            mask[token, slot] = 0
+    example["pred_dense_atom_mask"] = mask
+    flat = asm.flat_output_layout
+    keep = np.array(
+        [
+            (str(c), int(r), str(n)) not in asm.masked_atoms
+            for c, r, n in zip(flat.chain_id, flat.res_id, flat.atom_name, strict=True)
+        ],
+        dtype=bool,
+    )
+    example["flat_output_layout"] = wrap(flat[keep])
+
+
 def featurise(
     query: FoldInput,
     ccd: ChemComps,
@@ -254,6 +294,7 @@ def featurise(
     buckets: Sequence[int] | None = None,
     max_iterations: int | None = None,
     verbose: bool = False,
+    glycan_leaving: str = "drop",
 ) -> list[Featurised]:
     """Featurise ``query`` once per RNG seed, in seed order."""
     validate(query)
@@ -263,7 +304,12 @@ def featurise(
             print(f"Featurising {query.name} with rng_seed {seed}.")  # noqa: T201 - CLI progress
         out.append(
             featurise_seed(
-                query, ccd, seed, buckets=buckets, max_iterations=max_iterations
+                query,
+                ccd,
+                seed,
+                buckets=buckets,
+                max_iterations=max_iterations,
+                glycan_leaving=glycan_leaving,
             )
         )
     return out

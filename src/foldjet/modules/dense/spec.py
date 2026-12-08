@@ -64,6 +64,14 @@ class DenseSpec:
     centre_ref_conformers: bool = False
     #: Atom names the vendor's tokenizer never creates on standard residues.
     drop_atoms: tuple[str, ...] = ()
+    #: How a declared bond takes a glycan's leaving hydroxyl. "drop" (AF3): every
+    #: glycan residue loses its O1 unless a bond names it, atom and token.
+    #: "mask" (chai-lab, ``drop_glycan_leaving_atoms_inplace``): no glycan atom is
+    #: removed; the terminal oxygen on each bonded glycan atom (O1 at a C1 link)
+    #: keeps its slot and its own token but is masked -- not attended, pooled,
+    #: predicted or written -- and an unbonded glycan keeps its O1. The rule acts
+    #: in featurisation (``assembly.masked_leaving_atoms``).
+    glycan_leaving_atoms: str = "drop"
     #: How a family pads an ABSENT template: "first" gives one gap-restype
     #: template and zero-pads the rest, "all" makes every slot one. None
     #: keeps AF3's zero class. Live even with no template supplied, because
@@ -683,6 +691,11 @@ CHAI1 = replace(
     relpos="chai1",
     relpos_channel=143,
     distogram_head=False,
+    # chai-lab masks a bonded glycan's leaving O1 and keeps its token. Reset to
+    # AF3's drop on ubiquitin N25-NAG-NAG-BMA (3 seeds x 5 samples, 2 passes, 20
+    # steps): glycan pLDDT 89.1 vs the release's 84.3 (masked: 86.9) and glycan
+    # flips of 13-15 A the release never makes (release spread at most 4.2 A).
+    glycan_leaving_atoms="mask",
     diffusion_pair_init_cond=True,
     structure_pair_features=True,
     diffusion_cond_final_norm=True,

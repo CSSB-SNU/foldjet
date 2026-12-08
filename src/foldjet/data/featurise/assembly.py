@@ -65,6 +65,10 @@ class Assembly:
     flat_output_layout: AtomLayout
     empty_output_struc: Structure
     chem_comp: dict[str, chem.ChemCompEntry]
+    #: (chain id, residue id, atom name) of atoms that keep their slot and token in
+    #: ``flat_output_layout`` but are masked: the leaving atoms of a family that masks
+    #: them (``glycan_leaving="mask"``). ``empty_output_struc`` already lacks them.
+    masked_atoms: frozenset[tuple[str, int, str]] = frozenset()
 
 
 # the input structure ---------------------------------------------------------------
@@ -418,6 +422,77 @@ def clean(struc: Structure, ccd: chem.ChemComps) -> Structure:
     return struc
 
 
+def masked_leaving_atoms(
+    flat: AtomLayout,
+    ccd: chem.ChemComps,
+    polymer_ligand: AtomLayout | None,
+    ligand_ligand: AtomLayout | None,
+) -> frozenset[tuple[str, int, str]]:
+    """Return the leaving oxygen of each declared bond's glycan atom (chai-lab's rule).
+
+    Per bond, the glycan side (the second atom first, then the first) loses the one
+    oxygen bonded to it in its component that has no other heavy-atom bond in the
+    residue; none when there are several. C1 loses O1, never the ring O5. At most
+    one atom per bond, and an oxygen already masked is not counted again. Only
+    glycan components of ligand chains (``ccd.glycans``) lose atoms.
+    """
+    present = set(
+        zip(
+            flat.chain_id.tolist(),
+            flat.res_id.tolist(),
+            flat.atom_name.tolist(),
+            strict=True,
+        )
+    )
+    masked: set[tuple[str, int, str]] = set()
+
+    def leaving(chain: str, res_id: int, res_name: str, atom: str) -> list[str]:
+        component = chem.all_atoms(ccd, res_name)
+        heavy = {
+            n
+            for n, e in zip(
+                component[chem.ATOM_ID], component[chem.TYPE_SYMBOL], strict=True
+            )
+            if e not in ("H", "D")
+            and (chain, res_id, n) in present
+            and (chain, res_id, n) not in masked
+        }
+        partners: dict[str, set[str]] = {n: set() for n in heavy}
+        bonds = zip(component[chem.BOND_1], component[chem.BOND_2], strict=True)
+        for one, two in bonds:
+            if one in heavy and two in heavy:
+                partners[one].add(two)
+                partners[two].add(one)
+        elements = dict(
+            zip(component[chem.ATOM_ID], component[chem.TYPE_SYMBOL], strict=True)
+        )
+        return [
+            n
+            for n in sorted(partners.get(atom, ()))
+            if elements[n] == "O" and len(partners[n]) == 1
+        ]
+
+    for bonds in (ligand_ligand, polymer_ligand):
+        if bonds is None or bonds.res_name is None or bonds.chain_type is None:
+            continue
+        for row in range(bonds.shape[0]):
+            for side in (1, 0):
+                chain = str(bonds.chain_id[row, side])
+                res_id = int(bonds.res_id[row, side])
+                res_name = str(bonds.res_name[row, side])
+                if (
+                    bonds.chain_type[row, side] not in LIGAND_CHAIN_TYPES
+                    or res_name not in ccd.glycans
+                ):
+                    continue
+                atom = str(bonds.atom_name[row, side])
+                found = leaving(chain, res_id, res_name, atom)
+                if len(found) == 1:
+                    masked.add((chain, res_id, found[0]))
+                    break
+    return frozenset(masked)
+
+
 # the output atoms ---------------------------------------------------------------------
 @dataclasses.dataclass(frozen=True)
 class Residues:
@@ -509,8 +584,14 @@ def flat_atom_layout(
     ccd: chem.ChemComps,
     polymer_ligand: AtomLayout | None,
     ligand_ligand: AtomLayout | None,
+    *,
+    drop_glycan_o1: bool = True,
 ) -> AtomLayout:
-    """Return every heavy atom of every residue, linking atoms dropped, in CCD order."""
+    """Return every heavy atom of every residue, linking atoms dropped, in CCD order.
+
+    Without ``drop_glycan_o1`` a glycan keeps its O1 (only the polymer links lose
+    their leaving atoms).
+    """
     names, elements, res_names, res_ids, chain_ids, chain_types = [], [], [], [], [], []
     for i in range(len(residues.res_name)):
         res_name = residues.res_name[i]
@@ -531,7 +612,7 @@ def flat_atom_layout(
             bonded=bonded_atoms(
                 polymer_ligand, ligand_ligand, residues.res_id[i], residues.chain_id[i]
             ),
-            glycans=ccd.glycans,
+            glycans=ccd.glycans if drop_glycan_o1 else (),
         )
         atoms = [(n, e) for n, e in atoms if n not in drop]
         names.extend(n for n, _ in atoms)
@@ -555,6 +636,8 @@ def output_structure(
     ccd: chem.ChemComps,
     polymer_ligand: AtomLayout | None,
     ligand_ligand: AtomLayout | None,
+    *,
+    drop_glycan_o1: bool = True,
 ) -> tuple[Structure, AtomLayout]:
     """Return the empty (zero-coordinate) output structure and its flat layout."""
     pairs = []
@@ -570,7 +653,9 @@ def output_structure(
                     )
                 )
     residues = residues_of(struc)
-    flat = flat_atom_layout(residues, ccd, polymer_ligand, ligand_ligand)
+    flat = flat_atom_layout(
+        residues, ccd, polymer_ligand, ligand_ligand, drop_glycan_o1=drop_glycan_o1
+    )
     all_residues: dict[str, list[tuple[str, int]]] = {}
     for chain_id, res_id, res_name in zip(
         residues.chain_id, residues.res_id, residues.res_name, strict=True
@@ -591,8 +676,19 @@ def output_structure(
     return output, flat
 
 
-def assemble(query: FoldInput, ccd: chem.ChemComps) -> Assembly:
-    """Return the cleaned structure, its bonds and the output atoms."""
+def assemble(
+    query: FoldInput, ccd: chem.ChemComps, *, glycan_leaving: str = "drop"
+) -> Assembly:
+    """Return the cleaned structure, its bonds and the output atoms.
+
+    ``glycan_leaving`` is the family's rule for a glycan's leaving hydroxyl
+    (``DenseSpec.glycan_leaving_atoms``): "drop" removes every glycan O1 (AF3);
+    "mask" removes none and records the leaving oxygens of the declared bonds as
+    :attr:`Assembly.masked_atoms` (:func:`masked_leaving_atoms`).
+    """
+    if glycan_leaving not in {"drop", "mask"}:
+        message = f"glycan_leaving must be 'drop' or 'mask', not {glycan_leaving!r}"
+        raise ValueError(message)
     cleaned = clean(input_structure(query, ccd), ccd)
     if not len(cleaned.chain_id):
         message = f"{query.name}: No chains in structure!"
@@ -615,7 +711,30 @@ def assemble(query: FoldInput, ccd: chem.ChemComps) -> Assembly:
         ligand_ligand = None
     if not polymer_ligand.atom_name.size:  # pyright: ignore[reportOptionalMemberAccess]
         polymer_ligand = None
-    output, flat = output_structure(cleaned, ccd, polymer_ligand, ligand_ligand)
+    mask = glycan_leaving == "mask"
+    output, flat = output_structure(
+        cleaned, ccd, polymer_ligand, ligand_ligand, drop_glycan_o1=not mask
+    )
+    masked = (
+        masked_leaving_atoms(flat, ccd, polymer_ligand, ligand_ligand)
+        if mask
+        else frozenset()
+    )
+    if masked:
+        output = output.filter_atoms(
+            np.array(
+                [
+                    (str(c), int(r), str(n)) not in masked
+                    for c, r, n in zip(
+                        output.atom_chain_id,
+                        output.atom_res_id,
+                        output.atom_name,
+                        strict=True,
+                    )
+                ],
+                dtype=bool,
+            )
+        )
     chem_comp = chem.populate(ccd, cleaned.chem_comp, smiles=True)
     output = dataclasses.replace(output, chem_comp=chem_comp)
     return Assembly(
@@ -625,6 +744,7 @@ def assemble(query: FoldInput, ccd: chem.ChemComps) -> Assembly:
         flat_output_layout=flat,
         empty_output_struc=output,
         chem_comp=chem_comp,
+        masked_atoms=masked,
     )
 
 

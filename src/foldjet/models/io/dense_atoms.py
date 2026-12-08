@@ -50,9 +50,15 @@ PREFETCH_STATS: dict[str, int] = {
 }
 
 
-def _payload_key(payload: dict[str, Any], bucketing: bool) -> str:  # noqa: FBT001 - private helper, called positionally
+def _payload_key(
+    payload: dict[str, Any],
+    bucketing: bool,  # noqa: FBT001 - private helper, called positionally
+    glycan_leaving: str = "drop",
+) -> str:
+    # a family that featurises glycans its own way does not share the features
+    rule = b"" if glycan_leaving == "drop" else glycan_leaving.encode()
     return hashlib.sha1(  # noqa: S324 - a cache key, not a security hash
-        json.dumps(payload, sort_keys=True).encode() + bytes([bool(bucketing)])
+        json.dumps(payload, sort_keys=True).encode() + bytes([bool(bucketing)]) + rule
     ).hexdigest()
 
 
@@ -99,12 +105,14 @@ def _featurise(
     bucketing: bool,  # noqa: FBT001 - private helper, called positionally
     structural: bool,  # noqa: FBT001 - private helper, called positionally
     verbose: bool,  # noqa: FBT001 - private helper, called positionally
+    glycan_leaving: str = "drop",
 ) -> tuple[list, list, list]:
     """Featurise one input; also the structural-layout captures and the bond orders.
 
     Returns (examples, captures, orders). ``ccd`` is the input's `ChemComps` (the
     database's records, its glycan sets and the input's user CCD); ``database`` is
-    kept for the callers' signature.
+    kept for the callers' signature. ``glycan_leaving`` is the family's
+    ``DenseSpec.glycan_leaving_atoms``.
     """
     from foldjet.data.features import bond_orders
     from foldjet.data.featurise import pipeline
@@ -117,6 +125,7 @@ def _featurise(
             ccd,
             buckets=TOKEN_SHAPES if bucketing else None,
             verbose=verbose,
+            glycan_leaving=glycan_leaving,
         )
     examples = [item.example for item in done]
     captures = [item.capture for item in done] if structural else []
@@ -150,16 +159,17 @@ def _prefetch_job(
     fold_input = FoldInput.from_json(json.dumps(payload), json_path=None)
     database = CCDDatabase(ccd_db)
     ccd = ChemComps.from_database(database, fold_input.user_ccd)
-    family = entry(model).family
+    spec = SPECS[entry(model).family or "alphafold3"]
     return (
-        _payload_key(payload, bucketing),
+        _payload_key(payload, bucketing, spec.glycan_leaving_atoms),
         _featurise(
             fold_input,
             ccd,
             database,
             bucketing,
-            SPECS[family or "alphafold3"].structural_tokens,
+            spec.structural_tokens,
             False,  # noqa: FBT003 - verbose, positional like the other call
+            spec.glycan_leaving_atoms,
         ),
         (payload if os.environ.get("FF_PREFETCH_DEBUG") else None),
     )
@@ -240,6 +250,28 @@ def _attach_chemistry(example: dict, orders: Any, spec: Any, ccd: Any) -> None:
         example.update(chirality.chiral_features(example, ccd))
 
 
+def _output_tokens(prediction: Any, keep: Any) -> Any:
+    """``prediction`` with its per-token confidences at the ``keep`` tokens only."""
+    import dataclasses
+
+    import torch
+
+    def select(value: Any, axes: tuple[int, ...]) -> Any:
+        if value is None:
+            return None
+        index = torch.as_tensor(keep, device=value.device)
+        for axis in axes:
+            value = value.index_select(axis, index)
+        return value
+
+    return dataclasses.replace(
+        prediction,
+        plddt=select(prediction.plddt, (-1,)),
+        pae=select(prediction.pae, (-2, -1)),
+        pde=select(prediction.pde, (-2, -1)),
+    )
+
+
 def prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:
     """Featurise the request's input and yield one runnable case per trunk seed."""
     yield from _prepare(args, database, runtime)
@@ -303,7 +335,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
     from foldjet.data.features import structural_tokens
     from foldjet.models import entry
     from foldjet.models.bucketing import bucket_af3
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.modules.dense.spec import SPECS, spec_for
 
     # A family that folds on structural tokens needs the AtomLayouts the
     # featurisation keeps to itself, so take them from the one call that
@@ -311,6 +343,11 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
     # resolved without building the model: nothing here needs the weights yet.
     family = entry(args.model).family
     structural = SPECS[family or "alphafold3"].structural_tokens
+    # featurisation takes the glycan rule of the spec the model will be built with
+    glycan_leaving = (args.debug.dense_spec_override or {}).get(
+        "glycan_leaving_atoms",
+        spec_for(family or "alphafold3", args.mode).glycan_leaving_atoms,
+    )
     with _PREFETCH_LOCK:
         ahead = (
             _PREFETCH.pop(
@@ -328,7 +365,11 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
         PREFETCH_TIMES.get("payload_ccd", 0.0) + time.perf_counter() - _tp
     )
     _tk = time.perf_counter()
-    key = _payload_key(payload, args.execution.bucketing) if provided is None else None
+    key = (
+        _payload_key(payload, args.execution.bucketing, glycan_leaving)
+        if provided is None
+        else None
+    )
     PREFETCH_TIMES["key"] = PREFETCH_TIMES.get("key", 0.0) + time.perf_counter() - _tk
     featurised = provided
     if provided is not None:
@@ -408,6 +449,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
             bool(args.execution.bucketing),
             structural,
             args.verbose,
+            glycan_leaving,
         )
         PREFETCH_TIMES["featurise_here"] += time.perf_counter() - _f
     examples, captures, orders = featurised
@@ -533,6 +575,13 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                 if canonical.pde is None
                 else canonical.pde[..., :n_tokens, :n_tokens],
             )
+            atoms = np.asarray(example["pred_dense_atom_mask"])[:n_tokens].any(-1)
+            if not atoms.all():
+                # A token without a predicted atom (a masked leaving atom's, see
+                # DenseSpec.glycan_leaving_atoms) is a network token, not an output
+                # one: pTM and ipTM counted it, as the release does; the per-token
+                # outputs follow the structure's tokens.
+                canonical = _output_tokens(canonical, np.flatnonzero(atoms))
             cifs = []
             for i, xyz in enumerate(coords):
                 structure = empty.with_atoms(

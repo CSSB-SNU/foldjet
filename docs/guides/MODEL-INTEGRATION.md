@@ -485,9 +485,14 @@ to 1.7) and stays. The confidence selector turned out to be a label -- only
 **Kept -- a reset moved folds** (the table in "One architecture, implemented six
 ways", plus conventions that only fire on some inputs: on 1A1K, Chai-1's
 `parallel_msa_block` is worth 25 pLDDT, `template_coverage_mask` 24 and
-`recycle_from_initial` 9). Also kept without a measurement: conventions that
-act only on outputs these folds did not score (`confidence`, `pde_symmetrise`), and `template_present_denominator`, which a
-fully populated 3PTB template stack never triggers.
+`recycle_from_initial` 9; on a glycosylated ubiquitin, Chai-1's
+`glycan_leaving_atoms="mask"` -- chai-lab keeps each bonded sugar's leaving O1
+as a masked atom with its own token, 118 tokens where AF3's drop gives 115 --
+moves glycan pLDDT 89.1 -> 86.9 against the release's 84.3 and removes 13-15 A
+glycan flips the release never makes). Also kept without a measurement:
+conventions that act only on outputs these folds did not score (`confidence`,
+`pde_symmetrise`), and `template_present_denominator`, which a fully populated
+3PTB template stack never triggers.
 
 ### Reference conformers -- AF3's rule kept
 
