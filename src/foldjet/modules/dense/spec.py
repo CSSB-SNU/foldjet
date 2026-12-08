@@ -795,6 +795,10 @@ OPENDDE = replace(
     # and its atom encoder reads ref_pos through a Linear: without the pose
     # 5I28 read 73.0 pLDDT against the release's 71.1 (70.4 with it).
     random_ref_pose=True,
+    # ...and the conformer it poses is its own RDKit one, not the CCD ideal:
+    # posed, the CCD geometry read 94.0 on 5I28 with its MSA against the
+    # release's 96.0 (residue_geometry._OPENDDE).
+    ref_conformers="opendde",
     structural_tokens=True,
     confidence_records="opendde",
     # Its MSA module sees the query ONCE with no alignments, like the rest of the
