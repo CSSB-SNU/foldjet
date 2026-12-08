@@ -272,18 +272,26 @@ def test_cli_converts_registered_model_without_reference(tmp_path, monkeypatch):
     assert calls == ["protenix1"]
 
 
+def _unported() -> str:
+    """A model the in-repo converters do not cover yet (skips once none is left)."""
+    left = [model for model in convert_cli.MODELS if model not in converters.REGISTRY]
+    if not left:
+        pytest.skip("every model has an in-repo converter")
+    return left[0]
+
+
 def test_cli_requires_reference_for_unported_model(tmp_path, monkeypatch):
+    model = _unported()
     monkeypatch.setattr(convert_cli, "_conversion_profile", lambda: None)
     with pytest.raises(SystemExit):
         convert_cli.main(
-            ["--model", "boltz2", "--checkpoint", "raw.pt", "--out", str(tmp_path)]
+            ["--model", model, "--checkpoint", "raw.pt", "--out", str(tmp_path)]
         )
 
 
-@pytest.mark.parametrize(("model", "fetched"), [("protenix1", False), ("boltz2", True)])
-def test_download_fetches_reference_only_for_unported(
-    model, fetched, tmp_path, monkeypatch
-):
+@pytest.mark.parametrize("fetched", [False, True])
+def test_download_fetches_reference_only_for_unported(fetched, tmp_path, monkeypatch):
+    model = _unported() if fetched else "protenix1"
     seen = {}
     monkeypatch.setattr(download, "_reference", lambda cache: tmp_path / "ref")
     monkeypatch.setattr(
