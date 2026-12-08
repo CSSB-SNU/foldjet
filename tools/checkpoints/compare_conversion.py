@@ -50,7 +50,8 @@ ORACLES: dict[str, tuple[str | None, str]] = {
         "rosettafold3/rosettafold3.bin.zst",
     ),
     "chai1": ("chai1/release", "chai1/chai1.bin.zst"),
-    "esmfold2": ("esmfold2/release", "esmfold2/esmfold2.bin.zst"),
+    # esmfold2/release in the cache is a different (sharded, renamed) layout.
+    "esmfold2": (None, "esmfold2/esmfold2.bin.zst"),
     "esmfold2_fast": (None, "esmfold2-fast/esmfold2_fast.bin.zst"),
 }
 
@@ -81,6 +82,43 @@ def index(path: Path) -> tuple[list[str], dict[str, Record]]:
         order.append(key)
         records[key] = Record(str(tensor.dtype), tuple(tensor.shape), digest)
     return order, records
+
+
+def sidecars(model: str) -> dict[str, str]:
+    """Extra files the converter of ``model`` writes: name -> pinned SHA-256."""
+    from foldjet.models.checkpoints.download import catalog
+
+    return {
+        item["name"]: item["sha256"]
+        for spec in catalog()["models"].values()
+        if spec.get("converter") == model
+        for item in spec.get("extras", [])
+        if not item.get("url") and not item.get("repo")
+    }
+
+
+def compare_sidecar(locked: Path, produced: Path, pinned: str) -> bool:
+    """Compare a ``.npz`` sidecar entry by entry, then its file hash; True if equal."""
+    import numpy as np
+
+    with np.load(locked) as old, np.load(produced) as new:
+        names = list(old.files)
+        equal = names == list(new.files)
+        print(f"sidecar {locked.name}: {len(names)} vs {len(new.files)} arrays")
+        for name in sorted(set(names) | set(new.files)):
+            if name not in old.files or name not in new.files:
+                print(f"  {'missing' if name in old.files else 'extra':9s} {name}")
+                equal = False
+                continue
+            a, b = old[name], new[name]
+            if (a.dtype, a.shape) != (b.dtype, b.shape) or a.tobytes() != b.tobytes():
+                print(f"  differs   {name}: {a.dtype}{a.shape} vs {b.dtype}{b.shape}")
+                equal = False
+    old_hash, new_hash = sha256(locked), sha256(produced)
+    print(f"  locked   sha256 {old_hash} (pinned: {old_hash == pinned})")
+    print(f"  produced sha256 {new_hash} (pinned: {new_hash == pinned})")
+    print(f"  byte-identical files: {old_hash == new_hash}")
+    return equal
 
 
 def lock_status(path: Path, digest: str) -> str:
@@ -166,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"byte-identical files: {old_hash == new_hash}")
     equal = not missing and not different and (args.allow_new_records or not extra)
+    for name, pinned in sidecars(args.model).items():
+        if (blob.parent / name).exists():
+            equal = (
+                compare_sidecar(blob.parent / name, args.out / name, pinned) and equal
+            )
     print(f"RESULT {args.model}: records {'EQUAL' if equal else 'DIFFER'}")
     return 0 if equal else 1
 

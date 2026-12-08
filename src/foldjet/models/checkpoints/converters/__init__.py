@@ -33,6 +33,8 @@ REGISTRY: dict[str, str] = {
     "protenix1": "protenix",
     "protenix2": "protenix",
     "opendde": "opendde",
+    "esmfold2": "esmfold2",
+    "esmfold2_fast": "esmfold2",
 }
 
 

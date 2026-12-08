@@ -17,15 +17,12 @@ import argparse
 import importlib
 import importlib.machinery
 import importlib.metadata
-import json
 import os
 import platform
 import sys
 import types
 from pathlib import Path
 from typing import Any
-
-_RELEASE_CONFIG_TOLERANCE = 1e-9
 
 MODELS = (
     "intellifold2",
@@ -212,73 +209,6 @@ def _add_chai1_release_records(chai1: types.ModuleType) -> None:
     chai1.map_pair_init = map_pair_init  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
 
 
-def _prepare_esmfold2(converter: types.ModuleType) -> None:
-    """Keep both release guards while replacing reference JAX config imports."""
-    from foldjet.modules.dense.spec import SPECS, DenseSpec
-
-    def spec_for(model: str) -> DenseSpec:
-        return SPECS[model.replace("_fast", "-fast")]
-
-    def check_variant_table(state: dict, model: str) -> None:
-        spec = spec_for(model)
-        actual = converter.derive_dims(state)
-        expected = {
-            "n_trunk": spec.trunk_layers,
-            "n_msa": spec.msa_layers,
-            "n_coda": spec.coda_layers,
-            "n_lm_encoder": spec.lm_encoder_layers,
-            "msa_head_width": (
-                (spec.msa_value_dim or spec.msa_channel // 8) if spec.msa_layers else 0
-            ),
-            "num_bins": spec.distogram_bins,
-        }
-        differences: dict[str, tuple[object, object]] = {
-            name: (actual[name], value)
-            for name, value in expected.items()
-            if actual[name] != value
-        }
-        if "confidence_head.boundaries" in state:
-            bins = int(state["confidence_head.boundaries"].shape[0]) + 1
-            if bins != spec.confidence_learned_bins:
-                differences["conf_bins"] = (bins, spec.confidence_learned_bins)
-        if differences:
-            message = f"Checkpoint does not match {model}: {differences}"
-            raise ValueError(message)
-
-    def check_release_config(checkpoint: Path, model: str) -> dict | None:
-        path = Path(checkpoint)
-        config = path / "config.json"
-        if not path.is_dir() or not config.is_file():
-            return None
-        spec = spec_for(model)
-        data = json.loads(config.read_text())
-        head = data.get("structure_head", {})
-        expected = {
-            "inference_num_steps": 14,  # Both supported original release profiles.
-            "gamma_0": spec.gamma_0,
-            "gamma_min": spec.gamma_min,
-            "noise_scale": spec.noise_scale,
-            "step_scale": spec.step_scale,
-            "inference_s_min": spec.sigma_min,
-            "inference_s_max": spec.sigma_max,
-            "inference_p": spec.rho,
-            "max_inference_sigma": 256.0,
-        }
-        differences = {
-            name: (head[name], value)
-            for name, value in expected.items()
-            if head.get(name) is not None
-            and abs(float(head[name]) - value) > _RELEASE_CONFIG_TOLERANCE
-        }
-        if differences:
-            message = f"Release sampler does not match {model}: {differences}"
-            raise ValueError(message)
-        return data
-
-    converter.check_variant_table = check_variant_table  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
-    converter.check_release_config = check_release_config  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
-
-
 def _conversion_profile() -> None:
     """Select the supported CPU conversion profile before importing NumPy.
 
@@ -310,8 +240,6 @@ def _convert_with_reference(
     _seed_reference_params(reference)
     sys.path.insert(0, str(reference))
     converters = importlib.import_module("converters")
-    if model in {"esmfold2", "esmfold2_fast"}:
-        _prepare_esmfold2(importlib.import_module("converters.esmfold2"))
     if model == "chai1":
         _unfold_chai1_chain_features(importlib.import_module("converters.chai1"))
         _add_chai1_release_records(importlib.import_module("converters.chai1"))
