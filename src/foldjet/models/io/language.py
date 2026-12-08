@@ -12,6 +12,8 @@ from foldjet.modules import language_model as lm
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from foldjet.modules.engine.backends import BackendPlan
+
 #: Vocabulary and released file name of each tower, by the name a spec declares.
 _TOWERS = {
     "esm2": (lm.ESM2_VOCAB, "esm/traced_sdpa_esm2_t36_3B_UR50D_fp16.pt"),
@@ -33,6 +35,25 @@ def _component(cache: dict[str, Any] | None, key: str, load: Callable[[], Any]) 
     if key not in cache:
         cache[key] = load()
     return cache[key]
+
+
+def _install_plan(
+    model: torch.nn.Module, plan: BackendPlan | None, device: torch.device
+) -> torch.nn.Module:
+    """Give the tower's engine modules the predictor's backend plan.
+
+    The tower (its LayerNorms: modules/language_model.py) loads at the first
+    fold, after ``install_engine`` placed the model's own modules, so without
+    this its LayerNorms kept the engine default ``pytorch`` (ESMFold2 on H100:
+    161 LayerNorm calls per fold on ``[1, L + 2, 2560]`` bf16).
+    ``plan=None``: FoldJet's default plan (``miniworld``), as ``install_engine``.
+    """
+    from foldjet.modules.engine.backends import BackendPlan  # noqa: PLC0415
+    from foldjet.modules.engine.policy import apply_plan  # noqa: PLC0415
+
+    if isinstance(model, torch.nn.Module):
+        apply_plan(model, BackendPlan.make() if plan is None else plan, device)
+    return model
 
 
 def reads_pair(name: str) -> bool:
@@ -120,6 +141,7 @@ def pair_representation(
     mask: torch.Tensor,
     dtype: torch.dtype,
     cache: dict[str, Any] | None = None,
+    plan: BackendPlan | None = None,
 ) -> torch.Tensor:
     """Run the tower and its shim once, returning the trunk's pair injection.
 
@@ -146,8 +168,12 @@ def pair_representation(
     model = _component(
         cache,
         "tower",
-        lambda: tower.load_esmc(
-            str(checkpoints.resolve("esmc-6b")), device=aatype.device, dtype=dtype
+        lambda: _install_plan(
+            tower.load_esmc(
+                str(checkpoints.resolve("esmc-6b")), device=aatype.device, dtype=dtype
+            ),
+            plan,
+            aatype.device,
         ),
     )
 

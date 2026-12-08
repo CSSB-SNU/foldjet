@@ -54,6 +54,8 @@ def install_engine(
     if not modules or "engine_modules" in set(skip):
         plan = BackendPlan.make("pytorch", None, plan.unsupported)
     choices = apply_plan(model, plan, _torch.device(device))
+    # the same plan for engine modules loaded later beside the model (the ESMFold2 language-model tower: models/io/language.py)
+    model.foldjet_backend_plan = plan  # pyright: ignore[reportArgumentType]  # plain attribute
     # atom-encoder pooling (PoolAtoms, differentiable since engine 2.5.3)
     model.foldjet_sampler_ops = True  # pyright: ignore[reportArgumentType]  # plain attribute
     # sampler rigid-motion glue (inference only)

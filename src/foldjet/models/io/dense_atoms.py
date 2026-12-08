@@ -198,8 +198,12 @@ def _language_features(
     tensors: dict[str, Any],
     dtype: Any,
     cache: dict[str, Any] | None = None,
+    plan: Any = None,
 ) -> dict[str, Any]:
-    """Run the family's language model, as a pair or as per-token embeddings."""
+    """Run the family's language model, as a pair or as per-token embeddings.
+
+    ``plan`` is the model's backend plan, for the tower's engine modules.
+    """
     from foldjet.models.io import language
 
     common = {
@@ -216,6 +220,7 @@ def _language_features(
                 checkpoint,
                 residue_index=tensors["residue_index"],
                 is_protein=tensors["is_protein"].bool(),
+                plan=plan,
                 **common,
             )
         }
@@ -465,6 +470,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                     tensors,
                     dtype,
                     runtime.language_models,
+                    getattr(model, "foldjet_backend_plan", None),
                 )
             )
 
