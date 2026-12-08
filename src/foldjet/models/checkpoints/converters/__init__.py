@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 #: it) -> the module of this package that converts its release.
 REGISTRY: dict[str, str] = {
     "intellifold2": "intellifold2",
+    "chai1": "chai1",
     "protenix1": "protenix",
     "protenix2": "protenix",
     "opendde": "opendde",

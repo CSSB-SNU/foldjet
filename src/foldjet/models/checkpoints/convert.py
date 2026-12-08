@@ -23,7 +23,6 @@ import platform
 import sys
 import types
 from pathlib import Path
-from typing import Any
 
 _RELEASE_CONFIG_TOLERANCE = 1e-9
 
@@ -59,157 +58,6 @@ def _seed_reference_params(reference: Path) -> None:
     params = sys.modules["alphafold3.model.params"]
     params.encode_record = haiku.encode_record  # type: ignore[attr-defined]
     params.read_records = haiku.read_records  # type: ignore[attr-defined]
-
-
-def _unfold_chai1_chain_features(chai1: types.ModuleType) -> None:
-    """Give Chai-1's relative encoding its chain and entity columns back.
-
-    The reference converter folds RelativeChain and RelativeEntity into the
-    projection's bias at their single-chain values (same chain, same entity),
-    which is exact for one protein chain and wrong for every pair across
-    chains in a complex. This wraps its pair-init mapping: the folded constant
-    comes back out of the bias and both features become input columns, in the
-    order ``featurization.chai_relative_encoding`` emits them.
-    """
-    import numpy as np
-
-    original = chai1.map_pair_init
-
-    def map_pair_init(sds: dict, params: dict) -> None:
-        original(sds, params)
-        fe, te = sds["feature_embedding"], sds["token_embedder"]
-        wp = np.asarray(te["token_pair_proj_in_trunk.weight"])
-        half = np.asarray(te["token_single_to_token_pair_outer_sum_proj.weight"])
-        half = half.shape[0] // 2
-        p = np.asarray(fe["input_projs.TOKEN_PAIR.0.weight"])[:half]
-        chain = slice(*chai1.PAIR_COLS["RelativeChain"])
-        entity = slice(*chai1.PAIR_COLS["RelativeEntity"])
-        folded = p[:, chain.start + 2] + p[:, entity.start + 1]
-        scope = params["diffuser/evoformer/~_relative_encoding/position_activations"]
-        extra = wp @ np.concatenate([p[:, chain], p[:, entity]], axis=1)
-        scope["weights"] = np.concatenate([scope["weights"], extra.T], axis=0)
-        scope["bias"] = scope["bias"] - wp @ folded
-
-    chai1.map_pair_init = map_pair_init  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
-
-
-#: chai-lab's declared-covalent-bond projection, a release file of its own.
-CHAI1_BOND_FILE = "bond_loss_input_proj.pt"
-
-#: Column ranges of chai-lab's 163-wide TOKEN_PAIR feature stream (its feature
-#: generators in alphabetical order): docking 6, relative chain 6, relative
-#: entity 3, residue separation 67, token separation 67, the contact and pocket
-#: restraints 7 each.
-_CHAI1_PAIR_COLUMNS = {
-    "docking": (0, 6),
-    "chain": (6, 12),
-    "entity": (12, 15),
-    "residue_separation": (15, 82),
-    "token_separation": (82, 149),
-    "contact": (149, 156),
-    "pocket": (156, 163),
-}
-#: The order featurization.chai_relative_encoding emits its 143 columns in.
-_CHAI1_RELATIVE_ORDER = ("residue_separation", "token_separation", "chain", "entity")
-
-
-def chai1_release_records(
-    token_pair_weight: Any, token_pair_bias: Any, bond: Any, pair_proj: Any
-) -> dict[str, dict[str, Any]]:
-    """Return the Haiku records Chai-1 needs beyond the reference converter's.
-
-    ``token_pair_weight`` / ``token_pair_bias`` are the release's ``[2 c_z, 163]``
-    TOKEN_PAIR projection, ``bond`` its ``[2 c_z, 1]`` bond projection, both
-    trunk half first and structure half second; ``pair_proj`` is the token
-    embedder's ``token_pair_proj_in_trunk`` (``[c_z, c_z]``).
-
-    * ``bond_embedding``: the trunk half of the bond projection joins the
-      other token-pair inputs before ``pair_proj``, so it folds through it.
-    * ``chai1_structure_pair`` / ``chai1_structure_bond``: the structure halves,
-      which ARE the diffusion module's token-pair input (no outer sum, no
-      ``pair_proj``). The relative columns are reordered to FoldJet's encoding;
-      the members that are constant for a fold (docking: no constraint; both
-      restraints: their no-restraint mask column) move into the bias.
-    """
-    import numpy as np
-
-    weight = np.asarray(token_pair_weight, dtype=np.float64)
-    bias = np.asarray(token_pair_bias, dtype=np.float64)
-    bond = np.asarray(bond, dtype=np.float64)
-    pair_proj = np.asarray(pair_proj, dtype=np.float64)
-    c_z = pair_proj.shape[1]
-    structure, structure_bias = weight[c_z:], bias[c_z:]
-    columns = np.concatenate(
-        [
-            structure[:, slice(*_CHAI1_PAIR_COLUMNS[name])]
-            for name in _CHAI1_RELATIVE_ORDER
-        ],
-        axis=1,
-    )
-    constant = np.zeros(weight.shape[1])
-    constant[_CHAI1_PAIR_COLUMNS["docking"][1] - 1] = 1.0
-    constant[_CHAI1_PAIR_COLUMNS["contact"][1] - 1] = 1.0
-    constant[_CHAI1_PAIR_COLUMNS["pocket"][1] - 1] = 1.0
-
-    def f32(x: Any) -> Any:
-        return np.ascontiguousarray(x, dtype=np.float32)
-
-    return {
-        "diffuser/evoformer/bond_embedding": {
-            "weights": f32((pair_proj @ bond[:c_z]).T)
-        },
-        "diffuser/evoformer/chai1_structure_pair": {
-            "weights": f32(columns.T),
-            "bias": f32(structure_bias + structure @ constant),
-        },
-        "diffuser/evoformer/chai1_structure_bond": {"weights": f32(bond[c_z:].T)},
-    }
-
-
-def chai1_release_dir(path: Path) -> Path:
-    """chai-lab's model directory: ``path`` or its ``models_v2``."""
-    path = Path(path).expanduser()
-    return path / "models_v2" if (path / "models_v2").is_dir() else path
-
-
-def _add_chai1_release_records(chai1: types.ModuleType) -> None:
-    """Map what the reference skips: the bond feature and the diffusion's pair.
-
-    The reference loader reads five of the release's archives; the bond
-    projection is a sixth, so a declared polymer-ligand bond (a glycosylation,
-    a covalent inhibitor) never reached the network. It also maps only the
-    trunk half of the TOKEN_PAIR projection, so the diffusion module was
-    conditioned on the trunk's z_init instead of its own structure features.
-    A missing bond file is refused rather than skipped.
-    """
-    import torch
-
-    load, mapping = chai1.load_chai1, chai1.map_pair_init
-
-    def load_chai1(model_dir: Any) -> dict:
-        sds = load(model_dir)
-        path = chai1_release_dir(model_dir) / CHAI1_BOND_FILE
-        if not path.is_file():
-            message = f"{path} is missing: chai-lab's bond projection is required"
-            raise FileNotFoundError(message)
-        state = torch.jit.load(str(path), map_location="cpu").state_dict()
-        sds["bond_loss_input_proj"] = {k: v.numpy() for k, v in state.items()}
-        return sds
-
-    def map_pair_init(sds: dict, params: dict) -> None:
-        mapping(sds, params)
-        features = sds["feature_embedding"]
-        params.update(
-            chai1_release_records(
-                features["input_projs.TOKEN_PAIR.0.weight"],
-                features["input_projs.TOKEN_PAIR.0.bias"],
-                sds["bond_loss_input_proj"]["weight"],
-                sds["token_embedder"]["token_pair_proj_in_trunk.weight"],
-            )
-        )
-
-    chai1.load_chai1 = load_chai1  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
-    chai1.map_pair_init = map_pair_init  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
 
 
 def _prepare_esmfold2(converter: types.ModuleType) -> None:
@@ -312,9 +160,6 @@ def _convert_with_reference(
     converters = importlib.import_module("converters")
     if model in {"esmfold2", "esmfold2_fast"}:
         _prepare_esmfold2(importlib.import_module("converters.esmfold2"))
-    if model == "chai1":
-        _unfold_chai1_chain_features(importlib.import_module("converters.chai1"))
-        _add_chai1_release_records(importlib.import_module("converters.chai1"))
     return converters.CONVERTERS[model](checkpoint, output)
 
 
