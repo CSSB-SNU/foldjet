@@ -123,7 +123,10 @@ def triangle_multiplication(
 
 @dataclass(frozen=True)
 class AttentionNames:
-    """The q / k / v / gate / output linears of one attention, under ``module``."""
+    """The q / k / v / gate / output linears of one attention, under ``module``.
+
+    An empty ``module`` keeps the linears flat on the attention itself.
+    """
 
     module: str = "mha"
     q: str = "linear_q"
@@ -134,7 +137,7 @@ class AttentionNames:
 
     def __call__(self, prefix: str, leaf: str) -> str:
         """Return the tensor name of ``leaf`` (e.g. ``self.q``) under ``prefix``."""
-        return join(join(prefix, self.module), leaf)
+        return join(join(prefix, self.module) if self.module else prefix, leaf)
 
 
 @dataclass(frozen=True)

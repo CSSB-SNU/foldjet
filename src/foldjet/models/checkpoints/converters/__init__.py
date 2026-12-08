@@ -35,6 +35,11 @@ REGISTRY: dict[str, str] = {
     "opendde": "opendde",
     "openfold3": "openfold3",
     "openbind0": "openfold3",
+    "rosettafold3": "rosettafold3",
+    "boltz2": "boltz2",
+    "esmfold2": "esmfold2",
+    "esmfold2_fast": "esmfold2",
+    "chai1": "chai1",
 }
 
 
