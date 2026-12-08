@@ -132,11 +132,13 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
         )
         state[name] = state[name].to(torch.float32).reshape(-1)
     _adopt_dense_atom_stacks(model, state)
-    if family == "chai1" and CHAI1_BOND_KEY not in state:
+    missing = [k for k in CHAI1_RELEASE_KEYS if k not in state]
+    if family == "chai1" and missing:
         message = (
-            f"{path} predates Chai-1's declared-bond weight ({CHAI1_BOND_KEY}). "
-            "Add it once from the chai-lab release directory: python -m "
-            f"foldjet.models.checkpoints.miniworld chai1-bond {path} RELEASE_DIR"
+            f"{path} predates Chai-1's declared-bond and diffusion token-pair "
+            f"weights ({', '.join(missing)}). Add them once from the chai-lab "
+            "release directory: python -m foldjet.models.checkpoints.miniworld "
+            f"chai1-upgrade {path} RELEASE_DIR"
         )
         raise ConversionError(message)
     model.load_state_dict(state, strict=True)
@@ -148,36 +150,59 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
     }
 
 
-#: Chai-1's declared-bond weight, which files converted before it lack.
-CHAI1_BOND_KEY = "evoformer.bond_embedding.weight"
+#: Chai-1 records converted from the release that files written before them lack:
+#: engine key -> (Haiku record, its field).
+CHAI1_RELEASE_KEYS = {
+    "evoformer.bond_embedding.weight": ("diffuser/evoformer/bond_embedding", "weights"),
+    "evoformer.structure_pair_projection.weight": (
+        "diffuser/evoformer/chai1_structure_pair",
+        "weights",
+    ),
+    "evoformer.structure_pair_projection.bias": (
+        "diffuser/evoformer/chai1_structure_pair",
+        "bias",
+    ),
+    "evoformer.structure_bond_embedding.weight": (
+        "diffuser/evoformer/chai1_structure_bond",
+        "weights",
+    ),
+}
 
 
-def add_chai1_bond(native: Path, release: Path, out: Path) -> dict[str, Any]:
-    """Write ``native`` with Chai-1's declared-bond weight added, at ``out``.
+def upgrade_chai1(native: Path, release: Path, out: Path) -> dict[str, Any]:
+    """Write ``native`` with every :data:`CHAI1_RELEASE_KEYS` entry, at ``out``.
 
     ``release`` is chai-lab's model directory (``models_v2`` or its parent). The
-    weight is the one ``convert`` maps (:func:`convert.chai1_bond_weights`);
-    every other tensor is copied unchanged.
+    tensors are the ones ``convert`` maps (:func:`convert.chai1_release_records`),
+    present ones are rewritten; every other tensor is copied unchanged.
     """
     from foldjet.models.checkpoints.convert import (  # noqa: PLC0415 - deferred until called (import time)
         CHAI1_BOND_FILE,
-        chai1_bond_weights,
+        chai1_release_dir,
+        chai1_release_records,
     )
 
     blob = read(native)
     if blob["family"] != "chai1":
         message = f"{native} holds family {blob['family']!r}, not chai1"
         raise ValueError(message)
-    if (release / "models_v2").is_dir():
-        release = release / "models_v2"
-    bond = torch.jit.load(str(release / CHAI1_BOND_FILE), map_location="cpu")
-    embedder = torch.jit.load(str(release / "token_embedder.pt"), map_location="cpu")
-    weights = chai1_bond_weights(
-        bond.state_dict()["weight"].numpy(),
-        embedder.state_dict()["token_pair_proj_in_trunk.weight"].numpy(),
+    release = chai1_release_dir(release)
+
+    def state(name: str) -> dict[str, torch.Tensor]:
+        module = torch.jit.load(str(release / name), map_location="cpu")
+        return module.state_dict()
+
+    features = state("feature_embedding.pt")
+    records = chai1_release_records(
+        features["input_projs.TOKEN_PAIR.0.weight"].numpy(),
+        features["input_projs.TOKEN_PAIR.0.bias"].numpy(),
+        state(CHAI1_BOND_FILE)["weight"].numpy(),
+        state("token_embedder.pt")["token_pair_proj_in_trunk.weight"].numpy(),
     )
-    # Haiku [1, c_z] -> the torch Linear's [c_z, 1]
-    blob["state_dict"][CHAI1_BOND_KEY] = torch.from_numpy(weights.T.copy())
+    for key, (record, field) in CHAI1_RELEASE_KEYS.items():
+        value = torch.from_numpy(records[record][field])
+        # Haiku Linear weights are [in, out]; the torch Linear's are [out, in].
+        blob["state_dict"][key] = value.T.contiguous() if field == "weights" else value
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".part")
     torch.save(blob, tmp)
@@ -545,7 +570,7 @@ def resolve_native(model: str) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``convert <model> [--blob PATH] [--out PATH]``: blob to miniworld-format file.
+    """``convert <model> [--blob PATH] [--out PATH]``, ``chai1-upgrade NATIVE REL``.
 
     The released blob of a registered model is converted to its miniworld-format file.
     """
@@ -569,15 +594,17 @@ def main(argv: list[str] | None = None) -> int:
         help="the file to write (default: next to the blob)",
     )
     convert.add_argument("--mode", default="fast", choices=("fast", "exact"))
-    bond = sub.add_parser("chai1-bond", help="add Chai-1's declared-bond weight")
-    bond.add_argument("native", type=Path, help="the chai1 miniworld-format file")
-    bond.add_argument("release", type=Path, help="chai-lab's model directory")
-    bond.add_argument(
+    upgrade = sub.add_parser(
+        "chai1-upgrade", help="add Chai-1's bond and diffusion token-pair weights"
+    )
+    upgrade.add_argument("native", type=Path, help="the chai1 miniworld-format file")
+    upgrade.add_argument("release", type=Path, help="chai-lab's model directory")
+    upgrade.add_argument(
         "--out", type=Path, default=None, help="the file to write (default: native)"
     )
     arguments = parser.parse_args(argv)
-    if arguments.command == "chai1-bond":
-        report = add_chai1_bond(
+    if arguments.command == "chai1-upgrade":
+        report = upgrade_chai1(
             arguments.native, arguments.release, arguments.out or arguments.native
         )
     else:

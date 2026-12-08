@@ -185,6 +185,9 @@ class Evoformer(nn.Module):
         )
         if not spec.no_bond_embedding:
             self.bond_embedding = nn.Linear(1, pair, bias=False)
+        if spec.structure_pair_features:
+            self.structure_pair_projection = nn.Linear(self.c_rel_feat, pair, bias=True)
+            self.structure_bond_embedding = nn.Linear(1, pair, bias=False)
         if spec.bond_type_and_contact_init:
             self.token_bonds_type_embed = nn.Linear(7, pair, bias=False)
             self.contact_conditioning = ContactConditioning(pair)
@@ -401,18 +404,37 @@ class Evoformer(nn.Module):
         self, batch: feat_batch.Batch, pair_activations: torch.Tensor
     ) -> torch.Tensor:
         """Return ``pair`` plus the projected relative positions (AF3 paper, Alg. 3)."""
-        tokens, dtype = batch.token_features, pair_activations.dtype
-        if self.spec.relpos == "chai1":
-            encoding = featurization.chai_relative_encoding(tokens, dtype)
-        else:
-            encoding = featurization.create_relative_encoding(
-                tokens,
-                32,  # residue offsets clipped to +/-32
-                2,  # chain offsets clipped to +/-2
-                chain_bucket_on_same_chain=self.spec.chain_bucket_on_same_chain,
-                dtype=dtype,
-            )
+        encoding = self._relative_features(batch, pair_activations.dtype)
         return pair_activations + self.position_activations(encoding)
+
+    def _relative_features(
+        self, batch: feat_batch.Batch, dtype: torch.dtype
+    ) -> torch.Tensor:
+        """Return the relative-position features the position projection reads."""
+        tokens = batch.token_features
+        if self.spec.relpos == "chai1":
+            return featurization.chai_relative_encoding(tokens, dtype)
+        return featurization.create_relative_encoding(
+            tokens,
+            32,  # residue offsets clipped to +/-32
+            2,  # chain offsets clipped to +/-2
+            chain_bucket_on_same_chain=self.spec.chain_bucket_on_same_chain,
+            dtype=dtype,
+        )
+
+    def _structure_pair(
+        self, batch: feat_batch.Batch, like: torch.Tensor
+    ) -> torch.Tensor:
+        """Return the diffusion's own token-pair input (see DenseSpec).
+
+        The same relative features and bond matrix as z_init, through the second
+        set of projections the release trained for its diffusion module; neither
+        the outer sum of the single nor the trunk's pair projection takes part.
+        """
+        features = self._relative_features(batch, like.dtype)
+        pair = self.structure_pair_projection(features)
+        bonded = self._bond_matrix(batch, like.dtype, like.device)
+        return pair + self.structure_bond_embedding(bonded[:, :, None])
 
     def _seq_pair_embedding(
         self, token_features: features.TokenFeatures, target_feat: torch.Tensor
@@ -430,16 +452,12 @@ class Evoformer(nn.Module):
         complete = info.gather_mask.prod(dim=1).to(dtype=index.dtype)[:, None]
         return index * complete
 
-    def _embed_bonds(
-        self, batch: feat_batch.Batch, pair_activations: torch.Tensor
+    def _bond_matrix(
+        self, batch: feat_batch.Batch, dtype: torch.dtype, device: torch.device
     ) -> torch.Tensor:
-        """Return ``pair`` plus the embedded token bond matrix (ligand bonds)."""
+        """Return the (tokens, tokens) token bond matrix the spec describes."""
         num_tokens = batch.token_features.token_index.shape[0]
-        bonded = torch.zeros(
-            (num_tokens, num_tokens),
-            dtype=pair_activations.dtype,
-            device=pair_activations.device,
-        )
+        bonded = torch.zeros((num_tokens, num_tokens), dtype=dtype, device=device)
         ligand_pairs = self._bond_token_pairs(
             batch.ligand_ligand_bond_info.tokens_to_ligand_ligand_bonds
         )
@@ -468,6 +486,16 @@ class Evoformer(nn.Module):
             bonded[pairs[:, 1], pairs[:, 0]] = one
         # Every padded bond row landed on (0, 0).
         bonded[0, 0].zero_()
+        return bonded
+
+    def _embed_bonds(
+        self, batch: feat_batch.Batch, pair_activations: torch.Tensor
+    ) -> torch.Tensor:
+        """Return ``pair`` plus the embedded token bond matrix (ligand bonds)."""
+        num_tokens = batch.token_features.token_index.shape[0]
+        bonded = self._bond_matrix(
+            batch, pair_activations.dtype, pair_activations.device
+        )
         pair = pair_activations + self.bond_embedding(bonded[:, :, None])
         if self.spec.bond_type_and_contact_init:
             # Both terms reach EVERY pair: bond order 0 and the unspecified
@@ -672,6 +700,9 @@ class Evoformer(nn.Module):
                     batch=batch, pair_activations=pair_activations
                 )
             pair_init = pair_activations
+        structure_pair = None
+        if self.spec.structure_pair_features:
+            structure_pair = self._structure_pair(batch, pair_activations)
 
         if not self.spec.trunk_single_track:
             # ESMFold2 assembles the ENTIRE injection -- relative encoding,
@@ -694,7 +725,7 @@ class Evoformer(nn.Module):
                 last_pass=last_pass,
             )
 
-        return self._single_pair_trunk(
+        out = self._single_pair_trunk(
             batch,
             prev,
             target_feat,
@@ -705,6 +736,10 @@ class Evoformer(nn.Module):
             first_pass=first_pass,
             recycle_dropout=recycle_dropout,
         )
+        if structure_pair is not None:
+            # z_init seeds the recycle carry; the diffusion reads its own pair.
+            out["pair_init"] = structure_pair
+        return out
 
     def _single_pair_trunk(
         self,

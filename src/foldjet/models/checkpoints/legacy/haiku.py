@@ -1246,6 +1246,13 @@ def rename_records(tree: ParamTree, names: dict[str, str]) -> ParamTree:
     return {names.get(key, key): value for key, value in tree.items()}
 
 
+#: Chai-1's diffusion token-pair input under the evoformer scope: the structure
+#: halves of its TOKEN_PAIR projection (relative columns, constants in the bias)
+#: and of its bond projection.
+CHAI1_STRUCTURE_PAIR = "chai1_structure_pair"
+CHAI1_STRUCTURE_BOND = "chai1_structure_bond"
+
+
 #: Record names of the confidence head, by the dialect its weights were written
 #: in. One family carries the same head under the vendor's own names; the
 #: mapping is a rename, not a different graph, and stating it here keeps the
@@ -1509,6 +1516,18 @@ def build_evoformer_params(evoformer: ParameterModule) -> ParamTree:
         **(
             {"bond_embedding": build_linear_params(l=evoformer.bond_embedding)}
             if hasattr(evoformer, "bond_embedding")
+            else {}
+        ),
+        **(
+            {
+                CHAI1_STRUCTURE_PAIR: build_linear_params(
+                    l=evoformer.structure_pair_projection, use_bias=True
+                ),
+                CHAI1_STRUCTURE_BOND: build_linear_params(
+                    l=evoformer.structure_bond_embedding
+                ),
+            }
+            if hasattr(evoformer, "structure_pair_projection")
             else {}
         ),
         **(

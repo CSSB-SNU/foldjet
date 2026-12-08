@@ -339,6 +339,12 @@ class DenseSpec:
     #: embedder's OWN pair output instead of a relative-position encoding; the
     #: relative features are already inside it.
     diffusion_pair_init_cond: bool = False
+    #: With diffusion_pair_init_cond, that pair is not z_init but a second,
+    #: separately trained projection of the same token-pair features and bond
+    #: matrix (chai-lab: the structure halves of its TOKEN_PAIR and bond
+    #: projections, `token_pair_structure_input_feats`). z_init still seeds the
+    #: first recycle carry.
+    structure_pair_features: bool = False
     #: Each conditioning track closes with an affine LayerNorm. Both feed every
     #: adaptive norm downstream, which scale by (s + 1), so omitting them lets
     #: the token transformer run away.
@@ -490,7 +496,7 @@ class DenseSpec:
     #: (``bondedAtomPairs`` across residues: polymer-ligand and ligand-ligand),
     #: not a ligand's own bonds, each in the one direction it is declared in.
     #: With ``diffusion_pair_init_cond`` the bond term is part of the initial
-    #: pair, so the first recycle carry and the diffusion conditioning see it.
+    #: pair, so the first recycle carry sees it too.
     declared_bonds_only: bool = False
     #: The recycle carry starts at the INITIAL representations rather than zeros,
     #: so pass one already adds `recycle_proj(norm(z_init))`.
@@ -681,6 +687,7 @@ CHAI1 = replace(
     distogram_hidden=True,
     distogram_mean_symmetrised=True,
     diffusion_pair_init_cond=True,
+    structure_pair_features=True,
     diffusion_cond_final_norm=True,
     single_cond_embedding_norm=False,
     adaptive_identity_scale=True,

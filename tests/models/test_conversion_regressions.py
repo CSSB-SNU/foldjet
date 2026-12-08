@@ -10,8 +10,9 @@
   shapes (the relative encoding at 143 columns), and the chain / entity unfold of the
   pair-init mapping reproduces the release's two-stage map (``W_p @ (P @ x + b)``) on
   pairs across chains and entities.
-* Chai-1 declared bonds: the bond weight is the trunk half of chai-lab's bond
-  projection through the token-pair projection, and a file without it is refused.
+* Chai-1 release records: the bond weight is the trunk half of chai-lab's bond
+  projection through the token-pair projection; the diffusion's token-pair input
+  is the structure halves of both projections; a file without them is refused.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.checkpoints import miniworld
 from foldjet.models.checkpoints.convert import (
     _unfold_chai1_chain_features,
-    chai1_bond_weights,
+    chai1_release_records,
 )
 from foldjet.models.checkpoints.legacy import dense_model
 from foldjet.models.checkpoints.legacy.haiku import Param, assign
@@ -268,23 +269,44 @@ def test_chai1_unfold_reproduces_the_release_pair_map_across_chains():
         np.testing.assert_allclose(x @ weights + bias, release, rtol=1e-12, atol=1e-12)
 
 
-def test_chai1_bond_weight_folds_the_trunk_half_through_the_pair_projection():
-    # chai-lab: z_init = W_p @ (token-pair features + W_b[:c_z] @ bond + ...); the
-    # structure half W_b[c_z:] is not the trunk's.
+def test_chai1_release_records_reproduce_both_halves_of_the_release_maps():
+    # chai-lab: z_init = W_p @ (P[:c] x + b[:c] + W_b[:c] bond + ...), and the
+    # diffusion's token-pair input = P[c:] x + b[c:] + W_b[c:] bond.
     rng = np.random.default_rng(1)
-    c_z = 8
+    c_z, width = 8, 163
+    p = rng.standard_normal((2 * c_z, width))
+    b = rng.standard_normal(2 * c_z)
     bond = rng.standard_normal((2 * c_z, 1))
     wp = rng.standard_normal((c_z, c_z))
-    weights = chai1_bond_weights(bond, wp)
-    assert weights.shape == (1, c_z)
-    np.testing.assert_allclose(weights[0], wp @ bond[:c_z, 0], rtol=1e-5, atol=1e-6)
+    records = chai1_release_records(p, b, bond, wp)
+    trunk_bond = records["diffuser/evoformer/bond_embedding"]["weights"]
+    np.testing.assert_allclose(trunk_bond[0], wp @ bond[:c_z, 0], rtol=1e-5, atol=1e-5)
+    structure_bond = records["diffuser/evoformer/chai1_structure_bond"]["weights"]
+    np.testing.assert_allclose(structure_bond[0], bond[c_z:, 0], rtol=1e-6)
+    pair = records["diffuser/evoformer/chai1_structure_pair"]
+    assert pair["weights"].shape == (143, c_z)
+    for seq, tok, chain, entity in [(33, 32, 2, 1), (66, 66, 5, 0), (10, 66, 3, 2)]:
+        full = np.zeros(width)
+        full[_constant_columns()] = 1.0
+        full[_PAIR_COLS["RelativeSequenceSeparation"][0] + seq] = 1.0
+        full[_PAIR_COLS["RelativeTokenSeparation"][0] + tok] = 1.0
+        full[_PAIR_COLS["RelativeChain"][0] + chain] = 1.0
+        full[_PAIR_COLS["RelativeEntity"][0] + entity] = 1.0
+        release = p[c_z:] @ full + b[c_z:]
+        # featurization.chai_relative_encoding's column order
+        x = np.zeros(143)
+        x[seq] = x[67 + tok] = x[134 + chain] = x[140 + entity] = 1.0
+        np.testing.assert_allclose(
+            x @ pair["weights"] + pair["bias"], release, rtol=1e-5, atol=1e-5
+        )
 
 
-def test_a_chai1_file_without_the_bond_weight_is_refused(tmp_path):
+@pytest.mark.parametrize("key", sorted(miniworld.CHAI1_RELEASE_KEYS))
+def test_a_chai1_file_without_a_release_record_is_refused(key, tmp_path):
     dense, engine = synthetic_release("chai1")
     state = miniworld.convert_state(dense.state_dict(), engine)
-    assert miniworld.CHAI1_BOND_KEY in state
-    del state[miniworld.CHAI1_BOND_KEY]
+    assert set(miniworld.CHAI1_RELEASE_KEYS) <= set(state)
+    del state[key]
     path = tmp_path / "old.miniworld.pt"
     torch.save(
         {
@@ -296,5 +318,5 @@ def test_a_chai1_file_without_the_bond_weight_is_refused(tmp_path):
         },
         path,
     )
-    with pytest.raises(miniworld.ConversionError, match="chai1-bond"):
+    with pytest.raises(miniworld.ConversionError, match="chai1-upgrade"):
         miniworld.load_into(engine, path, family="chai1")

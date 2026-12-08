@@ -29,6 +29,7 @@ import torch
 from foldjet.models.architectures.af3 import AlphaFold3, Evoformer
 from foldjet.models.checkpoints import miniworld
 from foldjet.models.checkpoints.legacy import dense_model
+from foldjet.modules.dense import featurization
 from foldjet.modules.dense.spec import spec_for
 from foldjet.modules.engine import graph, modules
 from foldjet.modules.engine.modules import MODEL_KEYS
@@ -574,12 +575,18 @@ def test_miniworld_file_round_trip(pair_of_models, tmp_path):
         miniworld.load_into(fresh, path, family="boltz2")
 
 
-def test_chai1_bond_matrix_holds_only_the_declared_links_one_way():
-    # tokens 0-2: protein residues; 3-4 and 5-6: two ligand residues of one chain
+def _bonded_fold() -> SimpleNamespace:
+    """Tokens 0-2: protein residues; 3-4 and 5-6: two ligand residues of one chain.
+
+    Declared: 1 -> 3 (polymer-ligand) and 4 -> 5 (across the ligand residues);
+    3-4 and 5-6 are the ligand residues' own bonds; the last row is padding.
+    """
     tokens = SimpleNamespace(
         token_index=torch.arange(7),
         residue_index=torch.tensor([0, 1, 2, 1, 1, 2, 2]),
         asym_id=torch.tensor([0, 0, 0, 1, 1, 1, 1]),
+        entity_id=torch.tensor([0, 0, 0, 1, 1, 1, 1]),
+        sym_id=torch.zeros(7, dtype=torch.int64),
     )
 
     def gather(rows: list, mask: list) -> SimpleNamespace:
@@ -587,7 +594,7 @@ def test_chai1_bond_matrix_holds_only_the_declared_links_one_way():
             gather_idxs=torch.tensor(rows), gather_mask=torch.tensor(mask)
         )
 
-    batch = SimpleNamespace(
+    return SimpleNamespace(
         token_features=tokens,
         polymer_ligand_bond_info=SimpleNamespace(
             tokens_to_polymer_ligand_bonds=gather(
@@ -601,17 +608,51 @@ def test_chai1_bond_matrix_holds_only_the_declared_links_one_way():
             )
         ),
     )
+
+
+def _evoformer_part(**modules: torch.nn.Module) -> SimpleNamespace:
+    """The chai1 Evoformer's bond and pair-feature methods over ``modules`` alone."""
+    owner = SimpleNamespace(spec=small("chai1", "fast"), **modules)
+    owner._bond_token_pairs = Evoformer._bond_token_pairs
+    for name in ("_bond_matrix", "_relative_features"):
+        method = getattr(Evoformer, name)
+        setattr(owner, name, lambda *a, m=method: m(owner, *a))
+    return owner
+
+
+def _expected_bonds() -> torch.Tensor:
+    expected = torch.zeros(7, 7)
+    expected[1, 3] = expected[4, 5] = 1.0
+    return expected
+
+
+def test_chai1_bond_matrix_holds_only_the_declared_links_one_way():
     embedding = torch.nn.Linear(1, 1, bias=False)
     torch.nn.init.ones_(embedding.weight)
-    owner = SimpleNamespace(
-        spec=small("chai1", "fast"),
-        bond_embedding=embedding,
-        _bond_token_pairs=Evoformer._bond_token_pairs,
-    )
+    owner = _evoformer_part(bond_embedding=embedding)
     assert owner.spec.declared_bonds_only
     assert not owner.spec.no_bond_embedding
     with torch.no_grad():
-        bonded = Evoformer._embed_bonds(owner, batch, torch.zeros(7, 7, 1))[..., 0]
-    expected = torch.zeros(7, 7)
-    expected[1, 3] = expected[4, 5] = 1.0
-    assert torch.equal(bonded, expected)
+        bonded = Evoformer._embed_bonds(owner, _bonded_fold(), torch.zeros(7, 7, 1))
+    assert torch.equal(bonded[..., 0], _expected_bonds())
+
+
+def test_chai1_diffusion_pair_is_its_own_projection_of_features_and_bonds():
+    # chai-lab's token_pair_structure_input_feats: the token-pair features and
+    # the bond matrix through the structure halves, nothing from the trunk.
+    torch.manual_seed(0)
+    projection = torch.nn.Linear(143, 4)
+    bond = torch.nn.Linear(1, 4, bias=False)
+    owner = _evoformer_part(
+        structure_pair_projection=projection, structure_bond_embedding=bond
+    )
+    assert owner.spec.structure_pair_features
+    batch = _bonded_fold()
+    with torch.no_grad():
+        pair = Evoformer._structure_pair(owner, batch, torch.zeros(1))
+        features = featurization.chai_relative_encoding(
+            batch.token_features, torch.float32
+        )
+        bonds = _expected_bonds()[..., None] * bond.weight[:, 0]
+        expected = projection(features) + bonds
+    torch.testing.assert_close(pair, expected, rtol=1e-6, atol=1e-6)
