@@ -132,6 +132,13 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
         )
         state[name] = state[name].to(torch.float32).reshape(-1)
     _adopt_dense_atom_stacks(model, state)
+    if family == "chai1" and CHAI1_BOND_KEY not in state:
+        message = (
+            f"{path} predates Chai-1's declared-bond weight ({CHAI1_BOND_KEY}). "
+            "Add it once from the chai-lab release directory: python -m "
+            f"foldjet.models.checkpoints.miniworld chai1-bond {path} RELEASE_DIR"
+        )
+        raise ConversionError(message)
     model.load_state_dict(state, strict=True)
     return {
         "format": FORMAT,
@@ -139,6 +146,43 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
         "source": blob.get("source"),
         "mapped_records": len(state),
     }
+
+
+#: Chai-1's declared-bond weight, which files converted before it lack.
+CHAI1_BOND_KEY = "evoformer.bond_embedding.weight"
+
+
+def add_chai1_bond(native: Path, release: Path, out: Path) -> dict[str, Any]:
+    """Write ``native`` with Chai-1's declared-bond weight added, at ``out``.
+
+    ``release`` is chai-lab's model directory (``models_v2`` or its parent). The
+    weight is the one ``convert`` maps (:func:`convert.chai1_bond_weights`);
+    every other tensor is copied unchanged.
+    """
+    from foldjet.models.checkpoints.convert import (  # noqa: PLC0415 - deferred until called (import time)
+        CHAI1_BOND_FILE,
+        chai1_bond_weights,
+    )
+
+    blob = read(native)
+    if blob["family"] != "chai1":
+        message = f"{native} holds family {blob['family']!r}, not chai1"
+        raise ValueError(message)
+    if (release / "models_v2").is_dir():
+        release = release / "models_v2"
+    bond = torch.jit.load(str(release / CHAI1_BOND_FILE), map_location="cpu")
+    embedder = torch.jit.load(str(release / "token_embedder.pt"), map_location="cpu")
+    weights = chai1_bond_weights(
+        bond.state_dict()["weight"].numpy(),
+        embedder.state_dict()["token_pair_proj_in_trunk.weight"].numpy(),
+    )
+    # Haiku [1, c_z] -> the torch Linear's [c_z, 1]
+    blob["state_dict"][CHAI1_BOND_KEY] = torch.from_numpy(weights.T.copy())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".part")
+    torch.save(blob, tmp)
+    tmp.replace(out)
+    return {"out": str(out), "records": len(blob["state_dict"])}
 
 
 def _adopt_dense_atom_stacks(model: nn.Module, state: dict[str, torch.Tensor]) -> None:
@@ -525,10 +569,21 @@ def main(argv: list[str] | None = None) -> int:
         help="the file to write (default: next to the blob)",
     )
     convert.add_argument("--mode", default="fast", choices=("fast", "exact"))
-    arguments = parser.parse_args(argv)
-    report = convert_model(
-        arguments.model, blob=arguments.blob, out=arguments.out, mode=arguments.mode
+    bond = sub.add_parser("chai1-bond", help="add Chai-1's declared-bond weight")
+    bond.add_argument("native", type=Path, help="the chai1 miniworld-format file")
+    bond.add_argument("release", type=Path, help="chai-lab's model directory")
+    bond.add_argument(
+        "--out", type=Path, default=None, help="the file to write (default: native)"
     )
+    arguments = parser.parse_args(argv)
+    if arguments.command == "chai1-bond":
+        report = add_chai1_bond(
+            arguments.native, arguments.release, arguments.out or arguments.native
+        )
+    else:
+        report = convert_model(
+            arguments.model, blob=arguments.blob, out=arguments.out, mode=arguments.mode
+        )
     print(report)  # noqa: T201 - CLI output
     return 0
 

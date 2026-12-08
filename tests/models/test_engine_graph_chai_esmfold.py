@@ -21,11 +21,12 @@ specific here:
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import torch
 
-from foldjet.models.architectures.af3 import AlphaFold3
+from foldjet.models.architectures.af3 import AlphaFold3, Evoformer
 from foldjet.models.checkpoints import miniworld
 from foldjet.models.checkpoints.legacy import dense_model
 from foldjet.modules.dense.spec import spec_for
@@ -571,3 +572,46 @@ def test_miniworld_file_round_trip(pair_of_models, tmp_path):
         torch.testing.assert_close(fresh.state_dict()[key], value, rtol=0, atol=0)
     with pytest.raises(ValueError, match="family"):
         miniworld.load_into(fresh, path, family="boltz2")
+
+
+def test_chai1_bond_matrix_holds_only_the_declared_links_one_way():
+    # tokens 0-2: protein residues; 3-4 and 5-6: two ligand residues of one chain
+    tokens = SimpleNamespace(
+        token_index=torch.arange(7),
+        residue_index=torch.tensor([0, 1, 2, 1, 1, 2, 2]),
+        asym_id=torch.tensor([0, 0, 0, 1, 1, 1, 1]),
+    )
+
+    def gather(rows: list, mask: list) -> SimpleNamespace:
+        return SimpleNamespace(
+            gather_idxs=torch.tensor(rows), gather_mask=torch.tensor(mask)
+        )
+
+    batch = SimpleNamespace(
+        token_features=tokens,
+        polymer_ligand_bond_info=SimpleNamespace(
+            tokens_to_polymer_ligand_bonds=gather(
+                [[1, 3], [0, 0]], [[True, True], [False, False]]
+            )
+        ),
+        ligand_ligand_bond_info=SimpleNamespace(
+            tokens_to_ligand_ligand_bonds=gather(
+                [[3, 4], [4, 5], [5, 6], [6, 2]],
+                [[True, True], [True, True], [True, True], [False, True]],
+            )
+        ),
+    )
+    embedding = torch.nn.Linear(1, 1, bias=False)
+    torch.nn.init.ones_(embedding.weight)
+    owner = SimpleNamespace(
+        spec=small("chai1", "fast"),
+        bond_embedding=embedding,
+        _bond_token_pairs=Evoformer._bond_token_pairs,
+    )
+    assert owner.spec.declared_bonds_only
+    assert not owner.spec.no_bond_embedding
+    with torch.no_grad():
+        bonded = Evoformer._embed_bonds(owner, batch, torch.zeros(7, 7, 1))[..., 0]
+    expected = torch.zeros(7, 7)
+    expected[1, 3] = expected[4, 5] = 1.0
+    assert torch.equal(bonded, expected)

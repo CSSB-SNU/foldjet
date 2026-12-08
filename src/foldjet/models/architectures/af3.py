@@ -440,14 +440,24 @@ class Evoformer(nn.Module):
             dtype=pair_activations.dtype,
             device=pair_activations.device,
         )
+        ligand_pairs = self._bond_token_pairs(
+            batch.ligand_ligand_bond_info.tokens_to_ligand_ligand_bonds
+        )
+        if self.spec.declared_bonds_only:
+            # A ligand's own bonds join tokens of one residue; a declared link
+            # joins two residues (featurisation keeps no other inter-residue
+            # ligand bond). The rest go to (0, 0), which is cleared below.
+            tokens = batch.token_features
+            residue = tokens.residue_index[ligand_pairs]
+            chain = tokens.asym_id[ligand_pairs]
+            across = (residue[:, 0] != residue[:, 1]) | (chain[:, 0] != chain[:, 1])
+            ligand_pairs = ligand_pairs * across[:, None].to(ligand_pairs.dtype)
         pairs = torch.concatenate(
             [
                 self._bond_token_pairs(
                     batch.polymer_ligand_bond_info.tokens_to_polymer_ligand_bonds
                 ),
-                self._bond_token_pairs(
-                    batch.ligand_ligand_bond_info.tokens_to_ligand_ligand_bonds
-                ),
+                ligand_pairs,
             ]
         )
         # A device scalar: a Python 1.0 would be a host-to-device copy, which a
@@ -655,6 +665,12 @@ class Evoformer(nn.Module):
             # order is reversed only for the families that need it: summation is
             # not associative in floating point, and the rest stay bit-identical.
             pair_activations = self._relative_encoding(batch, pair_activations)
+            if not self.spec.no_bond_embedding:
+                # The bond term is one of z_init's input features (chai-lab adds
+                # it before the token embedder's pair projection).
+                pair_activations = self._embed_bonds(
+                    batch=batch, pair_activations=pair_activations
+                )
             pair_init = pair_activations
 
         if not self.spec.trunk_single_track:
@@ -720,7 +736,8 @@ class Evoformer(nn.Module):
         )
         if pair_init is None:
             pair = self._relative_encoding(batch, pair)
-        if not self.spec.no_bond_embedding:
+        # A family with a pair_init already holds its bond term there.
+        if not self.spec.no_bond_embedding and pair_init is None:
             # No bond weight in such a checkpoint: running the layer would add a
             # random-init term wherever a ligand has a bond.
             pair = self._embed_bonds(batch=batch, pair_activations=pair)

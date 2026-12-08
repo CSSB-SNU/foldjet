@@ -10,6 +10,8 @@
   shapes (the relative encoding at 143 columns), and the chain / entity unfold of the
   pair-init mapping reproduces the release's two-stage map (``W_p @ (P @ x + b)``) on
   pairs across chains and entities.
+* Chai-1 declared bonds: the bond weight is the trunk half of chai-lab's bond
+  projection through the token-pair projection, and a file without it is refused.
 """
 
 from __future__ import annotations
@@ -23,7 +25,10 @@ import torch
 
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.checkpoints import miniworld
-from foldjet.models.checkpoints.convert import _unfold_chai1_chain_features
+from foldjet.models.checkpoints.convert import (
+    _unfold_chai1_chain_features,
+    chai1_bond_weights,
+)
 from foldjet.models.checkpoints.legacy import dense_model
 from foldjet.models.checkpoints.legacy.haiku import Param, assign
 from foldjet.modules.dense.spec import spec_for
@@ -261,3 +266,35 @@ def test_chai1_unfold_reproduces_the_release_pair_map_across_chains():
         x = np.zeros(143)
         x[seq] = x[67 + tok] = x[134 + chain] = x[140 + entity] = 1.0
         np.testing.assert_allclose(x @ weights + bias, release, rtol=1e-12, atol=1e-12)
+
+
+def test_chai1_bond_weight_folds_the_trunk_half_through_the_pair_projection():
+    # chai-lab: z_init = W_p @ (token-pair features + W_b[:c_z] @ bond + ...); the
+    # structure half W_b[c_z:] is not the trunk's.
+    rng = np.random.default_rng(1)
+    c_z = 8
+    bond = rng.standard_normal((2 * c_z, 1))
+    wp = rng.standard_normal((c_z, c_z))
+    weights = chai1_bond_weights(bond, wp)
+    assert weights.shape == (1, c_z)
+    np.testing.assert_allclose(weights[0], wp @ bond[:c_z, 0], rtol=1e-5, atol=1e-6)
+
+
+def test_a_chai1_file_without_the_bond_weight_is_refused(tmp_path):
+    dense, engine = synthetic_release("chai1")
+    state = miniworld.convert_state(dense.state_dict(), engine)
+    assert miniworld.CHAI1_BOND_KEY in state
+    del state[miniworld.CHAI1_BOND_KEY]
+    path = tmp_path / "old.miniworld.pt"
+    torch.save(
+        {
+            "format": miniworld.FORMAT,
+            "version": miniworld.VERSION,
+            "family": "chai1",
+            "source": "synthetic",
+            "state_dict": state,
+        },
+        path,
+    )
+    with pytest.raises(miniworld.ConversionError, match="chai1-bond"):
+        miniworld.load_into(engine, path, family="chai1")

@@ -486,6 +486,12 @@ class DenseSpec:
     msa_single_from_recycle: bool = False
     #: The token-pair stream carries no bond feature, so no bond embedder runs.
     no_bond_embedding: bool = False
+    #: The token bond matrix holds only the covalent bonds the input DECLARES
+    #: (``bondedAtomPairs`` across residues: polymer-ligand and ligand-ligand),
+    #: not a ligand's own bonds, each in the one direction it is declared in.
+    #: With ``diffusion_pair_init_cond`` the bond term is part of the initial
+    #: pair, so the first recycle carry and the diffusion conditioning see it.
+    declared_bonds_only: bool = False
     #: The recycle carry starts at the INITIAL representations rather than zeros,
     #: so pass one already adds `recycle_proj(norm(z_init))`.
     recycle_from_initial: bool = False
@@ -658,8 +664,9 @@ ROSETTAFOLD3 = replace(
 
 #: Chai-1. Not OpenFold3 lineage: its own pairformer schedule (parallel on both
 #: tracks), grouped outer product, fused two-direction pair attention, sixteen
-#: diffusion blocks and an ESM2-3B token stream. Its token-pair stream carries no
-#: bond feature and its confidence head predicts no resolved atoms.
+#: diffusion blocks and an ESM2-3B token stream. Its token-pair stream carries
+#: only the declared covalent bonds (chai-lab TokenBondRestraint) and its
+#: confidence head predicts no resolved atoms.
 CHAI1 = replace(
     ALPHAFOLD3,
     family="chai1",
@@ -722,7 +729,7 @@ CHAI1 = replace(
     untransposed_column_pair_output=True,
     msa_activations_bias=True,
     msa_single_from_recycle=True,
-    no_bond_embedding=True,
+    declared_bonds_only=True,
     recycle_from_initial=True,
     resolved_head=False,
     msa_double_add=True,

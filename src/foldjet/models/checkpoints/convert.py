@@ -21,6 +21,7 @@ import platform
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 _RELEASE_CONFIG_TOLERANCE = 1e-9
 
@@ -87,6 +88,65 @@ def _unfold_chai1_chain_features(chai1: types.ModuleType) -> None:
         scope["weights"] = np.concatenate([scope["weights"], extra.T], axis=0)
         scope["bias"] = scope["bias"] - wp @ folded
 
+    chai1.map_pair_init = map_pair_init  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
+
+
+#: chai-lab's declared-covalent-bond projection, a release file of its own.
+CHAI1_BOND_FILE = "bond_loss_input_proj.pt"
+
+
+def chai1_bond_weights(bond: Any, pair_proj: Any) -> Any:
+    """``bond_embedding`` (Haiku ``[1, c_z]``) from chai-lab's bond projection.
+
+    ``bond`` is the release's ``[2 c_z, 1]`` projection of its token-pair bond
+    feature, trunk half first, structure half second, like the TOKEN_PAIR
+    projection. The trunk half joins the other token-pair inputs before
+    ``token_pair_proj_in_trunk`` (``pair_proj``, ``[c_z, c_z]``), so it folds
+    through that projection as the relative-position columns do.
+    """
+    import numpy as np
+
+    bond = np.asarray(bond, dtype=np.float32)
+    pair_proj = np.asarray(pair_proj, dtype=np.float32)
+    trunk = bond[: pair_proj.shape[1]]
+    return (pair_proj @ trunk).T
+
+
+def _add_chai1_bond_feature(chai1: types.ModuleType) -> None:
+    """Map chai-lab's declared-covalent-bond feature, which the reference skips.
+
+    The reference loader reads five of the release's archives; the bond
+    projection is a sixth. Without it the converted blob has no bond weight and
+    a declared polymer-ligand bond (a glycosylation, a covalent inhibitor)
+    never reaches the network. A missing file is refused rather than skipped.
+    """
+    import torch
+
+    load, mapping = chai1.load_chai1, chai1.map_pair_init
+
+    def load_chai1(model_dir: Any) -> dict:
+        sds = load(model_dir)
+        base = Path(model_dir).expanduser()
+        if (base / "models_v2").is_dir():
+            base = base / "models_v2"
+        path = base / CHAI1_BOND_FILE
+        if not path.is_file():
+            message = f"{path} is missing: chai-lab's bond projection is required"
+            raise FileNotFoundError(message)
+        state = torch.jit.load(str(path), map_location="cpu").state_dict()
+        sds["bond_loss_input_proj"] = {k: v.numpy() for k, v in state.items()}
+        return sds
+
+    def map_pair_init(sds: dict, params: dict) -> None:
+        mapping(sds, params)
+        params["diffuser/evoformer/bond_embedding"] = {
+            "weights": chai1_bond_weights(
+                sds["bond_loss_input_proj"]["weight"],
+                sds["token_embedder"]["token_pair_proj_in_trunk.weight"],
+            )
+        }
+
+    chai1.load_chai1 = load_chai1  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
     chai1.map_pair_init = map_pair_init  # pyright: ignore[reportAttributeAccessIssue]  # patches the loaded converter module
 
 
@@ -239,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         _prepare_esmfold2(importlib.import_module("converters.esmfold2"))
     if args.model == "chai1":
         _unfold_chai1_chain_features(importlib.import_module("converters.chai1"))
+        _add_chai1_bond_feature(importlib.import_module("converters.chai1"))
     if args.model in {"protenix1", "protenix2"}:
         result = _convert_protenix(
             importlib.import_module("converters.protenix2"),

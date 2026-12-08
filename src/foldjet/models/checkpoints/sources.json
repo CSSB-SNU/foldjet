@@ -206,6 +206,12 @@
           "size": 4587962
         },
         {
+          "name": "bond_loss_input_proj.pt",
+          "url": "https://chaiassets.com/chai1-inference-depencencies/models_v2/bond_loss_input_proj.pt",
+          "sha256": "98f3b2e415d11e460a684cdbfc213ca80447308022b1953cc5326ad468948851",
+          "size": 5502
+        },
+        {
           "name": "distogram_head.pt",
           "url": "https://raw.githubusercontent.com/sokrypton/chai-lab/849f990db241f4ea400be287ae12e5217bb70d26/chai_lab/model/distogram_head.pt",
           "sha256": "6ba2e198e42191378db904e798f58645dc5a08e16370ce0594cc88c531e3801a",
