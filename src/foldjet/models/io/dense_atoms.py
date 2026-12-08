@@ -429,7 +429,9 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
     for example_index, (seed, raw_example) in enumerate(
         zip(fold_input.rng_seeds, examples, strict=True)
     ):
-        example = dense_conventions.apply(raw_example, model.spec)
+        example = dense_conventions.apply(
+            raw_example, model.spec, getattr(args, "ref_conformers", "ccd")
+        )
         _attach_chemistry(example, orders[example_index], model.spec, ccd)
         bucket_shape = None
         if args.execution.bucketing:

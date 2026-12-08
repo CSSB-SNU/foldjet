@@ -51,6 +51,7 @@ class Request:
     msa_depth: int = PREPARED_ROWS
     guidance: bool | None = None
     mode: str = "fast"
+    ref_conformers: str = "ccd"
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
     engine: EngineConfig = field(default_factory=EngineConfig)
     debug: DebugConfig = field(default_factory=DebugConfig)
@@ -136,6 +137,7 @@ class Request:
                 "trunk_seed",
                 "diffusion_seed",
                 "mode",
+                "ref_conformers",
                 "execution",
                 "output",
                 "engine",
@@ -172,6 +174,7 @@ class Request:
                 "trunk_seed",
                 "diffusion_seed",
                 "mode",
+                "ref_conformers",
                 "execution",
                 "output",
                 "engine",

@@ -219,6 +219,10 @@ class Config(BaseModel):
     #: "fast" folds with AF3's computation wherever a release's own folds the
     #: same; "exact" keeps every release convention (DenseSpec.EXACT_CONVENTIONS).
     mode: Literal["fast", "exact"] = "fast"
+    #: Where the reference conformers (`ref_pos`) come from: "ccd" poses the CCD
+    #: ideal coordinates; "rdkit" poses the RDKit conformers a release ships
+    #: (OpenDDE). A model without such a table refuses "rdkit".
+    ref_conformers: Literal["ccd", "rdkit"] = "ccd"
 
     @model_validator(mode="before")
     @classmethod

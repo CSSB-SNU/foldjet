@@ -29,6 +29,7 @@ class FoldArguments:
     backend: str | None = None
     precision: str | None = None
     mode: str | None = None
+    ref_conformers: str | None = None
     seed: int | None = None
     trunk_seed: int | None = None
     diffusion_seed: int | None = None
@@ -104,6 +105,7 @@ class FoldCommand(click.RichCommand):
                         "--backend",
                         "--precision",
                         "--mode",
+                        "--ref-conformers",
                         "--recycles",
                         "--steps",
                         "--samples",
@@ -177,6 +179,12 @@ class FoldCommand(click.RichCommand):
     "--mode",
     type=click.Choice(("fast", "exact")),
     help="Model conventions (default: fast).",
+)
+@click.option(
+    "--ref-conformers",
+    type=click.Choice(("ccd", "rdkit")),
+    help="Reference conformers: CCD coordinates, or the RDKit ones a release "
+    "ships (OpenDDE) (default: ccd).",
 )
 @click.option(
     "--recycles",

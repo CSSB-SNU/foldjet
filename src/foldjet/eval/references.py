@@ -64,7 +64,13 @@ FAMILIES: dict[str, dict[str, Any]] = {
     "openfold3-preview2": {"model": "openfold3-preview2", "recycles": 4},
     "rosettafold3": {"model": "rosettafold3", "recycles": 4},
     "intellifold2": {"model": "intellifold2", "recycles": 4, "precision": "fp32"},
-    "opendde": {"model": "opendde", "recycles": 4, "precision": "fp32"},
+    # the release poses its own RDKit conformers
+    "opendde": {
+        "model": "opendde",
+        "recycles": 4,
+        "precision": "fp32",
+        "ref_conformers": "rdkit",
+    },
     "esmfold2": {"model": "esmfold2", "recycles": 4},
 }
 

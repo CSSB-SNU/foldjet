@@ -43,6 +43,7 @@ config = {
     "backend": args.backend,
     "precision": args.precision or family.get("precision", "af3_default"),
     "mode": args.mode,
+    "ref_conformers": family.get("ref_conformers", "ccd"),
     "trunk_seed": args.seed,
     "diffusion_seed": args.seed,
     "trunk": {"recycles": family["recycles"], "msa_depth": 16384},

@@ -32,7 +32,15 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
     data = resolve_config(arguments.config).model_dump()
     data.update(
         _explicit(
-            arguments, ("backend", "precision", "mode", "trunk_seed", "diffusion_seed")
+            arguments,
+            (
+                "backend",
+                "precision",
+                "mode",
+                "ref_conformers",
+                "trunk_seed",
+                "diffusion_seed",
+            ),
         )
     )
     if arguments.seed is not None:

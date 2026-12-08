@@ -407,14 +407,35 @@ def empty_template_gap(example: dict[str, Any], slots: str) -> None:
     example["template_aatype"] = aatype
 
 
-def apply(example: dict[str, Any], spec: DenseSpec) -> dict[str, Any]:
-    """Apply ``spec``'s input conventions to one featurised example, in place."""
-    if spec.ref_conformers != "af3":
+def _conformer_table(spec: DenseSpec, ref_conformers: str) -> str:
+    """Name the residue_geometry table the run poses ("af3" = CCD coordinates)."""
+    if ref_conformers == "ccd":
+        return spec.ref_conformers
+    if ref_conformers != "rdkit":
+        message = f"ref_conformers must be 'ccd' or 'rdkit', not {ref_conformers!r}"
+        raise ValueError(message)
+    if spec.rdkit_conformers is None:
+        message = (
+            f"ref_conformers='rdkit': {spec.family} ships no RDKit conformers; "
+            "use 'ccd'"
+        )
+        raise ValueError(message)
+    return spec.rdkit_conformers
+
+
+def apply(
+    example: dict[str, Any], spec: DenseSpec, ref_conformers: str = "ccd"
+) -> dict[str, Any]:
+    """Apply ``spec``'s input conventions to one featurised example, in place.
+
+    ``ref_conformers`` is the run's choice (Config.ref_conformers): "ccd", or
+    "rdkit" for the RDKit conformers the release ships (``spec.rdkit_conformers``).
+    """
+    table = _conformer_table(spec, ref_conformers)
+    if table != "af3":
         from foldjet.data.constants import residue_geometry  # noqa: PLC0415
 
-        override_ref_conformers(
-            example, residue_geometry.as_conformers(spec.ref_conformers)
-        )
+        override_ref_conformers(example, residue_geometry.as_conformers(table))
         single_atoms_at_origin(example)
     if spec.centre_ref_conformers:
         centre_conformers(example)

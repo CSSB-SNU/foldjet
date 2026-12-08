@@ -534,6 +534,36 @@ def test_the_reference_geometry_override_replaces_by_atom_name():
     assert np.allclose(example["ref_pos"][0, 2:], 0.0)
 
 
+def test_rdkit_conformers_are_the_runs_choice_and_ccd_the_default(monkeypatch):
+    """OpenDDE poses the CCD coordinates unless the run asks for its RDKit ones."""
+    import dataclasses
+
+    from foldjet.data.constants import residue_geometry
+    from foldjet.data.features import dense_conventions
+
+    assert SPECS["opendde"].rdkit_conformers == "opendde"
+    assert SPECS["opendde"].ref_conformers == "af3"
+    posed = []
+    monkeypatch.setattr(
+        dense_conventions, "override_ref_conformers", lambda _, t: posed.append(t)
+    )
+    monkeypatch.setattr(dense_conventions, "single_atoms_at_origin", lambda _: None)
+    spec = dataclasses.replace(SPECS["alphafold3"], rdkit_conformers="opendde")
+
+    dense_conventions.apply({}, spec)
+    dense_conventions.apply({}, spec, "ccd")
+    assert posed == []
+    dense_conventions.apply({}, spec, "rdkit")
+    want = residue_geometry.as_conformers("opendde")
+    assert len(posed) == 1
+    assert posed[0].keys() == want.keys()
+    assert (posed[0]["ALA"][1] == want["ALA"][1]).all()
+    with pytest.raises(ValueError, match="no RDKit conformers"):
+        dense_conventions.apply({}, SPECS["alphafold3"], "rdkit")
+    with pytest.raises(ValueError, match="'ccd' or 'rdkit'"):
+        dense_conventions.apply({}, spec, "opendde")
+
+
 def test_the_language_model_family_takes_every_featurisation_knob_it_needs():
     """Getting one wrong is silent, and shows as a fold that is merely mediocre."""
     spec = SPECS["esmfold2"]
