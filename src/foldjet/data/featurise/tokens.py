@@ -308,14 +308,43 @@ def _empty_pairs() -> AtomLayout:
 def polymer_ligand_bond_info(
     tokens: Tokens, bonds: AtomLayout | None, padding: PaddingShapes
 ) -> dict[str, np.ndarray]:
-    """Return token pairs of polymer-ligand bonds (a residue's token for its atom)."""
+    """Return token pairs of polymer-ligand bonds: the token that holds each atom.
+
+    A standard residue is one token, named by its centre atom (CA / C1'), so a
+    bond to any of its atoms lands on that token. A residue tokenised per atom
+    (a modified residue such as SEP or PSU) has a token for every atom, and the
+    bond lands on the bonded atom's own token, not on its CA.
+    """
     n = padding.num_tokens
     if bonds is not None:
         names = bonds.atom_name.copy()
-        names[np.isin(bonds.chain_type, list(PEPTIDE_CHAIN_TYPES))] = "CA"  # pyright: ignore[reportArgumentType]
-        names[np.isin(bonds.chain_type, [*NUCLEIC_ACID_CHAIN_TYPES, OTHER_CHAIN])] = (
-            "C1'"  # pyright: ignore[reportArgumentType]
+        token_atoms = set(
+            zip(
+                tokens.all_tokens.chain_id,
+                tokens.all_tokens.res_id,
+                tokens.all_tokens.atom_name,
+                strict=True,
+            )
         )
+        own_token = np.array(
+            [
+                (c, r, a) in token_atoms
+                for c, r, a in zip(
+                    bonds.chain_id.ravel(),
+                    bonds.res_id.ravel(),
+                    bonds.atom_name.ravel(),
+                    strict=True,
+                )
+            ],
+            dtype=bool,
+        ).reshape(names.shape)
+        peptide = np.isin(bonds.chain_type, list(PEPTIDE_CHAIN_TYPES)) & ~own_token
+        nucleic = (
+            np.isin(bonds.chain_type, [*NUCLEIC_ACID_CHAIN_TYPES, OTHER_CHAIN])
+            & ~own_token
+        )
+        names[peptide] = "CA"  # pyright: ignore[reportArgumentType]
+        names[nucleic] = "C1'"  # pyright: ignore[reportArgumentType]
         adjusted = _bond_gather_layout(
             names, bonds.res_id, bonds.chain_id, bonds.chain_type
         )
