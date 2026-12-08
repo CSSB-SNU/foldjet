@@ -98,7 +98,7 @@ class Runtime:
         if "distogram" in self.request.output.image_names:
             image_model: Any = model
             image_model.save_distogram = True
-            if hasattr(model, "distogram_head"):
+            if getattr(model, "distogram_head", None) is not None:
                 image_model.distogram_head.save_distogram = True
         bind_sampling_seed(model, self.request.diffusion_seed)
         self.execution = self._resident_execution or Execution(

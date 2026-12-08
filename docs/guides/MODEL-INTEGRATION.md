@@ -486,8 +486,7 @@ to 1.7) and stays. The confidence selector turned out to be a label -- only
 ways", plus conventions that only fire on some inputs: on 1A1K, Chai-1's
 `parallel_msa_block` is worth 25 pLDDT, `template_coverage_mask` 24 and
 `recycle_from_initial` 9). Also kept without a measurement: conventions that
-act only on outputs these folds did not score (`distogram_mean_symmetrised`,
-`confidence`, `pde_symmetrise`), and `template_present_denominator`, which a
+act only on outputs these folds did not score (`confidence`, `pde_symmetrise`), and `template_present_denominator`, which a
 fully populated 3PTB template stack never triggers.
 
 ### Reference conformers -- AF3's rule kept
@@ -897,6 +896,7 @@ proposed output migration above or change existing CIF filenames.
   differ between checkpoints; do not compare these colors as physical distances.
   Saved once per trunk run. ESMFold2's optional distogram head is enabled only
   when this image is requested; other models retain their already-computed logits.
+  Chai-1 has none: its release ships no distogram head, so it writes no `distogram.png`.
 - `input-msa.png`: match/mismatch to the prepared query row, with gaps and padding
   blank. Displays at most the first 1,024 valid rows without reordering them.
   `input-msa-coverage.png` counts non-gap entries across **all** prepared rows.

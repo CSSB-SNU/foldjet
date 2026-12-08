@@ -3,8 +3,9 @@
 chai-lab publishes no model source: the release is five frozen TorchScript
 archives (``models_v2/{trunk, token_embedder, diffusion_module,
 confidence_head, feature_embedding}.pt``) plus the declared-bond projection
-``bond_loss_input_proj.pt``. The maps below follow the archives' tensor names
-and the traced graphs; the checkpoint path is the release DIRECTORY.
+``bond_loss_input_proj.pt``. The release has no distogram head, so neither has
+the blob (FoldJet builds none for chai-1). The maps below follow the archives'
+tensor names and the traced graphs; the checkpoint path is the release DIRECTORY.
 
 Where chai fuses what FoldJet keeps apart, the fused tensor is split; where a
 chai stage is linear and FoldJet has no counterpart for it, it is composed
@@ -62,8 +63,6 @@ ARCHIVES = (
 )
 #: chai-lab's declared-covalent-bond projection, a release file of its own.
 BOND_FILE = "bond_loss_input_proj.pt"
-#: An optional post-hoc distogram head (a plain state dict, sokrypton/chai-lab@dgram).
-DISTOGRAM_FILE = "distogram_head.pt"
 
 EVOFORMER = "diffuser/evoformer"
 CONFIDENCE = "diffuser/confidence_head"
@@ -173,10 +172,6 @@ def load(checkpoint: Path) -> dict[str, dict[str, np.ndarray]]:
         raise FileNotFoundError(message)
     states = {name: archive(f"{name}.pt") for name in ARCHIVES}
     states["bond_loss_input_proj"] = archive(BOND_FILE)
-    if (base / DISTOGRAM_FILE).is_file():
-        states["distogram_head"] = numpy_state(
-            torch.load(base / DISTOGRAM_FILE, map_location="cpu", weights_only=True)
-        )
     return states
 
 
@@ -255,8 +250,6 @@ def parameters(states: Mapping[str, State]) -> Params:
         ),
         **_confidence(states["confidence_head"]),
     }
-    if "distogram_head" in states:
-        params.update(_distogram(states["distogram_head"]))
     return params
 
 
@@ -1062,14 +1055,4 @@ def _confidence(state: State) -> Params:
             c_s, PLDDT_SLOTS, plddt.shape[0] // PLDDT_SLOTS
         ),
         **_identity_norm(f"{CONFIDENCE}/plddt_logits_ln", c_s),
-    }
-
-
-def _distogram(state: State) -> Params:
-    """Map the optional post-hoc distogram head (``LN, Linear, GELU, Linear``)."""
-    scope = "diffuser/distogram_head"
-    return {
-        **b.layer_norm(state, "m.0", f"{scope}/input_layer_norm"),
-        **b.dense_bias(state, "m.1", f"{scope}/hidden"),
-        **b.dense_bias(state, "m.3", f"{scope}/half_logits"),
     }

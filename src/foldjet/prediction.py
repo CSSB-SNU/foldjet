@@ -27,8 +27,8 @@ class Prediction:
     """One predictor's output for one target.
 
     Only ``coords`` is required. Every other field is optional because the
-    predictors genuinely differ in what they emit — Boltz-2 and Chai-1 have no
-    distogram head worth reading, and a model run with its confidence head
+    predictors genuinely differ in what they emit — Chai-1's release has no
+    distogram head at all, and a model run with its confidence head
     disabled has no pLDDT. ``None`` means "this model did not produce it", which
     is information; a zero tensor would be a lie.
     """

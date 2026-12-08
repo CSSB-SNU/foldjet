@@ -849,12 +849,16 @@ class AlphaFold3(nn.Module):
         elif spec.input_embedder == "chai1":
             self.input_embedder = ChaiTokenEmbedder(spec.seq_channel)
 
-        self.distogram_head = DistogramHead(
-            c_pair=spec.pair_channel,
-            num_bins=spec.distogram_bins,
-            bias=spec.distogram_bias,
-            hidden=spec.distogram_hidden,
-            mean_symmetrised=spec.distogram_mean_symmetrised,
+        # A release without a distogram head (chai-1) gets none: its fold reports
+        # no distogram, as a model without a confidence head reports no pLDDT.
+        self.distogram_head = (
+            DistogramHead(
+                c_pair=spec.pair_channel,
+                num_bins=spec.distogram_bins,
+                bias=spec.distogram_bias,
+            )
+            if spec.distogram_head
+            else None
         )
         self.confidence_head = ConfidenceHead(
             c_single=spec.seq_channel,
@@ -1340,13 +1344,15 @@ class AlphaFold3(nn.Module):
             samples["atom_positions"], embeddings, batch_data
         )
 
-        distogram = self.distogram_head(self._head_batch(batch_data), embeddings)
-
-        return {
+        heads: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {
             "diffusion_samples": samples,
-            "distogram": distogram,
             **confidence_output,
         }
+        if self.distogram_head is not None:
+            heads["distogram"] = self.distogram_head(
+                self._head_batch(batch_data), embeddings
+            )
+        return heads
 
     def run_trunk(self, batch: dict[str, torch.Tensor]) -> TrunkOutput:
         """Prepare residue/structural representations once for repeated sampling."""

@@ -447,10 +447,9 @@ class DenseSpec:
     #: The outer product's left and right projections carry trained biases.
     opm_projection_bias: bool = False
     distogram_bins: int = 64
-    #: The distogram head is an MLP (norm, hidden, GELU) rather than AF3's
-    #: single projection, and symmetrises with the mean rather than the sum.
-    distogram_hidden: bool = False
-    distogram_mean_symmetrised: bool = False
+    #: The release has a distogram head. Without one (chai-1, whose release ships
+    #: none) the graph builds none and the fold reports no distogram.
+    distogram_head: bool = True
     #: A constant the vendor's conformer-embedding MLP emits for an all-zero input.
     conformer_embedding_bias: bool = False
     #: The diffusion atom encoder embeds chirality gradients of the noisy coordinates.
@@ -672,7 +671,7 @@ ROSETTAFOLD3 = replace(
 #: tracks), grouped outer product, fused two-direction pair attention, sixteen
 #: diffusion blocks and an ESM2-3B token stream. Its token-pair stream carries
 #: only the declared covalent bonds (chai-lab TokenBondRestraint) and its
-#: confidence head predicts no resolved atoms.
+#: confidence head predicts no resolved atoms. Its release has no distogram head.
 CHAI1 = replace(
     ALPHAFOLD3,
     family="chai1",
@@ -683,9 +682,7 @@ CHAI1 = replace(
     msa_subsample="ordered",
     relpos="chai1",
     relpos_channel=143,
-    distogram_bias=True,
-    distogram_hidden=True,
-    distogram_mean_symmetrised=True,
+    distogram_head=False,
     diffusion_pair_init_cond=True,
     structure_pair_features=True,
     diffusion_cond_final_norm=True,

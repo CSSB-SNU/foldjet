@@ -568,6 +568,8 @@ class Execution:
                 sites += [
                     (model.get_submodule(name), "forward", name, False)
                     for name in config.trunk_sites
+                    # a family without the head (chai-1 has no distogram) skips it
+                    if getattr(model, name, None) is not None
                 ]
         for owner, method, site, compile_site in sites:
             site_config = config.model_copy(update={"compile": compile_site})

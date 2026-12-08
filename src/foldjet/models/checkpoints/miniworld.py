@@ -133,12 +133,19 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
         state[name] = state[name].to(torch.float32).reshape(-1)
     _adopt_dense_atom_stacks(model, state)
     missing = [k for k in CHAI1_RELEASE_KEYS if k not in state]
-    if family == "chai1" and missing:
+    unofficial = [k for k in state if k.startswith(CHAI1_UNOFFICIAL_PREFIX)]
+    if family == "chai1" and (missing or unofficial):
+        found = (
+            f"predates Chai-1's declared-bond and diffusion token-pair weights "
+            f"({', '.join(missing)})"
+            if missing
+            else f"carries a distogram head ({len(unofficial)} tensors) that is not "
+            "part of the chai-lab release"
+        )
         message = (
-            f"{path} predates Chai-1's declared-bond and diffusion token-pair "
-            f"weights ({', '.join(missing)}). Add them once from the chai-lab "
-            "release directory: python -m foldjet.models.checkpoints.miniworld "
-            f"chai1-upgrade {path} RELEASE_DIR"
+            f"{path} {found}. Rewrite it once from the chai-lab release directory: "
+            "python -m foldjet.models.checkpoints.miniworld chai1-upgrade "
+            f"{path} RELEASE_DIR"
         )
         raise ConversionError(message)
     model.load_state_dict(state, strict=True)
@@ -149,6 +156,10 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
         "mapped_records": len(state),
     }
 
+
+#: Keys of the third-party distogram head older chai1 files carry (the chai-lab
+#: release has none): refused at load, dropped by :func:`upgrade_chai1`.
+CHAI1_UNOFFICIAL_PREFIX = "distogram_head."
 
 #: Chai-1 records converted from the release that files written before them lack:
 #: engine key -> (Haiku record, its field).
@@ -170,12 +181,14 @@ CHAI1_RELEASE_KEYS = {
 
 
 def upgrade_chai1(native: Path, release: Path, out: Path) -> dict[str, Any]:
-    """Write ``native`` with every :data:`CHAI1_RELEASE_KEYS` entry, at ``out``.
+    """Write ``native`` as the chai-lab release makes it, at ``out``.
 
-    ``release`` is chai-lab's model directory (``models_v2`` or its parent). The
-    tensors are the ones the chai1 converter maps
-    (:func:`~foldjet.models.checkpoints.converters.chai1.bond_and_structure_pair`),
-    present ones are rewritten; every other tensor is copied unchanged.
+    Every :data:`CHAI1_RELEASE_KEYS` entry is (re)written and every
+    :data:`CHAI1_UNOFFICIAL_PREFIX` tensor dropped. ``release`` is chai-lab's model
+    directory (``models_v2`` or its parent). The tensors are the ones the chai1
+    converter maps
+    (:func:`~foldjet.models.checkpoints.converters.chai1.bond_and_structure_pair`);
+    every other tensor is copied unchanged.
     """
     from foldjet.models.checkpoints.converters.chai1 import (  # noqa: PLC0415 - deferred until called (import time)
         BOND_FILE,
@@ -204,11 +217,18 @@ def upgrade_chai1(native: Path, release: Path, out: Path) -> dict[str, Any]:
         value = torch.from_numpy(records[record][field])
         # Haiku Linear weights are [in, out]; the torch Linear's are [out, in].
         blob["state_dict"][key] = value.T.contiguous() if field == "weights" else value
+    dropped = [k for k in blob["state_dict"] if k.startswith(CHAI1_UNOFFICIAL_PREFIX)]
+    for key in dropped:
+        del blob["state_dict"][key]
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + ".part")
     torch.save(blob, tmp)
     tmp.replace(out)
-    return {"out": str(out), "records": len(blob["state_dict"])}
+    return {
+        "out": str(out),
+        "records": len(blob["state_dict"]),
+        "dropped": len(dropped),
+    }
 
 
 def _adopt_dense_atom_stacks(model: nn.Module, state: dict[str, torch.Tensor]) -> None:
@@ -596,7 +616,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     convert.add_argument("--mode", default="fast", choices=("fast", "exact"))
     upgrade = sub.add_parser(
-        "chai1-upgrade", help="add Chai-1's bond and diffusion token-pair weights"
+        "chai1-upgrade",
+        help="add Chai-1's bond and diffusion token-pair weights, drop non-release "
+        "tensors",
     )
     upgrade.add_argument("native", type=Path, help="the chai1 miniworld-format file")
     upgrade.add_argument("release", type=Path, help="chai-lab's model directory")

@@ -1230,15 +1230,12 @@ def build_diffusion_head_params(head: ParameterModule) -> ParamTree:
 
 
 def build_distogram_head_params(head: ParameterModule) -> ParamTree:
-    """Compute distogram head params; the MLP form carries a norm and a hidden layer."""
-    params: ParamTree = {}
-    if head.hidden is not None:
-        params["input_layer_norm"] = build_layer_norm_params(l=head.input_layer_norm)
-        params["hidden"] = build_linear_params(l=head.hidden, use_bias=True)
-    params["half_logits"] = build_linear_params(
-        l=head.half_logits, use_bias=head.half_logits.bias is not None
-    )
-    return params
+    """Compute distogram head params."""
+    return {
+        "half_logits": build_linear_params(
+            l=head.half_logits, use_bias=head.half_logits.bias is not None
+        )
+    }
 
 
 def rename_records(tree: ParamTree, names: dict[str, str]) -> ParamTree:
@@ -1630,12 +1627,16 @@ def get_translation_dict(model: ParameterModule) -> ParamTree:
             else {}
         ),
         "~/diffusion_head": build_diffusion_head_params(model.diffusion_head),
-        **{
-            f"distogram_head/{name}": params
-            for name, params in build_distogram_head_params(
-                model.distogram_head
-            ).items()
-        },
+        **(
+            {
+                f"distogram_head/{name}": params
+                for name, params in build_distogram_head_params(
+                    model.distogram_head
+                ).items()
+            }
+            if model.distogram_head is not None
+            else {}
+        ),
         "confidence_head": rename_records(
             build_confidence_head_params(model.confidence_head),
             CONFIDENCE_RECORDS.get(model.spec.confidence_records, {}),

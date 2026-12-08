@@ -12,7 +12,6 @@ from typing import cast
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from foldjet.data.constants import atom_types
 from foldjet.data.features import dense_batch as feat_batch
@@ -41,25 +40,13 @@ class DistogramHead(nn.Module):
         first_break: float = 2.3125,
         last_break: float = 21.6875,
         bias: bool = False,
-        hidden: bool = False,
-        mean_symmetrised: bool = False,
     ) -> None:
         super().__init__()
         self.c_pair = c_pair
         self.num_bins = num_bins
         self.first_break = first_break
         self.last_break = last_break
-        #: Average the two orientations instead of summing them (a trained
-        #: bias would otherwise enter twice).
-        self.mean_symmetrised = mean_symmetrised
-        self.hidden = None
-        width = c_pair
-        if hidden:
-            # An MLP head trained post-hoc on a frozen trunk.
-            self.input_layer_norm = engine_modules.layer_norm(c_pair)
-            self.hidden = nn.Linear(c_pair, 2 * c_pair, bias=True)
-            width = 2 * c_pair
-        self.half_logits = nn.Linear(width, num_bins, bias=bias)
+        self.half_logits = nn.Linear(c_pair, num_bins, bias=bias)
 
         edges = torch.linspace(first_break, last_break, num_bins - 1)
         self.register_buffer("breaks", edges)
@@ -76,16 +63,8 @@ class DistogramHead(nn.Module):
     ) -> dict[str, torch.Tensor]:
         """``bin_edges`` and masked ``contact_probs`` [N, N] (``logits`` too when ``save_distogram``)."""
         real = batch.token_features.mask.to(dtype=torch.bool)
-        features = embeddings["pair"]
-        if self.hidden is not None:
-            # Exact (erf) GELU: the head was trained with torch's default.
-            features = F.gelu(
-                self.hidden(self.input_layer_norm(features)), approximate="none"
-            )
-        half = self.half_logits(features)
+        half = self.half_logits(embeddings["pair"])
         logits = half + half.transpose(-2, -3)
-        if self.mean_symmetrised:
-            logits = logits / 2
         contact = torch.einsum(
             "ijk,k->ij",
             torch.softmax(logits, dim=-1).float(),
