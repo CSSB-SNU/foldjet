@@ -49,7 +49,8 @@ Files: `src/foldjet/diffusion/tensor_layout.py`, `src/foldjet/utils/seed.py` (he
 Upstream: https://github.com/aurekaresearch/OpenDDE (pin: `src/foldjet/models/checkpoints/provenance/opendde/SOURCE.json`), Copyright
 2026 Aureka AI Research and 2024 ByteDance. Licence text: `src/foldjet/models/checkpoints/provenance/opendde/UPSTREAM-LICENSE`.
 Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/inputs/validation.py`, the OpenDDE part of
-`src/foldjet/diffusion/augmentation.py` (headers).
+`src/foldjet/diffusion/augmentation.py` (headers), and the `_OPENDDE` reference-conformer table in
+`src/foldjet/data/constants/residue_geometry.py` (coordinates extracted from OpenDDE 1.1.1's precomputed RDKit conformers).
 
 ## AlphaFold 3 data tables (Apache-2.0)
 
