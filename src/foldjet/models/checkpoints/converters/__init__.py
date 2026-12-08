@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 #: it) -> the module of this package that converts its release.
 REGISTRY: dict[str, str] = {
     "intellifold2": "intellifold2",
+    "chai1": "chai1",
     "protenix1": "protenix",
     "protenix2": "protenix",
     "opendde": "opendde",
@@ -39,7 +40,6 @@ REGISTRY: dict[str, str] = {
     "boltz2": "boltz2",
     "esmfold2": "esmfold2",
     "esmfold2_fast": "esmfold2",
-    "chai1": "chai1",
 }
 
 

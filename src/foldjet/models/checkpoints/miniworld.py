@@ -173,30 +173,31 @@ def upgrade_chai1(native: Path, release: Path, out: Path) -> dict[str, Any]:
     """Write ``native`` with every :data:`CHAI1_RELEASE_KEYS` entry, at ``out``.
 
     ``release`` is chai-lab's model directory (``models_v2`` or its parent). The
-    tensors are the ones ``convert`` maps (:func:`convert.chai1_release_records`),
+    tensors are the ones the chai1 converter maps
+    (:func:`~foldjet.models.checkpoints.converters.chai1.bond_and_structure_pair`),
     present ones are rewritten; every other tensor is copied unchanged.
     """
-    from foldjet.models.checkpoints.convert import (  # noqa: PLC0415 - deferred until called (import time)
-        CHAI1_BOND_FILE,
-        chai1_release_dir,
-        chai1_release_records,
+    from foldjet.models.checkpoints.converters.chai1 import (  # noqa: PLC0415 - deferred until called (import time)
+        BOND_FILE,
+        bond_and_structure_pair,
+        release_dir,
     )
 
     blob = read(native)
     if blob["family"] != "chai1":
         message = f"{native} holds family {blob['family']!r}, not chai1"
         raise ValueError(message)
-    release = chai1_release_dir(release)
+    release = release_dir(release)
 
     def state(name: str) -> dict[str, torch.Tensor]:
         module = torch.jit.load(str(release / name), map_location="cpu")
         return module.state_dict()
 
     features = state("feature_embedding.pt")
-    records = chai1_release_records(
+    records = bond_and_structure_pair(
         features["input_projs.TOKEN_PAIR.0.weight"].numpy(),
         features["input_projs.TOKEN_PAIR.0.bias"].numpy(),
-        state(CHAI1_BOND_FILE)["weight"].numpy(),
+        state(BOND_FILE)["weight"].numpy(),
         state("token_embedder.pt")["token_pair_proj_in_trunk.weight"].numpy(),
     )
     for key, (record, field) in CHAI1_RELEASE_KEYS.items():

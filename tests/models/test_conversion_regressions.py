@@ -10,15 +10,15 @@
   shapes (the relative encoding at 143 columns), and the chain / entity unfold of the
   pair-init mapping reproduces the release's two-stage map (``W_p @ (P @ x + b)``) on
   pairs across chains and entities.
-* Chai-1 release records: the bond weight is the trunk half of chai-lab's bond
-  projection through the token-pair projection; the diffusion's token-pair input
-  is the structure halves of both projections; a file without them is refused.
+* Chai-1 release records (``converters.chai1``): the bond weight is the trunk half
+  of chai-lab's bond projection through the token-pair projection; the diffusion's
+  token-pair input is the structure halves of both projections; a file without
+  them is refused, and so is a release directory without the bond file.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,10 +26,8 @@ import torch
 
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.checkpoints import miniworld
-from foldjet.models.checkpoints.convert import (
-    _unfold_chai1_chain_features,
-    chai1_release_records,
-)
+from foldjet.models.checkpoints.converters import REGISTRY, converter
+from foldjet.models.checkpoints.converters import chai1 as chai1_converter
 from foldjet.models.checkpoints.legacy import dense_model
 from foldjet.models.checkpoints.legacy.haiku import Param, assign
 from foldjet.modules.dense.spec import spec_for
@@ -198,30 +196,6 @@ def _constant_columns() -> list[int]:
     ]
 
 
-def _reference_map_pair_init(sds: dict, params: dict) -> None:
-    """The reference converter's folding (chain and entity at single-chain values)."""
-    fe, te = sds["feature_embedding"], sds["token_embedder"]
-    wp = te["token_pair_proj_in_trunk.weight"]
-    half = te["token_single_to_token_pair_outer_sum_proj.weight"].shape[0] // 2
-    p = fe["input_projs.TOKEN_PAIR.0.weight"][:half]
-    b = fe["input_projs.TOKEN_PAIR.0.bias"][:half]
-    rel = np.concatenate(
-        [
-            p[:, slice(*_PAIR_COLS["RelativeSequenceSeparation"])],
-            p[:, slice(*_PAIR_COLS["RelativeTokenSeparation"])],
-        ],
-        axis=1,
-    )
-    const = np.zeros(p.shape[1])
-    const[_constant_columns()] = 1.0
-    const[_PAIR_COLS["RelativeChain"][0] + 2] = 1.0
-    const[_PAIR_COLS["RelativeEntity"][0] + 1] = 1.0
-    params["diffuser/evoformer/~_relative_encoding/position_activations"] = {
-        "weights": (wp @ rel).T,
-        "bias": wp @ (p @ const + b),
-    }
-
-
 def test_chai1_unfold_reproduces_the_release_pair_map_across_chains():
     rng = np.random.default_rng(0)
     c_z, width = 8, 163
@@ -237,14 +211,9 @@ def test_chai1_unfold_reproduces_the_release_pair_map_across_chains():
             ),
         },
     }
-    chai1 = SimpleNamespace(
-        PAIR_COLS=_PAIR_COLS, map_pair_init=_reference_map_pair_init
-    )
-    _unfold_chai1_chain_features(chai1)
-    params: dict = {}
-    chai1.map_pair_init(sds, params)
-    scope = params["diffuser/evoformer/~_relative_encoding/position_activations"]
-    weights, bias = scope["weights"], scope["bias"]
+    params = chai1_converter.pair_init(sds["feature_embedding"], sds["token_embedder"])
+    scope = "diffuser/evoformer/~_relative_encoding/position_activations"
+    weights, bias = params[f"{scope}/weights"], params[f"{scope}/bias"]
     assert weights.shape == (67 + 67 + 6 + 3, c_z)
 
     wp = sds["token_embedder"]["token_pair_proj_in_trunk.weight"]
@@ -278,7 +247,7 @@ def test_chai1_release_records_reproduce_both_halves_of_the_release_maps():
     b = rng.standard_normal(2 * c_z)
     bond = rng.standard_normal((2 * c_z, 1))
     wp = rng.standard_normal((c_z, c_z))
-    records = chai1_release_records(p, b, bond, wp)
+    records = chai1_converter.bond_and_structure_pair(p, b, bond, wp)
     trunk_bond = records["diffuser/evoformer/bond_embedding"]["weights"]
     np.testing.assert_allclose(trunk_bond[0], wp @ bond[:c_z, 0], rtol=1e-5, atol=1e-5)
     structure_bond = records["diffuser/evoformer/chai1_structure_bond"]["weights"]
@@ -320,3 +289,16 @@ def test_a_chai1_file_without_a_release_record_is_refused(key, tmp_path):
     )
     with pytest.raises(miniworld.ConversionError, match="chai1-upgrade"):
         miniworld.load_into(engine, path, family="chai1")
+
+
+def test_a_chai1_release_without_the_bond_file_is_refused(tmp_path):
+    # the bond projection is a release file of its own; skipping it would drop
+    # every declared covalent bond silently
+    (tmp_path / "models_v2").mkdir()
+    with pytest.raises(FileNotFoundError, match="bond_loss_input_proj"):
+        chai1_converter.load(tmp_path)
+
+
+def test_chai1_is_converted_in_repo():
+    assert REGISTRY["chai1"] == "chai1"
+    assert converter("chai1") is chai1_converter.convert

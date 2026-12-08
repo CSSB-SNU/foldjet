@@ -238,8 +238,8 @@ def test_every_registered_model_has_a_converter(model):
 
 
 def test_unregistered_model_has_no_converter():
-    with pytest.raises(KeyError, match="chai1"):
-        converters.converter("chai1")
+    with pytest.raises(KeyError, match="no-such-model"):
+        converters.converter("no-such-model")
 
 
 def test_registry_import_loads_no_numpy_or_torch():
