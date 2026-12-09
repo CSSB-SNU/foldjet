@@ -204,13 +204,22 @@ models on one AlphaFold 3 graph. From it FoldJet takes:
 
 Details and the pinned revision: [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20).
 
-FoldJet also builds on AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2 and ESMFold2 /
-ESM-C, whose authors released the models and weights it runs.
+FoldJet also builds on:
+
+- [xfold](https://github.com/Shenggan/xfold) (Shenggan Cheng; Apache-2.0), the PyTorch port of AlphaFold 3 FoldJet's model code
+  started from; that code has since been rewritten, keeping AlphaFold 3's module structure and parameter names;
+- [Protenix](https://github.com/bytedance/Protenix) and [OpenDDE](https://github.com/aurekaresearch/OpenDDE) (Apache-2.0): files
+  and conventions listed in the notices, and the preprocessed CCD FoldJet downloads;
+- the Apache-2.0 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) code (the sample ranking, data tables) and
+  [DSSP](https://github.com/PDB-REDO/dssp) (BSD-2-Clause; the ranking's solvent accessibility);
+- [FoldBench](https://github.com/BEAM-Labs/FoldBench) (MIT), with OpenStructure and DockQ, for the benchmark;
+- AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2 and ESMFold2 / ESM-C, whose authors
+  released the models and weights it runs.
 
 ## Licence
 
 `MIT AND Apache-2.0 AND BSD-2-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
 of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
 Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause).
-No AlphaFold 3 code is carried or imported. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
+No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).

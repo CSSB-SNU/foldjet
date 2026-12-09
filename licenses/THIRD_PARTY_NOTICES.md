@@ -4,11 +4,11 @@ The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND BSD-2-Cla
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
-- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, the data tables taken from the Apache-2.0 AlphaFold 3
+- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, the ranking code and data tables taken from the Apache-2.0 AlphaFold 3
   code, and the parts built on af3-any-model (the dense family spec and the checkpoint converters), all below.
 - **BSD-2-Clause**: the DSSP surface calculation in the sample ranking (below).
 
-No AlphaFold 3 code is carried, vendored or imported by the package. Model weights are not part of this repository; each model's
+No CC BY-NC-SA AlphaFold 3 (v3.0.1) code is carried or vendored, and the package imports no AlphaFold 3; what it takes from the Apache-2.0 AlphaFold 3 code is listed below. Model weights are not part of this repository; each model's
 weights follow the terms of its release ([docs/guides/LICENSES.md](../docs/guides/LICENSES.md)).
 
 ## AlphaFold 3: what FoldJet no longer carries
@@ -18,15 +18,16 @@ Earlier FoldJet versions carried code of AlphaFold 3 v3.0.1 (https://github.com/
 `third_party/af3-data/`) and PyTorch translations of the model code. Both are gone:
 
 - The input featurisation (`src/foldjet/data/featurise/`: input JSON, structure assembly, tokenisation, MSA, templates, reference
-  conformers, bonds, frames, mmCIF reading and writing, CCD parsing) and the sample ranking (`src/foldjet/eval/ranking.py`) are
-  written for FoldJet (MIT) and checked against AlphaFold 3's outputs (the features identical; the ranking terms identical on
-  FoldBench, `benchmarks/foldbench/verify_ranking.py`); no AlphaFold 3 source was copied into them. The
-  mmCIF writer keeps AlphaFold 3's `_software` record value (`DeepMind Structure Class`) because downstream readers key on it.
+  conformers, bonds, frames, mmCIF reading and writing, CCD parsing) re-implements AlphaFold 3's data pipeline (its design, data
+  structures and names) as FoldJet code (MIT), checked bit for bit against AlphaFold 3's features; no AlphaFold 3 v3.0.1 file is
+  carried. The sample ranking (`src/foldjet/eval/ranking.py`) follows the Apache-2.0 AlphaFold 3 code (below) and is checked
+  against AlphaFold 3's ranking on FoldBench (`benchmarks/foldbench/verify_ranking.py`).
 - The model code, through xfold (https://github.com/Shenggan/xfold, revision
   `22bdeedfa309ef4ff6f9199910d8403915de69d6`; repository licence Apache-2.0, its AF3-derived files carry DeepMind's CC BY-NC-SA
   header; pin and hashes: `src/foldjet/models/checkpoints/provenance/af3/`). No file under `src/foldjet/` derives from it any
   more: every one was rewritten for FoldJet (MIT, no DeepMind header), keeping the checkpoint parameter names and the numerics:
-  `models/architectures/af3.py`, `models/checkpoints/legacy/{attention,haiku,pairformer,primitives,triangle_multiplication}.py`,
+  `models/architectures/af3.py`,
+  `models/checkpoints/legacy/{attention,haiku,pairformer,primitives,transformer,triangle_multiplication}.py`,
   `modules/dense/{atom_cross_attention,confidence,diffusion_head,diffusion_transformer,featurization,head,template,utils}.py`,
   `data/features/{dense,dense_batch,dense_protein}.py`, `utils/atom_layout.py`, the dense-layout part of
   `diffusion/augmentation.py`; `utils/dense_geometry.py` is gone. `data/constants/{atom_types,residue_names}.py` and the index
@@ -74,8 +75,9 @@ that build on it are distributed under Apache-2.0 together with this notice: `sr
 
 Upstream: https://github.com/bytedance/Protenix (pin: `src/foldjet/models/checkpoints/provenance/protenix/SOURCE.json`), Copyright
 2024 ByteDance and/or its affiliates. Licence text: `src/foldjet/models/checkpoints/provenance/protenix/UPSTREAM-LICENSE`.
-Files: `src/foldjet/diffusion/tensor_layout.py`, `src/foldjet/utils/seed.py` (headers), and Protenix conventions re-implemented in
-`src/foldjet/train/`.
+Files: `src/foldjet/diffusion/tensor_layout.py`, `src/foldjet/utils/seed.py`, `src/foldjet/guidance/elements.py` (headers), and
+Protenix conventions re-implemented in `src/foldjet/train/`. The van der Waals radii of `guidance/elements.py` are RDKit's
+atomic-data table (https://github.com/rdkit/rdkit, `Code/GraphMol/atomic_data.cpp`, BSD-3-Clause), as Protenix carries it.
 
 ## OpenDDE (Apache-2.0)
 
@@ -85,10 +87,15 @@ Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/i
 `src/foldjet/diffusion/augmentation.py` (headers), and the `_OPENDDE` reference-conformer table in
 `src/foldjet/data/constants/residue_geometry.py` (coordinates extracted from OpenDDE 1.1.1's precomputed RDKit conformers).
 
-## AlphaFold 3 data tables (Apache-2.0)
+## AlphaFold 3 code and data tables (Apache-2.0)
 
-Copyright 2024 DeepMind Technologies Limited; Apache-2.0 AlphaFold 3 code, https://github.com/google-deepmind/alphafold3. Plain
-data, no code:
+Copyright 2024 DeepMind Technologies Limited; Apache-2.0 AlphaFold 3 code, https://github.com/google-deepmind/alphafold3.
+
+`src/foldjet/eval/ranking.py`: the ranking score and its terms (`MAX_ACCESSIBLE_SURFACE_AREA`, `windowed_solvent_accessible_area`,
+`fraction_disordered`, `has_clash`, `get_ranking_score` and the weights) follow `alphafold3/model/confidences.py` (Apache-2.0
+AlphaFold 3); the file's header names the parts. Its DSSP surface calculation is BSD-2-Clause (below), the rest MIT.
+
+Plain data, no code:
 
 `src/foldjet/data/constants/one_letter_codes.json`: the `CCD_NAME_TO_ONE_LETTER` table of
 `alphafold3/constants/residue_names.py` (Apache-2.0 AlphaFold 3, google-deepmind/alphafold3 `1540398`), values unchanged, as
@@ -132,12 +139,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## ESM-C modelling code (Apache-2.0)
 
-`src/foldjet/modules/esmc/` is vendored from a Biohub fork of Hugging Face Transformers (headers: Apache-2.0, Copyright 2026 Biohub).
+`src/foldjet/modules/esmc/` is vendored from the Biohub fork of Hugging Face Transformers (https://github.com/Biohub/transformers,
+revision `b435f1f92dd5b4a653be57157d4f4f5ddba4f145`, `src/transformers/models/esmc/`; headers: Apache-2.0, Copyright 2026 Biohub),
+changed only in its imports and docstring generator. Hugging Face Transformers itself is Apache-2.0 (Copyright The HuggingFace
+Team).
 
 ## ESMFold2 input preparation (MIT)
 
 `src/foldjet/models/checkpoints/provenance/esmfold2/input/`: the pin and licence (`UPSTREAM-LICENSE`, MIT, Chan Zuckerberg Biohub)
-of the Biohub ESM code FoldJet's ESMFold2 input preparation follows.
+of the Biohub ESM code FoldJet's ESMFold2 input preparation follows. The `_LANGUAGE_MODEL_FOLDER` reference-conformer table in
+`src/foldjet/data/constants/residue_geometry.py` holds coordinates extracted from the conformers of the ESMFold2 release.
 
 ## Not copied
 
@@ -147,4 +158,12 @@ Boltz-2, Chai-1, OpenFold3, RoseTTAFold3 and IntelliFold2 are expressed as diffe
 ## Data
 
 The CCD database built by `foldjet ccd download` comes from the wwPDB Chemical Component Dictionary (free of copyright restrictions,
-https://www.wwpdb.org/about/usage-policies).
+https://www.wwpdb.org/about/usage-policies), downloaded as the preprocessed CCD and RDKit molecules that OpenDDE redistributes
+(Protenix's preprocessing).
+
+## Benchmarks and evaluation (repository only, not in the package)
+
+The FoldBench benchmark (`benchmarks/foldbench/`, `benchmarks/paper/`) uses FoldBench (https://github.com/BEAM-Labs/FoldBench,
+MIT; its target lists and size tables, its evaluator run unchanged, and `benchmarks/paper/F2_foldbench_accuracy/score_tasks.py`,
+which re-implements its `task_score_summary.py` aggregation). The evaluator runs OpenStructure (https://openstructure.org,
+LGPL-3.0) and DockQ (https://github.com/bjornwallner/DockQ, MIT) as released, in their own container.

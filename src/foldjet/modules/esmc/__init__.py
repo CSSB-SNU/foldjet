@@ -8,7 +8,7 @@ generator is a no-op. The fork was taken down;
 its ESM-C is the implementation ESMFold2's language model was validated with
 (hidden states matched the released ESMFold2 to correlation 0.9999), so it is
 kept verbatim here and runs on the PyPI ``transformers==4.57.6`` it was built
-on. See NOTICE.
+on. Provenance and licence: ``licenses/THIRD_PARTY_NOTICES.md``.
 """
 
 from foldjet.modules.esmc.configuration import ESMCConfig

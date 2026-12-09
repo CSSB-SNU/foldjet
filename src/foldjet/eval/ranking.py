@@ -23,6 +23,12 @@ so this module reads them in single precision and ignores ``_struct_conn``.
 Only the ranking changes: no coordinate, pLDDT, PAE or pTM / ipTM value is touched.
 """
 
+# SPDX-License-Identifier: MIT AND Apache-2.0 AND BSD-2-Clause
+# The ranking score and its terms (MAX_ACCESSIBLE_SURFACE_AREA,
+# windowed_solvent_accessible_area, fraction_disordered, has_clash,
+# get_ranking_score, the weights) follow alphafold3/model/confidences.py
+# (Copyright 2024 DeepMind Technologies Limited, Apache-2.0); the DSSP surface
+# calculation is BSD-2-Clause (above); the rest is MIT.
 from __future__ import annotations
 
 import base64

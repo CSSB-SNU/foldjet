@@ -1,4 +1,4 @@
-"""OpenDDE (Aureka Research, Apache-2.0) release -> FoldJet's parameter blob.
+"""OpenDDE (Aureka AI Research, Apache-2.0) release -> FoldJet's parameter blob.
 
 OpenDDE is a Protenix-lineage reimplementation: its blocks, atom encoders and
 diffusion module carry Protenix's leaf names and convert through

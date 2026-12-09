@@ -11,10 +11,10 @@ The package licence expression is `MIT AND Apache-2.0 AND BSD-2-Clause`. Which f
 | part | licence |
 |---|---|
 | FoldJet's own code (root [`LICENSE`](../../LICENSE)), including the dense AF3-family graph and the input featurisation | MIT |
-| files derived from Protenix, OpenDDE and a Biohub fork of Transformers (ESM-C); the dense family spec (`modules/dense/spec.py`) and the checkpoint converters (`models/checkpoints/converters/`), built on [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax)); data tables taken from the Apache-2.0 AlphaFold 3 code | Apache-2.0 |
+| files derived from Protenix, OpenDDE and a Biohub fork of Transformers (ESM-C); the dense family spec (`modules/dense/spec.py`) and the checkpoint converters (`models/checkpoints/converters/`), built on [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax)); the sample-ranking terms and data tables taken from the Apache-2.0 AlphaFold 3 code | Apache-2.0 |
 | the solvent-accessibility part of the sample ranking (`eval/ranking.py`, `eval/_dssp_dots.py`), ported from DSSP | BSD-2-Clause |
 
-The `foldjet` package carries, vendors and imports no AlphaFold 3 code. Outside the package, the benchmark kits that run the
+The `foldjet` package carries no CC BY-NC-SA AlphaFold 3 (v3.0.1) code and imports no AlphaFold 3; its sample ranking follows the Apache-2.0 AlphaFold 3 code. Outside the package, the benchmark kits that run the
 released AlphaFold 3 as a baseline (`benchmarks/5i28_kits/`, `benchmarks/paper/F1_foldbench_af3/kit/`) install it in their own
 environments. The one-time checkpoint conversion runs FoldJet's own converters ([CHECKPOINTS.md](CHECKPOINTS.md)), whose key maps
 and parameter layout follow af3-any-model's converters (which FoldJet ran until 2026-12-08).
