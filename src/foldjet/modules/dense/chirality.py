@@ -8,6 +8,12 @@ rather than by autograd, which also keeps it usable under inference mode; this
 is that closed form (rf3 ``calc_ddihedralmse_dxyz``), over any leading axes.
 """
 
+# SPDX-License-Identifier: BSD-3-Clause
+# The dihedral-error gradient (dihedral_error_gradient) follows calc_ddihedralmse_dxyz of
+# RoseTTAFold3 (RosettaCommons/foundry, models/rf3/src/rf3/loss/loss.py),
+# Copyright (c) 2025, Institute for Protein Design, University of Washington;
+# BSD-3-Clause; licence text:
+# src/foldjet/models/checkpoints/provenance/rosettafold3/UPSTREAM-LICENSE.
 from __future__ import annotations
 
 import torch

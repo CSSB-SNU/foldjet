@@ -11,6 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified for FoldJet (2026): imports and the docstring generator only.
+# Source: Biohub/transformers b435f1f92dd5b4a653be57157d4f4f5ddba4f145,
+# src/transformers/models/esmc/.
 """ESMC sparse autoencoder (SAE) configuration."""
 
 from dataclasses import dataclass

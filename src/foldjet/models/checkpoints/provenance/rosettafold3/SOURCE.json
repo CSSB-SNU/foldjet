@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/RosettaCommons/foundry",
+  "revision": "d078b24d6d0e6f8607e9a0311128f4a897f83953",
+  "license": "BSD-3-Clause",
+  "files": {
+    "models/rf3/src/rf3/loss/loss.py": {
+      "sha256": "dda1c1f05880d1691e4da71f3149c6f669e820bca35fc004f77e39793a2e6da8",
+      "used_in": "src/foldjet/modules/dense/chirality.py (calc_ddihedralmse_dxyz)"
+    }
+  }
+}

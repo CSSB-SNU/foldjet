@@ -206,7 +206,7 @@ Details and the pinned revision: [licenses/THIRD_PARTY_NOTICES.md](licenses/THIR
 
 FoldJet also builds on:
 
-- [xfold](https://github.com/Shenggan/xfold) (Shenggan Cheng; Apache-2.0), the PyTorch port of AlphaFold 3 FoldJet's model code
+- [xfold](https://github.com/Shenggan/xfold) (Shenggan Cheng and the xfold authors; Apache-2.0), the PyTorch port of AlphaFold 3 FoldJet's model code
   started from; that code has since been rewritten, keeping AlphaFold 3's module structure and parameter names;
 - [Protenix](https://github.com/bytedance/Protenix) and [OpenDDE](https://github.com/aurekaresearch/OpenDDE) (Apache-2.0): files
   and conventions listed in the notices, and the preprocessed CCD FoldJet downloads;
@@ -218,8 +218,8 @@ FoldJet also builds on:
 
 ## Licence
 
-`MIT AND Apache-2.0 AND BSD-2-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
+`MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
 of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
-Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause).
+Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause); the dihedral-error gradient follows RoseTTAFold3 (BSD-3-Clause).
 No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).

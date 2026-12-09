@@ -1,12 +1,13 @@
 # Third-party notices
 
-The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND BSD-2-Clause`:
+The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`:
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
 - **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, the ranking code and data tables taken from the Apache-2.0 AlphaFold 3
   code, and the parts built on af3-any-model (the dense family spec and the checkpoint converters), all below.
 - **BSD-2-Clause**: the DSSP surface calculation in the sample ranking (below).
+- **BSD-3-Clause**: the dihedral-error gradient taken from RoseTTAFold3 (`src/foldjet/modules/dense/chirality.py`, below).
 
 No CC BY-NC-SA AlphaFold 3 (v3.0.1) code is carried or vendored, and the package imports no AlphaFold 3; what it takes from the Apache-2.0 AlphaFold 3 code is listed below. Model weights are not part of this repository; each model's
 weights follow the terms of its release ([docs/guides/LICENSES.md](../docs/guides/LICENSES.md)).
@@ -75,15 +76,17 @@ that build on it are distributed under Apache-2.0 together with this notice: `sr
 
 Upstream: https://github.com/bytedance/Protenix (pin: `src/foldjet/models/checkpoints/provenance/protenix/SOURCE.json`), Copyright
 2024 ByteDance and/or its affiliates. Licence text: `src/foldjet/models/checkpoints/provenance/protenix/UPSTREAM-LICENSE`.
-Files: `src/foldjet/diffusion/tensor_layout.py`, `src/foldjet/utils/seed.py`, `src/foldjet/guidance/elements.py` (headers), and
-Protenix conventions re-implemented in `src/foldjet/train/`. The van der Waals radii of `guidance/elements.py` are RDKit's
-atomic-data table (https://github.com/rdkit/rdkit, `Code/GraphMol/atomic_data.cpp`, BSD-3-Clause), as Protenix carries it.
+Files: `src/foldjet/diffusion/tensor_layout.py`, `src/foldjet/utils/seed.py` (also OpenDDE, below),
+`src/foldjet/guidance/elements.py` (headers). `src/foldjet/train/` follows Protenix's training recipe (its learning-rate schedule,
+the confidence head's stop-gradient) in FoldJet's own code (MIT); no Protenix training file is carried. The van der Waals radii of
+`guidance/elements.py` are values from RDKit's atomic-data table (https://github.com/rdkit/rdkit, `Code/GraphMol/atomic_data.cpp`,
+BSD-3-Clause, Copyright (c) 2006-2015 Greg Landrum and other RDKit contributors), as Protenix carries them.
 
 ## OpenDDE (Apache-2.0)
 
 Upstream: https://github.com/aurekaresearch/OpenDDE (pin: `src/foldjet/models/checkpoints/provenance/opendde/SOURCE.json`), Copyright
 2026 Aureka AI Research and 2024 ByteDance. Licence text: `src/foldjet/models/checkpoints/provenance/opendde/UPSTREAM-LICENSE`.
-Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/inputs/validation.py`, the OpenDDE part of
+Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/inputs/validation.py`, `src/foldjet/utils/seed.py`, the OpenDDE part of
 `src/foldjet/diffusion/augmentation.py` (headers), and the `_OPENDDE` reference-conformer table in
 `src/foldjet/data/constants/residue_geometry.py` (coordinates extracted from OpenDDE 1.1.1's precomputed RDKit conformers).
 
@@ -150,10 +153,23 @@ Team).
 of the Biohub ESM code FoldJet's ESMFold2 input preparation follows. The `_LANGUAGE_MODEL_FOLDER` reference-conformer table in
 `src/foldjet/data/constants/residue_geometry.py` holds coordinates extracted from the conformers of the ESMFold2 release.
 
-## Not copied
+## RoseTTAFold3 (BSD-3-Clause)
+
+Upstream: https://github.com/RosettaCommons/foundry, revision `d078b24d6d0e6f8607e9a0311128f4a897f83953`, Copyright (c) 2025,
+Institute for Protein Design, University of Washington. Pin, file hash and licence text:
+`src/foldjet/models/checkpoints/provenance/rosettafold3/` (`SOURCE.json`, `UPSTREAM-LICENSE`). `dihedral_error_gradient` in
+`src/foldjet/modules/dense/chirality.py` (header) follows `calc_ddihedralmse_dxyz` of `models/rf3/src/rf3/loss/loss.py`.
+
+## Model families expressed as differences
 
 Boltz-2, Chai-1, OpenFold3, RoseTTAFold3 and IntelliFold2 are expressed as differences from the AF3 graph
-(`src/foldjet/modules/dense/spec.py`, following af3-any-model above); no source file of those releases is carried.
+(`src/foldjet/modules/dense/spec.py`, following af3-any-model above); apart from the RoseTTAFold3 gradient above, no source file
+of those releases is carried.
+
+## MiniWorld (MIT, same author)
+
+Some data-loading, input and training files come from MiniWorld, the author's earlier structure-prediction code (MIT, Copyright
+(c) Sanggeun Park); file list, revisions and hashes: `src/foldjet/data/MINIWORLD-SOURCE.json`.
 
 ## Data
 
