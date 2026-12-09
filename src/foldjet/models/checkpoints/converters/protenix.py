@@ -9,6 +9,9 @@ mapped, since a wrong pairing would load and be wrong everywhere.
 OpenDDE reuses the leaf names and the atom-side maps of this module.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from pathlib import Path

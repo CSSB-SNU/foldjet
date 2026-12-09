@@ -7,6 +7,9 @@ A/G/C/T/N, 31 gap. Protein indices coincide, so a missing permutation passes
 every protein check and only misreads nucleic acids and gaps.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 import numpy as np

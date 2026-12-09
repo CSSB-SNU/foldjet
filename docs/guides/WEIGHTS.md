@@ -114,7 +114,7 @@ accepts nothing on your behalf. A release that matches neither approved lock fil
   path; its log is `.weights/converted/<model>/conversion.log`.
 - Release cache, working copies, conversion output and the installed file all take space. The `--dry-run` size is the release
   files only, not the disk needed; installing every automatic model the first time wants generous free space (e.g. 120 GB or more).
-- Conversions run one after another on the CPU, no GPU, in FoldJet's own converters (`models/checkpoints/converters/`), every model;
+- Conversions run one after another on the CPU, no GPU, in FoldJet's own converters (`models/checkpoints/converters/`, built on af3-any-model's), every model;
   no Git and no other repository are needed. They need conversion memory; on a cluster run them on a compute
   node, not the login node.
 

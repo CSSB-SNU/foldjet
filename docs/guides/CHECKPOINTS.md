@@ -35,7 +35,10 @@ refuses a blob whose size is not the locked one.
 Every model converts in FoldJet: `src/foldjet/models/checkpoints/converters/` holds one module per release family (`boltz2`,
 `chai1`, `esmfold2` for `esmfold2` / `esmfold2_fast`, `intellifold2`, `opendde`, `openfold3` for `openfold3` / `openbind0`,
 `protenix` for `protenix1` / `protenix2`, `rosettafold3`), listed in its `REGISTRY`. `foldjet weights download` runs it on the
-CPU; nothing is fetched besides the release files, and no other repository is needed. To convert by hand, and to check a
+CPU; nothing is fetched besides the release files, and no other repository is needed. The converters' key maps and the parameter
+layout they write follow the converters of [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now
+[sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax), Apache-2.0), which FoldJet ran until 2026-12-08
+([THIRD_PARTY_NOTICES](../../licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20)). To convert by hand, and to check a
 conversion against the locked blob (records compared one at a time, then the file hash against the lock files):
 
 ```bash

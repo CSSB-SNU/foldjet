@@ -1,7 +1,8 @@
 """Convert a released AF3-family checkpoint into the AF3 parameter blob.
 
 Offline provenance step, not part of inference. Every model is converted by
-FoldJet's own key maps (``foldjet.models.checkpoints.converters``), writing
+FoldJet's own key maps (``foldjet.models.checkpoints.converters``, following
+af3-any-model's converters; ``licenses/THIRD_PARTY_NOTICES.md``), writing
 through FoldJet's record codec; release dimensions and sampler settings are
 checked against FoldJet's specs. Nothing is fetched besides the release.
 """

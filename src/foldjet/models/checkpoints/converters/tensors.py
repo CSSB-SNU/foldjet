@@ -5,6 +5,9 @@ arithmetic, so a converted value is bitwise the released one. A PyTorch
 ``Linear.weight`` is ``[out, in]``; a record's ``weights`` is ``[in, out]``.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 import re

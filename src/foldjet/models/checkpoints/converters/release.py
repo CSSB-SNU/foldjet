@@ -7,6 +7,9 @@ compares them first with :func:`check_dimensions`, and a release that ships
 its sampler settings is compared with :func:`check_sampler`.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING

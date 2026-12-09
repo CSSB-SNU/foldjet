@@ -189,9 +189,28 @@ Code ownership and where a change goes: [CODE-STRUCTURE.md](docs/guides/CODE-STR
 
 All documentation: [docs/README.md](docs/README.md).
 
+## Acknowledgements
+
+FoldJet's multi-model port is built on [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) by Sergey
+Ovchinnikov and contributors (the `af3-any-model` branch of sokrypton/alphafold3, now continued as
+[sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax); Apache-2.0), which runs many released AlphaFold3-family
+models on one AlphaFold 3 graph. From it FoldJet takes:
+
+- the design of one AF3 graph plus per-model convention flags, and the flags' names (`DenseSpec`);
+- the reference oracle its modules were checked against while the families were ported;
+- the checkpoint conversion: FoldJet ran af3-any-model's converters until 2026-12-08, and its own converters reproduce their
+  parameter layout and names;
+- the reconstruction of Chai-1 (released only as TorchScript) onto the AF3 graph.
+
+Details and the pinned revision: [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20).
+
+FoldJet also builds on AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2 and ESMFold2 /
+ESM-C, whose authors released the models and weights it runs.
+
 ## Licence
 
 `MIT AND Apache-2.0 AND BSD-2-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
-of Transformers, and a few data tables taken from the Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause).
+of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
+Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause).
 No AlphaFold 3 code is carried or imported. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).

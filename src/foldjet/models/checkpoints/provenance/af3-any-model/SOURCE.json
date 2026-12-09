@@ -1,0 +1,58 @@
+{
+  "repository": "https://github.com/sokrypton/alphafold3",
+  "branch": "af3-any-model",
+  "current_home": "https://github.com/sokrypton/colabfold-jax",
+  "revision": "301430b3cbf9122912663c67eb19628fd6feec3e",
+  "license": "Apache-2.0",
+  "use": "reference for FoldJet: per-model convention flags and their names, module reference outputs, checkpoint key maps and parameter layout, Chai-1 reconstruction; no file is carried",
+  "files": {
+    "src/alphafold3/model/model_config.py": {
+      "sha256": "7a1e700b8f05f95239709f4f2c11960612effdf8527643f4ca6992430aff443f"
+    },
+    "converters/boltz2.py": {
+      "sha256": "3ce3f7a4591d9efd34a2aeb14e3996b416d3b2105c9097319767a3a88267b6a8"
+    },
+    "converters/chai1.py": {
+      "sha256": "d2b942ab8bb8316f8f7e0e2ea019a9902aaf567903e451655d49da2267fb1277"
+    },
+    "converters/common.py": {
+      "sha256": "0471f62f45308bfe13c3c02718b5216582d38f81fe3f8a9b0a992811a0b986d8"
+    },
+    "converters/convert.py": {
+      "sha256": "0d1a1fb22b4458f19b6f03f7c43c6dc4ed8a7a5072089918e239861023fb073d"
+    },
+    "converters/esmfold2.py": {
+      "sha256": "47f2ca9c4aad94662379a841808ad8622ea36a0ffbe3624e2ed3d69713daa942"
+    },
+    "converters/esm_lm.py": {
+      "sha256": "390f348ca641413aa16d93e61ecce4fc416e672711ab63738c176c1a4a6f62c9"
+    },
+    "converters/__init__.py": {
+      "sha256": "7337aa7a577d96435c1c92aab7e4f92e8404cba6e57f79a962e691c5d9c94598"
+    },
+    "converters/intellifold2.py": {
+      "sha256": "feb0e199659f06daa646c61e4ff8af10d15be3068f374fffe5249c8d7bd93715"
+    },
+    "converters/opendde.py": {
+      "sha256": "b25dba4ccc08adc97ff07a134c43590796263d36fc5191a751b99a8f9c949f6d"
+    },
+    "converters/openfold3.py": {
+      "sha256": "5fcd1d8a7fd2dd2178aec1fba83d758f9689722bbb50bf0fb803c77afcb0f91e"
+    },
+    "converters/pdb.py": {
+      "sha256": "01bd8447ed0e059a6c7d867b449c438328498df69c694906471ce115bb663bd8"
+    },
+    "converters/protenix2.py": {
+      "sha256": "63ad4a380d642de42a57dd5c343bef8e1d8fc8ac8fd3cecc507b7793b76d6314"
+    },
+    "converters/quantise.py": {
+      "sha256": "e27b0a7c8f286c85f3f5501e08a1032ca8e24dc7973f1644cbdcd8e70a8b5d56"
+    },
+    "converters/rosettafold3.py": {
+      "sha256": "a6fed1d039ff79da90c2d7b61b4121c4260e641c803a2eee9c11e9c1da0a7c22"
+    },
+    "converters/sources.py": {
+      "sha256": "35e9e78ea82b825fb91cfe6125c41ad9315f6914f8402671d5cffc657df3cb15"
+    }
+  }
+}

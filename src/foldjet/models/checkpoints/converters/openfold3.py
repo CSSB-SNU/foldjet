@@ -16,6 +16,9 @@ to 24. The release carries the diffusion module twice (also under
 ``sample_diffusion.``); the un-prefixed copy is read.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from dataclasses import replace

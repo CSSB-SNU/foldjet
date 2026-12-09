@@ -24,6 +24,9 @@ layout is its own, which this module handles locally:
 The affinity head (a separate checkpoint) and the B-factor head are not mapped.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from pathlib import Path

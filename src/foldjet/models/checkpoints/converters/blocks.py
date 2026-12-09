@@ -8,6 +8,9 @@ the module's record scope. Head counts are read off the release (the
 pair-bias projection has one output per head), never assumed.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from dataclasses import dataclass, field

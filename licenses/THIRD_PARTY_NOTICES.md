@@ -4,8 +4,8 @@ The package licence expression of `foldjet` is `MIT AND Apache-2.0 AND BSD-2-Cla
 
 - **MIT** (root `LICENSE`, Copyright (c) 2026 Sanggeun Park): FoldJet's own code, unless a file's header says otherwise. A file's
   own licence header takes precedence over this default.
-- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, and the data tables taken from the Apache-2.0 AlphaFold 3
-  code below.
+- **Apache-2.0**: the Protenix-, OpenDDE- and Transformers-derived files, the data tables taken from the Apache-2.0 AlphaFold 3
+  code, and the parts built on af3-any-model (the dense family spec and the checkpoint converters), all below.
 - **BSD-2-Clause**: the DSSP surface calculation in the sample ranking (below).
 
 No AlphaFold 3 code is carried, vendored or imported by the package. Model weights are not part of this repository; each model's
@@ -36,6 +36,39 @@ Earlier FoldJet versions carried code of AlphaFold 3 v3.0.1 (https://github.com/
   stored output values (`tests/references/forward_fixtures.pt`, tensors only).
 
 The AlphaFold 3 *model parameters* have their own non-commercial terms, unaffected by any code licence.
+
+## af3-any-model (Apache-2.0)
+
+Upstream: sokrypton/alphafold3, branch `af3-any-model` (https://github.com/sokrypton/alphafold3/tree/af3-any-model), now
+continued as sokrypton/colabfold-jax (https://github.com/sokrypton/colabfold-jax); Sergey Ovchinnikov and contributors. Revision
+used: `301430b3cbf9122912663c67eb19628fd6feec3e`. Pin, file hashes and licence text:
+`src/foldjet/models/checkpoints/provenance/af3-any-model/` (`SOURCE.json`, `UPSTREAM-LICENSE`).
+
+af3-any-model runs many released AlphaFold3-family models on one AlphaFold 3 graph, switched per model by named convention flags,
+with converters that bring each release's weights into the AlphaFold 3 parameter layout. FoldJet's multi-model port is built on
+that work. What FoldJet takes from it:
+
+- **The design and its names.** One AF3 graph plus a per-model table of conventions (`DenseSpec`,
+  `src/foldjet/modules/dense/spec.py`) is af3-any-model's structure, and the convention names follow its flags in
+  `src/alphafold3/model/model_config.py` (for example `padded_single_cond`, `triangle_mul_divide_by_length`,
+  `key_masked_atom_attention`, `template_visibility_by_coverage`, `per_block_pair_layer_norm`, `transposed_column_pair_bias`,
+  `ssm_recycle`, `chain_bucket_on_same_chain`).
+- **The reference oracle of the port.** While the families were ported (September 2026), their modules were checked against
+  af3-any-model's outputs on the same weights and inputs (the module-comparison porting aid added with the RoseTTAFold3 port).
+- **Checkpoint conversion.** Until 2026-12-08 FoldJet converted the releases by running af3-any-model's converters
+  (`converters/`) at the revision above. FoldJet's own converters (`src/foldjet/models/checkpoints/converters/`) replaced them on
+  that date; their key maps follow its converters and they reproduce its parameter layout and record names: at the switch, every
+  model's blob was byte-identical to the one af3-any-model's converter had written (`checkpoints.lock`; Chai-1's blob has since
+  gained the declared-bond projection and lost the distogram head).
+- **Chai-1.** chai-lab publishes only TorchScript archives; how its modules map onto the AF3 graph (the merged bidirectional
+  triangle multiplication, the folded triangle-attention output scalers, the grouped outer product mean, the token stream) was
+  reconstructed in af3-any-model's `converters/chai1.py`, and FoldJet's Chai-1 graph and converter follow that reconstruction.
+  Until 2026-12-08 FoldJet's Chai-1 also loaded the post-hoc distogram head of sokrypton/chai-lab (branch `dgram`, revision
+  `849f990db241f4ea400be287ae12e5217bb70d26`); it is no longer used.
+
+No af3-any-model file is vendored and nothing of it is fetched or imported at install, conversion or inference. The files above
+that build on it are distributed under Apache-2.0 together with this notice: `src/foldjet/modules/dense/spec.py` and
+`src/foldjet/models/checkpoints/converters/*.py`.
 
 ## Protenix (Apache-2.0)
 
@@ -109,9 +142,7 @@ of the Biohub ESM code FoldJet's ESMFold2 input preparation follows.
 ## Not copied
 
 Boltz-2, Chai-1, OpenFold3, RoseTTAFold3 and IntelliFold2 are expressed as differences from the AF3 graph
-(`src/foldjet/modules/dense/spec.py`), written for FoldJet; no source file of those releases is carried. The checkpoint
-converters (`src/foldjet/models/checkpoints/converters/`) are written for FoldJet; their parameter key maps were derived from reading
-the sokrypton/alphafold3 converters (Apache-2.0). No file or function is copied, and nothing of that repository is fetched or imported.
+(`src/foldjet/modules/dense/spec.py`, following af3-any-model above); no source file of those releases is carried.
 
 ## Data
 

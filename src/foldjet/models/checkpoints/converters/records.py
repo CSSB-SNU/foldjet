@@ -8,6 +8,9 @@ records first, then every parameter in ``(scope, name)`` order, so the bytes of
 a conversion are a function of its parameters alone.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from pathlib import Path

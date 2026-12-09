@@ -24,6 +24,9 @@ The two evaluated records (conformer constant, halved distogram bias) are the
 only arithmetic; everything else is a re-indexing of released tensors.
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Builds on af3-any-model (sokrypton/alphafold3, branch af3-any-model; now
+# sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
 from pathlib import Path
