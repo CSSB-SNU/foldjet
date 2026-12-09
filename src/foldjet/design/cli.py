@@ -208,3 +208,87 @@ def generate_command(
             err=True,
         )
     return 0
+
+
+@design.command("mpnn-prepare")
+@click.argument(
+    "database", type=click.Path(exists=True, file_okay=False, path_type=Path)
+)
+@click.argument("cache", type=click.Path(file_okay=False, path_type=Path))
+@click.option("--resolution", default=3.5, show_default=True, type=float)
+@click.option("--workers", default=16, show_default=True, type=click.IntRange(min=1))
+@click.option("--limit", type=click.IntRange(min=1), help="Units per split (a trial).")
+def mpnn_prepare_command(
+    *,
+    database: Path,
+    cache: Path,
+    resolution: float,
+    workers: int,
+    limit: int | None,
+) -> int:
+    """Build the ProteinMPNN training cache from the unit DB's lmdb directory."""
+    try:
+        from foldjet.design import mpnn_data
+
+        written = mpnn_data.prepare(
+            database, cache, resolution=resolution, workers=workers, limit=limit
+        )
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps(written))
+    return 0
+
+
+@design.command("mpnn-train")
+@click.argument("cache", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("output", type=click.Path(file_okay=False, path_type=Path))
+@click.option("--hours", default=2.0, show_default=True, type=float)
+@click.option("--max-steps", default=1_000_000, show_default=True, type=int)
+@click.option("--tokens", default=10_000, show_default=True, type=int)
+@click.option("--max-length", default=4096, show_default=True, type=int)
+@click.option("--noise", default=0.2, show_default=True, type=float)
+@click.option("--dropout", default=0.1, show_default=True, type=float)
+@click.option("--compile/--no-compile", "compile_", default=False, show_default=True)
+@click.option("--graph/--no-graph", default=True, show_default=True)
+@click.option("--workers", default=6, show_default=True, type=int)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option("--log-every", default=500, show_default=True, type=int)
+@click.option("--validate-every", default=5000, show_default=True, type=int)
+@click.option("--validation-clusters", default=3000, show_default=True, type=int)
+@click.option(
+    "--init-from",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Start from a released .pt or a checkpoint of this command.",
+)
+@click.option(
+    "--eval-only",
+    is_flag=True,
+    help="Only validate --init-from; train nothing.",
+)
+def mpnn_train_command(
+    *,
+    cache: Path,
+    output: Path,
+    compile_: bool,
+    init_from: Path | None,
+    eval_only: bool,
+    **options: float,
+) -> int:
+    """Train ProteinMPNN on CACHE (from mpnn-prepare), writing to OUTPUT."""
+    try:
+        from foldjet.design import mpnn_train
+
+        config = mpnn_train.TrainConfig(
+            cache=str(cache),
+            output=str(output),
+            compile=compile_,
+            init_from=str(init_from) if init_from else None,
+            **options,
+        )
+        if eval_only:
+            click.echo(json.dumps(mpnn_train.evaluate(config)))
+        else:
+            mpnn_train.train(config)
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    return 0
