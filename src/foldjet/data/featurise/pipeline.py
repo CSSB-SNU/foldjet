@@ -207,6 +207,7 @@ def featurise_seed(
         max_modified=cutoff,
         max_iterations=None,
         ligand_bonds=ligand_bonds,
+        embed_polymers=False,
     )
     example.update(features)
     example.update(tokens.predicted_structure_info(tok, padding))

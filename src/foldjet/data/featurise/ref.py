@@ -277,8 +277,14 @@ def reference(
     rng: np.random.RandomState,
     max_modified: datetime.date,
     max_iterations: int | None,
+    *,
+    embed: bool = True,
 ) -> tuple[dict[str, dict[str, Any]], Sequence[str] | None, Sequence[str] | None]:
-    """Return per-atom features of one residue and its CCD bonds (from, dest)."""
+    """Return per-atom features of one residue and its CCD bonds (from, dest).
+
+    ``embed=False`` skips the RDKit embedding (the CCD coordinates stand in) but draws
+    the same random numbers, so every later residue's conformer is unchanged.
+    """
     entry = ccd.get(res_name)
     mol = None
     if entry:
@@ -308,7 +314,7 @@ def reference(
     pos: Any = []
     if mol is not None:
         seed = int(rng.randint(1, 1 << 31))
-        conformer = random_conformer(mol, seed, max_iterations)
+        conformer = random_conformer(mol, seed, max_iterations) if embed else None
         if conformer:
             for i, atom in enumerate(mol.GetAtoms()):
                 names.append(atom.GetProp("atom_name"))
@@ -358,11 +364,16 @@ def ref_structure(
     max_modified: datetime.date = datetime.date.max,
     max_iterations: int | None = None,
     ligand_bonds: AtomLayout | None = None,
+    embed_polymers: bool = True,
 ) -> tuple[dict[str, np.ndarray], AtomLayout | None]:
     """Return the ref_* features and the ligand-ligand bonds plus intra-residue ones.
 
     Intra-residue CCD bonds of non-standard residues join the ligand-ligand bonds.
+    ``embed_polymers=False`` (the frames-only pass) gives polymer residues their CCD
+    coordinates instead of an RDKit conformer: ``frames_mask`` never reads them, and
+    the random stream, hence every ligand conformer, stays the same.
     """
+    polymer_types = (*PEPTIDE_CHAIN_TYPES, *NUCLEIC_ACID_CHAIN_TYPES)
     shape = (padding.num_tokens, layout.shape[1])
     out = {
         "positions": np.zeros((*shape, 3), "float32"),
@@ -385,7 +396,15 @@ def ref_structure(
         else:
             if (chain_id, res_id) not in conformations:
                 conf, begins, ends = reference(
-                    res_name, ccd, chem_comp, rng, max_modified, max_iterations
+                    res_name,
+                    ccd,
+                    chem_comp,
+                    rng,
+                    max_modified,
+                    max_iterations,
+                    embed=embed_polymers
+                    or layout.chain_type is None
+                    or layout.chain_type[idx] not in polymer_types,
                 )
                 conformations[chain_id, res_id] = conf
                 if (

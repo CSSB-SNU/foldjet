@@ -23,15 +23,20 @@ if TYPE_CHECKING:
 @contextlib.contextmanager
 def skip_engine_init():
     """Engine modules built while this is active keep their uninitialised weights (a load fills every one of them straight away; the
-    truncated-normal initialiser (SciPy) it would run first costs ~40 ms per matrix)."""
+    truncated-normal initialiser (SciPy) it would run first costs ~40 ms per matrix). ``torch.nn.Linear``'s own Kaiming draw is skipped
+    too (~2,700 matrices, ~1.4 s on the CPU); the strict load then fills every parameter."""
     from foldjet_engine.modules import primitives
+    from torch import nn
 
     original = primitives.InitType.apply
+    linear_reset = nn.Linear.reset_parameters
     primitives.InitType.apply = lambda _self, _data: None  # pyright: ignore[reportAttributeAccessIssue]  # patched for the duration
+    nn.Linear.reset_parameters = lambda _self: None  # pyright: ignore[reportAttributeAccessIssue]  # patched for the duration
     try:
         yield
     finally:
         primitives.InitType.apply = original
+        nn.Linear.reset_parameters = linear_reset
 
 
 def install_engine(

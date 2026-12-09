@@ -257,6 +257,13 @@ class Alignment:
         """Compute a3m."""
         lines = []
         alphabet = self.alphabet or ALPHABETS[self.kind]
+        rows = _a3m_rows(alphabet, self.tokens, self.deletions, depth)
+        if rows is not None:
+            for i, (body, species) in enumerate(zip(rows, self.species, strict=False)):
+                alias = aliases.get(species) if i else None
+                header = f"tr|000000|MW_{alias}" if alias else f"row{i}"
+                lines.extend([">" + header, body])
+            return "\n".join(lines) + "\n"
         for i, (row, deletion, species) in enumerate(
             zip(self.tokens, self.deletions, self.species, strict=False)
         ):
@@ -276,6 +283,58 @@ class Alignment:
                 ]
             )
         return "\n".join(lines) + "\n"
+
+
+def _letter_table(alphabet: dict[int, str]) -> tuple[np.ndarray, np.ndarray] | None:
+    """Return token -> ASCII byte and token -> known, or None for a non-ASCII letter."""
+    table = np.zeros(256, np.uint8)
+    known = np.zeros(256, bool)
+    for token, letter in alphabet.items():
+        if len(letter) != 1 or ord(letter) > 127:  # noqa: PLR2004 - ASCII
+            return None
+        if 0 <= token <= 255:  # noqa: PLR2004 - byte table
+            table[token], known[token] = ord(letter), True
+    return table, known
+
+
+def _a3m_row(letters: np.ndarray, deletions: np.ndarray) -> str:
+    """Return one row: its letters, ``"x" * count`` before each with deletions."""
+    gaps = np.flatnonzero(deletions)
+    if not gaps.size:
+        return letters.tobytes().decode("ascii")
+    parts, start = [], 0
+    for j in gaps:
+        parts += [letters[start:j].tobytes(), b"x" * int(deletions[j])]
+        start = j
+    parts.append(letters[start:].tobytes())
+    return b"".join(parts).decode("ascii")
+
+
+def _a3m_rows(
+    alphabet: dict[int, str],
+    tokens: np.ndarray,
+    deletions: np.ndarray,
+    depth: int | None,
+) -> list[str] | None:
+    """Return the row bodies of :meth:`Alignment.a3m` without a per-letter loop.
+
+    The text is the same. None (the caller's loop then decides, errors included)
+    when a letter is not one ASCII character or a token is not in ``alphabet``.
+    """
+    lookup = _letter_table(alphabet)
+    tokens, deletions = np.asarray(tokens), np.asarray(deletions)
+    if lookup is None or tokens.ndim != 2 or deletions.ndim != 2:  # noqa: PLR2004 - rows x columns
+        return None
+    rows = min(len(tokens), len(deletions), *(() if depth is None else (depth,)))
+    width = min(tokens.shape[1], deletions.shape[1])
+    tokens, deletions = tokens[:rows, :width], deletions[:rows, :width]
+    table, known = lookup
+    if tokens.size and (
+        tokens.min() < 0 or tokens.max() > 255 or not known[tokens].all()  # noqa: PLR2004 - byte table
+    ):
+        return None
+    letters = table[tokens]
+    return [_a3m_row(letters[i], deletions[i]) for i in range(rows)]
 
 
 def species_aliases(alignments: Iterable[Alignment]) -> dict[str, str]:

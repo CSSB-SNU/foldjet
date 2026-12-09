@@ -184,12 +184,11 @@ class Input:
             else:
                 body["sequence"] = c.sequence
                 body["modifications"] = _modifications(c)
+                text = self.msa_text(c) if c.kind in {"protein", "rna"} else ""
                 if c.kind in {"protein", "rna"}:
-                    body["unpairedMsa"] = self.msa_text(c)
+                    body["unpairedMsa"] = text
                 if c.kind == "protein":
-                    body["pairedMsa"] = (
-                        self.msa_text(c) if c.alignment is not None else ""
-                    )
+                    body["pairedMsa"] = text if c.alignment is not None else ""
                     body["templates"] = [t.af3() for t in c.templates]
             sequences.append({c.kind: body})
         payload = {
