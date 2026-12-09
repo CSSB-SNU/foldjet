@@ -284,6 +284,41 @@ class TrunkRunner:
         return graph, buffers, outputs
 
 
+def tie_parameters(target: torch.nn.Module, source: torch.nn.Module) -> int:
+    """Make each parameter of ``target`` the ``Parameter`` of ``source`` it is saved as.
+
+    ``target``'s state dict names the parameters as ``source`` does (the engine trunk
+    saves under upstream's keys), whatever it calls them inside. A parameter its state
+    dict leaves out (the engine's frozen zero biases) stays its own. Training the engine
+    trunk then trains the upstream model: gradients land in the parameters an optimizer
+    over ``source`` owns, and its updates are what the trunk reads.
+    Returns the number tied; a name the source lacks, or a shape or dtype mismatch,
+    raises.
+    """
+    owned = dict(source.named_parameters())
+    saved_as = {t.data_ptr(): key for key, t in target.state_dict().items()}
+    count = 0
+    for name, parameter in list(target.named_parameters()):
+        key = saved_as.get(parameter.data_ptr())
+        if key is None:
+            continue
+        other = owned.get(key)
+        if other is None:
+            msg = f"the source has no parameter {key!r} to tie ({name!r})"
+            raise KeyError(msg)
+        if other.shape != parameter.shape or other.dtype != parameter.dtype:
+            msg = (
+                f"{key}: {tuple(other.shape)} {other.dtype} in the source, "
+                f"{tuple(parameter.shape)} {parameter.dtype} in the target"
+            )
+            raise ValueError(msg)
+        owner_name, _, leaf = name.rpartition(".")
+        holder = target.get_submodule(owner_name) if owner_name else target
+        holder._parameters[leaf] = other  # noqa: SLF001
+        count += 1
+    return count
+
+
 def compile_blocks(module: torch.nn.Module) -> None:
     """Compile each trunk block, fusing the PyTorch operations between the kernels."""
     # one compiled graph per block and padded length; the default limit is 8
@@ -303,11 +338,16 @@ def engine_trunk(
     graph: bool,
     compile: bool,  # noqa: A002
     network: bool = True,
+    share_parameters: bool = False,
 ) -> Iterator[list[TrunkRunner]]:
     """Run the upstream model's trunk step on ``RFD4Trunk`` inside this context.
 
     With ``graph`` the trunk is replayed from CUDA graphs; with ``network`` as well, the
     whole network call of a sampling step is (and the trunk runs inside that graph).
+    With ``share_parameters`` the trunk reads and trains the upstream model's own
+    parameters (training: it follows the model's train/eval mode, and ``graph`` must be
+    off, a replay has no autograd). After a fused optimizer step call
+    ``foldjet_engine.kernels._capture.weights_changed(optimizer)``.
     Yields the runners built so far, one per upstream model.
     """
     from foldjet_engine.modules import RFD4Trunk, load_rfd4_trunk_state_dict
@@ -336,13 +376,19 @@ def engine_trunk(
             with torch.inference_mode(mode=False):
                 module = RFD4Trunk(backend=backend, trimul_backend=trimul_backend)
                 load_rfd4_trunk_state_dict(module, model.state_dict())
-                module = module.to(s.device).eval()
-                if compile:
+                if share_parameters:
+                    tie_parameters(module, model)
+                module = module.to(s.device)
+                if not share_parameters:
+                    module.eval()
+                if compile and not share_parameters:
                     compile_blocks(module)
             # not a submodule: the pipeline's state dict stays upstream's
             runner = TrunkRunner(module, graph=graph)
             model.__dict__["_foldjet_trunk"] = runner
             runners.append(runner)
+        if share_parameters:
+            runner.module.train(model.training)
         return runner(s, z, c, seq_mask.bool())
 
     LocalLatentsTransformer._trunk_step = step  # noqa: SLF001

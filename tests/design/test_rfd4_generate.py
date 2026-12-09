@@ -90,3 +90,41 @@ def test_network_graph_layout_follows_shapes_and_scalars_not_values():
     assert key(base) == key({"x": torch.ones(1, 64), "n_recycle": 2})
     assert key(base) != key({"x": torch.zeros(1, 128), "n_recycle": 2})
     assert key(base) != key({"x": torch.zeros(1, 64), "n_recycle": 4})
+
+
+def test_tie_parameters_shares_the_source_parameters_under_saved_names():
+    import torch
+
+    class Source(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.up = torch.nn.Linear(2, 3, bias=False)
+
+    class Inner(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ours = torch.nn.Parameter(torch.zeros(3, 2))
+            self.frozen = torch.nn.Parameter(torch.zeros(3), requires_grad=False)
+
+    class Target(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.engine = Inner()
+            # saved under the source's name; the frozen one is left out
+            self._register_state_dict_hook(Target._rename)
+
+        @staticmethod
+        def _rename(module, state_dict, prefix, local_metadata):  # noqa: ANN205, ARG004
+            state_dict[prefix + "up.weight"] = state_dict.pop(prefix + "engine.ours")
+            state_dict.pop(prefix + "engine.frozen")
+            return state_dict
+
+    source, target = Source(), Target()
+    assert rfd4.tie_parameters(target, source) == 1
+    assert target.engine.ours is source.up.weight
+    assert not target.engine.frozen.requires_grad
+    (target.engine.ours.sum()).backward()
+    assert source.up.weight.grad is not None
+    with torch.no_grad():
+        source.up.weight.add_(1.0)
+    assert torch.equal(target.engine.ours, source.up.weight)
