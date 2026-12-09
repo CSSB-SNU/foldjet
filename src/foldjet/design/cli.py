@@ -11,7 +11,7 @@ import rich_click as click
 
 @click.group("design")
 def design() -> None:
-    """Design models (currently ProteinMPNN / LigandMPNN scoring)."""
+    """Design models: MPNN sequence scoring, RFD4-Proteina generation."""
 
 
 @design.command("score")
@@ -117,5 +117,84 @@ def score_command(
             alphabet=np.array(list(ALPHABET)),
             chain_id=parsed.chain_id,
             residue_index=parsed.residue_index,
+        )
+    return 0
+
+
+@design.command("generate")
+@click.argument("spec", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--weights",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Downloaded nvidia/RFD4-Proteina directory.",
+)
+@click.option(
+    "--out",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Output directory. Designs already there are not generated again.",
+)
+@click.option(
+    "--num",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Designs per entry of SPEC.",
+)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option(
+    "--engine",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["auto", "off"]),
+    help="auto: trunk on foldjet-engine (H100, RTX 5090). off: plain upstream.",
+)
+@click.option(
+    "--graph/--no-graph",
+    default=True,
+    show_default=True,
+    help="Replay the engine trunk from CUDA graphs.",
+)
+@click.option(
+    "--set",
+    "overrides",
+    multiple=True,
+    metavar="KEY=VALUE",
+    help="Further rfd4-generate override; repeatable.",
+)
+def generate_command(
+    *,
+    spec: Path,
+    weights: Path,
+    out: Path,
+    num: int,
+    seed: int,
+    engine: str,
+    graph: bool,
+    overrides: tuple[str, ...],
+) -> int:
+    """Generate RFD4-Proteina designs from SPEC (an rfd4-proteina input YAML)."""
+    try:
+        from foldjet.design import rfd4
+
+        use_engine = engine == "auto"
+        argv = rfd4.arguments(
+            spec,
+            weights,
+            out,
+            num=num,
+            seed=seed,
+            engine=use_engine,
+            overrides=overrides,
+        )
+        runners = rfd4.generate(argv, weights=weights, engine=use_engine, graph=graph)
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    if use_engine:
+        click.echo(
+            f"engine trunk: {sum(r.calls for r in runners)} calls, "
+            f"{sum(len(r.graphs) for r in runners)} CUDA graphs",
+            err=True,
         )
     return 0

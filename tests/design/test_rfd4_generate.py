@@ -1,0 +1,72 @@
+"""The RFD4 command line (no upstream package or GPU needed)."""
+
+from pathlib import Path
+
+import pytest
+
+rfd4 = pytest.importorskip("foldjet.design.rfd4")
+
+
+def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
+    spec = tmp_path / "a spec.yaml"
+    argv = rfd4.arguments(
+        spec,
+        tmp_path,
+        tmp_path / "out",
+        num=3,
+        seed=7,
+        engine=True,
+        overrides=["batch_size=2"],
+    )
+    assert argv[0] == "rfd4-generate"
+    assert f"inputs='{spec.resolve()}'" in argv
+    assert {"num_replicates=3", "seed=7", "~metrics"} <= set(argv)
+    assert argv[-2:] == ["compile_lengths=[128,256,384,512]", "batch_size=2"]
+
+
+def test_plain_upstream_keeps_its_own_lengths():
+    argv = rfd4.arguments(
+        Path("s.yaml"), Path("w"), Path("o"), num=1, seed=0, engine=False
+    )
+    assert not any(a.startswith("compile_lengths") for a in argv)
+
+
+def test_graph_runner_matches_eager_calls_for_every_padding_mask():
+    """As in the sampler: inference mode, bf16 autocast, one shape, many lengths."""
+    torch = pytest.importorskip("torch")
+    modules = pytest.importorskip("foldjet_engine.modules")
+    if not hasattr(modules, "RFD4Trunk") or not torch.cuda.is_available():
+        pytest.skip("needs a GPU and an engine with RFD4Trunk")
+    if torch.cuda.get_device_capability() not in rfd4._BACKENDS:
+        pytest.skip("no engine trunk for this card")
+    backend, trimul_backend = rfd4.backends_for_this_gpu()
+    torch.manual_seed(0)
+    module = modules.RFD4Trunk(backend=backend, trimul_backend=trimul_backend)
+    with torch.no_grad():
+        for parameter in module.parameters():
+            if parameter.requires_grad and not parameter.any():
+                parameter.normal_(std=0.02)
+    module = module.cuda().eval()
+    runner = rfd4.TrunkRunner(module, graph=True)
+    config = modules.RFD4TrunkConfig()
+    length = 256
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+        kept = []
+        for real in (256, 150, 67, 200):
+            s = torch.randn(1, length, config.token_dim, device="cuda").bfloat16()
+            z = torch.randn(1, length, length, config.pair_dim, device="cuda")
+            z = z.bfloat16()
+            cond = torch.randn(1, length, config.cond_dim, device="cuda").bfloat16()
+            mask = torch.arange(length, device="cuda")[None] < real
+            eager = module(s, z, cond, mask)
+            replayed = runner(s, z, cond, mask)
+            pair = (mask[:, :, None] & mask[:, None, :])[..., None]
+            assert torch.equal(
+                replayed[0] * mask[..., None], eager[0] * mask[..., None]
+            )
+            assert torch.equal(replayed[1] * pair, eager[1] * pair)
+            kept.append((replayed[0], replayed[0].clone()))
+        # a later call must not overwrite what an earlier one returned
+        assert all(torch.equal(returned, copy) for returned, copy in kept)
+    assert len(runner.graphs) == 1
