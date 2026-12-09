@@ -44,6 +44,27 @@ FIELDS = {
     "unit_novel": np.uint8,  # [units], no protein cluster of it is in train
 }
 
+#: Ligand context of LigandMPNN (``prepare(ligands=True)``): every heavy atom of every
+#: node that is not protein, as the original's parser has it (ligands, nucleic acids,
+#: ions; water is a separate record field and is not read).
+LIGAND_FIELDS = {
+    "ligand_xyz": np.float32,  # [ligand atoms, 3]
+    "ligand_element": np.uint8,  # [ligand atoms], atomic number (0 = unknown)
+    "unit_ligand_atoms": np.int32,  # [units]
+}
+#: atoms farther than this from every stored CA are dropped: never a nearest atom
+LIGAND_RADIUS = 30.0
+ELEMENTS = (  # noqa: SIM905 - a long list of short words
+    "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
+    "Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce "
+    "Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At "
+    "Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn "
+    "Nh Fl Mc Lv Ts Og"
+).split()
+ATOMIC_NUMBER = {
+    symbol.upper(): number for number, symbol in enumerate(ELEMENTS, start=1)
+}
+
 
 def tag_range(sequence: str) -> tuple[int, int]:
     """``[start, stop)`` of ``sequence`` without its His tag (the original's rules)."""
@@ -104,21 +125,54 @@ def unit_chains(record: dict) -> list[tuple]:
     return chains
 
 
-def _write_shard(task: tuple[str, str, list]) -> int:
+def unit_ligand(record: dict, chains: list[tuple]) -> tuple[np.ndarray, np.ndarray]:
+    """Heavy non-protein atoms of a unit within ``LIGAND_RADIUS`` of a stored CA.
+
+    Returns ``(xyz [a, 3], atomic number [a])``.
+    """
+    nodes, atoms = record["nodes"], record["atoms"]
+    kinds = np.asarray(nodes["kind"]).astype(str)
+    node = np.asarray(atoms["node"], dtype=np.int64)
+    elements = np.char.upper(np.asarray(atoms["element"]).astype(str))
+    keep = (kinds[node] != "protein") & ~np.isin(elements, ("H", "D", ""))
+    xyz = np.asarray(atoms["xyz"], dtype=np.float32)[keep]
+    numbers = np.array([ATOMIC_NUMBER.get(e, 0) for e in elements[keep]], np.uint8)
+    finite = np.isfinite(xyz).all(1)
+    xyz, numbers = xyz[finite], numbers[finite]
+    if len(xyz) and chains:
+        ca = np.concatenate([c[2][:, 1] for c in chains])
+        near = np.zeros(len(xyz), bool)
+        for first in range(0, len(xyz), 2048):  # chunked: ribosome-sized units
+            block = xyz[first : first + 2048]
+            near[first : first + 2048] = ((block[:, None] - ca[None]) ** 2).sum(-1).min(
+                1
+            ) <= LIGAND_RADIUS**2
+        xyz, numbers = xyz[near], numbers[near]
+    return xyz, numbers
+
+
+def _write_shard(task: tuple[str, str, list, bool]) -> int:
     import lmdb  # noqa: PLC0415 - worker import
     from biomol.core.utils import load_bytes  # noqa: PLC0415 - worker import
 
-    database, directory, units = task
-    parts: dict[str, list] = {name: [] for name in FIELDS}
+    database, directory, units, ligands = task
+    fields = {**FIELDS, **(LIGAND_FIELDS if ligands else {})}
+    parts: dict[str, list] = {name: [] for name in fields}
     env = lmdb.open(database, readonly=True, lock=False, readahead=False)
     with env.begin() as transaction:
         for unit_id, clusters, novel in units:
             raw = transaction.get(unit_id.encode())
             if raw is None:
                 continue
-            chains = unit_chains(load_bytes(bytes(raw)))
+            record = load_bytes(bytes(raw))
+            chains = unit_chains(record)
             if not chains:
                 continue
+            if ligands:
+                xyz, numbers = unit_ligand(record, chains)
+                parts["ligand_xyz"].append(xyz)
+                parts["ligand_element"].append(numbers)
+                parts["unit_ligand_atoms"].append(len(numbers))
             for node, length, coordinates, residue_type, position in chains:
                 parts["coordinates"].append(coordinates)
                 parts["residue_type"].append(residue_type)
@@ -130,8 +184,8 @@ def _write_shard(task: tuple[str, str, list]) -> int:
             parts["unit_novel"].append(novel)
     env.close()
     Path(directory).mkdir(parents=True, exist_ok=True)
-    flat = {"coordinates", "residue_type", "position"}
-    for name, dtype in FIELDS.items():
+    flat = {"coordinates", "residue_type", "position", "ligand_xyz", "ligand_element"}
+    for name, dtype in fields.items():
         if parts[name]:
             array = (
                 np.concatenate(parts[name]) if name in flat else np.array(parts[name])
@@ -175,6 +229,7 @@ def prepare(
     resolution: float = 3.5,
     workers: int = 16,
     limit: int | None = None,
+    ligands: bool = False,
 ) -> dict[str, int]:
     """Write the cache of ``root`` (the DB's ``lmdb`` directory) under ``output``."""
     root, output = Path(root), Path(output)
@@ -189,6 +244,7 @@ def prepare(
                 str(root / "unit_pdb.lmdb"),
                 str(output / split / f"{i:04d}"),
                 units[bounds[i] : bounds[i + 1]],
+                ligands,
             )
             for i in range(shards)
         ]
@@ -200,7 +256,9 @@ def prepare(
                     print(f"{split}: shard {i + 1}/{shards}, {done} units", flush=True)
         written[split] = done
     (output / "cache.json").write_text(
-        json.dumps({"resolution": resolution, "units": written}, indent=2)
+        json.dumps(
+            {"resolution": resolution, "units": written, "ligands": ligands}, indent=2
+        )
     )
     return written
 
@@ -222,6 +280,12 @@ class Split:
                 array[offset : offset + len(part)] = part
                 offset += len(part)
             setattr(self, name, array)
+        self.has_ligand = all((p / "ligand_xyz.npy").is_file() for p in shards)
+        if self.has_ligand:
+            for name, dtype in LIGAND_FIELDS.items():
+                mapped = [np.load(p / f"{name}.npy", mmap_mode="r") for p in shards]
+                setattr(self, name, np.concatenate(mapped).astype(dtype, copy=False))
+            self.ligand_start = np.concatenate([[0], np.cumsum(self.unit_ligand_atoms)])
         self.chain_start = np.concatenate([[0], np.cumsum(self.chain_residues)])
         self.unit_start = np.concatenate([[0], np.cumsum(self.unit_chains)])
         chain_unit = np.repeat(np.arange(len(self.unit_chains)), self.unit_chains)
@@ -268,7 +332,40 @@ class Split:
             designed = self.chain_cluster[c] == self.chain_cluster[chain]
             parts["designed"].append(np.full(size, designed))
             offset += self.chain_length[c]
-        return {name: np.concatenate(value) for name, value in parts.items()}
+        item = {name: np.concatenate(value) for name, value in parts.items()}
+        if self.has_ligand:
+            atoms = slice(self.ligand_start[unit], self.ligand_start[unit + 1])
+            item["ligand_xyz"] = self.ligand_xyz[atoms]
+            item["ligand_element"] = self.ligand_element[atoms]
+        return item
+
+
+def nearest_atoms(
+    backbone: np.ndarray, xyz: np.ndarray, elements: np.ndarray, count: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each residue's ``count`` nearest ligand atoms from its virtual CB.
+
+    Nearest first, as the original does.
+
+    Returns ``(coordinates [L, count, 3], types [L, count], mask [L, count])``;
+    slots past the atoms there are have mask 0.
+    """
+    length = len(backbone)
+    coordinates = np.zeros((length, count, 3), np.float32)
+    types = np.zeros((length, count), np.int64)
+    mask = np.zeros((length, count), np.float32)
+    taken = min(count, len(elements))
+    if taken == 0:
+        return coordinates, types, mask
+    n, ca, c = backbone[:, 0], backbone[:, 1], backbone[:, 2]
+    b, d = ca - n, c - ca
+    cb = -0.58273431 * np.cross(b, d) + 0.56802827 * b - 0.54067466 * d + ca
+    distance = ((cb[:, None] - xyz[None]) ** 2).sum(-1)
+    nearest = np.argsort(distance, axis=1, kind="stable")[:, :taken]
+    coordinates[:, :taken] = xyz[nearest]
+    types[:, :taken] = elements[nearest]
+    mask[:, :taken] = 1.0
+    return coordinates, types, mask
 
 
 @dataclass(frozen=True)
@@ -314,9 +411,15 @@ def plan(
 
 
 def collate(
-    split: Split, shape: Shape, chains: np.ndarray, rng: np.random.Generator
+    split: Split,
+    shape: Shape,
+    chains: np.ndarray,
+    rng: np.random.Generator,
+    atoms: int = 0,
 ) -> dict[str, torch.Tensor]:
     """Pad one batch, with a random decoding order per row.
+
+    With ``atoms``, each residue also gets its nearest ligand atoms.
 
     ``residue_mask`` marks real residues, ``loss_mask`` the designed ones; the
     visible residues are decoded before the designed ones.
@@ -330,6 +433,13 @@ def collate(
         "chain_index": np.zeros((rows, length), np.int64),
         "loss_mask": np.zeros((rows, length), np.float32),
     }
+    if atoms:
+        if not split.has_ligand:
+            message = "no ligand atoms in this cache (run `mpnn-prepare --ligands`)"
+            raise ValueError(message)
+        out["ligand_coordinates"] = np.zeros((rows, length, atoms, 3), np.float32)
+        out["ligand_types"] = np.zeros((rows, length, atoms), np.int64)
+        out["ligand_mask"] = np.zeros((rows, length, atoms), np.float32)
     for row, chain in enumerate(chains):
         item = split.sample(chain, rng)
         size = len(item["sequence"])
@@ -337,6 +447,14 @@ def collate(
             out[name][row, :size] = item[name]
         out["residue_mask"][row, :size] = 1.0
         out["loss_mask"][row, :size] = item["designed"]
+        if atoms:
+            near = nearest_atoms(
+                item["backbone"], item["ligand_xyz"], item["ligand_element"], atoms
+            )
+            for name, value in zip(
+                ("ligand_coordinates", "ligand_types", "ligand_mask"), near, strict=True
+            ):
+                out[name][row, :size] = value
     noise = np.abs(rng.standard_normal((rows, length), np.float32))
     out["decoding_order"] = np.argsort((out["loss_mask"] + 0.0001) * noise, axis=1)
     out["patch_index"] = np.broadcast_to(np.arange(length), (rows, length)).copy()
@@ -354,12 +472,14 @@ class Batches(torch.utils.data.IterableDataset):
         step: int,
         max_length: int,
         seed: int,
+        atoms: int = 0,
     ) -> None:
         self.split = split
         self.tokens = tokens
         self.step = step
         self.max_length = max_length
         self.seed = seed
+        self.atoms = atoms
 
     def __iter__(self) -> Iterator[dict[str, torch.Tensor]]:
         info = torch.utils.data.get_worker_info()
@@ -373,7 +493,7 @@ class Batches(torch.utils.data.IterableDataset):
             )
             own = np.random.default_rng((self.seed, epoch, worker + 1))
             for shape, group in batches[worker::workers]:
-                batch = collate(self.split, shape, group, own)
+                batch = collate(self.split, shape, group, own, self.atoms)
                 batch["epoch"] = torch.tensor(epoch)
                 yield batch
             epoch += 1
@@ -387,6 +507,7 @@ def fixed_batches(
     max_length: int,
     clusters: int,
     seed: int = 0,
+    atoms: int = 0,
 ) -> list[tuple[bool, dict[str, torch.Tensor]]]:
     """Draw the validation set: the same ``(novel, batch)`` list on every call.
 
@@ -400,5 +521,5 @@ def fixed_batches(
         group = chains[novel == flag]
         if len(group):
             for shape, members in plan(split, group, tokens=tokens, step=step, rng=rng):
-                out.append((flag, collate(split, shape, members, rng)))
+                out.append((flag, collate(split, shape, members, rng, atoms)))
     return out

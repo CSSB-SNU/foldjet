@@ -239,6 +239,12 @@ def generate_command(
 @click.option("--resolution", default=3.5, show_default=True, type=float)
 @click.option("--workers", default=16, show_default=True, type=click.IntRange(min=1))
 @click.option("--limit", type=click.IntRange(min=1), help="Units per split (a trial).")
+@click.option(
+    "--ligands/--no-ligands",
+    default=False,
+    show_default=True,
+    help="Also store non-protein heavy atoms within 30 A (LigandMPNN).",
+)
 def mpnn_prepare_command(
     *,
     database: Path,
@@ -246,13 +252,19 @@ def mpnn_prepare_command(
     resolution: float,
     workers: int,
     limit: int | None,
+    ligands: bool,
 ) -> int:
     """Build the ProteinMPNN training cache from the unit DB's lmdb directory."""
     try:
         from foldjet.design import mpnn_data
 
         written = mpnn_data.prepare(
-            database, cache, resolution=resolution, workers=workers, limit=limit
+            database,
+            cache,
+            resolution=resolution,
+            workers=workers,
+            limit=limit,
+            ligands=ligands,
         )
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
@@ -267,7 +279,23 @@ def mpnn_prepare_command(
 @click.option("--max-steps", default=1_000_000, show_default=True, type=int)
 @click.option("--tokens", default=10_000, show_default=True, type=int)
 @click.option("--max-length", default=4096, show_default=True, type=int)
-@click.option("--noise", default=0.2, show_default=True, type=float)
+@click.option(
+    "--model",
+    "model",
+    type=click.Choice(["protein", "ligand"]),
+    default="protein",
+    show_default=True,
+    help="ligand: LigandMPNN (needs a cache from mpnn-prepare --ligands).",
+)
+@click.option("--atoms", default=25, show_default=True, type=click.IntRange(min=1))
+@click.option(
+    "--neighbors",
+    type=click.IntRange(min=1),
+    help="Neighbours per residue [default: 48; ligand 32].",
+)
+@click.option(
+    "--noise", type=float, help="Backbone noise in A [default: 0.2; ligand 0.1]."
+)
 @click.option("--dropout", default=0.1, show_default=True, type=float)
 @click.option("--compile/--no-compile", "compile_", default=False, show_default=True)
 @click.option("--graph/--no-graph", default=True, show_default=True)
@@ -293,9 +321,14 @@ def mpnn_train_command(
     compile_: bool,
     init_from: Path | None,
     eval_only: bool,
-    **options: float,
+    **options: float | str | None,
 ) -> int:
-    """Train ProteinMPNN on CACHE (from mpnn-prepare), writing to OUTPUT."""
+    """Train ProteinMPNN or LigandMPNN on CACHE (from mpnn-prepare) into OUTPUT."""
+    ligand = options["model"] == "ligand"
+    if options["neighbors"] is None:
+        options["neighbors"] = 32 if ligand else 48
+    if options["noise"] is None:
+        options["noise"] = 0.1 if ligand else 0.2
     try:
         from foldjet.design import mpnn_train
 

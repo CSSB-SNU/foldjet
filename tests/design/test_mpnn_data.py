@@ -108,3 +108,50 @@ def test_select_units_reads_split_flags(tmp_path) -> None:
     selected = select_units(tmp_path, 3.5)
     assert [u[2] for u in selected["valid"]] == [1, 0]
     assert [u[0] for u in selected["train"]] == ["a"]
+
+
+def test_unit_ligand_keeps_heavy_non_protein_atoms_near_the_chains() -> None:
+    from foldjet.design.mpnn_data import unit_ligand
+
+    ca = np.zeros((2, 4, 3), np.float32)
+    record = {
+        "nodes": {"kind": ["protein", "ligand", "na"]},
+        "atoms": {
+            "node": [0, 1, 1, 1, 2, 1],
+            "element": ["C", "FE", "H", "N", "P", "ZN"],
+            "xyz": [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0], [4, 0, 0], [500, 0, 0]],
+        },
+    }
+    xyz, numbers = unit_ligand(record, [(0, 2, ca, None, None)])
+    # the protein atom, the hydrogen and the atom 500 A away are dropped; Fe, N, P stay
+    assert numbers.tolist() == [26, 7, 15]
+    assert xyz[:, 0].tolist() == [1.0, 3.0, 4.0]
+
+
+def test_nearest_atoms_follow_the_original_parser_rule() -> None:
+    from foldjet.design.mpnn_data import nearest_atoms
+    from foldjet.design.structure import Structure, nearest_ligand_atoms
+
+    rng = np.random.default_rng(0)
+    backbone = rng.normal(size=(6, 4, 3)).astype(np.float32) * 3
+    xyz = rng.normal(size=(9, 3)).astype(np.float32) * 6
+    elements = rng.integers(1, 80, 9).astype(np.uint8)
+    ours = nearest_atoms(backbone, xyz, elements, 5)
+    reference = nearest_ligand_atoms(
+        Structure(
+            backbone=backbone,
+            residue_mask=np.ones(6, bool),
+            residue_index=np.arange(6),
+            chain_index=np.zeros(6, np.int64),
+            chain_id=np.array(["A"] * 6),
+            sequence="A" * 6,
+            ligand_coordinates=xyz,
+            ligand_types=elements.astype(np.int64),
+        ),
+        5,
+    )
+    for got, want in zip(ours, reference, strict=True):
+        np.testing.assert_array_equal(got, want)
+    # fewer atoms than slots: the rest is masked
+    few = nearest_atoms(backbone, xyz[:2], elements[:2], 5)
+    assert few[2].sum(1).tolist() == [2.0] * 6

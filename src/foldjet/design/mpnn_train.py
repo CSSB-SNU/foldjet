@@ -26,6 +26,8 @@ from foldjet.design.mpnn_data import Batches, Split, fixed_batches
 try:
     from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig
     from foldjet_engine.modules.mpnn.dauparas import load_dauparas_state_dict
+    from foldjet_engine.modules.mpnn.ligand import LigandMPNN, LigandMPNNConfig
+    from foldjet_engine.modules.mpnn.ligand_dauparas import load_ligand_state_dict
 except ImportError as error:  # pragma: no cover - depends on the installed engine
     _MESSAGE = "ProteinMPNN needs a foldjet-engine with modules.mpnn (`design` branch)"
     raise ImportError(_MESSAGE) from error
@@ -39,6 +41,7 @@ INPUTS = (
     "decoding_order",
     "patch_index",
 )
+LIGAND_INPUTS = ("ligand_coordinates", "ligand_types", "ligand_mask")
 FIRST_LOG = 100  # an early line, before the first full window
 
 
@@ -67,6 +70,8 @@ class TrainConfig:
     log_every: int = 500
     validate_every: int = 5000
     validation_clusters: int = 3000
+    model: str = "protein"  # "ligand": LigandMPNN, needs `mpnn-prepare --ligands`
+    atoms: int = 25  # ligand atoms per residue (LigandMPNN)
     init_from: str | None = None  # a released .pt, or a checkpoint of this trainer
     resume: bool = True
 
@@ -90,19 +95,39 @@ def initialise(model: torch.nn.Module) -> None:
 
 
 def build_model(config: TrainConfig) -> torch.nn.Module:
-    """Make a freshly initialised ProteinMPNN."""
+    """Make a freshly initialised ProteinMPNN (or LigandMPNN)."""
     torch.manual_seed(config.seed)
-    model = ProteinMPNN(
-        ProteinMPNNConfig(
-            k_neighbors=config.neighbors,
-            neighbor_scale=30,
-            coordinate_noise=config.noise,
-            dropout=config.dropout,
-        ),
-        backend=config.backend,
-    )
+    if config.model == "ligand":
+        model = LigandMPNN(
+            LigandMPNNConfig(
+                k_neighbors=config.neighbors,
+                neighbor_scale=30,
+                coordinate_noise=config.noise,
+                dropout=config.dropout,
+                atom_context_num=config.atoms,
+            ),
+            backend=config.backend,
+        )
+    else:
+        model = ProteinMPNN(
+            ProteinMPNNConfig(
+                k_neighbors=config.neighbors,
+                neighbor_scale=30,
+                coordinate_noise=config.noise,
+                dropout=config.dropout,
+            ),
+            backend=config.backend,
+        )
     initialise(model)
     return model
+
+
+def model_inputs(batch: dict) -> tuple[list, dict]:
+    """``(positional, keyword)`` arguments of the model's forward for one batch."""
+    return (
+        [batch[name] for name in INPUTS],
+        {name: batch[name] for name in LIGAND_INPUTS if name in batch},
+    )
 
 
 def noam_rate(step: int, *, factor: float, warmup: int, width: int = 128) -> float:
@@ -146,8 +171,8 @@ class Stepper:
         self.stream = torch.cuda.Stream()
         self.capture_seconds = 0.0
 
-        def forward(*arguments: torch.Tensor) -> torch.Tensor:
-            return model(*arguments, return_log_prob=True)
+        def forward(*arguments: torch.Tensor, **ligand: torch.Tensor) -> torch.Tensor:
+            return model(*arguments, **ligand, return_log_prob=True)
 
         self.forward = (
             torch.compile(forward, dynamic=False) if config.compile else forward
@@ -155,7 +180,8 @@ class Stepper:
 
     def _run(self, batch: dict) -> torch.Tensor:
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            log_probabilities = self.forward(*[batch[name] for name in INPUTS])
+            arguments, ligand = model_inputs(batch)
+            log_probabilities = self.forward(*arguments, **ligand)
         sums = losses(log_probabilities, batch, self.config.smoothing)
         (sums[0] / 2000.0).backward()
         return sums.detach()
@@ -206,9 +232,8 @@ def validate(model: torch.nn.Module, batches: list, smoothing: float) -> dict:
     for novel, batch in batches:
         inputs = {k: v.cuda(non_blocking=True) for k, v in batch.items()}
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            log_probabilities = model(
-                *[inputs[name] for name in INPUTS], return_log_prob=True
-            )
+            arguments, ligand = model_inputs(inputs)
+            log_probabilities = model(*arguments, **ligand, return_log_prob=True)
         totals[int(novel)] += losses(log_probabilities, inputs, smoothing).double()
     model.train()
     out = {}
@@ -225,7 +250,10 @@ def load_weights(model: torch.nn.Module, path: str) -> None:
     """Load a released ``.pt`` or a checkpoint of this trainer."""
     state = torch.load(path, map_location="cpu", weights_only=True)
     if "num_edges" in state:
-        load_dauparas_state_dict(model, state["model_state_dict"])
+        if isinstance(model, LigandMPNN):
+            load_ligand_state_dict(model, state["model_state_dict"])
+        else:
+            load_dauparas_state_dict(model, state["model_state_dict"])
     else:
         model.load_state_dict(state["model"])
 
@@ -238,6 +266,7 @@ def validation_set(config: TrainConfig) -> list:
         step=config.length_step,
         max_length=config.max_length,
         clusters=config.validation_clusters,
+        atoms=config.atoms if config.model == "ligand" else 0,
     )
 
 
@@ -315,6 +344,7 @@ def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
             step=config.length_step,
             max_length=config.max_length,
             seed=config.seed + step,
+            atoms=config.atoms if config.model == "ligand" else 0,
         ),
         batch_size=None,
         num_workers=config.workers,
