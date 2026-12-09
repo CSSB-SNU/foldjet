@@ -1,0 +1,11 @@
+arm,tokens,chains,seeds,samples,end_to_end_s,per_seed_s,per_seed_basis,peak_gpu_mib,best_seed,best_sample,slurm_job,node
+foldjet,512,4,100,5,146.33,1.337,seed_loop,12051,18,2,76272,node02
+foldjet,1024,8,100,5,419.43,3.981,seed_loop,11377,86,0,76273,node02
+foldjet,2048,16,100,5,1744.85,17.134,seed_loop,32655,92,4,76279,node02
+colabfold-cuda,512,4,100,5,161.25,1.600,seed_loop,6201,44,0,76231,node02
+colabfold-cuda,1024,8,100,5,563.35,5.620,seed_loop,10047,35,4,76232,node02
+colabfold-cuda,2048,16,100,5,2555.90,25.532,seed_loop,23871,86,3,76278,node02
+anthropic-kit-openfold3_ob0,512,4,100,5,553.66,5.537,end_to_end_over_seeds,10815,,,76298,node02
+anthropic-kit-openfold3_ob0,1024,8,100,5,1032.67,10.327,end_to_end_over_seeds,17463,,,76300,node02
+foldjet-cuequivariance,512,4,100,5,1064.70,10.499,seed_loop,16201,18,3,76297,node02
+foldjet-cuequivariance,1024,8,100,5,3194.28,31.786,seed_loop,12339,86,0,76299,node02
