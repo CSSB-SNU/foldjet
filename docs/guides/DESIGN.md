@@ -59,8 +59,7 @@ Needed, none of it installed by FoldJet:
 
 - the upstream `rfd4-proteina` package and its dependencies, in the same environment as FoldJet (checked with commit `6805869` and
   `atomworks` 3.0.4);
-- an engine with `RFD4Trunk`. The module is not on the published `design` branch yet, so the install command above does not provide
-  it;
+- an engine with `RFD4Trunk`: the engine's `design` branch (the install command above);
 - the `nvidia/RFD4-Proteina` weights directory (`model.safetensors`, `config.json`, ...), given with `--weights`;
 - on the H100, whose kernels are compiled at first use: `CUDA_HOME` (with `nvcc`) and `CUTLASS_PATH`.
 
