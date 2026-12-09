@@ -282,7 +282,7 @@ def main(argv: list[str] | None = None) -> None:
         graphs_on = not args.eager
         if not args.eager:
             config["execution"] = {
-                "compile": True,
+                "compile": False,  # ~1 % warm gain vs ~9 s per size bucket (2026-12-09)
                 "cuda_graph": True,
                 "bucketing": True,
                 "scope": args.scope,

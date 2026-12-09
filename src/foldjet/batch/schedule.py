@@ -185,7 +185,7 @@ FIT_A, FIT_B, FIT_FLOOR_S, FIT_RUNS = 9.19e-4, 1.566, 4.3, 5
 
 
 #: Per-model warm seconds of ONE trunk seed: max(floor, a * tokens^b), (a, b, floor). Measured on H100 with
-#: docs/examples/inference/compile-graph-buckets-bf16.yaml and each model's default recycles / steps / samples, on a FoldBench size ladder
+#: docs/examples/inference/graph-buckets-bf16.yaml and each model's default recycles / steps / samples, on a FoldBench size ladder
 #: (2 targets in each of the 256 / 384 / 768 / 1152 token buckets; the second target of a bucket is warm): floor = the warm 256-bucket target,
 #: (a, b) = log-log fit of the warm targets >= 300 tokens. On 16 other FoldBench targets (129-364 tokens) the median estimate error is
 #: 1.04-1.27x (the AF3 fit alone: 1.8-3.9x, too low). Models not listed use the AF3 fit (rosettafold3: per-target times too uneven to fit).

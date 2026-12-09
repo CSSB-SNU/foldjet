@@ -7,14 +7,14 @@ pipeline of the FoldBench end-to-end runs ([benchmarks/foldbench](../../benchmar
 ```bash
 # every *.yaml / *.json in inputs/, trunk seeds 1, 2, 3, on GPUs 0 and 1
 foldjet fold-batch af3 inputs/ --out screen-1 --seeds 1,2,3 --gpus 0,1 \
-    --config docs/examples/inference/compile-graph-buckets-bf16.yaml
+    --config docs/examples/inference/graph-buckets-bf16.yaml
 ```
 
 ```python
 import foldjet as ff
 
 result = ff.predict_batch("inputs/", "results/screen-1", model="af3", seeds=[1, 2, 3], gpus=[0, 1],
-                          config="docs/examples/inference/compile-graph-buckets-bf16.yaml")
+                          config="docs/examples/inference/graph-buckets-bf16.yaml")
 print(result.done, result.failed)            # target names
 print(result.target_dir("5i28") / "ranking.csv")
 ```
@@ -66,7 +66,7 @@ residues, MSA + templates). The JSON run records differ only in run metadata: th
 
 The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--recycles`, `--steps`, `--msa-depth`,
 `--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`). For more than a handful of inputs use CUDA
-graphs and size buckets (`docs/examples/inference/compile-graph-buckets-bf16.yaml`): a target's graphs are captured for its size bucket and
+graphs and size buckets (`docs/examples/inference/graph-buckets-bf16.yaml`): a target's graphs are captured for its size bucket and
 replayed for every other target of that bucket, and the scheduler runs the targets bucket by bucket. `execution.scope: model` is not
 available (the batch runs the trunk and the sampler as separate stages), and `execution.benchmark_repeats` is set to 0 (timing repeats
 would re-run every forward).

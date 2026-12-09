@@ -1,8 +1,9 @@
 # Tokens round up by 128; engine atom ladder; MSA 2048, 4096, 8192, 16384.
+# compile off: with the engine kernels and CUDA graphs it gains ~1 % warm and costs ~9 s per process and size bucket (5I28, H100, 2026-12-09).
 backend: miniworld
 precision: bf16
 execution:
-  compile: true
+  compile: false
   cuda_graph: true
   bucketing: true
   scope: denoiser

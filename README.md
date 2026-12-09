@@ -112,8 +112,8 @@ foldjet fold boltz2 --spec docs/examples/inference/1ubq.yaml --out boltz2-1ubq
 ```
 
 That runs eagerly (the default). For repeated or large folds add `--config docs/examples/inference/graph-bf16.yaml`: the diffusion
-denoiser is captured in CUDA graphs, slower on the first fold, faster after (the paper's speed figures also compile and bucket input sizes:
-`compile-graph-buckets-bf16.yaml`).
+denoiser is captured in CUDA graphs, slower on the first fold, faster after (with size buckets as well:
+`graph-buckets-bf16.yaml`).
 GPU memory and the largest input that fits each model: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory).
 
 More inputs: [3ptb](docs/examples/inference/3ptb/3ptb.yaml) (protein + ion + ligand by CCD code),
@@ -127,7 +127,7 @@ outputs as `foldjet fold` writes them (same predictions), resumable ([BATCH.md](
 ```bash
 foldjet fold-batch boltz2 docs/examples/inference/{1ubq.yaml,3ptb/3ptb.yaml,1a1k/1a1k.yaml,5i28-msa/5i28-msa.yaml} \
     --out boltz2-examples --seeds 1,2 --gpus 0,1 \
-    --config docs/examples/inference/compile-graph-buckets-bf16.yaml
+    --config docs/examples/inference/graph-buckets-bf16.yaml
 ```
 
 From Python:

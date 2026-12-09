@@ -145,7 +145,7 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
     all its seeds; <out>/batch_index.tsv lists every target and its best sample. For example:
 
       foldjet fold-batch af3 inputs/ --out runs/batch-1 --seeds 1,2,3 --gpus 0,1 \\
-        --config docs/examples/inference/compile-graph-buckets-bf16.yaml
+        --config docs/examples/inference/graph-buckets-bf16.yaml
     """
     from foldjet.batch import predict_batch
     from foldjet.models.inference import resolve_cli_config

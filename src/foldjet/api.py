@@ -681,13 +681,16 @@ def predict(
         engine_cache_dir=engine_cache_dir,
         verbose=verbose,
     )
-    with load_model(
-        model,
-        plan.config,
-        checkpoint=plan.request.checkpoint,
-        engine_cache_dir=plan.engine_cache_dir,
-        device=device,
-    ) as predictor:
+    with (
+        _rank_in_parallel(plan.request.samples),
+        load_model(
+            model,
+            plan.config,
+            checkpoint=plan.request.checkpoint,
+            engine_cache_dir=plan.engine_cache_dir,
+            device=device,
+        ) as predictor,
+    ):
         return predictor(
             inputs,
             samples=samples,
@@ -695,3 +698,28 @@ def predict(
             ccd_db=ccd_db,
             verbose=verbose,
         )
+
+
+@contextmanager
+def _rank_in_parallel(samples: int) -> Iterator[None]:
+    """Rank the samples in forked processes, as the batch worker does (same rows).
+
+    ``eval.ranking.set_executor``; the pool forks here, before the model touches CUDA,
+    and lives for this one call.
+    """
+    import multiprocessing as mp
+    import os
+
+    from foldjet.eval import ranking
+
+    if samples < 2 or "fork" not in mp.get_all_start_methods():  # noqa: PLR2004 - one sample ranks in-thread
+        yield
+        return
+    pool = mp.get_context("fork").Pool(min(samples, os.cpu_count() or 1))
+    ranking.set_executor(pool)
+    try:
+        yield
+    finally:
+        ranking.set_executor(None)
+        pool.terminate()
+        pool.join()
