@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import torch
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
 
 #: Padded token counts given to the engine kernels; upstream pads each design up to one.
@@ -215,6 +215,151 @@ class NetworkRunner:
                     if type(module).__name__ in _OUTSIDE_THE_GRAPH:
                         module.__dict__.pop("forward", None)
         return graph, buffers, outputs, hosted
+
+
+def _static_batch(leaves: list, spec: object) -> tuple[list[torch.Tensor], dict]:
+    """Copy the tensor leaves into fresh buffers; returns them and the rebuilt batch."""
+    from torch.utils._pytree import tree_unflatten
+
+    buffers = [
+        torch.empty_like(leaf) for leaf in leaves if isinstance(leaf, torch.Tensor)
+    ]
+    fresh = iter(buffers)
+    static = []
+    for leaf in leaves:
+        if isinstance(leaf, torch.Tensor):
+            buffer = next(fresh)
+            buffer.copy_(leaf)
+            static.append(buffer)
+        else:
+            static.append(leaf)
+    return buffers, tree_unflatten(static, spec)
+
+
+class TrainStepRunner:
+    """Forward and backward of one training step, replayed from a CUDA graph.
+
+    ``step(batch)`` returns the scalar loss. The gradients accumulate into the
+    parameters' ``.grad`` (the replay zeroes them first); the optimizer stays outside.
+    One graph per batch layout, as :class:`NetworkRunner`; the features whose shapes
+    depend on the data run before each replay. The engine trunk must be tied
+    (``engine_trunk(share_parameters=True)``) and without its own graph.
+    """
+
+    def __init__(
+        self, model: torch.nn.Module, step: Callable[[dict], torch.Tensor]
+    ) -> None:
+        """Wrap ``model`` (its parameters get static gradients) and its ``step``."""
+        self.model = model
+        self.step = step
+        self.graphs: dict = {}
+        self.calls = 0
+        self._pool = None
+        self._parameters = [p for p in model.parameters() if p.requires_grad]
+        self._grads: list[torch.Tensor] = []
+
+    def _zero(self) -> None:
+        if any(
+            p.grad is not g for p, g in zip(self._parameters, self._grads, strict=True)
+        ):
+            msg = (
+                "a parameter's .grad was replaced after the capture: "
+                "zero gradients with set_to_none=False"
+            )
+            raise RuntimeError(msg)
+        torch._foreach_zero_(self._grads)
+
+    def __call__(self, batch: dict) -> torch.Tensor:
+        """Fill the gradients of ``batch``; returns its loss."""
+        from torch.utils._pytree import tree_flatten
+
+        self.calls += 1
+        batch = dict(batch.items())
+        leaves, spec = tree_flatten(batch)
+        key = (*NetworkRunner._layout(leaves, spec), self.model.training)  # noqa: SLF001
+        if key not in self.graphs:
+            self.graphs[key] = self._capture(leaves, spec)
+        graph, buffers, loss, hosted = self.graphs[key]
+        tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
+        for buffer, value in zip(buffers, tensors, strict=True):
+            buffer.copy_(value)
+        for module, held in hosted:
+            held.copy_(module(batch))
+        self._zero()
+        graph.replay()
+        return loss.clone()
+
+    def _capture(self, leaves: list, spec: object) -> tuple:
+        global _INSIDE_STEP_GRAPH  # noqa: PLW0603
+        from foldjet_engine.capture import clear_weight_caches, mutable_weights
+
+        amp = (
+            torch.get_autocast_dtype("cuda")
+            if torch.is_autocast_enabled("cuda")
+            else None
+        )
+        with (
+            torch.inference_mode(mode=False),
+            torch.enable_grad(),
+            mutable_weights(),  # the optimizer changes the weights between replays
+        ):
+            for parameter in self._parameters:
+                if parameter.grad is None:
+                    parameter.grad = torch.zeros_like(parameter)
+            self._grads = [p.grad for p in self._parameters]
+            buffers, batch = _static_batch(leaves, spec)
+            context = (
+                torch.autocast("cuda", dtype=amp, cache_enabled=False)
+                if amp
+                else contextlib.nullcontext()
+            )
+
+            def run() -> torch.Tensor:
+                with context:
+                    loss = self.step(batch)
+                loss.backward()
+                return loss.detach()
+
+            _INSIDE_STEP_GRAPH = True
+            features = None
+            try:
+                side = torch.cuda.Stream()
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    run()  # the input checks, the engine's first-call work
+                    clear_weight_caches()
+                    for _ in range(2):
+                        self._zero()
+                        run()
+                torch.cuda.current_stream().wait_stream(side)
+                hosted = [
+                    (m, m(batch))
+                    for m in self.model.nn.modules()
+                    if type(m).__name__ in _OUTSIDE_THE_GRAPH
+                ]
+                for module, held in hosted:
+                    module.forward = lambda _batch, held=held: held
+                features = importlib.import_module("rfproteina.nn.feature_factory")
+                features.torch = _compiling_torch()
+                if self._pool is None:
+                    self._pool = torch.cuda.graph_pool_handle()
+                graph = torch.cuda.CUDAGraph()
+                self._zero()
+                with (
+                    _no_gc(),
+                    torch.cuda.graph(
+                        graph, pool=self._pool, capture_error_mode="thread_local"
+                    ),
+                ):
+                    loss = run()
+            finally:
+                if features is not None:
+                    features.torch = torch
+                _INSIDE_STEP_GRAPH = False
+                for module in self.model.nn.modules():
+                    if type(module).__name__ in _OUTSIDE_THE_GRAPH:
+                        module.__dict__.pop("forward", None)
+        return graph, buffers, loss, hosted
 
 
 class TrunkRunner:
