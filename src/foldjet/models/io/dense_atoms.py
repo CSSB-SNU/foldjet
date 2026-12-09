@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pickle
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -497,7 +498,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
         example = dense_conventions.apply_after_bucketing(example, model.spec)
         start = time.monotonic()
         tensors = {
-            k: torch.from_numpy(np.ascontiguousarray(v)).to(runtime.device)
+            k: _to_device(k, v, runtime.device)
             for k, v in example.items()
             if isinstance(v, np.ndarray) and v.dtype.kind in "biuf"
         }
@@ -582,16 +583,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                 # one: pTM and ipTM counted it, as the release does; the per-token
                 # outputs follow the structure's tokens.
                 canonical = _output_tokens(canonical, np.flatnonzero(atoms))
-            cifs = []
-            for i, xyz in enumerate(coords):
-                structure = empty.with_atoms(
-                    atom_x=xyz[:, 0],
-                    atom_y=xyz[:, 1],
-                    atom_z=xyz[:, 2],
-                    atom_b_factor=np.asarray(plddt[i]),
-                    atom_occupancy=np.ones(len(xyz)),
-                )
-                cifs.append(structure.to_mmcif())
+            cifs = _sample_cifs(empty, coords, plddt)
             arrays = dict(
                 coordinates=coords,
                 plddt=plddt,
@@ -698,6 +690,60 @@ def provide_features(slot: tuple, key: str, result: tuple) -> None:
     done.set_result((key, result, None))
     with _PREFETCH_LOCK:
         _PREFETCH[slot] = done
+
+
+def _to_device(key: str, value: Any, device: Any) -> Any:
+    """One feature array as the model's tensor, without making the host wait.
+
+    A ``:input_shape`` (a gather's static source shape, read back as Python ints)
+    stays on the host, as training keeps it: on the device every read is a sync. The
+    rest is copied from pinned memory, asynchronously: a pageable copy waits for all
+    the device's queued work (the previous fold's sampler), and the GPU then idles
+    while this fold's inputs are still being prepared.
+    """
+    import numpy as np
+    import torch
+
+    tensor = torch.from_numpy(np.ascontiguousarray(value))
+    if key.endswith(":input_shape"):
+        return tensor
+    if torch.device(device).type != "cuda":
+        return tensor.to(device)
+    return tensor.pin_memory().to(device, non_blocking=True)
+
+
+def _sample_cif(job: tuple[Any, Any, Any]) -> str:
+    """One sample's mmCIF: the empty output structure with its coordinates and pLDDT."""
+    import numpy as np
+
+    empty, xyz, b_factor = job
+    if isinstance(empty, bytes):  # from a pool: pickled once per decode
+        empty = pickle.loads(empty)  # noqa: S301 - our own process's bytes
+    return empty.with_atoms(
+        atom_x=xyz[:, 0],
+        atom_y=xyz[:, 1],
+        atom_z=xyz[:, 2],
+        atom_b_factor=np.asarray(b_factor),
+        atom_occupancy=np.ones(len(xyz)),
+    ).to_mmcif()
+
+
+def _sample_cifs(empty: Any, coords: Any, plddt: Any) -> list[str]:
+    """Every sample's mmCIF, on the ranking executor when one is set.
+
+    The text is the same either way. Writing it is pure Python: on a decode thread it
+    holds the GIL that the GPU thread needs to launch the next fold's trunk, so a
+    caller that ranks on a process pool (`eval.ranking.set_executor`: the batch worker,
+    ``foldjet scaling``, ``predict``) writes the text there too.
+    """
+    from foldjet.eval import ranking
+
+    executor = ranking.executor()
+    if executor is None or len(coords) < 2:  # noqa: PLR2004 - one sample stays here
+        return [_sample_cif((empty, xyz, plddt[i])) for i, xyz in enumerate(coords)]
+    blob = pickle.dumps(empty, protocol=pickle.HIGHEST_PROTOCOL)
+    jobs = [(blob, xyz, plddt[i]) for i, xyz in enumerate(coords)]
+    return list(executor.map(_sample_cif, jobs))
 
 
 def provide_features_by_signature(signature: str, result: tuple) -> None:

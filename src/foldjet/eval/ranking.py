@@ -488,9 +488,15 @@ def set_executor(executor: Any) -> None:
     The rows are the same either way: a sample's terms depend on its own mmCIF only.
     The batch worker sets one so that the DSSP surface of a seed's samples runs in
     parallel instead of on its single decode thread. None restores in-thread ranking.
+    The samples' mmCIF text is written on it too (`models.io.dense_atoms`).
     """
     global _EXECUTOR  # noqa: PLW0603 - one process-wide setting
     _EXECUTOR = executor
+
+
+def executor() -> Any:
+    """Return the executor `set_executor` set, None for in-thread work."""
+    return _EXECUTOR
 
 
 def _rank_one(job: tuple[int, str, float, float | None]) -> dict:
