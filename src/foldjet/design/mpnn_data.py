@@ -164,7 +164,7 @@ def select_units(
                 # a protein without a cluster is its own, per sequence
                 key = cluster or row["node_hashes"].split("|")[node]
                 clusters.append(cluster_ids.setdefault(key, len(cluster_ids)))
-            selected[name].append((row["unit_id"], clusters, int(novel == "True")))
+            selected[name].append((row["unit_id"], clusters, int(novel == "1")))
     return selected
 
 

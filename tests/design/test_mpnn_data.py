@@ -7,6 +7,7 @@ from foldjet.design.mpnn_data import (
     Split,
     collate,
     plan,
+    select_units,
     tag_range,
     unit_chains,
 )
@@ -95,3 +96,15 @@ def test_homologues_are_designed_together(tmp_path) -> None:
     split = _cache(tmp_path, clusters=[0, 0])
     item = split.sample(0, np.random.default_rng(0))
     assert item["designed"].all()
+
+
+def test_select_units_reads_split_flags(tmp_path) -> None:
+    (tmp_path / "split.tsv").write_text(
+        "unit_id\tsplit\tnovel_protein\na\ttrain\t\nb\tvalid\t1\nc\tvalid\t0\n"
+    )
+    header = "unit_id\tn_protein\tresolution\tnode_c40\tnode_hashes\n"
+    rows = "".join(f"{u}\t1\t2.0\tc{u}\th{u}\n" for u in "abc")
+    (tmp_path / "manifest_full.tsv").write_text(header + rows)
+    selected = select_units(tmp_path, 3.5)
+    assert [u[2] for u in selected["valid"]] == [1, 0]
+    assert [u[0] for u in selected["train"]] == ["a"]
