@@ -7,7 +7,10 @@ FoldJet runs twelve released AlphaFold3-family structure predictors through one 
 predictor reads the same input (a YAML file that may point at FASTA / MSA files, or AlphaFold 3's JSON format from Python;
 [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md)) and
 one CCD database. Each predictor is one entry in a table of its differences from AF3 (equations, checkpoint layout, confidence
-head; `DenseSpec` in the code), not a second implementation. The repository also
+head; `DenseSpec` in the code), not a second implementation. That design, one AF3 graph switched per release by named
+convention flags, together with the flag names, the porting oracle and the checkpoint layout, comes from Sergey Ovchinnikov's
+[af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now
+[sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax)); see [Acknowledgements](#acknowledgements). The repository also
 holds the benchmark harness of the paper (`benchmarks/paper/F1`..`F11`).
 
 Inference uses PyTorch; input preparation uses NumPy. No JAX, Haiku or Chex at inference, input preparation or weight conversion.
