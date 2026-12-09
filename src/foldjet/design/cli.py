@@ -193,7 +193,7 @@ def generate_command(
             out,
             num=num,
             seed=seed,
-            engine=use_engine,
+            lengths=rfd4.lengths_for_this_gpu() if use_engine else None,
             overrides=overrides,
         )
         runners = rfd4.generate(

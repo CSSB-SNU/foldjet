@@ -15,7 +15,7 @@ def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
         tmp_path / "out",
         num=3,
         seed=7,
-        engine=True,
+        lengths=rfd4.H100_LENGTHS,
         overrides=["batch_size=2"],
     )
     assert argv[0] == "rfd4-generate"
@@ -26,7 +26,7 @@ def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
 
 def test_plain_upstream_keeps_its_own_lengths():
     argv = rfd4.arguments(
-        Path("s.yaml"), Path("w"), Path("o"), num=1, seed=0, engine=False
+        Path("s.yaml"), Path("w"), Path("o"), num=1, seed=0, lengths=None
     )
     assert not any(a.startswith("compile_lengths") for a in argv)
 
