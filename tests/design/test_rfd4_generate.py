@@ -15,7 +15,7 @@ def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
         tmp_path / "out",
         num=3,
         seed=7,
-        lengths=rfd4.H100_LENGTHS,
+        lengths=rfd4.LENGTHS,
         overrides=["batch_size=2"],
     )
     assert argv[0] == "rfd4-generate"

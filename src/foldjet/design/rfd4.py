@@ -19,13 +19,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: Padded token counts given to the engine kernels; upstream pads each design up to one.
-#: The H100 kernels take steps of 64, the RTX 5090 ones upstream's finer steps.
-H100_LENGTHS = (128, 192, 256, 320, 384, 448, 512)
-RTX5090_LENGTHS = (128, 160, 192, 224, 256, 288, 320, 352, 384, 448, 512)
+#: Design models pad in steps of 64 tokens (folding models in steps of 128).
+LENGTHS = (128, 192, 256, 320, 384, 448, 512)
 
 #: CUDA capability -> (trunk backend, triangle-multiplication backend if different).
 _BACKENDS = {(9, 0): ("cuda", None), (12, 0): ("triton", "cuda")}
-_LENGTHS = {(9, 0): H100_LENGTHS, (12, 0): RTX5090_LENGTHS}
 
 
 def backends_for_this_gpu() -> tuple[str, str | None]:
@@ -44,9 +42,9 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
 
 
 def lengths_for_this_gpu() -> tuple[int, ...]:
-    """Return the padded token counts for the visible card."""
+    """Return the padded token counts, refusing a card without an engine trunk."""
     backends_for_this_gpu()  # the same refusal for an unsupported card
-    return _LENGTHS[torch.cuda.get_device_capability()]
+    return LENGTHS
 
 
 class TrunkRunner:
@@ -112,7 +110,7 @@ class TrunkRunner:
 def compile_blocks(module: torch.nn.Module) -> None:
     """Compile each trunk block, fusing the PyTorch operations between the kernels."""
     # one compiled graph per block and padded length; the default limit is 8
-    limit = 2 * len(RTX5090_LENGTHS)
+    limit = 2 * len(LENGTHS)
     torch._dynamo.config.cache_size_limit = max(  # noqa: SLF001
         torch._dynamo.config.cache_size_limit,  # noqa: SLF001
         limit,

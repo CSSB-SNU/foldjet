@@ -71,8 +71,8 @@ Needed, none of it installed by FoldJet:
 | `--compile/--no-compile` | `torch.compile` the engine trunk's blocks (default on). Costs a few seconds at the start of a run |
 | `--set key=value` | any further `rfd4-generate` override; repeatable |
 
-With the engine, designs are padded in steps of 64 on the H100 and of 32 (64 above 384) on the RTX 5090, up to 512 tokens
-(on the 5090 one trunk call takes 8.9 ms at 192 tokens and 14.1 ms at 256); longer ones need `--engine off`. The upstream refolding
+With the engine, designs are padded in steps of 64 tokens, up to 512
+(on the RTX 5090 one trunk call takes 8.8 ms at 192 tokens and 14.0 ms at 256); longer ones need `--engine off`. The upstream refolding
 metrics are switched off (`~metrics`). Designs already present in `--out` are skipped, as upstream does.
 
 ### Checked
