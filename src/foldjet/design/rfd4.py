@@ -13,6 +13,7 @@ import importlib
 import os
 import sys
 import types
+import warnings
 from typing import TYPE_CHECKING
 
 import torch
@@ -237,67 +238,179 @@ def _static_batch(leaves: list, spec: object) -> tuple[list[torch.Tensor], dict]
 
 
 class TrainStepRunner:
-    """Forward and backward of one training step, replayed from a CUDA graph.
+    """Forward and backward of one training step, replayed from CUDA graphs.
 
     ``step(batch)`` returns the scalar loss. The gradients accumulate into the
-    parameters' ``.grad`` (the replay zeroes them first); the optimizer stays outside.
-    One graph per batch layout, as :class:`NetworkRunner`; the features whose shapes
-    depend on the data run before each replay. The engine trunk must be tied
-    (``engine_trunk(share_parameters=True)``) and without its own graph.
+    parameters' ``.grad`` (call :meth:`zero_grads` before each optimizer step; the
+    optimizer stays outside).
+    One graph per batch layout and recycle depth (the number of recycles without
+    grad is part of the recorded operations); the features whose shapes depend on
+    the data run before each replay. What the graph cannot serve (more than
+    ``max_graphs`` layouts, a capture that fails) runs ``step`` eagerly, counted in
+    ``fallbacks``. The engine trunk must be tied (``engine_trunk(share_parameters=
+    True)``) and without its own graph.
+
+    The recipe is FoldJet's ``train.step_graph``: the gradient tensors exist before
+    the capture and are never replaced (zero them with ``zero_()``, not
+    ``set_to_none``); the caller's accumulated gradients and the RNG state survive the
+    warm-up (made for the first graph only: later graphs share its pool, next to which
+    an eager warm-up may not fit); the engine cache entries a capture builds are held
+    as long as the graph.
     """
 
     def __init__(
-        self, model: torch.nn.Module, step: Callable[[dict], torch.Tensor]
+        self,
+        model: torch.nn.Module,
+        step: Callable[[dict], torch.Tensor],
+        *,
+        max_graphs: int = 8,
     ) -> None:
         """Wrap ``model`` (its parameters get static gradients) and its ``step``."""
         self.model = model
         self.step = step
+        self.max_graphs = max_graphs
         self.graphs: dict = {}
-        self.calls = 0
+        self.failed: dict = {}
+        self.captures = self.replays = self.fallbacks = 0
         self._pool = None
         self._parameters = [p for p in model.parameters() if p.requires_grad]
         self._grads: list[torch.Tensor] = []
 
-    def _zero(self) -> None:
-        if any(
+    def _check_grads(self) -> None:
+        if self._grads and any(
             p.grad is not g for p, g in zip(self._parameters, self._grads, strict=True)
         ):
             msg = (
                 "a parameter's .grad was replaced after the capture: "
-                "zero gradients with set_to_none=False"
+                "zero gradients with zero_(), not set_to_none"
             )
             raise RuntimeError(msg)
-        torch._foreach_zero_(self._grads)
+
+    def zero_grads(self) -> None:
+        """Zero the gradients in place; the graphs keep accumulating into them."""
+        self._check_grads()
+        torch._foreach_zero_([p.grad for p in self._parameters if p.grad is not None])
 
     def __call__(self, batch: dict) -> torch.Tensor:
-        """Fill the gradients of ``batch``; returns its loss."""
+        """Add ``batch``'s gradients to the parameters' ``.grad``; return the loss."""
         from torch.utils._pytree import tree_flatten
 
-        self.calls += 1
         batch = dict(batch.items())
         leaves, spec = tree_flatten(batch)
-        key = (*NetworkRunner._layout(leaves, spec), self.model.training)  # noqa: SLF001
-        if key not in self.graphs:
-            self.graphs[key] = self._capture(leaves, spec)
-        graph, buffers, loss, hosted = self.graphs[key]
+        key = (
+            *NetworkRunner._layout(leaves, spec),  # noqa: SLF001
+            self.model.training,
+        )
+        entry = self.graphs.get(key)
+        if entry is None and key not in self.failed:
+            entry = self._try_capture(key, leaves, spec)
+        if entry is None:
+            return self._eager(batch)
+        self._check_grads()
+        graph, buffers, loss, hosted, _held = entry
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
         for buffer, value in zip(buffers, tensors, strict=True):
             buffer.copy_(value)
         for module, held in hosted:
             held.copy_(module(batch))
-        self._zero()
         graph.replay()
+        self.replays += 1
         return loss.clone()
+
+    def _eager(self, batch: dict) -> torch.Tensor:
+        self.fallbacks += 1
+        with torch.enable_grad():
+            loss = self.step(batch)
+            loss.backward()
+        return loss.detach()
+
+    def _try_capture(self, key: tuple, leaves: list, spec: object) -> tuple | None:
+        if len(self.graphs) >= self.max_graphs:
+            if not self.failed.get("full"):
+                warnings.warn(
+                    f"training step graphs: {len(self.graphs)} captured, a new layout "
+                    "runs eager (pad batches to few shapes)",
+                    stacklevel=3,
+                )
+                self.failed["full"] = "too many layouts"
+            return None
+        try:
+            entry = self._capture(leaves, spec)
+        except torch.OutOfMemoryError:
+            raise
+        except Exception as error:  # noqa: BLE001 - this layout runs eagerly from now on
+            warnings.warn(
+                f"training step graph capture failed ({type(error).__name__}: "
+                f"{str(error)[:300]}): this layout runs eagerly",
+                stacklevel=3,
+            )
+            self.failed[key] = str(error)
+            torch.cuda.synchronize()
+            return None
+        self.graphs[key] = entry
+        self.captures += 1
+        return entry
+
+    def _host_features(self, batch: dict) -> list:
+        """Compute the data-shaped features once, and make the network read them."""
+        hosted = [
+            (m, m(batch))
+            for m in self.model.nn.modules()
+            if type(m).__name__ in _OUTSIDE_THE_GRAPH
+        ]
+        for module, held in hosted:
+            module.forward = lambda _batch, held=held: held
+        return hosted
+
+    def _check_new_grads(self) -> None:
+        """Refuse a gradient made during the capture: it would live in the pool."""
+        pairs = list(zip(self._parameters, self._grads, strict=True))
+        if any(p.grad is not g for p, g in pairs):
+            for p, g in pairs:
+                p.grad = g
+            msg = "a parameter got a new .grad tensor during the capture"
+            raise RuntimeError(msg)
+
+    def _warm_up(self, run: Callable[[], torch.Tensor]) -> None:
+        """Eager steps on the static batch; the gradients and RNG state are put back."""
+        from foldjet_engine.capture import clear_weight_caches
+
+        device = torch.cuda.current_device()
+        rng_state = torch.cuda.get_rng_state(device)
+        saved = [
+            None if p.grad is None else p.grad.detach().clone()
+            for p in self._parameters
+        ]
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            run()  # the input checks, the engine's first-call work
+            clear_weight_caches()
+            for _ in range(2):
+                run()
+        torch.cuda.current_stream().wait_stream(side)
+        torch.cuda.synchronize()
+        for parameter, grad in zip(self._parameters, saved, strict=True):
+            if parameter.grad is None:
+                continue
+            if grad is None:
+                parameter.grad.zero_()
+            else:
+                parameter.grad.copy_(grad)
+        torch.cuda.set_rng_state(rng_state, device)
 
     def _capture(self, leaves: list, spec: object) -> tuple:
         global _INSIDE_STEP_GRAPH  # noqa: PLW0603
-        from foldjet_engine.capture import clear_weight_caches, mutable_weights
+        from foldjet_engine.capture import mutable_weights
+
+        from foldjet.modules.engine import capture as engine_capture
 
         amp = (
             torch.get_autocast_dtype("cuda")
             if torch.is_autocast_enabled("cuda")
             else None
         )
+        marks = engine_capture.cache_marks()
         with (
             torch.inference_mode(mode=False),
             torch.enable_grad(),
@@ -323,28 +436,14 @@ class TrainStepRunner:
             _INSIDE_STEP_GRAPH = True
             features = None
             try:
-                side = torch.cuda.Stream()
-                side.wait_stream(torch.cuda.current_stream())
-                with torch.cuda.stream(side):
-                    run()  # the input checks, the engine's first-call work
-                    clear_weight_caches()
-                    for _ in range(2):
-                        self._zero()
-                        run()
-                torch.cuda.current_stream().wait_stream(side)
-                hosted = [
-                    (m, m(batch))
-                    for m in self.model.nn.modules()
-                    if type(m).__name__ in _OUTSIDE_THE_GRAPH
-                ]
-                for module, held in hosted:
-                    module.forward = lambda _batch, held=held: held
+                if not self.graphs:
+                    self._warm_up(run)
+                hosted = self._host_features(batch)
                 features = importlib.import_module("rfproteina.nn.feature_factory")
                 features.torch = _compiling_torch()
                 if self._pool is None:
                     self._pool = torch.cuda.graph_pool_handle()
                 graph = torch.cuda.CUDAGraph()
-                self._zero()
                 with (
                     _no_gc(),
                     torch.cuda.graph(
@@ -359,7 +458,9 @@ class TrainStepRunner:
                 for module in self.model.nn.modules():
                     if type(module).__name__ in _OUTSIDE_THE_GRAPH:
                         module.__dict__.pop("forward", None)
-        return graph, buffers, loss, hosted
+        torch.cuda.synchronize()
+        self._check_new_grads()
+        return graph, buffers, loss, hosted, engine_capture.hold_new(marks)
 
 
 class TrunkRunner:
