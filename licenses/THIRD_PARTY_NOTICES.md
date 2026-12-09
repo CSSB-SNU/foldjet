@@ -37,6 +37,10 @@ Earlier FoldJet versions carried code of AlphaFold 3 v3.0.1 (https://github.com/
 - The AF3 test oracles (`tests/references/forward_oracles.json`, frozen forward bodies) are gone; the tests compare against
   stored output values (`tests/references/forward_fixtures.pt`, tensors only).
 
+AlphaFold 3 v3.0.1 itself stays under CC BY-NC-SA 4.0. DeepMind re-licensed the AlphaFold 3 code to Apache-2.0 in commit
+`7b197fe` (2026-06-09, first tag v3.0.3; the weights' terms are unchanged), so the same code is now available under Apache-2.0 from
+v3.0.3 on. This does not change what earlier FoldJet versions carried, which came from v3.0.1.
+
 The AlphaFold 3 *model parameters* have their own non-commercial terms, unaffected by any code licence.
 
 ## af3-any-model (Apache-2.0)
