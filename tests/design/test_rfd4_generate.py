@@ -21,7 +21,8 @@ def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
     assert argv[0] == "rfd4-generate"
     assert f"inputs='{spec.resolve()}'" in argv
     assert {"num_replicates=3", "seed=7", "~metrics"} <= set(argv)
-    assert argv[-2:] == ["compile_lengths=[128,256,384,512]", "batch_size=2"]
+    lengths = "compile_lengths=[128,192,256,320,384,448,512]"
+    assert argv[-2:] == [lengths, "batch_size=2"]
 
 
 def test_plain_upstream_keeps_its_own_lengths():

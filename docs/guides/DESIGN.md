@@ -71,8 +71,8 @@ Needed, none of it installed by FoldJet:
 | `--compile/--no-compile` | `torch.compile` the engine trunk's blocks (default on). Costs a few seconds at the start of a run |
 | `--set key=value` | any further `rfd4-generate` override; repeatable |
 
-With the engine, designs are padded to 128, 256, 384 or 512 tokens on the H100, and in steps of 32 (64 above 384) up to 512 on
-the RTX 5090 (there one trunk call takes 8.9 ms at 192 tokens and 14.1 ms at 256); longer ones need `--engine off`. The upstream refolding
+With the engine, designs are padded in steps of 64 on the H100 and of 32 (64 above 384) on the RTX 5090, up to 512 tokens
+(on the 5090 one trunk call takes 8.9 ms at 192 tokens and 14.1 ms at 256); longer ones need `--engine off`. The upstream refolding
 metrics are switched off (`~metrics`). Designs already present in `--out` are skipped, as upstream does.
 
 ### Checked
@@ -93,5 +93,9 @@ against upstream in fp32 on these inputs was at least as good as upstream's bf16
 The table was measured without `--compile`. With it, on the same example, the rate after the first design rose from 0.51 to 0.59
 designs/s and the 8-design total did not change; one trunk call went from 7.8 to 6.45 ms (256 tokens), and the trunk error against
 fp32 on real inputs did not grow. Compiled and uncompiled runs give different coordinates (rounding).
+
+With the current defaults (compile, graph, padding in steps of 64), 32 designs of the same example took 62 s of sampling and 87 s
+for the whole command, against 115 s and 140 s for `--engine off` with its compile cache warm. Padding in steps of 64 instead of
+128 changed little there (62 s against 63 s): a third of the designs fit the shorter shape, which has to be compiled too.
 
 On the RTX 5090 the trunk and the graph replay are tested, the full command has not been run.

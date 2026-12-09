@@ -19,8 +19,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: Padded token counts given to the engine kernels; upstream pads each design up to one.
-#: The H100 kernels take multiples of 128, the RTX 5090 ones upstream's finer steps.
-H100_LENGTHS = (128, 256, 384, 512)
+#: The H100 kernels take steps of 64, the RTX 5090 ones upstream's finer steps.
+H100_LENGTHS = (128, 192, 256, 320, 384, 448, 512)
 RTX5090_LENGTHS = (128, 160, 192, 224, 256, 288, 320, 352, 384, 448, 512)
 
 #: CUDA capability -> (trunk backend, triangle-multiplication backend if different).
