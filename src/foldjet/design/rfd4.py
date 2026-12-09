@@ -96,6 +96,10 @@ class TrunkRunner:
                 for _ in range(2):
                     self.module(*buffers)
                 clear_weight_caches()
+                if getattr(self.module, "backend", None) == "triton":
+                    # makes the weight forms a capture reads instead of rebuilding
+                    # them in every replay (the engine keeps those allocated)
+                    self.module(*buffers)
                 if self._pool is None:
                     self._pool = torch.cuda.graph_pool_handle()
                 graph = torch.cuda.CUDAGraph()
