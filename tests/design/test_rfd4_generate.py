@@ -128,3 +128,17 @@ def test_tie_parameters_shares_the_source_parameters_under_saved_names():
     with torch.no_grad():
         source.up.weight.add_(1.0)
     assert torch.equal(target.engine.ours, source.up.weight)
+
+
+def test_signed_volume_loss_without_the_host_check_equals_upstreams():
+    import torch
+
+    upstream = pytest.importorskip("rfproteina.flow_matching.signed_volume_loss")
+    generator = torch.Generator().manual_seed(0)
+    predicted = torch.randn(2, 12, 3, generator=generator)
+    reference = torch.randn(2, 12, 3, generator=generator)
+    indices = torch.randint(-1, 12, (2, 12, 4), generator=generator)
+    supervised = torch.rand(2, 12, generator=generator) > 0.2
+    expected = upstream.signed_volume_loss(predicted, reference, indices, supervised)
+    got = rfd4._signed_volume_loss(predicted, reference, indices, supervised)
+    assert torch.allclose(got, expected)
