@@ -13,6 +13,7 @@ from foldjet.batch.cli import fold_batch_command
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
 from foldjet.models.io.options import FoldArguments, fold_command
+from foldjet.scaling import scaling_command
 
 
 @click.group(
@@ -29,6 +30,7 @@ def app() -> None:
 
 app.add_command(fold_command)
 app.add_command(fold_batch_command)
+app.add_command(scaling_command)
 app.add_command(weights)
 
 

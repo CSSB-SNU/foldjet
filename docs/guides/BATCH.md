@@ -62,6 +62,25 @@ residues, MSA + templates). The JSON run records differ only in run metadata: th
   run: faster on small targets, but the samples are other (equally valid) draws than one by one, so the byte equality above holds only for
   the default 1.
 
+### One input at many seeds: `foldjet scaling`
+
+Inference scaling on one target (AlphaFold 3's `modelSeeds`: N trunk seeds x K samples, every sample ranked) is `fold-batch` reduced to one
+input on one GPU, without the parent / worker split, the scheduler, resume markers or per-seed input records:
+
+```bash
+foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out runs/5i28-scaling     # seeds 1..100; also "1-100" or "7,42,99"
+```
+
+- The input is read, validated and MSA-capped once; forked feature processes featurise the next seeds (only the reference conformers and
+  the seed differ) while the GPU folds. Each seed runs its own trunk (its MSA rows drawn by that seed); diffusion seed = trunk seed.
+- A decode thread ranks and writes a seed while the GPU runs the next one; the samples' mmCIF text and ranking terms are computed on a
+  forked pool, so the decode never holds the GIL the GPU thread needs to launch the trunk.
+- A seed's samples are byte-identical to `fold-batch --seeds s` / `foldjet fold --seed s` with the same configuration.
+- Outputs: `ranking_scores.csv` (seed, sample, ranking score, pTM, ipTM, disorder, clash, mean pLDDT), `best.json`, `timings.json`
+  (per seed: featurisation, wait, host and GPU time of trunk and sampler), and the structures of the best seed (`--save best`, default),
+  every seed (`all`) or none. `--config` takes a model config as `foldjet fold`; without one, the FoldBench runner's (bf16, CUDA graphs,
+  size buckets, no compile). Measured: [records/5i28_seed_scaling_h100_20261209.md](../records/5i28_seed_scaling_h100_20261209.md).
+
 ## Speed
 
 The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--recycles`, `--steps`, `--msa-depth`,
