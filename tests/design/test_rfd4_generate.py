@@ -74,3 +74,19 @@ def test_graph_runner_matches_eager_calls_for_every_padding_mask(compile_blocks)
         # a later call must not overwrite what an earlier one returned
         assert all(torch.equal(returned, copy) for returned, copy in kept)
     assert len(runner.graphs) == 1
+
+
+def test_network_graph_layout_follows_shapes_and_scalars_not_values():
+    import torch
+    from torch.utils._pytree import tree_flatten
+
+    from foldjet.design.rfd4 import NetworkRunner
+
+    def key(batch: dict) -> tuple:
+        leaves, spec = tree_flatten(batch)
+        return NetworkRunner._layout(leaves, spec)
+
+    base = {"x": torch.zeros(1, 64), "n_recycle": 2}
+    assert key(base) == key({"x": torch.ones(1, 64), "n_recycle": 2})
+    assert key(base) != key({"x": torch.zeros(1, 128), "n_recycle": 2})
+    assert key(base) != key({"x": torch.zeros(1, 64), "n_recycle": 4})

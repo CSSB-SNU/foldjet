@@ -8,8 +8,11 @@ Everything but the trunk step (inputs, sampler, autoencoder, writers) is the ups
 from __future__ import annotations
 
 import contextlib
+import gc
+import importlib
 import os
 import sys
+import types
 from typing import TYPE_CHECKING
 
 import torch
@@ -47,6 +50,173 @@ def lengths_for_this_gpu() -> tuple[int, ...]:
     return LENGTHS
 
 
+#: Set while a whole sampling step is being captured: the trunk then runs inside
+#: that graph instead of capturing (or replaying) one of its own.
+_INSIDE_STEP_GRAPH = False
+
+#: Upstream features whose tensor shapes depend on the data; they run before the replay.
+_OUTSIDE_THE_GRAPH = frozenset(
+    {
+        "CoordGroupSeqFeat",
+        "ChiralitySeqFeat",
+        "ConditionalAtom37NanometersInternalCoorsSeqFeat",
+    }
+)
+
+
+@contextlib.contextmanager
+def _no_gc() -> Iterator[None]:
+    """No garbage collection during a capture: a collected tensor frees CUDA memory."""
+    gc.collect()
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
+def _compiling_torch() -> types.ModuleType:
+    """``torch`` as one module sees it while capturing: ``is_compiling()`` is true."""
+    view = types.ModuleType("torch")
+    view.__getattr__ = lambda name: getattr(torch, name)  # type: ignore[method-assign]
+    names = {n: getattr(torch.compiler, n) for n in dir(torch.compiler)}
+    names["is_compiling"] = lambda: True
+    view.compiler = types.SimpleNamespace(**names)
+    return view
+
+
+class NetworkRunner:
+    """The upstream network call of one sampling step, replayed from a CUDA graph.
+
+    One graph per batch layout (tensor shapes, scalar entries, recycle depth). The
+    feature code and heads around the trunk then cost one launch, not ~2000.
+    """
+
+    def __init__(self, model: torch.nn.Module) -> None:
+        """Wrap the upstream ``Proteina`` model."""
+        self.model = model
+        self.graphs: dict = {}
+        self.calls = 0
+        self._pool = None
+
+    @staticmethod
+    def _layout(leaves: list, spec: object) -> tuple:
+        """Return what a graph is specific to: shapes, scalar values, tree shape."""
+        parts = []
+        for leaf in leaves:
+            if isinstance(leaf, torch.Tensor):
+                parts.append((tuple(leaf.shape), leaf.dtype, leaf.device))
+            elif isinstance(leaf, bool | int | float):
+                parts.append(leaf)
+            else:  # names for logging only: the network does not read them
+                parts.append(type(leaf).__name__)
+        amp = (
+            torch.get_autocast_dtype("cuda")
+            if torch.is_autocast_enabled("cuda")
+            else None
+        )
+        return (spec, tuple(parts), amp)
+
+    def __call__(self, batch: dict) -> dict:
+        """``model.nn(batch)``, through the captured graph."""
+        from torch.utils._pytree import tree_flatten, tree_map
+
+        self.calls += 1
+        # upstream's batch is its own mapping class, which a pytree takes as one leaf
+        batch = dict(batch.items())
+        leaves, spec = tree_flatten(batch)
+        key = self._layout(leaves, spec)
+        if key not in self.graphs:
+            self.graphs[key] = self._capture(leaves, spec)
+        graph, buffers, outputs, hosted = self.graphs[key]
+        tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
+        for buffer, value in zip(buffers, tensors, strict=True):
+            buffer.copy_(value)
+        # the features no graph can hold, as upstream draws them
+        for module, held in hosted:
+            held.copy_(module(batch))
+        graph.replay()
+        # the next replay overwrites the graph's outputs; the sampler keeps them
+        return tree_map(
+            lambda x: x.clone() if isinstance(x, torch.Tensor) else x, outputs
+        )
+
+    def _capture(self, leaves: list, spec: object) -> tuple:
+        global _INSIDE_STEP_GRAPH  # noqa: PLW0603
+        from foldjet_engine.capture import clear_weight_caches
+        from torch.utils._pytree import tree_unflatten
+
+        amp = (
+            torch.get_autocast_dtype("cuda")
+            if torch.is_autocast_enabled("cuda")
+            else None
+        )
+        with torch.inference_mode(mode=False), torch.no_grad():
+            buffers = [
+                torch.empty_like(leaf)
+                for leaf in leaves
+                if isinstance(leaf, torch.Tensor)
+            ]
+            static = []
+            fresh = iter(buffers)
+            for leaf in leaves:
+                if isinstance(leaf, torch.Tensor):
+                    buffer = next(fresh)
+                    buffer.copy_(leaf)
+                    static.append(buffer)
+                else:
+                    static.append(leaf)
+            batch = tree_unflatten(static, spec)
+            context = (
+                torch.autocast("cuda", dtype=amp, cache_enabled=False)
+                if amp
+                else contextlib.nullcontext()
+            )
+            _INSIDE_STEP_GRAPH = True
+            features = None
+            try:
+                with context:
+                    for _ in range(2):
+                        self.model.nn(batch)  # these run the input checks
+                    clear_weight_caches()
+                    self.model.nn(batch)  # forms a capture reads are built outside it
+                    # the shapes of these depend on the data (a `unique`, a random
+                    # relabelling per call): computed eagerly before every replay
+                    hosted = [
+                        (m, m(batch))
+                        for m in self.model.nn.modules()
+                        if type(m).__name__ in _OUTSIDE_THE_GRAPH
+                    ]
+                    for module, held in hosted:
+                        module.forward = lambda _batch, held=held: held
+                    # upstream's feature code skips its input checks (they read tensors
+                    # back to the host) while compiling; a capture cannot read back
+                    # either. Only that module is told, not the engine's.
+                    features = importlib.import_module("rfproteina.nn.feature_factory")
+                    features.torch = _compiling_torch()
+                    if self._pool is None:
+                        self._pool = torch.cuda.graph_pool_handle()
+                    graph = torch.cuda.CUDAGraph()
+                    # thread_local: the data loader's pinning thread may touch CUDA
+                    with (
+                        _no_gc(),
+                        torch.cuda.graph(
+                            graph, pool=self._pool, capture_error_mode="thread_local"
+                        ),
+                    ):
+                        outputs = self.model.nn(batch)
+            finally:
+                if features is not None:
+                    features.torch = torch
+                _INSIDE_STEP_GRAPH = False
+                for module in self.model.nn.modules():
+                    if type(module).__name__ in _OUTSIDE_THE_GRAPH:
+                        module.__dict__.pop("forward", None)
+        return graph, buffers, outputs, hosted
+
+
 class TrunkRunner:
     """One trunk module, called directly or replayed from a CUDA graph per shape."""
 
@@ -61,7 +231,7 @@ class TrunkRunner:
     def __call__(self, *inputs: torch.Tensor) -> tuple[torch.Tensor, ...]:
         """``module(*inputs)``, through the captured graph when graphs are on."""
         self.calls += 1
-        if not self.graph:
+        if not self.graph or _INSIDE_STEP_GRAPH:
             return self.module(*inputs)
         amp = (
             torch.get_autocast_dtype("cuda")
@@ -104,8 +274,11 @@ class TrunkRunner:
                     self._pool = torch.cuda.graph_pool_handle()
                 graph = torch.cuda.CUDAGraph()
                 # thread_local: the data loader's pinning thread may touch CUDA
-                with torch.cuda.graph(
-                    graph, pool=self._pool, capture_error_mode="thread_local"
+                with (
+                    _no_gc(),
+                    torch.cuda.graph(
+                        graph, pool=self._pool, capture_error_mode="thread_local"
+                    ),
                 ):
                     outputs = self.module(*buffers)
         return graph, buffers, outputs
@@ -125,20 +298,37 @@ def compile_blocks(module: torch.nn.Module) -> None:
 
 
 @contextlib.contextmanager
-def engine_trunk(*, graph: bool, compile: bool) -> Iterator[list[TrunkRunner]]:  # noqa: A002
+def engine_trunk(
+    *,
+    graph: bool,
+    compile: bool,  # noqa: A002
+    network: bool = True,
+) -> Iterator[list[TrunkRunner]]:
     """Run the upstream model's trunk step on ``RFD4Trunk`` inside this context.
 
+    With ``graph`` the trunk is replayed from CUDA graphs; with ``network`` as well, the
+    whole network call of a sampling step is (and the trunk runs inside that graph).
     Yields the runners built so far, one per upstream model.
     """
     from foldjet_engine.modules import RFD4Trunk, load_rfd4_trunk_state_dict
     from rfproteina.nn.local_latents_transformer import LocalLatentsTransformer
+    from rfproteina.proteina import Proteina
 
     backend, trimul_backend = backends_for_this_gpu()
     runners: list[TrunkRunner] = []
     saved = (
         LocalLatentsTransformer._trunk_step,  # noqa: SLF001
         LocalLatentsTransformer.reserve_shape_cache,
+        Proteina.call_nn,
     )
+
+    def call_nn(model, batch, n_recycle):  # noqa: ANN001, ANN202 - upstream's signature
+        batch["n_recycle"] = n_recycle
+        runner = model.__dict__.get("_foldjet_network")
+        if runner is None:
+            runner = model.__dict__["_foldjet_network"] = NetworkRunner(model)
+            runners.append(runner)
+        return runner(batch)
 
     def step(model, s, z, c, seq_mask):  # noqa: ANN001, ANN202 - upstream's signature
         runner = model.__dict__.get("_foldjet_trunk")
@@ -158,12 +348,15 @@ def engine_trunk(*, graph: bool, compile: bool) -> Iterator[list[TrunkRunner]]: 
     LocalLatentsTransformer._trunk_step = step  # noqa: SLF001
     # upstream would torch.compile its own trunk here; the length padding stays
     LocalLatentsTransformer.reserve_shape_cache = lambda _self, _lengths: None
+    if graph and network:
+        Proteina.call_nn = call_nn
     try:
         yield runners
     finally:
         (
             LocalLatentsTransformer._trunk_step,  # noqa: SLF001
             LocalLatentsTransformer.reserve_shape_cache,
+            Proteina.call_nn,
         ) = saved
 
 
@@ -207,7 +400,8 @@ def generate(
     engine: bool,
     graph: bool,
     compile: bool = True,  # noqa: A002
-) -> list[TrunkRunner]:
+    network: bool = True,
+) -> list[TrunkRunner | NetworkRunner]:
     """Run upstream generation with ``argv``; returns the engine runners it used."""
     try:
         from script_utils.entrypoints import generate as upstream
@@ -225,7 +419,7 @@ def generate(
     sys.argv = argv
     try:
         with (
-            engine_trunk(graph=graph, compile=compile)
+            engine_trunk(graph=graph, compile=compile, network=network)
             if engine
             else contextlib.nullcontext([])
         ) as runners:

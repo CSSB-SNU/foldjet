@@ -68,6 +68,7 @@ Needed, none of it installed by FoldJet:
 | `--num`, `--seed` | designs per input entry; random seed (default 0) |
 | `--engine auto\|off` | `auto` (default): engine trunk, H100 and RTX 5090 only. `off`: plain upstream, with its own `torch.compile` |
 | `--graph/--no-graph` | replay the engine trunk from one CUDA graph per padded shape (default on) |
+| `--network-graph/--no-network-graph` | with `--graph`: replay the whole network call of a sampling step as one graph, not only the trunk. Default: on from 64 designs. A graph is captured per recycle depth and padded length (about 1 s each, 12 for the example on an H100); a replayed step takes 20.7 ms instead of 27.5 ms, so 32 designs break even (93 s against 94 s) and larger runs gain. The sampled structures differ from the trunk-only mode at the same seed (the captures draw random numbers), the network output of a replay equals the eager call |
 | `--compile/--no-compile` | `torch.compile` the engine trunk's blocks (default on). Costs a few seconds at the start of a run |
 | `--set key=value` | any further `rfd4-generate` override; repeatable |
 

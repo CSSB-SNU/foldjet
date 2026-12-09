@@ -8,6 +8,10 @@ from pathlib import Path
 
 import rich_click as click
 
+#: H100, 32 designs: the whole-step graphs save 6.8 ms of 27.5 ms per step but cost
+#: 12 captures of ~1 s, so the wall time breaks even near 32; larger runs gain.
+NETWORK_GRAPH_FROM = 64
+
 
 @click.group("design")
 def design() -> None:
@@ -157,6 +161,15 @@ def score_command(
     help="Replay the engine trunk from CUDA graphs.",
 )
 @click.option(
+    "--network-graph/--no-network-graph",
+    "network",
+    default=None,
+    help=(
+        "With --graph: replay the whole network call of a sampling step as one graph "
+        f"(default: on from {NETWORK_GRAPH_FROM} designs; a capture costs ~1 s)."
+    ),
+)
+@click.option(
     "--compile/--no-compile",
     "compile_",
     default=True,
@@ -179,6 +192,7 @@ def generate_command(
     seed: int,
     engine: str,
     graph: bool,
+    network: bool | None,
     compile_: bool,
     overrides: tuple[str, ...],
 ) -> int:
@@ -197,13 +211,20 @@ def generate_command(
             overrides=overrides,
         )
         runners = rfd4.generate(
-            argv, weights=weights, engine=use_engine, graph=graph, compile=compile_
+            argv,
+            weights=weights,
+            engine=use_engine,
+            graph=graph,
+            compile=compile_,
+            network=num >= NETWORK_GRAPH_FROM if network is None else network,
         )
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
     if use_engine:
         click.echo(
-            f"engine trunk: {sum(r.calls for r in runners)} calls, "
+            f"engine trunk: {sum(r.calls for r in runners if hasattr(r, 'module'))} "
+            f"direct calls, {sum(r.calls for r in runners if hasattr(r, 'model'))} "
+            f"network calls, "
             f"{sum(len(r.graphs) for r in runners)} CUDA graphs",
             err=True,
         )
