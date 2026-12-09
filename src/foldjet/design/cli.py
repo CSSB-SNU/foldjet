@@ -157,6 +157,13 @@ def score_command(
     help="Replay the engine trunk from CUDA graphs.",
 )
 @click.option(
+    "--compile/--no-compile",
+    "compile_",
+    default=True,
+    show_default=True,
+    help="torch.compile the engine trunk's blocks.",
+)
+@click.option(
     "--set",
     "overrides",
     multiple=True,
@@ -172,6 +179,7 @@ def generate_command(
     seed: int,
     engine: str,
     graph: bool,
+    compile_: bool,
     overrides: tuple[str, ...],
 ) -> int:
     """Generate RFD4-Proteina designs from SPEC (an rfd4-proteina input YAML)."""
@@ -188,7 +196,9 @@ def generate_command(
             engine=use_engine,
             overrides=overrides,
         )
-        runners = rfd4.generate(argv, weights=weights, engine=use_engine, graph=graph)
+        runners = rfd4.generate(
+            argv, weights=weights, engine=use_engine, graph=graph, compile=compile_
+        )
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
     if use_engine:

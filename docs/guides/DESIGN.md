@@ -68,6 +68,7 @@ Needed, none of it installed by FoldJet:
 | `--num`, `--seed` | designs per input entry; random seed (default 0) |
 | `--engine auto\|off` | `auto` (default): engine trunk, H100 and RTX 5090 only. `off`: plain upstream, with its own `torch.compile` |
 | `--graph/--no-graph` | replay the engine trunk from one CUDA graph per padded shape (default on) |
+| `--compile/--no-compile` | `torch.compile` the engine trunk's blocks (default on). Costs a few seconds at the start of a run |
 | `--set key=value` | any further `rfd4-generate` override; repeatable |
 
 With the engine, designs are padded to 128, 256, 384 or 512 tokens, so longer ones need `--engine off`. The upstream refolding
@@ -87,5 +88,9 @@ H100, released weights, upstream's PD-L1 binder example, 8 designs of different 
 The engine rows had the H100 kernel extensions already built. Atom coordinates with and without the graph are identical. The
 designs are not identical to upstream's: bf16 arithmetic differs, as it does between upstream's bf16 and fp32 runs. Trunk accuracy
 against upstream in fp32 on these inputs was at least as good as upstream's bf16. Design quality (refolding) was not assessed.
+
+The table was measured without `--compile`. With it, on the same example, the rate after the first design rose from 0.51 to 0.59
+designs/s and the 8-design total did not change; one trunk call went from 7.8 to 6.45 ms (256 tokens), and the trunk error against
+fp32 on real inputs did not grow. Compiled and uncompiled runs give different coordinates (rounding).
 
 On the RTX 5090 the trunk and the graph replay are tested, the full command has not been run.

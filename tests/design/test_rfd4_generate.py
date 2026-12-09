@@ -31,7 +31,8 @@ def test_plain_upstream_keeps_its_own_lengths():
     assert not any(a.startswith("compile_lengths") for a in argv)
 
 
-def test_graph_runner_matches_eager_calls_for_every_padding_mask():
+@pytest.mark.parametrize("compile_blocks", [False, True])
+def test_graph_runner_matches_eager_calls_for_every_padding_mask(compile_blocks):
     """As in the sampler: inference mode, bf16 autocast, one shape, many lengths."""
     torch = pytest.importorskip("torch")
     modules = pytest.importorskip("foldjet_engine.modules")
@@ -47,6 +48,8 @@ def test_graph_runner_matches_eager_calls_for_every_padding_mask():
             if parameter.requires_grad and not parameter.any():
                 parameter.normal_(std=0.02)
     module = module.cuda().eval()
+    if compile_blocks:
+        rfd4.compile_blocks(module)
     runner = rfd4.TrunkRunner(module, graph=True)
     config = modules.RFD4TrunkConfig()
     length = 256

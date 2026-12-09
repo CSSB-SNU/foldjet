@@ -100,8 +100,15 @@ class TrunkRunner:
         return graph, buffers, outputs
 
 
+def compile_blocks(module: torch.nn.Module) -> None:
+    """Compile each trunk block, fusing the PyTorch operations between the kernels."""
+    for block in (*module.transformer_layers, *module.pair_update_layers):
+        if block is not None:
+            block.compile(dynamic=False)
+
+
 @contextlib.contextmanager
-def engine_trunk(*, graph: bool) -> Iterator[list[TrunkRunner]]:
+def engine_trunk(*, graph: bool, compile: bool) -> Iterator[list[TrunkRunner]]:  # noqa: A002
     """Run the upstream model's trunk step on ``RFD4Trunk`` inside this context.
 
     Yields the runners built so far, one per upstream model.
@@ -123,6 +130,8 @@ def engine_trunk(*, graph: bool) -> Iterator[list[TrunkRunner]]:
                 module = RFD4Trunk(backend=backend, trimul_backend=trimul_backend)
                 load_rfd4_trunk_state_dict(module, model.state_dict())
                 module = module.to(s.device).eval()
+                if compile:
+                    compile_blocks(module)
             # not a submodule: the pipeline's state dict stays upstream's
             runner = TrunkRunner(module, graph=graph)
             model.__dict__["_foldjet_trunk"] = runner
@@ -172,7 +181,12 @@ def arguments(
 
 
 def generate(
-    argv: list[str], *, weights: Path, engine: bool, graph: bool
+    argv: list[str],
+    *,
+    weights: Path,
+    engine: bool,
+    graph: bool,
+    compile: bool = True,  # noqa: A002
 ) -> list[TrunkRunner]:
     """Run upstream generation with ``argv``; returns the engine runners it used."""
     try:
@@ -191,7 +205,9 @@ def generate(
     sys.argv = argv
     try:
         with (
-            engine_trunk(graph=graph) if engine else contextlib.nullcontext([])
+            engine_trunk(graph=graph, compile=compile)
+            if engine
+            else contextlib.nullcontext([])
         ) as runners:
             upstream()
     finally:
