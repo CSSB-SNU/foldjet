@@ -125,6 +125,81 @@ def score_command(
     return 0
 
 
+@design.command("train")
+@click.option(
+    "--weights",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it).",
+)
+@click.option(
+    "--data",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Upstream's DATA_PATH (the tutorial reads DATA/test_dataset).",
+)
+@click.option(
+    "--out",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Run directory: logs and checkpoints.",
+)
+@click.option(
+    "--experiment",
+    default="tutorial/finetune_test_dataset",
+    show_default=True,
+    help="Upstream experiment configuration.",
+)
+@click.option(
+    "--engine",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["auto", "off"]),
+    help="auto: trunk on foldjet-engine (H100, RTX 5090). off: upstream's trunk.",
+)
+@click.option(
+    "--graph/--no-graph",
+    default=True,
+    show_default=True,
+    help="Run the forward and backward of a step as a CUDA graph.",
+)
+@click.option(
+    "--set",
+    "overrides",
+    multiple=True,
+    metavar="KEY=VALUE",
+    help="Further rfd4-train override; repeatable.",
+)
+def train_command(
+    *,
+    weights: Path,
+    data: Path,
+    out: Path,
+    experiment: str,
+    engine: str,
+    graph: bool,
+    overrides: tuple[str, ...],
+) -> int:
+    """Train RFD4-Proteina's flow model with upstream's Lightning run (one GPU)."""
+    try:
+        from foldjet.design import rfd4_train
+
+        argv = rfd4_train.arguments(
+            weights, out, experiment=experiment, overrides=overrides
+        )
+        runners = rfd4_train.train(
+            argv, data=data, engine=engine == "auto", graph=graph
+        )
+        for runner in runners:
+            click.echo(
+                f"training step graphs: {runner.captures} captured, "
+                f"{runner.replays} replayed, {runner.fallbacks} steps eager"
+            )
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    return 0
+
+
 @design.command("generate")
 @click.argument("spec", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option(

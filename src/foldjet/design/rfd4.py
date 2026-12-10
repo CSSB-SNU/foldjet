@@ -16,6 +16,7 @@ import types
 import warnings
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import torch
 
 if TYPE_CHECKING:
@@ -237,40 +238,6 @@ class NetworkRunner:
         return graph, buffers, outputs, hosted
 
 
-#: the per-element group ranks of the batch being traced (see ``graph_safe_training``)
-_GROUP_RANKS: list[torch.Tensor | None] = [None]
-
-
-def _stochastic_offset(
-    self: Any,
-    x: torch.Tensor,
-    emit_mask: torch.Tensor | None,
-    offset_mask: torch.Tensor | None,
-    group_ids: torch.Tensor | None = None,
-) -> torch.Tensor:
-    """``RDNFlowMatcher._apply_stochastic_offset`` with a fixed shape.
-
-    Upstream draws one offset per ``unique`` group in a Python loop (a host read and a
-    data-dependent count). Here one table of ``n`` offsets per batch element is drawn
-    and each token takes its group's row: the same distribution (independent per
-    element and group), another random stream.
-    """
-    if offset_mask is None:
-        return x
-    scale = self.stochastic_centering_scale
-    if group_ids is None:
-        noise = torch.randn(*x.shape[:-2], x.shape[-1], device=x.device)
-        x = x + scale * noise.unsqueeze(-2) * offset_mask[..., None].float()
-    else:
-        table = torch.randn(*x.shape[:-1], x.shape[-1], device=x.device)  # [*, n, d]
-        index = group_ids[..., None].expand_as(x)
-        picked = torch.gather(table, -2, index)
-        x = x + scale * picked * offset_mask[..., None].float()
-    if emit_mask is not None:
-        x = x * emit_mask[..., None]
-    return x
-
-
 _MIN_VOLUME = 0.1
 
 
@@ -313,93 +280,73 @@ def _signed_volume_loss(
 
 
 @contextlib.contextmanager
-def graph_safe_training() -> Iterator[None]:
-    """Replace the three host-bound steps of upstream's training loss.
+def graph_safe_loss() -> Iterator[None]:
+    """Replace the one host-bound step of upstream's flow-matching loss.
 
-    The per-group stochastic offset and the signed-volume loss's finiteness check read
-    the data on the host; the group ids (``torch.unique``) have a data-dependent size.
-    The ids come from ``prepare_training_batch`` instead. Used for the eager step too,
-    so both draw the same way.
+    The signed-volume loss checks the reference's finiteness on the host.
     """
     from rfproteina.flow_matching import product_space_flow_matcher as product
-    from rfproteina.flow_matching.rdn_flow_matcher import RDNFlowMatcher
 
-    saved = (
-        RDNFlowMatcher._compose_group_ids,  # noqa: SLF001
-        RDNFlowMatcher._apply_stochastic_offset,  # noqa: SLF001
-        product.signed_volume_loss,
-    )
-    RDNFlowMatcher._compose_group_ids = lambda _self, _groups: _GROUP_RANKS[0]  # noqa: SLF001
-    RDNFlowMatcher._apply_stochastic_offset = _stochastic_offset  # noqa: SLF001
+    saved = product.signed_volume_loss
     product.signed_volume_loss = _signed_volume_loss
     try:
         yield
     finally:
-        (
-            RDNFlowMatcher._compose_group_ids,  # noqa: SLF001
-            RDNFlowMatcher._apply_stochastic_offset,  # noqa: SLF001
-            product.signed_volume_loss,
-        ) = saved
-
-
-def _group_ranks(model: torch.nn.Module, batch: dict) -> torch.Tensor | None:
-    """Rank of a token's group among its batch element's groups (``[b, n]``) or None."""
-    from rfproteina.flow_matching.product_space_flow_matcher import extract_groups
-
-    for matcher in model.fm.base_flow_matchers.values():
-        if getattr(matcher, "stochastic_centering_scope", None) != "per_group":
-            continue
-        groups = extract_groups(batch)
-        keys = matcher.stochastic_centering_group_keys
-        stacked = torch.stack([groups[k].long() for k in keys], dim=-1)  # [b, n, k]
-        return torch.stack(
-            [torch.unique(rows, dim=0, return_inverse=True)[1] for rows in stacked]
-        )
-    return None
+        product.signed_volume_loss = saved
 
 
 def prepare_training_batch(
     model: torch.nn.Module, batch: dict, *, exploration_k: int = 1
 ) -> dict:
-    """Add what upstream's ``training_step`` derives from an atom37 batch.
+    """Run what upstream's ``training_step`` does to an atom37 batch before the network.
 
-    The coordinates in nm; the flow-matching times (upstream samples a beta on the
-    host, which a graph cannot record: one per ``exploration_k`` attempts, as
-    ``t_sample``); the per-element group ranks of the stochastic centering
-    (``group_rank``). Done before the runner, so the features that run outside the
-    graph see it.
+    The coordinates in nm, the clean samples (the frozen autoencoder) and the
+    flow-matching corruption, all upstream's own calls with its own random draws.
+    They run eagerly, before the graph: features whose shapes depend on the data read
+    the noisy coordinates.
     """
+    from rfproteina.nn.modules.pair_bias_attn import sdpa_training_context
+
     batch["coords_nm"] = batch["coords"] / 10.0
     batch["coord_mask"] = batch["atom37_mask"]
-    physical = batch["padding_mask"].shape[0]
-    t = model.fm.sample_t(
-        shape=(physical // exploration_k,), device=batch["padding_mask"].device
-    )
-    batch["t_sample"] = {m: v.repeat_interleave(exploration_k) for m, v in t.items()}
-    ranks = _group_ranks(model, batch)
-    if ranks is not None:
-        batch["group_rank"] = ranks
-    return batch
+    batch = model.add_clean_samples(batch)
+    with sdpa_training_context():
+        if exploration_k > 1:
+            physical = batch["padding_mask"].shape[0]
+            if physical % exploration_k:
+                msg = f"batch size {physical} is not divisible by {exploration_k=}"
+                raise ValueError(msg)
+            t = model.fm.sample_t(
+                shape=(physical // exploration_k,), device=batch["padding_mask"].device
+            )
+            return model.fm.corrupt_batch(
+                batch,
+                t={m: v.repeat_interleave(exploration_k) for m, v in t.items()},
+            )
+        return model.fm.corrupt_batch(batch)
 
 
 def training_loss(
-    model: torch.nn.Module, batch: dict, *, exploration_k: int = 1
-) -> torch.Tensor:
+    model: torch.nn.Module,
+    batch: dict,
+    *,
+    exploration_k: int = 1,
+    return_losses: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, dict]:
     """Return the loss of upstream's ``Proteina.training_step``, without Lightning.
 
     ``batch``: a prepared batch (:func:`prepare_training_batch`) whose ``n_recycle``
     entry is the recycle depth (drawn by the caller: it is a host decision and a graph
-    key). Clean samples (the frozen autoencoder), corruption, the network, the flow
-    matching loss and the exploration winner are upstream's own calls, under
-    :func:`graph_safe_training`.
+    key). The network, the flow-matching loss and the exploration winner are
+    upstream's own calls. ``return_losses`` adds the detached per-example loss terms
+    that upstream logs.
     """
     from rfproteina.nn.modules.pair_bias_attn import sdpa_training_context
     from rfproteina.utils.torch import minimum_loss_attempt_indices
 
-    _GROUP_RANKS[0] = batch.get("group_rank")
-    batch = model.add_clean_samples(batch)
-    with sdpa_training_context(), graph_safe_training():
-        batch = model.fm.corrupt_batch(batch, t=batch["t_sample"])
+    with sdpa_training_context(), graph_safe_loss():
+        # upstream's loss writes into the batch
+        batch = dict(batch)
         nn_out = model.nn(batch)
         losses = model.fm.compute_loss(batch=batch, nn_out=nn_out)
         if exploration_k > 1:
@@ -410,7 +357,10 @@ def training_loss(
                 losses=losses, loss_names=names, attempts_per_example=exploration_k
             )
             losses = {name: loss[winner] for name, loss in losses.items()}
-        return sum(v.mean() for v in model.fm.optimization_terms(losses).values())
+        total = sum(v.mean() for v in model.fm.optimization_terms(losses).values())
+    if return_losses:
+        return total, {name: loss.detach() for name, loss in losses.items()}
+    return total
 
 
 def _static_batch(leaves: list, spec: object) -> tuple[list[torch.Tensor], dict]:
@@ -435,7 +385,8 @@ def _static_batch(leaves: list, spec: object) -> tuple[list[torch.Tensor], dict]
 class TrainStepRunner:
     """Forward and backward of one training step, replayed from CUDA graphs.
 
-    ``step(batch)`` returns the scalar loss. The gradients accumulate into the
+    ``step(batch)`` returns the scalar loss, or ``(loss, extras)`` with a tree of
+    detached tensors to read after the step. The gradients accumulate into the
     parameters' ``.grad`` (call :meth:`zero_grads` before each optimizer step; the
     optimizer stays outside).
     One graph per batch layout and recycle depth (the number of recycles without
@@ -490,7 +441,7 @@ class TrainStepRunner:
 
     def __call__(self, batch: dict) -> torch.Tensor:
         """Add ``batch``'s gradients to the parameters' ``.grad``; return the loss."""
-        from torch.utils._pytree import tree_flatten
+        from torch.utils._pytree import tree_flatten, tree_map
 
         batch = dict(batch.items())
         leaves, spec = tree_flatten(batch)
@@ -504,7 +455,7 @@ class TrainStepRunner:
         if entry is None:
             return self._eager(batch)
         self._check_grads()
-        graph, buffers, loss, hosted, _held = entry
+        graph, buffers, result, hosted, _held = entry
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
         for buffer, value in zip(buffers, tensors, strict=True):
             buffer.copy_(value)
@@ -512,16 +463,27 @@ class TrainStepRunner:
             held.copy_(module(batch))
         graph.replay()
         self.replays += 1
-        return loss.clone()
+        # the next replay overwrites the graph's outputs
+        return tree_map(lambda x: x.clone(), result)
 
     def _eager(self, batch: dict) -> torch.Tensor:
         self.fallbacks += 1
         with torch.enable_grad():
-            loss = self.step(batch)
+            return self._backward(batch)
+
+    def _backward(self, batch: dict) -> torch.Tensor | tuple[torch.Tensor, object]:
+        """``step`` and the backward of its loss."""
+        result = self.step(batch)
+        if isinstance(result, tuple):
+            loss, extras = result
             loss.backward()
-        return loss.detach()
+            return loss.detach(), extras
+        result.backward()
+        return result.detach()
 
     def _try_capture(self, key: tuple, leaves: list, spec: object) -> tuple | None:
+        if not self.max_graphs:
+            return None
         if len(self.graphs) >= self.max_graphs:
             if not self.failed.get("full"):
                 warnings.warn(
@@ -614,6 +576,9 @@ class TrainStepRunner:
             else None
         )
         marks = engine_capture.cache_marks()
+        # a capture draws (warm-up, the features outside the graph): put the RNG
+        # back, so a captured step draws what any other step does
+        rng_state = torch.cuda.get_rng_state()
         with (
             torch.inference_mode(mode=False),
             torch.enable_grad(),
@@ -630,11 +595,9 @@ class TrainStepRunner:
                 else contextlib.nullcontext()
             )
 
-            def run() -> torch.Tensor:
+            def run() -> torch.Tensor | tuple[torch.Tensor, object]:
                 with context:
-                    loss = self.step(batch)
-                loss.backward()
-                return loss.detach()
+                    return self._backward(batch)
 
             _INSIDE_STEP_GRAPH = True
             features = None
@@ -660,7 +623,7 @@ class TrainStepRunner:
                     if self.sync_debug:
                         torch.cuda.set_sync_debug_mode(self.sync_debug)
                     try:
-                        loss = run()
+                        result = run()
                     finally:
                         torch.cuda.set_sync_debug_mode(previous)
             finally:
@@ -673,8 +636,9 @@ class TrainStepRunner:
                     if type(module).__name__ in _OUTSIDE_THE_GRAPH:
                         module.__dict__.pop("forward", None)
         torch.cuda.synchronize()
+        torch.cuda.set_rng_state(rng_state)
         self._check_new_grads()
-        return graph, buffers, loss, hosted, engine_capture.hold_new(marks)
+        return graph, buffers, result, hosted, engine_capture.hold_new(marks)
 
 
 class TrunkRunner:
@@ -833,7 +797,11 @@ def engine_trunk(
     def step(model, s, z, c, seq_mask):  # noqa: ANN001, ANN202 - upstream's signature
         runner = model.__dict__.get("_foldjet_trunk")
         if runner is None:
-            with torch.inference_mode(mode=False):
+            # the module draws its initial weights (replaced right after) from
+            # the CPU and numpy RNGs, which also draw training's flow times and
+            # data transforms: keep their state
+            numpy_state = np.random.get_state()
+            with torch.random.fork_rng(devices=[]), torch.inference_mode(mode=False):
                 module = RFD4Trunk(backend=backend, trimul_backend=trimul_backend)
                 load_rfd4_trunk_state_dict(module, model.state_dict())
                 if share_parameters:
@@ -843,6 +811,7 @@ def engine_trunk(
                     module.eval()
                 if compile and not share_parameters:
                     compile_blocks(module)
+            np.random.set_state(numpy_state)
             # not a submodule: the pipeline's state dict stays upstream's
             runner = TrunkRunner(module, graph=graph)
             model.__dict__["_foldjet_trunk"] = runner

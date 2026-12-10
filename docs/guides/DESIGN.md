@@ -1,17 +1,16 @@
 # Design models
 
-Connected today: **ProteinMPNN and LigandMPNN sequence scoring** and **RFD4-Proteina generation** (below). Not connected: MPNN sequence
-generation (autoregressive sampling),
-training through the FoldJet command line, BoltzGen, PXDesign, BindCraft.
+Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation** and **RFD4-Proteina training**
+(below). Not connected: MPNN sequence generation (autoregressive sampling), BoltzGen, PXDesign, BindCraft.
 
 ## Engine
 
-The design modules are not in the pinned `foldjet-engine==1.0.1`. Until a release carries them, install the engine's `design`
+The design modules are not in the pinned `foldjet-engine==1.0.1`. Until a release carries them, install the engine's `main`
 branch over it, without touching the lock:
 
 ```bash
 source tools/activate_env.sh
-pip install --no-deps "foldjet-engine @ git+https://github.com/CSSB-SNU/foldjet-engine.git@design"
+pip install --no-deps "foldjet-engine @ git+https://github.com/CSSB-SNU/foldjet-engine.git@main"
 ```
 
 That install command has not been tried (the checks below used the engine sources on `PYTHONPATH`), and the other predictors
@@ -59,7 +58,7 @@ Needed, none of it installed by FoldJet:
 
 - the upstream `rfd4-proteina` package and its dependencies, in the same environment as FoldJet (checked with commit `6805869` and
   `atomworks` 3.0.4);
-- an engine with `RFD4Trunk`: the engine's `design` branch (the install command above);
+- an engine with `RFD4Trunk`: the engine's `main` branch (the install command above);
 - the `nvidia/RFD4-Proteina` weights directory (`model.safetensors`, `config.json`, ...), given with `--weights`;
 - on the H100, whose kernels are compiled at first use: `CUDA_HOME` (with `nvcc`) and `CUTLASS_PATH`.
 
@@ -100,3 +99,42 @@ for the whole command, against 115 s and 140 s for `--engine off` with its compi
 128 changed little there (62 s against 63 s): a third of the designs fit the shorter shape, which has to be compiled too.
 
 On the RTX 5090 the trunk and the graph replay are tested, the full command has not been run.
+
+## Train (RFD4-Proteina)
+
+```bash
+foldjet design train --weights /path/to/RFD4-Proteina --data /path/to/data --out runs/train \
+    --set dataloaders.num_workers=7 --set dataloaders.prefetch_factor=4 \
+    --set dataloaders.train.dataloader_params.persistent_workers=true
+```
+
+Upstream's `rfd4-train` (Hydra, Lightning, optimizer, checkpoints), starting from the released weights, with three parts
+replaced: the flow model's trunk runs on `RFD4Trunk` (the engine trains upstream's own parameters, so checkpoints are upstream's),
+the frozen autoencoder's encoder blocks run on the engine's kernels (H100), and forward + backward of a step are replayed from
+one CUDA graph. One GPU. `--data` is upstream's `DATA_PATH`; `--experiment` picks the config (default
+`tutorial/finetune_test_dataset`, upstream's small PLINDER subset, which loads data in the main process: hence the three
+`dataloaders` settings above).
+
+| option | meaning |
+|---|---|
+| `--engine auto\|off` | `off`: upstream's trunk and encoder |
+| `--graph/--no-graph` | CUDA graph of forward + backward (default on) |
+| `--set key=value` | any further Hydra override of `rfd4-train`; repeatable |
+
+A graph is captured per batch shape and recycle depth; batches padded to one length (upstream's default, 256) need one.
+
+### Checked
+
+H100, released weights, `test_dataset`, 4 examples of 256 tokens per step, median of steps 11 to 60, 7 data workers:
+
+| | forward + backward | whole step |
+|---|---|---|
+| `--engine off --no-graph` | 237 ms | 310 ms |
+| engine, `--no-graph` | 84 ms | 146 ms |
+| engine, CUDA graph | 64 ms | 125 ms |
+
+The encoder kernels take the step's batch preparation from 14.1 ms to 4.8 ms; against fp64 their output is off by 0.6 %
+(upstream's bf16: 0.8 %). With the weights held fixed (`opt.lr=0.0`), the three modes draw the same examples, times and noise and give the same
+losses within bf16 rounding; with the optimizer on, 30 steps stayed within 0.3 of each other (loss around 40 to 90).
+
+Not checked yet: gradients against fp64, more than one GPU, other cards, long runs, and the quality of a trained model.
