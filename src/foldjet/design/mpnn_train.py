@@ -216,10 +216,8 @@ class Stepper:
                 self._run(buffers)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
-        # the loader's pin-memory thread calls CUDA at any time: only this thread's calls may invalidate the capture
-        with torch.cuda.graph(
-            graph, pool=self.pool, capture_error_mode="thread_local"
-        ):
+        # thread_local: the loader's pin-memory thread also calls CUDA
+        with torch.cuda.graph(graph, pool=self.pool, capture_error_mode="thread_local"):
             out = self._run(buffers)
         self.graphs[key] = (graph, buffers, out)
         seconds = time.time() - start
