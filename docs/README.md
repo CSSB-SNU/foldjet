@@ -8,6 +8,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | page | what |
 |---|---|
 | [guides/INPUTS-AND-OUTPUTS.md](guides/INPUTS-AND-OUTPUTS.md) | **start here**: the CCD database, the input YAML and FASTA types, MSAs, every output file |
+| [guides/DESIGN.md](guides/DESIGN.md) | design models: ProteinMPNN / LigandMPNN sequence scoring, what is not connected |
 | [guides/WEIGHTS.md](guides/WEIGHTS.md) | downloading, converting and verifying weights for every model; language models; offline import |
 | [guides/LICENSES.md](guides/LICENSES.md) | licences and terms of use: MIT own code + Apache-2.0 derived files, model weights (some non-commercial), CCD data |
 | [guides/CLUSTER.md](guides/CLUSTER.md) | a Slurm cluster: install on a compute node, `tools/activate_env.sh` in a job, host compiler, a fold as a batch job |

@@ -1,0 +1,102 @@
+# Design models
+
+Connected today: **ProteinMPNN and LigandMPNN sequence scoring** and **RFD4-Proteina generation** (below). Not connected: MPNN sequence
+generation (autoregressive sampling),
+training through the FoldJet command line, BoltzGen, PXDesign, BindCraft.
+
+## Engine
+
+The design modules are not in the pinned `foldjet-engine==1.0.1`. Until a release carries them, install the engine's `design`
+branch over it, without touching the lock:
+
+```bash
+source tools/activate_env.sh
+pip install --no-deps "foldjet-engine @ git+https://github.com/CSSB-SNU/foldjet-engine.git@design"
+```
+
+That install command has not been tried (the checks below used the engine sources on `PYTHONPATH`), and the other predictors
+were not re-validated against that engine build.
+
+## Score
+
+```bash
+foldjet design score complex.pdb --checkpoint ligandmpnn_v_32_010_25.pt --orders 4 --out logp.npz
+foldjet design score backbone.cif --checkpoint v_48_020.pt --chain A --sequence MKT... --sequence MRS...
+```
+
+Weights are the released files (dauparas/ProteinMPNN, dauparas/LigandMPNN), given by path; `foldjet weights` does not fetch them.
+The checkpoint's contents decide which model it is.
+
+The result is the original's score: mean negative log-likelihood of the sequence under teacher forcing, with a random decoding
+order in which the chains that are not scored come first. The random orders are drawn from `--seed` and are not the original's
+random stream, so a single order differs from an original run the way two seeds do.
+
+`--backend triton` (default) is the optimised path, tuned for the RTX 5090 and A5000; it raises on a shape or card it does not
+cover instead of falling back. `--backend pytorch` runs everywhere.
+
+Inputs follow the original LigandMPNN parser: zero-occupancy atoms are dropped, residues missing N, CA, C or O are masked,
+everything that is neither protein nor water is ligand context (hydrogens excluded). Not supported: tied positions, membrane
+labels, side-chain context, biases.
+
+## Checked
+
+RTX 5090, released weights (`v_48_020`, `ligandmpnn_v_32_010_25`), LigandMPNN's own inputs 1BC8 (93 residues, DNA), 4GYT (354)
+and 2GFB (3464), one shared decoding order: the parsed inputs equal the original's, and the per-residue log-probability error
+against the original in fp32 is, in rms, 0.91 to 1.06 times that of the original under bf16 autocast (`--backend triton`).
+Speed was not measured through this command; some of its shapes have no entry in the engine's 5090 launch tables and run on
+default kernel configurations.
+
+## Generate (RFD4-Proteina)
+
+```bash
+foldjet design generate binder.yaml --weights /path/to/RFD4-Proteina --out runs/binder --num 8
+```
+
+This is the upstream pipeline ([RosettaCommons/RFD4-Proteina](https://github.com/RosettaCommons/RFD4-Proteina)) with one step
+replaced: the flow model's trunk runs on `RFD4Trunk`. Input YAML, sampler, autoencoder and output files are upstream's.
+
+Needed, none of it installed by FoldJet:
+
+- the upstream `rfd4-proteina` package and its dependencies, in the same environment as FoldJet (checked with commit `6805869` and
+  `atomworks` 3.0.4);
+- an engine with `RFD4Trunk`: the engine's `design` branch (the install command above);
+- the `nvidia/RFD4-Proteina` weights directory (`model.safetensors`, `config.json`, ...), given with `--weights`;
+- on the H100, whose kernels are compiled at first use: `CUDA_HOME` (with `nvcc`) and `CUTLASS_PATH`.
+
+| option | meaning |
+|---|---|
+| `--num`, `--seed` | designs per input entry; random seed (default 0) |
+| `--engine auto\|off` | `auto` (default): engine trunk, H100 and RTX 5090 only. `off`: plain upstream, with its own `torch.compile` |
+| `--graph/--no-graph` | replay the engine trunk from one CUDA graph per padded shape (default on) |
+| `--network-graph/--no-network-graph` | with `--graph`: replay the whole network call of a sampling step as one graph, not only the trunk. Default: on from 64 designs. A graph is captured per recycle depth and padded length (about 1 s each, 12 for the example on an H100); a replayed step takes 20.7 ms instead of 27.5 ms, so 32 designs break even (93 s against 94 s) and larger runs gain. The sampled structures differ from the trunk-only mode at the same seed (the captures draw random numbers), the network output of a replay equals the eager call |
+| `--compile/--no-compile` | `torch.compile` the engine trunk's blocks (default on). Costs a few seconds at the start of a run |
+| `--set key=value` | any further `rfd4-generate` override; repeatable |
+
+With the engine, designs are padded in steps of 64 tokens, up to 512
+(on the RTX 5090 one trunk call takes 8.8 ms at 192 tokens and 14.0 ms at 256); longer ones need `--engine off`. The upstream refolding
+metrics are switched off (`~metrics`). Designs already present in `--out` are skipped, as upstream does.
+
+### Checked
+
+H100, released weights, upstream's PD-L1 binder example, 8 designs of different binder lengths (seed 0, one run each):
+
+| | sampling | whole command |
+|---|---|---|
+| `--engine off`, first run (compiling) | 68 s | 94 s |
+| `--engine off`, compile cache warm | 30 s | 54 s |
+| engine, `--no-graph` | 34 s | 57 s |
+| engine, CUDA graph | 23 s | 49 s |
+
+The engine rows had the H100 kernel extensions already built. Atom coordinates with and without the graph are identical. The
+designs are not identical to upstream's: bf16 arithmetic differs, as it does between upstream's bf16 and fp32 runs. Trunk accuracy
+against upstream in fp32 on these inputs was at least as good as upstream's bf16. Design quality (refolding) was not assessed.
+
+The table was measured without `--compile`. With it, on the same example, the rate after the first design rose from 0.51 to 0.59
+designs/s and the 8-design total did not change; one trunk call went from 7.8 to 6.45 ms (256 tokens), and the trunk error against
+fp32 on real inputs did not grow. Compiled and uncompiled runs give different coordinates (rounding).
+
+With the current defaults (compile, graph, padding in steps of 64), 32 designs of the same example took 62 s of sampling and 87 s
+for the whole command, against 115 s and 140 s for `--engine off` with its compile cache warm. Padding in steps of 64 instead of
+128 changed little there (62 s against 63 s): a third of the designs fit the shorter shape, which has to be compiled too.
+
+On the RTX 5090 the trunk and the graph replay are tested, the full command has not been run.

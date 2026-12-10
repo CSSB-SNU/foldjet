@@ -10,6 +10,7 @@ from typing import Any
 import rich_click as click
 
 from foldjet.batch.cli import fold_batch_command
+from foldjet.design.cli import design
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
 from foldjet.models.io.options import FoldArguments, fold_command
@@ -32,6 +33,7 @@ app.add_command(fold_command)
 app.add_command(fold_batch_command)
 app.add_command(scaling_command)
 app.add_command(weights)
+app.add_command(design)
 
 
 @app.result_callback()

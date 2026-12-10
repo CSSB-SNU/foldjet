@@ -1,0 +1,348 @@
+"""``foldjet design ...``. Torch and the engine load only when a command runs."""
+# ruff: noqa: PLC0415 - optional commands remain lazy
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import rich_click as click
+
+#: H100, 32 designs: the whole-step graphs save 6.8 ms of 27.5 ms per step but cost
+#: 12 captures of ~1 s, so the wall time breaks even near 32; larger runs gain.
+NETWORK_GRAPH_FROM = 64
+
+
+@click.group("design")
+def design() -> None:
+    """Design models: MPNN sequence scoring, RFD4-Proteina generation."""
+
+
+@design.command("score")
+@click.argument(
+    "structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option(
+    "--checkpoint",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Released ProteinMPNN or LigandMPNN .pt file.",
+)
+@click.option(
+    "--sequence",
+    "sequences",
+    multiple=True,
+    help="One letter per residue of STRUCTURE; repeatable. Default: its own.",
+)
+@click.option(
+    "--chain",
+    "chains",
+    multiple=True,
+    help="Score only this chain; the others are context. Repeatable.",
+)
+@click.option(
+    "--orders",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Random decoding orders to average.",
+)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option(
+    "--backend",
+    default="triton",
+    show_default=True,
+    type=click.Choice(["triton", "cuda", "pytorch"]),
+)
+@click.option("--device", default="cuda", show_default=True)
+@click.option(
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Also write per-residue log-probabilities (.npz).",
+)
+def score_command(
+    *,
+    structure: Path,
+    checkpoint: Path,
+    sequences: tuple[str, ...],
+    chains: tuple[str, ...],
+    orders: int,
+    seed: int,
+    backend: str,
+    device: str,
+    out: Path | None,
+) -> int:
+    """Score sequences on the backbone (and ligand) of STRUCTURE (.pdb / .cif).
+
+    Prints the negative log-likelihoods as JSON.
+    """
+    try:
+        import numpy as np
+
+        from foldjet.design import mpnn
+        from foldjet.design.structure import ALPHABET, read_structure
+
+        model = mpnn.load_model(checkpoint, backend=backend, device=device)
+        parsed = read_structure(structure)
+        results = mpnn.score(
+            model,
+            parsed,
+            list(sequences) or None,
+            scored_chains=chains,
+            orders=orders,
+            seed=seed,
+        )
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(
+        json.dumps(
+            {
+                "model": type(model).__name__,
+                "backend": backend,
+                "residues": len(parsed.sequence),
+                "scored_residues": int(results[0].scored.sum()),
+                "ligand_atoms": len(parsed.ligand_types),
+                "scores": [
+                    {
+                        "sequence": r.sequence,
+                        "negative_log_likelihood": r.negative_log_likelihood,
+                    }
+                    for r in results
+                ],
+            },
+            indent=2,
+        )
+    )
+    if out:
+        np.savez(
+            out,
+            log_probabilities=np.stack([r.log_probabilities for r in results]),
+            scored=results[0].scored,
+            alphabet=np.array(list(ALPHABET)),
+            chain_id=parsed.chain_id,
+            residue_index=parsed.residue_index,
+        )
+    return 0
+
+
+@design.command("generate")
+@click.argument("spec", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--weights",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Downloaded nvidia/RFD4-Proteina directory.",
+)
+@click.option(
+    "--out",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Output directory. Designs already there are not generated again.",
+)
+@click.option(
+    "--num",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Designs per entry of SPEC.",
+)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option(
+    "--engine",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["auto", "off"]),
+    help="auto: trunk on foldjet-engine (H100, RTX 5090). off: plain upstream.",
+)
+@click.option(
+    "--graph/--no-graph",
+    default=True,
+    show_default=True,
+    help="Replay the engine trunk from CUDA graphs.",
+)
+@click.option(
+    "--network-graph/--no-network-graph",
+    "network",
+    default=None,
+    help=(
+        "With --graph: replay the whole network call of a sampling step as one graph "
+        f"(default: on from {NETWORK_GRAPH_FROM} designs; a capture costs ~1 s)."
+    ),
+)
+@click.option(
+    "--compile/--no-compile",
+    "compile_",
+    default=True,
+    show_default=True,
+    help="torch.compile the engine trunk's blocks.",
+)
+@click.option(
+    "--set",
+    "overrides",
+    multiple=True,
+    metavar="KEY=VALUE",
+    help="Further rfd4-generate override; repeatable.",
+)
+def generate_command(
+    *,
+    spec: Path,
+    weights: Path,
+    out: Path,
+    num: int,
+    seed: int,
+    engine: str,
+    graph: bool,
+    network: bool | None,
+    compile_: bool,
+    overrides: tuple[str, ...],
+) -> int:
+    """Generate RFD4-Proteina designs from SPEC (an rfd4-proteina input YAML)."""
+    try:
+        from foldjet.design import rfd4
+
+        use_engine = engine == "auto"
+        argv = rfd4.arguments(
+            spec,
+            weights,
+            out,
+            num=num,
+            seed=seed,
+            lengths=rfd4.lengths_for_this_gpu() if use_engine else None,
+            overrides=overrides,
+        )
+        runners = rfd4.generate(
+            argv,
+            weights=weights,
+            engine=use_engine,
+            graph=graph,
+            compile=compile_,
+            network=num >= NETWORK_GRAPH_FROM if network is None else network,
+        )
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    if use_engine:
+        click.echo(
+            f"engine trunk: {sum(r.calls for r in runners if hasattr(r, 'module'))} "
+            f"direct calls, {sum(r.calls for r in runners if hasattr(r, 'model'))} "
+            f"network calls, "
+            f"{sum(len(r.graphs) for r in runners)} CUDA graphs",
+            err=True,
+        )
+    return 0
+
+
+@design.command("mpnn-prepare")
+@click.argument(
+    "database", type=click.Path(exists=True, file_okay=False, path_type=Path)
+)
+@click.argument("cache", type=click.Path(file_okay=False, path_type=Path))
+@click.option("--resolution", default=3.5, show_default=True, type=float)
+@click.option("--workers", default=16, show_default=True, type=click.IntRange(min=1))
+@click.option("--limit", type=click.IntRange(min=1), help="Units per split (a trial).")
+@click.option(
+    "--ligands/--no-ligands",
+    default=False,
+    show_default=True,
+    help="Also store non-protein heavy atoms within 30 A (LigandMPNN).",
+)
+def mpnn_prepare_command(
+    *,
+    database: Path,
+    cache: Path,
+    resolution: float,
+    workers: int,
+    limit: int | None,
+    ligands: bool,
+) -> int:
+    """Build the ProteinMPNN training cache from the unit DB's lmdb directory."""
+    try:
+        from foldjet.design import mpnn_data
+
+        written = mpnn_data.prepare(
+            database,
+            cache,
+            resolution=resolution,
+            workers=workers,
+            limit=limit,
+            ligands=ligands,
+        )
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps(written))
+    return 0
+
+
+@design.command("mpnn-train")
+@click.argument("cache", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument("output", type=click.Path(file_okay=False, path_type=Path))
+@click.option("--hours", default=2.0, show_default=True, type=float)
+@click.option("--max-steps", default=1_000_000, show_default=True, type=int)
+@click.option("--tokens", default=10_000, show_default=True, type=int)
+@click.option("--max-length", default=4096, show_default=True, type=int)
+@click.option(
+    "--model",
+    "model",
+    type=click.Choice(["protein", "ligand"]),
+    default="protein",
+    show_default=True,
+    help="ligand: LigandMPNN (needs a cache from mpnn-prepare --ligands).",
+)
+@click.option("--atoms", default=25, show_default=True, type=click.IntRange(min=1))
+@click.option(
+    "--neighbors",
+    type=click.IntRange(min=1),
+    help="Neighbours per residue [default: 48; ligand 32].",
+)
+@click.option(
+    "--noise", type=float, help="Backbone noise in A [default: 0.2; ligand 0.1]."
+)
+@click.option("--dropout", default=0.1, show_default=True, type=float)
+@click.option("--compile/--no-compile", "compile_", default=False, show_default=True)
+@click.option("--graph/--no-graph", default=True, show_default=True)
+@click.option("--workers", default=6, show_default=True, type=int)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option("--log-every", default=500, show_default=True, type=int)
+@click.option("--validate-every", default=5000, show_default=True, type=int)
+@click.option("--validation-clusters", default=3000, show_default=True, type=int)
+@click.option(
+    "--init-from",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Start from a released .pt or a checkpoint of this command.",
+)
+@click.option(
+    "--eval-only",
+    is_flag=True,
+    help="Only validate --init-from; train nothing.",
+)
+def mpnn_train_command(
+    *,
+    cache: Path,
+    output: Path,
+    compile_: bool,
+    init_from: Path | None,
+    eval_only: bool,
+    **options: float | str | None,
+) -> int:
+    """Train ProteinMPNN or LigandMPNN on CACHE (from mpnn-prepare) into OUTPUT."""
+    ligand = options["model"] == "ligand"
+    if options["neighbors"] is None:
+        options["neighbors"] = 32 if ligand else 48
+    if options["noise"] is None:
+        options["noise"] = 0.1 if ligand else 0.2
+    try:
+        from foldjet.design import mpnn_train
+
+        config = mpnn_train.TrainConfig(
+            cache=str(cache),
+            output=str(output),
+            compile=compile_,
+            init_from=str(init_from) if init_from else None,
+            **options,
+        )
+        if eval_only:
+            click.echo(json.dumps(mpnn_train.evaluate(config)))
+        else:
+            mpnn_train.train(config)
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    return 0
