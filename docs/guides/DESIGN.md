@@ -121,7 +121,8 @@ one CUDA graph. One GPU. `--data` is upstream's `DATA_PATH`; `--experiment` pick
 | `--graph/--no-graph` | CUDA graph of forward + backward (default on) |
 | `--set key=value` | any further Hydra override of `rfd4-train`; repeatable |
 
-A graph is captured per batch shape and recycle depth; batches padded to one length (upstream's default, 256) need one.
+A graph is captured per batch shape, recycle depth and recycle condition; batches padded to one length (upstream's default,
+256) need one per depth.
 
 ### Checked
 
@@ -137,4 +138,28 @@ The encoder kernels take the step's batch preparation from 14.1 ms to 4.8 ms; ag
 (upstream's bf16: 0.8 %). With the weights held fixed (`opt.lr=0.0`), the three modes draw the same examples, times and noise and give the same
 losses within bf16 rounding; with the optimizer on, 30 steps stayed within 0.3 of each other (loss around 40 to 90).
 
-Not checked yet: gradients against fp64, more than one GPU, other cards, long runs, and the quality of a trained model.
+Gradients of one real batch against upstream in fp64 (same weights and random draws, all 558 trainable tensors): relative L2
+error 2.4 % for the engine (eager and graph give the same numbers) and 2.5 % for upstream's own bf16.
+
+With `exploration_k` 4 and up to 3 recycles, the graph run gives the same losses as eager (one graph per recycle depth and
+recycle condition).
+
+### Memory
+
+Memory grows with the physical batch, `dataloaders.batch_size`, which already counts upstream's noise candidates
+(`training.exploration_k`: 4 candidates of 8 examples are a batch of 32). At 256 tokens the engine needs about 4 GiB per element.
+Upstream's activation checkpointing is honoured (with the released weights it is set through the bundle override, since their
+config turns it off), and the engine then recomputes every trunk block:
+
+```bash
+--set ++hf_bundle_overrides.nn.checkpointing=low
+```
+
+| batch of 256 tokens, H100, peak | no checkpointing | `low` |
+|---|---|---|
+| 8 | 38.6 GiB | 18.0 GiB |
+| 16 | 72.0 GiB | 30.9 GiB |
+
+Losses are the same with and without it; forward + backward of 8 elements took 144 ms instead of 125 ms (eager).
+
+Not checked yet: more than one GPU, other cards, long runs, and the quality of a trained model.

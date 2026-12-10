@@ -88,6 +88,7 @@ def graph_training_step(
         examples = physical // exploration_k
         batch = dict(batch.items())
         batch["n_recycle"] = self.handle_recycling()
+        rfd4.draw_recycle_condition(self.nn, batch)
         t = {mode: value[::exploration_k] for mode, value in batch["t"].items()}
 
         inputs = {k: v for k, v in batch.items() if k not in _METADATA}

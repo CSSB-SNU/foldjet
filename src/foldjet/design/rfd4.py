@@ -326,6 +326,45 @@ def prepare_training_batch(
         return model.fm.corrupt_batch(batch)
 
 
+#: batch key of the recycle-condition draw (:func:`draw_recycle_condition`)
+_CONDITION = "_foldjet_recycle_condition"
+
+
+def draw_recycle_condition(network: torch.nn.Module, batch: dict) -> None:
+    """Make upstream's draw "condition on the recycles left?" before the network.
+
+    Upstream's forward draws it from the CPU RNG; a graph would keep the value of its
+    capture and replay without drawing. Drawn here, at the same place in the random
+    stream, it is a batch entry (and so a graph key) that :func:`training_loss` hands
+    to the network. ``batch["n_recycle"]`` must be set.
+    """
+    if (
+        getattr(network, "recycle_enabled", False)
+        and getattr(network, "condition_on_recycle_remaining", False)
+        and network.training
+        and batch["n_recycle"] > 1
+    ):
+        probability = network.recycle_condition_probability
+        batch[_CONDITION] = bool(torch.rand(()) < probability)
+
+
+@contextlib.contextmanager
+def _recycle_condition(network: torch.nn.Module, batch: dict) -> Iterator[None]:
+    """Run the network with the condition drawn by :func:`draw_recycle_condition`."""
+    condition = batch.pop(_CONDITION, None)
+    if condition is None:
+        yield
+        return
+    probability = network.recycle_condition_probability
+    network.recycle_condition_probability = float(condition)
+    try:
+        # the forward still draws: its draw decides nothing and must not count
+        with torch.random.fork_rng(devices=[]):
+            yield
+    finally:
+        network.recycle_condition_probability = probability
+
+
 def training_loss(
     model: torch.nn.Module,
     batch: dict,
@@ -347,7 +386,8 @@ def training_loss(
     with sdpa_training_context(), graph_safe_loss():
         # upstream's loss writes into the batch
         batch = dict(batch)
-        nn_out = model.nn(batch)
+        with _recycle_condition(model.nn, batch):
+            nn_out = model.nn(batch)
         losses = model.fm.compute_loss(batch=batch, nn_out=nn_out)
         if exploration_k > 1:
             names = model.cfg_exp.training.get(
@@ -756,6 +796,34 @@ def compile_blocks(module: torch.nn.Module) -> None:
             block.compile(dynamic=False)
 
 
+def checkpoint_blocks(module: torch.nn.Module) -> None:
+    """Recompute each trunk block in the backward instead of saving its activations.
+
+    About 15 % more time per step for under half the peak memory. The trunk draws no
+    random numbers, so no RNG state is kept (reading it would break a graph capture).
+    """
+    from torch.utils.checkpoint import checkpoint
+
+    for block in (*module.transformer_layers, *module.pair_update_layers):
+        if block is None or "_foldjet_forward" in block.__dict__:
+            continue
+        forward = block.forward
+
+        def run(*inputs, _block=block, _forward=forward, **options):  # noqa: ANN002, ANN003, ANN202
+            if not (_block.training and torch.is_grad_enabled()):
+                return _forward(*inputs, **options)
+            return checkpoint(
+                _forward,
+                *inputs,
+                use_reentrant=False,
+                preserve_rng_state=False,
+                **options,
+            )
+
+        block.__dict__["_foldjet_forward"] = forward
+        block.forward = run
+
+
 @contextlib.contextmanager
 def engine_trunk(
     *,
@@ -818,6 +886,9 @@ def engine_trunk(
             runners.append(runner)
         if share_parameters:
             runner.module.train(model.training)
+            # upstream's ``nn.checkpointing`` (low, medium): here every trunk block
+            if getattr(model, "checkpoint_pair_update", False):
+                checkpoint_blocks(runner.module)
         return runner(s, z, c, seq_mask.bool())
 
     LocalLatentsTransformer._trunk_step = step  # noqa: SLF001
