@@ -138,6 +138,11 @@ The encoder kernels take the step's batch preparation from 14.1 ms to 4.8 ms; ag
 (upstream's bf16: 0.8 %). With the weights held fixed (`opt.lr=0.0`), the three modes draw the same examples, times and noise and give the same
 losses within bf16 rounding; with the optimizer on, 30 steps stayed within 0.3 of each other (loss around 40 to 90).
 
+Two of upstream's callbacks are replaced by cheaper equivalents, because the GPU waited for their host work: the NaN check
+(one fused norm instead of a test per parameter) and the EMA update (the tensors are listed once). Without the synchronizations
+that the table's per-part numbers need, alternating runs on one node gave a step of 148 ms without these two and 119 ms with
+them. One wait per step is left: the optimizer needs the NaN check's answer.
+
 Gradients of one real batch against upstream in fp64 (same weights and random draws, all 558 trainable tensors): relative L2
 error 2.4 % for the engine (eager and graph give the same numbers) and 2.5 % for upstream's own bf16.
 

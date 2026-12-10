@@ -26,6 +26,39 @@ def test_arguments_name_the_weights_and_let_overrides_win(tmp_path):
     assert argv[-1] == "opt.lr=0.0"
 
 
+def test_cached_average_update_matches_torch():
+    torch = pytest.importorskip("torch")
+    from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Linear(4, 3), torch.nn.BatchNorm1d(3))
+    mine, theirs = (
+        AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(0.9), use_buffers=True)
+        for _ in range(2)
+    )
+    for _ in range(4):
+        model(torch.randn(5, 4))
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter += torch.randn_like(parameter)
+        rfd4_train._update_average(mine, model)
+        theirs.update_parameters(model)
+    assert mine.n_averaged == theirs.n_averaged == 4
+    for a, b in zip(
+        mine.module.state_dict().values(),
+        theirs.module.state_dict().values(),
+        strict=True,
+    ):
+        assert torch.equal(a, b)
+
+
+def test_one_norm_finds_a_nan_but_not_an_overflow():
+    torch = pytest.importorskip("torch")
+    clean = [torch.ones(3), torch.full((2, 2), 1e30)]
+    assert not rfd4_train._has_nan(clean)
+    assert rfd4_train._has_nan([*clean, torch.tensor([1.0, float("nan")])])
+
+
 def _losses(out, *options, overrides=()):
     command = [
         *(sys.executable, "-m", "foldjet.cli", "design", "train"),

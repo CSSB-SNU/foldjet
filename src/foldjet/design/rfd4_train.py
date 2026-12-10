@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import warnings
 from typing import TYPE_CHECKING
 
 import torch
@@ -50,6 +51,100 @@ def _runner(
         model.__dict__["_foldjet_step"] = runner
         runners.append(runner)
     return runner
+
+
+def _has_nan(grads: list[torch.Tensor]) -> bool:
+    """Whether any gradient holds a NaN: one fused norm, one wait for the GPU.
+
+    A norm is NaN exactly when its tensor holds one (an overflow gives inf). Upstream
+    asks every parameter in turn, about a thousand launches per step.
+    """
+    return bool(torch.stack(torch._foreach_norm(grads)).isnan().any())  # noqa: SLF001
+
+
+def _update_average(average: torch.nn.Module, model: torch.nn.Module) -> None:
+    """``average.update_parameters(model)`` of an ``AveragedModel`` with buffers.
+
+    Upstream's EMA callback calls that after every step, and it walks both module
+    trees each time (about 30 ms of host work here). The tensors are the same
+    objects at every step: they are listed once.
+    """
+    pairs = average.__dict__.get("_foldjet_pairs")
+    if pairs is None:
+        # the first call also initializes the average
+        average.update_parameters(model)
+        averaged = [*average.module.parameters(), *average.module.buffers()]
+        current = [*model.parameters(), *model.buffers()]
+        groups: dict = {}
+        for mine, theirs in zip(averaged, current, strict=True):
+            groups.setdefault(mine.dtype, []).append((mine, theirs))
+        average.__dict__["_foldjet_pairs"] = list(groups.values())
+        return
+    with torch.no_grad():
+        for group in pairs:
+            mine, theirs = zip(*group, strict=True)
+            average.multi_avg_fn(
+                [t.detach() for t in mine],
+                [t.detach() for t in theirs],
+                average.n_averaged,
+            )
+        average.n_averaged += 1
+
+
+@contextlib.contextmanager
+def _cheap_callbacks() -> Iterator[None]:
+    """Two of upstream's callbacks, with the same result and far less host work.
+
+    While the host walks the parameters the GPU waits for its next kernels.
+    """
+    from rfproteina.utils.simple_ema import SimpleEMA
+    from rfproteina.utils.training_analysis import SkipNanGradCallback
+
+    skip_nan, average = SkipNanGradCallback.on_after_backward, SimpleEMA.on_train_batch_end
+
+    def on_after_backward(self, trainer, pl_module) -> None:  # noqa: ANN001
+        self.iter += 1
+        grads = [p.grad for p in pl_module.parameters() if p.grad is not None]
+        if grads and _has_nan(grads):
+            self.count += 1
+            warnings.warn(
+                f"NaN gradient at iteration {self.iter}: skipped ({self.count} so far)",
+                stacklevel=2,
+            )
+            # upstream drops the gradients; the graphs need these very tensors
+            torch._foreach_zero_(grads)  # noqa: SLF001
+            pl_module.__dict__["_foldjet_dropped"] = True
+        else:
+            pl_module.__dict__["_foldjet_dropped"] = False
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:  # noqa: ANN001
+        step = trainer.global_step
+        if step == self._last_seen_step:
+            return
+        self._last_seen_step = step
+        if step % self.update_every_n == 0:
+            _update_average(self.ema_model, pl_module)
+
+    SkipNanGradCallback.on_after_backward = on_after_backward
+    SimpleEMA.on_train_batch_end = on_train_batch_end
+    try:
+        yield
+    finally:
+        SkipNanGradCallback.on_after_backward = skip_nan
+        SimpleEMA.on_train_batch_end = average
+
+
+@contextlib.contextmanager
+def _without_gradients(parameters: list, *, hide: bool) -> Iterator[None]:
+    """With ``hide``, run the optimizers as if no parameter had a gradient."""
+    saved = [(p, p.grad) for p in parameters] if hide else []
+    for parameter, _ in saved:
+        parameter.grad = None
+    try:
+        yield
+    finally:
+        for parameter, grad in saved:
+            parameter.grad = grad
 
 
 @contextlib.contextmanager
@@ -117,13 +212,16 @@ def graph_training_step(
                     gradient_clip_algorithm="norm",
                 )
             progress = self.trainer.fit_loop.epoch_loop.manual_optimization
-            for index, optimizer in enumerate(optimizers):
-                optimizer.step()
-                weights_changed(optimizer.optimizer)
-                # one training step is one global_step, as upstream counts it
-                if index < len(optimizers) - 1:
-                    progress.optim_step_progress.total.completed -= 1
-                    progress.optim_step_progress.current.completed -= 1
+            # after a NaN, upstream's optimizers find no gradient and change nothing
+            dropped = self.__dict__.get("_foldjet_dropped", False)
+            with _without_gradients(list(self.parameters()), hide=dropped):
+                for index, optimizer in enumerate(optimizers):
+                    optimizer.step()
+                    weights_changed(optimizer.optimizer)
+                    # one training step is one global_step, as upstream counts it
+                    if index < len(optimizers) - 1:
+                        progress.optim_step_progress.total.completed -= 1
+                        progress.optim_step_progress.current.completed -= 1
             for optimizer in optimizers:
                 # in place: the graphs accumulate into these tensors
                 optimizer.zero_grad(set_to_none=False)
@@ -143,7 +241,8 @@ def graph_training_step(
 
     Proteina.training_step = training_step
     try:
-        yield runners
+        with _cheap_callbacks():
+            yield runners
     finally:
         Proteina.training_step = upstream
 
