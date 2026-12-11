@@ -265,6 +265,13 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         if self.trainer.world_size > 1:
             msg = "graph training runs on one GPU"
             raise ValueError(msg)
+        if os.environ.get("FOLDJET_AE_ENGINE", "1") != "0" and not self.__dict__.get("_foldjet_ae"):
+            from foldjet_engine.modules import rfd4_ae
+
+            served = [rfd4_ae.connect_trainable(m) for m in (self.encoder, self.decoder)]
+            if not all(served):
+                warnings.warn("the engine kernels do not serve every autoencoder block: upstream blocks", stacklevel=2)
+            self.__dict__["_foldjet_ae"] = True
         if len(ahead) >= rfd4_train._AHEAD:
             ahead.popleft().synchronize()
         batch = dict(batch.items())
