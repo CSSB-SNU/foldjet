@@ -177,11 +177,7 @@ def _convert(model: str, source: Path, output: Path) -> None:
         try:
             _run_converter(model, source, output, log)
         except subprocess.CalledProcessError as error:
-            message = (
-                f"Conversion failed for {model}; see {output / 'conversion.log'}. "
-                "Check dependencies: pip install -e '.[weights]' "
-                "(in the FoldJet checkout)."
-            )
+            message = f"Conversion failed for {model}; see {output / 'conversion.log'}."
             raise RuntimeError(message) from error
 
 

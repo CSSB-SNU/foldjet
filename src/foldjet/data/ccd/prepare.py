@@ -81,6 +81,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             components, rdkit = download_sources(args.cache or out.parent / "sources")
             _say(f"Preparing {out} (several minutes)")
+            from rdkit import RDLogger
+
+            # per-molecule hydrogen notes, not errors
+            RDLogger.DisableLog("rdApp.warning")
             prepare(components, rdkit, out)
         CCDDatabase(out).verify()
         _say(f"CCD database ready: {out}")
