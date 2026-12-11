@@ -9,6 +9,7 @@ foldjet-engine (training upstream's own parameters). One GPU.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import os
 import sys
@@ -30,6 +31,53 @@ TUTORIAL = "tutorial/finetune_test_dataset"
 #: read. They differ in every batch (atom and token counts), and a graph is specific
 #: to the numbers in its batch: kept, they would capture a new graph every step.
 _METADATA = ("extra_info", "task", "specification", "metrics_tags")
+
+
+#: upstream callbacks with a gradient or optimizer hook that read no gradient
+_PASSIVE_CALLBACKS = ("LightningTimingCallback", "SkipNanGradCallback", "TLossMonitoringCallback")
+
+#: optimizer steps the host may be ahead of the GPU (bounds the batches held)
+_AHEAD = 2
+
+
+def _skips_nan(trainer) -> bool:  # noqa: ANN001
+    return any(type(c).__name__ == "SkipNanGradCallback" for c in trainer.callbacks)
+
+
+def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN001, ANN202
+    """Return the model's optimizer graph, or None while it cannot be one.
+
+    The first step is upstream's own (it makes the optimizer states); a callback
+    that reads or edits gradients before the step keeps every step upstream's.
+    """
+    from lightning import Callback
+
+    from foldjet.design import rfd4_optim
+
+    if "_foldjet_optim" in module.__dict__:
+        return module.__dict__["_foldjet_optim"]
+    for callback in module.trainer.callbacks:
+        hooked = any(
+            getattr(type(callback), hook) is not getattr(Callback, hook)
+            for hook in ("on_after_backward", "on_before_optimizer_step")
+        )
+        reads = getattr(callback, "freeze_during_baseline", False)
+        if hooked and (type(callback).__name__ not in _PASSIVE_CALLBACKS or reads):
+            module.__dict__["_foldjet_optim"] = None
+            return None
+    raw = [o.optimizer for o in optimizers]
+    why = rfd4_optim.unsupported(raw)
+    if why is not None:
+        return None
+    runner = module.__dict__.get("_foldjet_step")
+    graph = rfd4_optim.OptimizerGraph(
+        raw,
+        clip=clip,
+        skip_nan=_skips_nan(module.trainer),
+        pool=None if runner is None else runner.pool,
+    )
+    module.__dict__["_foldjet_optim"] = graph
+    return graph
 
 
 def _runner(
@@ -104,6 +152,8 @@ def _cheap_callbacks() -> Iterator[None]:
 
     def on_after_backward(self, trainer, pl_module) -> None:  # noqa: ANN001
         self.iter += 1
+        if pl_module.__dict__.get("_foldjet_optim") is not None:
+            return  # the optimizer graph checks, without the host waiting
         grads = [p.grad for p in pl_module.parameters() if p.grad is not None]
         if grads and _has_nan(grads):
             self.count += 1
@@ -156,11 +206,27 @@ def graph_training_step(
     With ``engine`` the frozen autoencoder's encoder blocks run on the engine too.
     """
     from foldjet_engine.kernels._capture import weights_changed
+    from lightning.pytorch.strategies import Strategy
     from lightning.pytorch.trainer import call
     from rfproteina.proteina import Proteina
 
     upstream = Proteina.training_step
+    transfer = Strategy.batch_to_device
     runners: list[rfd4.TrainStepRunner] = []
+    # the batch is moved and prepared beside the step that is still running
+    side = torch.cuda.Stream() if graph else None
+    ahead: collections.deque = collections.deque()
+
+    def batch_to_device(self, batch, *args, **kwargs):  # noqa: ANN001, ANN202
+        if side is None or not self.lightning_module.trainer.training:
+            return transfer(self, batch, *args, **kwargs)
+        with torch.cuda.stream(side):
+            moved = transfer(self, batch, *args, **kwargs)
+        rfd4.hand_over(dict(moved.items()), side)
+        return moved
+
+    def aside():  # noqa: ANN202
+        return contextlib.nullcontext() if side is None else torch.cuda.stream(side)
 
     def training_step(self, batch: dict, batch_idx: int) -> dict:  # noqa: ANN001
         if batch_idx == -1:  # the validation loss
@@ -176,8 +242,22 @@ def graph_training_step(
             if self.autoencoder is not None:
                 rfd4_ae.connect(self.autoencoder.encoder)
             self.__dict__["_foldjet_ae"] = True
-        batch = rfd4.prepare_training_batch(
-            self, dict(batch.items()), exploration_k=exploration_k
+        if len(ahead) >= _AHEAD:
+            ahead.popleft().synchronize()
+        with aside():
+            batch = rfd4.prepare_training_batch(
+                self, dict(batch.items()), exploration_k=exploration_k
+            )
+        if side is not None:
+            rfd4.hand_over(dict(batch.items()), side)
+        boundary = (batch_idx + 1) % accumulation == 0
+        optimizers = self.optimizers()
+        if not isinstance(optimizers, list):
+            optimizers = [optimizers]
+        optimizer_graph = (
+            _optimizer_graph(self, optimizers, self.cfg_exp.opt.gradient_clip_val)
+            if graph and accumulation == 1
+            else None
         )
         physical, length = batch["padding_mask"].shape
         examples = physical // exploration_k
@@ -187,7 +267,9 @@ def graph_training_step(
         t = {mode: value[::exploration_k] for mode, value in batch["t"].items()}
 
         inputs = {k: v for k, v in batch.items() if k not in _METADATA}
-        scaled, losses = _runner(self, graph=graph, runners=runners)(inputs)
+        runner = _runner(self, graph=graph, runners=runners)
+        runner.prepare_stream = side
+        scaled, losses = runner(inputs)
         loss = scaled * accumulation
         # upstream's callbacks hear of the backward from manual_backward, which the
         # graph does not go through
@@ -198,33 +280,44 @@ def graph_training_step(
         for name, value in (("train/loss", loss), ("train_loss", loss)):
             self.log(name, value, on_step=True, on_epoch=True, batch_size=examples)
         self.update_n_log_flops(physical, length)
-        self.update_n_log_nsamples_processed(examples)
-        self.log_nparams()
+        with aside():  # logging a host number copies it, and the host waits
+            self.update_n_log_nsamples_processed(examples)
+            self.log_nparams()
+        if side is not None:
+            torch.cuda.current_stream().wait_stream(side)
 
-        if (batch_idx + 1) % accumulation == 0:
-            optimizers = self.optimizers()
-            if not isinstance(optimizers, list):
-                optimizers = [optimizers]
-            for optimizer in optimizers:
-                self.clip_gradients(
-                    optimizer,
-                    gradient_clip_val=self.cfg_exp.opt.gradient_clip_val,
-                    gradient_clip_algorithm="norm",
-                )
+        if boundary:
+            if optimizer_graph is None:
+                for optimizer in optimizers:
+                    self.clip_gradients(
+                        optimizer,
+                        gradient_clip_val=self.cfg_exp.opt.gradient_clip_val,
+                        gradient_clip_algorithm="norm",
+                    )
+            else:
+                for optimizer in optimizers:
+                    for hook in (call._call_callback_hooks, call._call_lightning_module_hook):  # noqa: SLF001
+                        hook(self.trainer, "on_before_optimizer_step", optimizer)
+                optimizer_graph()
             progress = self.trainer.fit_loop.epoch_loop.manual_optimization
             # after a NaN, upstream's optimizers find no gradient and change nothing
-            dropped = self.__dict__.get("_foldjet_dropped", False)
+            dropped = optimizer_graph is None and self.__dict__.get("_foldjet_dropped", False)
             with _without_gradients(list(self.parameters()), hide=dropped):
                 for index, optimizer in enumerate(optimizers):
-                    optimizer.step()
+                    if optimizer_graph is None:
+                        optimizer.step()
+                    else:  # Lightning's step counting, without the step
+                        optimizer._on_before_step()  # noqa: SLF001
+                        optimizer._on_after_step()  # noqa: SLF001
                     weights_changed(optimizer.optimizer)
                     # one training step is one global_step, as upstream counts it
                     if index < len(optimizers) - 1:
                         progress.optim_step_progress.total.completed -= 1
                         progress.optim_step_progress.current.completed -= 1
-            for optimizer in optimizers:
-                # in place: the graphs accumulate into these tensors
-                optimizer.zero_grad(set_to_none=False)
+            if optimizer_graph is None:  # the graph zeroes them itself
+                for optimizer in optimizers:
+                    # in place: the graphs accumulate into these tensors
+                    optimizer.zero_grad(set_to_none=False)
             schedulers = self.lr_schedulers()
             if schedulers is not None:
                 for scheduler in (
@@ -232,6 +325,10 @@ def graph_training_step(
                 ):
                     scheduler.step()
 
+        if side is not None:
+            done = torch.cuda.Event()
+            done.record()
+            ahead.append(done)
         return {
             "loss": loss,
             "losses_per_sample": losses,
@@ -240,11 +337,13 @@ def graph_training_step(
         }
 
     Proteina.training_step = training_step
+    Strategy.batch_to_device = batch_to_device
     try:
         with _cheap_callbacks():
             yield runners
     finally:
         Proteina.training_step = upstream
+        Strategy.batch_to_device = transfer
 
 
 def arguments(

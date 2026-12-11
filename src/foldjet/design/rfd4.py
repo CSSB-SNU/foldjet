@@ -422,6 +422,21 @@ def _static_batch(leaves: list, spec: object) -> tuple[list[torch.Tensor], dict]
     return buffers, tree_unflatten(static, spec)
 
 
+def hand_over(tree: object, side: torch.cuda.Stream) -> None:
+    """Let the current stream use the tensors of ``tree`` made on ``side``.
+
+    The current stream waits for ``side`` (the host does not), and the allocator
+    keeps each block until the current stream has passed its use.
+    """
+    from torch.utils._pytree import tree_leaves
+
+    current = torch.cuda.current_stream()
+    current.wait_stream(side)
+    for leaf in tree_leaves(tree):
+        if isinstance(leaf, torch.Tensor) and leaf.is_cuda:
+            leaf.record_stream(current)
+
+
 class TrainStepRunner:
     """Forward and backward of one training step, replayed from CUDA graphs.
 
@@ -461,8 +476,16 @@ class TrainStepRunner:
         self._pool = None
         self._parameters = [p for p in model.parameters() if p.requires_grad]
         self._grads: list[torch.Tensor] = []
+        #: a side stream for the features computed outside the graph: some of them
+        #: read values back, and there the host waits for that stream's work only
+        self.prepare_stream: torch.cuda.Stream | None = None
         #: "warn" / "error": report the host syncs of a capture (to find what breaks it)
         self.sync_debug: str | None = None
+
+    @property
+    def pool(self) -> object | None:
+        """The memory pool the graphs share (None before the first capture)."""
+        return self._pool
 
     def _check_grads(self) -> None:
         if self._grads and any(
@@ -499,12 +522,21 @@ class TrainStepRunner:
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
         for buffer, value in zip(buffers, tensors, strict=True):
             buffer.copy_(value)
-        for module, held in hosted:
-            held.copy_(module(batch))
+        for (_, held), value in zip(hosted, self._hosted_values(hosted, batch), strict=True):
+            held.copy_(value)
         graph.replay()
         self.replays += 1
         # the next replay overwrites the graph's outputs
         return tree_map(lambda x: x.clone(), result)
+
+    def _hosted_values(self, hosted: list, batch: dict) -> list:
+        side = self.prepare_stream
+        if side is None:
+            return [module(batch) for module, _ in hosted]
+        with torch.cuda.stream(side):
+            values = [module(batch) for module, _ in hosted]
+        hand_over(values, side)
+        return values
 
     def _eager(self, batch: dict) -> torch.Tensor:
         self.fallbacks += 1

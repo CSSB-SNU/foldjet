@@ -1,0 +1,92 @@
+"""The optimizer graph against upstream's own optimizers (needs a GPU and upstream)."""
+
+import copy
+
+import pytest
+
+torch = pytest.importorskip("torch")
+grouped_muon = pytest.importorskip("rfproteina.utils.grouped_muon")
+rfd4_optim = pytest.importorskip("foldjet.design.rfd4_optim")
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+
+
+def _build(parameters):
+    matrices = [p for p in parameters if p.dim() == 2]
+    vectors = [p for p in parameters if p.dim() != 2]
+    return [
+        grouped_muon.GroupedMuon(matrices, lr=1e-3),
+        torch.optim.Adam(vectors, lr=2e-3),
+    ]
+
+
+def _grads(parameters, step):
+    generator = torch.Generator(device="cuda").manual_seed(step)
+    scale = 10.0 if step % 2 else 0.01  # with and without clipping
+    for parameter in parameters:
+        value = torch.randn(parameter.shape, device="cuda", generator=generator)
+        parameter.grad.copy_(value * scale)
+
+
+def _upstream_step(optimizers, parameters, clip):
+    if any(p.grad.isnan().any() for p in parameters):
+        return  # SkipNanGradCallback: no gradient, no change
+    for optimizer in optimizers:
+        group = optimizer.param_groups[0]["params"]
+        torch.nn.utils.clip_grad_norm_(group, clip)
+    for optimizer in optimizers:
+        optimizer.step()
+
+
+def test_graph_matches_upstream_through_clipping_schedule_and_nan():
+    torch.manual_seed(0)
+    shapes = [(32, 16), (32, 16), (16, 48), (24,), (1,), (4, 3, 2)]
+    reference = [torch.randn(s, device="cuda").requires_grad_() for s in shapes]
+    mine = [p.detach().clone().requires_grad_() for p in reference]
+    both = (reference, mine)
+    optimizers = [_build(p) for p in both]
+    for parameters, own in zip(both, optimizers, strict=True):
+        for parameter in parameters:
+            parameter.grad = torch.zeros_like(parameter)
+        _grads(parameters, 0)
+        _upstream_step(own, parameters, 1.0)  # makes the states
+    graph = None
+    for step in range(1, 8):
+        for parameters, own in zip(both, optimizers, strict=True):
+            _grads(parameters, step)
+            if step == 3:
+                parameters[4].grad.fill_(float("nan"))
+            for optimizer in own:  # a schedule
+                optimizer.param_groups[0]["lr"] = 1e-3 / step
+        _upstream_step(optimizers[0], reference, 1.0)
+        for parameter in reference:
+            parameter.grad.zero_()
+        if graph is None:
+            graph = rfd4_optim.OptimizerGraph(optimizers[1], clip=1.0, skip_nan=True)
+        graph()
+        for a, b in zip(reference, mine, strict=True):
+            torch.testing.assert_close(b, a, rtol=1e-5, atol=1e-6)
+            assert not b.grad.any()
+    assert graph.skipped == 1
+    for ours, theirs in zip(optimizers[1], optimizers[0], strict=True):
+        # state_dict() hands Adam its step counts back
+        states = [o.state_dict()["state"] for o in (ours, theirs)]
+        assert states[0].keys() == states[1].keys()
+        for key, state in states[0].items():
+            for name, value in state.items():
+                expected = states[1][key][name]
+                torch.testing.assert_close(value, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_graph_refuses_what_it_does_not_compute():
+    parameter = torch.zeros(3, device="cuda", requires_grad=True)
+    parameter.grad = torch.zeros_like(parameter)
+    adam = torch.optim.Adam([parameter], lr=1e-3)
+    assert "state" in rfd4_optim.unsupported([adam])
+    adam.step()
+    assert rfd4_optim.unsupported([adam]) is None
+    assert "optimizer SGD" in rfd4_optim.unsupported([torch.optim.SGD([parameter], lr=1.0)])
+    decayed = copy.deepcopy(adam)
+    decayed.param_groups[0]["weight_decay"] = 0.1
+    decayed.param_groups[0]["params"] = [parameter]
+    assert "weight decay" in rfd4_optim.unsupported([decayed])

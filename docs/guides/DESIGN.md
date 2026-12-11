@@ -138,10 +138,19 @@ The encoder kernels take the step's batch preparation from 14.1 ms to 4.8 ms; ag
 (upstream's bf16: 0.8 %). With the weights held fixed (`opt.lr=0.0`), the three modes draw the same examples, times and noise and give the same
 losses within bf16 rounding; with the optimizer on, 30 steps stayed within 0.3 of each other (loss around 40 to 90).
 
-Two of upstream's callbacks are replaced by cheaper equivalents, because the GPU waited for their host work: the NaN check
-(one fused norm instead of a test per parameter) and the EMA update (the tensors are listed once). Without the synchronizations
-that the table's per-part numbers need, alternating runs on one node gave a step of 148 ms without these two and 119 ms with
-them. One wait per step is left: the optimizer needs the NaN check's answer.
+With `--graph` the host also keeps the GPU fed between the training graphs:
+
+- the batch is moved and prepared on a side stream, where upstream's code may read values back;
+- the NaN check, gradient clip, Muon and Adam are one more CUDA graph (same math on the optimizers' own states, checkpoints
+  unchanged; a NaN step is dropped by a factor 0 on the GPU instead of a host decision);
+- two callbacks do the same work with far less host time (NaN check without the graph, EMA).
+
+The first step is upstream's own (it makes the optimizer states). With gradient accumulation, or a callback that reads
+gradients before the step, the optimizer step stays upstream's.
+
+Same node, alternating with upstream, 7 data workers, median of steps 11 to 60: a step took **301 ms upstream and 86 ms here**,
+and the GPU was idle for about 4 ms of it (41 ms before these changes). The table above is from earlier code, measured with a
+synchronization after each part.
 
 Gradients of one real batch against upstream in fp64 (same weights and random draws, all 558 trainable tensors): relative L2
 error 2.4 % for the engine (eager and graph give the same numbers) and 2.5 % for upstream's own bf16.
