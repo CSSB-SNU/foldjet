@@ -88,7 +88,7 @@ Example inputs: [docs/examples/inference/](docs/examples/inference/).
 | `intellifold2` | IntelliFold-v2 |
 | `opendde` | OpenDDE |
 | `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed; `-fast` has no MSA stack) |
-| `af3` | AlphaFold 3 (weights: request them from Google DeepMind; non-commercial terms) |
+| `af3` | AlphaFold 3 (Google DeepMind's public download; non-commercial terms, shown on first download) |
 
 Every model reproduces its release ([validation](docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest
 input each model fits: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory). Weights and disk space:
