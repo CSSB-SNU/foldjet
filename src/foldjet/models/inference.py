@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from foldjet.api import (
@@ -12,6 +12,7 @@ from foldjet.api import (
 from foldjet.api import predict, resolve_config
 from foldjet.data.inputs.build import load
 from foldjet.models.io.paths import run_directory
+from foldjet.query import Query, read_query, target_name
 
 if TYPE_CHECKING:
     from foldjet.models.config import Config
@@ -68,17 +69,76 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
     return resolve_config(data)
 
 
+DEFAULT_SAMPLES = 5
+
+
+def _query(arguments: FoldArguments) -> Query:
+    """Resolve the one input given: INPUT, or the hidden --spec / --input forms."""
+    if arguments.query is not None:
+        return read_query(arguments.query)
+    if arguments.spec is not None:
+        target = load(arguments.spec)
+        name = target_name(target.spec.name or Path(arguments.spec).stem)
+        return Query(target, name, "yaml")
+    if arguments.input is None:
+        message = "Give one input: a FASTA, JSON or YAML file, or a sequence"
+        raise ValueError(message)
+    return read_query(arguments.input)
+
+
+def _say(message: str) -> None:
+    print(message, flush=True)  # noqa: T201 - CLI progress
+
+
+def provision(model: str, *, weights: bool, ccd: bool) -> None:
+    """Download what a first fold needs: the model's weights, the CCD database.
+
+    The CLI does this on first use (``--no-download`` turns it off); the Python
+    API never downloads implicitly (``foldjet weights download``).
+    """
+    if weights:
+        from foldjet.models.checkpoints.download import download_weights
+        from foldjet.models.checkpoints.miniworld import resolve_native
+
+        try:
+            resolve_native(model)
+        except FileNotFoundError:
+            _say(f"First use of {model}: downloading and converting its weights")
+            (result,) = download_weights([model], report=_say)
+            if not result.installed:
+                message = (
+                    f"Could not install the {model} weights: {result.message}\n"
+                    "See docs/guides/WEIGHTS.md."
+                )
+                raise RuntimeError(message) from None
+    if ccd:
+        from foldjet.data.ccd import default_path
+        from foldjet.data.ccd.prepare import main as ccd_main
+
+        if not default_path().exists():
+            _say("First use: downloading the chemical component database (~630 MB)")
+            ccd_main(["download"])
+
+
 def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications."""
-    output = run_directory(arguments.out, model=arguments.model)
+    query = _query(arguments)
+    if arguments.download:
+        provision(
+            arguments.model,
+            weights=arguments.checkpoint is None,
+            ccd=arguments.ccd_db is None and not query.is_yaml,
+        )
+    output = run_directory(arguments.out, model=arguments.model, name=query.name)
     config = resolve_cli_config(arguments)
-    inputs = load(arguments.spec) if arguments.spec is not None else arguments.input
-    if inputs is None:
-        message = "Choose exactly one of --spec or --input"
-        raise ValueError(message)
+    inputs = query.source
+    if arguments.msa_server:
+        from foldjet.msa_server import add_msas
+
+        inputs = add_msas(inputs, cache=output / "msa")
     samples = arguments.samples
-    if arguments.input is not None and samples is None:
-        samples = 5
+    if samples is None and not query.is_yaml:
+        samples = DEFAULT_SAMPLES
     result = predict(
         inputs,
         config,
@@ -91,8 +151,32 @@ def execute(arguments: FoldArguments) -> int:
         verbose=True,
         device=arguments.device,
     )
-    print(json.dumps(result.report, indent=2, allow_nan=False), flush=True)  # noqa: T201 - CLI contract
+    print(summary(result.report, output), flush=True)  # noqa: T201 - CLI output
     return 0
+
+
+def summary(report: dict, output: Path) -> str:
+    """Say where the structures are and which sample is best, in a few lines."""
+    cifs = [Path(p) for p in report.get("prediction_cifs") or []]
+    ranking = report.get("af3_ranking") or {}
+    best = ranking.get("best_sample")
+    lines = [f"Wrote {len(cifs)} structure(s) to {output}"]
+    if best is not None and best < len(cifs):
+        terms = (ranking.get("samples") or [{}])[best]
+        scores = ", ".join(
+            f"{key} {terms[key]:.3f}"
+            for key in ("ranking_score", "ptm", "iptm")
+            if isinstance(terms.get(key), (int, float))
+        )
+        lines.append(f"Best: {cifs[best].name}" + (f" ({scores})" if scores else ""))
+    plddt = report.get("mean_plddt")
+    if isinstance(plddt, (int, float)):
+        lines.append(f"Mean pLDDT: {plddt * 100 if plddt <= 1 else plddt:.1f}")
+    if cifs:
+        stem = cifs[0].stem if len(cifs) == 1 else cifs[0].stem.rsplit("-", 1)[0]
+        report_file = output / f"{stem}.json"
+        lines.append(f"Full report (confidences, settings): {report_file}")
+    return "\n".join(lines)
 
 
 def run(model: str, argv: list[str]) -> int:

@@ -17,7 +17,7 @@ import torch
 from click.testing import CliRunner
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 import foldjet
 from foldjet.cli import app
@@ -141,8 +141,8 @@ def test_cli_help_and_model_metadata_use_no_gpu_imports():
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stderr
-    assert "--spec" in result.stdout
-    assert "--input" in result.stdout
+    assert "INPUT" in result.stdout
+    assert "--msa-server" in result.stdout
     assert "--no-compile" in result.stdout
     listing = CliRunner().invoke(app, ["models", "--json"])
     assert listing.exit_code == 0
@@ -179,24 +179,60 @@ def test_cli_only_explicit_flags_override_config(tmp_path):
     assert resolved.trunk.recycles == 3
 
 
-def test_cli_calls_public_api_and_prints_report(monkeypatch):
+def _fake_predict(seen: list) -> Callable[..., SimpleNamespace]:
+    def predict(inputs, config, **options: Any) -> SimpleNamespace:
+        seen.append((inputs, config, options))
+        out = options["out"]
+        cifs = [str(out / f"t-seed0-{i}.cif") for i in range(2)]
+        return SimpleNamespace(
+            report={
+                "prediction_cifs": cifs,
+                "af3_ranking": {"best_sample": 1, "samples": [{}, {"ptm": 0.8}]},
+                "mean_plddt": 0.9,
+            }
+        )
+
+    return predict
+
+
+def test_cli_folds_a_fasta_and_prints_a_summary(monkeypatch, tmp_path):
     from foldjet.models import inference
 
     seen = []
-    monkeypatch.setattr(inference, "load", lambda _: "resolved-input")
-
-    def predict(inputs, config, **options: Any) -> SimpleNamespace:
-        seen.append((inputs, config, options))
-        return SimpleNamespace(report={"test": "ok"})
-
-    monkeypatch.setattr(inference, "predict", predict)
+    monkeypatch.setattr(inference, "predict", _fake_predict(seen))
+    monkeypatch.setattr(inference, "provision", lambda *_a, **_k: None)
+    fasta = tmp_path / "complex.fasta"
+    fasta.write_text(">A|protein\nMKTAYIAK\n>B|ccd\nATP\n")
     result = CliRunner().invoke(
-        app, ["fold", "af3", "--spec", "input.yaml", "--out", "demo"]
+        app, ["fold", "af3", str(fasta), "--out", str(tmp_path / "demo")]
     )
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output) == {"test": "ok"}
-    assert seen[0][0] == "resolved-input"
-    assert seen[0][2]["model"] == "af3"
+    payload, _, options = seen[0]
+    assert payload["name"] == "complex"
+    assert payload["sequences"][1] == {"ligand": {"id": "B", "ccdCodes": ["ATP"]}}
+    assert options["model"] == "af3"
+    assert options["samples"] == 5
+    assert options["out"] == tmp_path / "demo"
+    assert "Wrote 2 structure(s)" in result.output
+    assert "Best: t-seed0-1.cif (ptm 0.800)" in result.output
+    assert "Mean pLDDT: 90.0" in result.output
+
+
+def test_cli_spec_keeps_its_own_sample_count(monkeypatch, tmp_path):
+    from foldjet.models import inference
+
+    seen = []
+    target = SimpleNamespace(spec=SimpleNamespace(name="my target"))
+    monkeypatch.setattr(inference, "load", lambda _: target)
+    monkeypatch.setattr(inference, "predict", _fake_predict(seen))
+    monkeypatch.setattr(inference, "provision", lambda *_a, **_k: None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FOLDJET_RUNS")
+    result = CliRunner().invoke(app, ["fold", "af3", "--spec", "input.yaml"])
+    assert result.exit_code == 0, result.output
+    assert seen[0][0] is target
+    assert seen[0][2]["samples"] is None
+    assert seen[0][2]["out"] == tmp_path / "foldjet_out" / "my_target"
 
 
 @pytest.mark.parametrize("fails", [False, True])

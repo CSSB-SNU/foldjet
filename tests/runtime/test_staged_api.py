@@ -234,10 +234,9 @@ def test_public_runtime_annotations_resolve():
 
 
 def test_library_output_is_owned_by_the_caller(staged, tmp_path, monkeypatch):
-    from foldjet.models.io import paths
 
     model, inputs, options, _, _ = staged
-    monkeypatch.setattr(paths, "RUNS_ROOT", tmp_path / "cli-runs")
+    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path / "cli-runs"))
     destination = tmp_path / "service-results"
     result = model(inputs, out=destination, **options)
     assert result.output_dir == destination

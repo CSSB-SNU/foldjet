@@ -1,13 +1,22 @@
 [project]
 authors = [{ name = "Sanggeun Park", email = "psk6950@snu.ac.kr" }]
 name = "foldjet"
-description = "Reusable structure prediction and staged test-time sampling"
+description = "Fast biomolecular structure prediction: Boltz-2, OpenFold3, Protenix, Chai-1 and more on one CUDA engine"
 readme = "README.md"
 license = "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause"
 license-files = ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "src/foldjet/models/checkpoints/provenance/*/UPSTREAM-LICENSE",
                  "src/foldjet/models/checkpoints/provenance/esmfold2/input/UPSTREAM-LICENSE"]
 requires-python = ">=3.12,<3.13"
 version = "0.1.0"
+keywords = ["protein structure prediction", "boltz", "openfold3", "protenix", "chai-1", "cuda"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: GPU :: NVIDIA CUDA :: 12",
+  "Intended Audience :: Science/Research",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
 dependencies = [
   "torch==2.13.0",
   "foldjet-engine==1.0.2",
@@ -31,6 +40,9 @@ dependencies = [
   "matplotlib>=3.10,<4",
   "rich-click>=1.9,<2",
   "rich>=14,<16",
+  # Weights and the CCD download on first use.
+  "huggingface-hub>=0.36,<1",
+  "omegaconf>=2.3,<3",
 ]
 
 [project.optional-dependencies]
@@ -43,6 +55,11 @@ weights = [
 language = ["transformers==4.57.6"]
 # Ampere/Ada (A100, A5000, A6000): FlashAttention-2 compiles against the installed torch.
 flash2 = ["flash-attn==2.8.3.post1"]
+
+[project.urls]
+Homepage = "https://github.com/CSSB-SNU/foldjet"
+Source = "https://github.com/CSSB-SNU/foldjet"
+Issues = "https://github.com/CSSB-SNU/foldjet/issues"
 
 [project.scripts]
 foldjet = "foldjet.cli:main"

@@ -2,12 +2,10 @@
 
 import pytest
 
-from foldjet.models.io import paths
-
 
 @pytest.fixture(autouse=True)
 def isolated_run_root(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "RUNS_ROOT", tmp_path)
+    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path))
 
 
 #: Every family reads a checkpoint and an input; a CLI test that is about

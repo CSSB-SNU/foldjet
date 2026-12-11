@@ -1325,6 +1325,8 @@ packages:
   - matplotlib>=3.10,<4
   - rich-click>=1.9,<2
   - rich>=14,<16
+  - huggingface-hub>=0.36,<1
+  - omegaconf>=2.3,<3
   - numpy==2.5.3 ; extra == 'weights'
   - zstandard==0.25.0 ; extra == 'weights'
   - omegaconf>=2.3,<3 ; extra == 'weights'
