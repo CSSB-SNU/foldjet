@@ -31,7 +31,7 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
     "--out",
     type=click.Path(path_type=Path),
     required=True,
-    help="Batch directory under the runs tree, as `foldjet fold --out`: NAME is <runs>/NAME; one sub-directory per target; a re-run resumes.",
+    help="Batch output directory (any path; one sub-directory per target; a re-run resumes).",
 )
 @click.option(
     "--config",

@@ -280,8 +280,15 @@ def prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[
 
 def _log_checkpoint(report: Any, *, verbose: bool) -> None:
     """Keep adapter progress optional for library callers."""
-    if verbose:
-        print("Loaded", report, flush=True)  # noqa: T201 - CLI progress
+    if not verbose:
+        return
+    if isinstance(report, dict) and "checkpoint" in report:
+        # The full report (spec, per-module backends) is in the run's JSON report.
+        family = report.get("family", "model")
+        line = f"Loaded {family} weights: {report['checkpoint']}"
+    else:
+        line = f"Loaded {report}"
+    print(line, flush=True)  # noqa: T201 - CLI progress
 
 
 def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:  # noqa: PLR0915, C901, PLR0912 - case tensors stay alive through the decode closure

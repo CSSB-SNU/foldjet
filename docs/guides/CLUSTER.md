@@ -37,6 +37,6 @@ source tools/activate_env.sh
 foldjet fold boltz2 --spec docs/examples/inference/1ubq.yaml --out boltz2-1ubq
 ```
 
-Outputs go under `$FOLDJET_RUNS` (default `$FOLDJET_HOME/runs`). Put `FOLDJET_HOME` on a shared file system when jobs run on
+Outputs go to `--out` (default `./foldjet_out/<input name>`, or under `$FOLDJET_RUNS` when set). Put `FOLDJET_HOME` on a shared file system when jobs run on
 several nodes; the engine's kernel cache (`$XDG_CACHE_HOME/foldjet_engine_jit`, default `~/.cache`) is only used where a card has
 no prebuilt kernels.

@@ -43,7 +43,7 @@ fails the call at once. A target is named by its input's `name` (else the file n
   multi_events.log, multi_summary.json, multi_targets.tsv, workers/   scheduler log, per-GPU summary, per-target rows, worker logs
 ```
 
-The CLI's `--out` follows `foldjet fold`: `NAME` is `<runs>/NAME` (`$FOLDJET_RUNS`). The Python `out` is any directory.
+`--out` (CLI) and `out` (Python) are any directory.
 
 **Same predictions as `foldjet fold`.** With the same configuration, seed and sample count, every structure and tensor file of
 `<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL --spec INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,

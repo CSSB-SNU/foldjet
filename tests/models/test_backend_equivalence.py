@@ -88,7 +88,6 @@ def folds(tmp_path_factory):
         if backend in cache:
             return cache[backend]
         from foldjet.models import inference
-        from foldjet.models.io import paths
 
         _checkpoint_or_skip(monkeypatch)
 
@@ -102,10 +101,17 @@ def folds(tmp_path_factory):
             f"backend: {backend}\nmode: exact\ntrunk:\n  recycles: 3\n"
             "diffusion:\n  steps: 200\n"
         )
-        monkeypatch.setattr(paths, "RUNS_ROOT", root / "runs")
+        monkeypatch.setenv("FOLDJET_RUNS", str(root / "runs"))
         code = inference.run(
             "af3",
-            ["--spec", str(spec), "--config", str(config), "--out", f"run-{backend}"],
+            [
+                "--spec",
+                str(spec),
+                "--config",
+                str(config),
+                "--out",
+                str(root / "runs" / f"run-{backend}"),
+            ],
         )
         assert code == 0
         report = json.loads(

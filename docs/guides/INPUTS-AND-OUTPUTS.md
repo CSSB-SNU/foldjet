@@ -90,8 +90,8 @@ pipeline a fold runs without templates. Format, key rules and which models read 
 ## Running
 
 ```bash
-foldjet fold boltz2 --spec docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb      # CLI
-foldjet fold boltz2 --spec my/input.yaml --config my-config.yaml --out ...                # recycles, steps, precision ...
+foldjet fold boltz2 docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb           # CLI
+foldjet fold boltz2 my/input.yaml --config my-config.yaml --out ...                # recycles, steps, precision ...
 ```
 
 ```python
@@ -128,7 +128,8 @@ GPU.
 
 ## Outputs
 
-`--out NAME` writes to `$FOLDJET_RUNS/NAME` (default `$FOLDJET_HOME/runs/NAME`; no `--out`: `<runs>/<model>/<timestamp-id>/`).
+`--out DIR` writes to `DIR` (any path). Without `--out`: `./foldjet_out/<input name>/` (`$FOLDJET_RUNS/<input name>/` when set), with
+`_2`, `_3`, ... added when that directory is already in use. `--msa-server` also keeps the fetched alignments in `msa/`.
 `result.save(dir)` writes the prediction files to `dir`. Files are named `<name>-seed<trunk seed>`; with `name: 3ptb`, seed 0 and five
 samples:
 

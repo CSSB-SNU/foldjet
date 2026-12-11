@@ -162,15 +162,15 @@ and configuration artifacts during the inference request.
 convenience function: it opens a predictor, runs the same pipeline and closes it.
 For raw tensor batches, the lower-level `ff.load()` network loader remains available.
 
-The CLI chooses a run inside `$FOLDJET_RUNS` (default `$FOLDJET_HOME/runs`) before
-calling the library. Its path containment rule is separate from library saving.
+The CLI writes to `--out` (any path; default `./foldjet_out/<input name>`) and,
+unlike the library, downloads missing weights and the CCD on first use.
 Explicit CLI flags override config values; omitted flags preserve YAML/defaults.
 
 ```bash
 foldjet models
 foldjet fold --help
-foldjet fold boltz2 --spec input.yaml --config config.yaml --device cuda:1 --out my-run
-foldjet fold boltz2 --spec input.yaml --config config.yaml --no-compile --recycles 10
+foldjet fold boltz2 input.yaml --config config.yaml --device cuda:1 --out my-run
+foldjet fold boltz2 input.yaml --config config.yaml --no-compile --recycles 10
 ```
 
 `models --json` and `models --plain` are available for scripts. Legacy
