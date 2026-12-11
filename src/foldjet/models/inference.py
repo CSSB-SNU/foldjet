@@ -132,7 +132,7 @@ def check_gpu(device: str | None) -> str | None:
 
     Without ``--device`` the GPU with the most free memory is chosen.
     """
-    from foldjet.gpu import detect
+    from foldjet.gpu import detect, warn_if_untested
 
     report = detect()
     if report.problem:
@@ -149,6 +149,7 @@ def check_gpu(device: str | None) -> str | None:
             f"GPU: cuda:{gpu.index} {gpu.name} ({gpu.arch}, {gpu.free_gb:.0f} GB "
             f"free), {report.kernels(gpu)}"
         )
+        warn_if_untested(report, gpu)
     return device
 
 
