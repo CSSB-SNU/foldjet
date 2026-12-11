@@ -90,3 +90,38 @@ def test_graph_refuses_what_it_does_not_compute():
     decayed.param_groups[0]["weight_decay"] = 0.1
     decayed.param_groups[0]["params"] = [parameter]
     assert "weight decay" in rfd4_optim.unsupported([decayed])
+
+
+def test_fused_muon_matches_the_torch_op_graph(monkeypatch):
+    """The engine's fused GroupedMuon passes (H100) against the same graph made of torch ops: through a NaN step."""
+    pytest.importorskip("foldjet_engine.kernels.rfd4_optim.cuda.ops")
+    if torch.cuda.get_device_capability() != (9, 0):
+        pytest.skip("the fused passes are H100 kernels")
+    torch.manual_seed(0)
+    shapes = [(96, 32), (32, 96), (64, 64), (64, 64), (128, 16), (24,), (8,)]  # wide, tall, square, repeated, vectors
+    runs = {}
+    for fused in (False, True):
+        monkeypatch.setenv("FOLDJET_FUSED_OPT", "1" if fused else "0")
+        torch.manual_seed(1)
+        parameters = [torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes]
+        optimizers = _build(parameters)
+        for parameter in parameters:
+            parameter.grad = torch.zeros_like(parameter)
+        _grads(parameters, 0)
+        _upstream_step(optimizers, parameters, 1.0)  # makes the states
+        for parameter in parameters:
+            parameter.grad.zero_()
+        graph = rfd4_optim.OptimizerGraph(optimizers, clip=1.0, skip_nan=True)
+        assert bool(graph._fused) is fused
+        for step in range(1, 6):
+            _grads(parameters, step)
+            if step == 3:
+                parameters[0].grad[0, 0] = float("nan")
+            graph()
+            assert not any(p.grad.any() for p in parameters)
+        runs[fused] = (parameters, optimizers[0], graph.skipped)
+    assert runs[False][2] == runs[True][2] == 1
+    for a, b in zip(runs[False][0], runs[True][0], strict=True):
+        torch.testing.assert_close(b, a, rtol=1e-4, atol=1e-6)
+    for a, b in zip(runs[False][0][:5], runs[True][0][:5], strict=True):
+        torch.testing.assert_close(runs[True][1].state[b]["momentum_buffer"], runs[False][1].state[a]["momentum_buffer"], rtol=0, atol=0)

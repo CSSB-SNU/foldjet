@@ -162,6 +162,31 @@ error 2.4 % for the engine (eager and graph give the same numbers) and 2.5 % for
 With `exploration_k` 4 and up to 3 recycles, the graph run gives the same losses as eager (one graph per recycle depth and
 recycle condition).
 
+### Autoencoder training
+
+```bash
+foldjet design train --model autoencoder --weights /path/to/RFD4-Proteina --data /path/to/data --out runs/ae
+```
+
+Upstream's `rfd4-train-ae`, starting from `ae_checkpoints/rfd4_proteina_ae-ema.ckpt`; `--experiment` picks an `experiment_ae` config
+(default: the tutorial on upstream's `test_dataset`). One GPU. A step is replayed from CUDA graphs, as for the flow model: the loss
+(KL, structure, sequence, atom presence) is upstream's own functions; the optimizer step (clip, `GroupedMuon`, Adam, NaN skip) is one
+graph; the logged metrics are computed on the GPU and read back once. On an H100 the 12 + 12 blocks run on the engine's LayerNorm
+kernels (`FOLDJET_AE_ENGINE=0` switches them off), and the Muon update runs through two fused engine passes
+(`FOLDJET_FUSED_OPT=0` switches them off; the Newton-Schulz iterations are upstream's code). The released recipe's
+`loss.struct.atom_permutation: true` searches permutations on the host, so with it the forward and backward run without a graph.
+
+Batch 4 x 256 tokens, one H100, the same 16 batches replayed to take the data loader out, steps 31 to 80: a step took
+**147.5 ms upstream (with its `torch.compile`) and 31.4 ms here** (median 143.2 and 30.7). The GPU was busy for about 29 ms of it:
+forward + backward 12.8, optimizer 16.4, EMA 1.0. The optimizer graph alone went from 25.6 to 15.4 ms through the fused passes. The data
+loader is the limit with real data (7 workers).
+
+Against upstream: the first 12 losses (no reparameterization noise) follow upstream's own step to about 1e-3 relative; the logged
+metric names are the same and equal to 2e-7 at the first steps. The engine blocks against fp64 (forward and every gradient, 1 and 3
+blocks) are within the error of upstream's bf16 autocast (`tests/gpu/test_rfd4_ae_train.py` in the engine). The fused Muon passes
+leave the momentum buffers bit-identical to the torch-op graph and the parameters within 7e-6 (relative), through a NaN step
+(`tests/design/test_rfd4_optim.py`). Training quality (a run to convergence) was not assessed; resume and several GPUs were not tried.
+
 ### Memory
 
 Memory grows with the physical batch, `dataloaders.batch_size`, which already counts upstream's noise candidates
