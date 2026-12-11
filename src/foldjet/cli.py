@@ -106,11 +106,13 @@ def models(*, as_json: bool, plain: bool) -> int:
 @app.command("gpu")
 def gpu() -> int:
     """Show the GPUs, driver and torch CUDA build, and whether FoldJet runs here."""
-    from foldjet.gpu import describe, detect
+    from foldjet.gpu import describe, detect, warn_if_untested
 
     report = detect()
     for line in describe(report):
         click.echo(line)
+    for card in report.gpus:
+        warn_if_untested(report, card)
     return 1 if report.problem else 0
 
 

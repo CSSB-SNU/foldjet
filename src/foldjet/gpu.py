@@ -7,6 +7,7 @@ why, and what to do, before gigabytes of weights are downloaded.
 from __future__ import annotations
 
 import importlib.metadata
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -24,6 +25,38 @@ CU129_INSTALL = (
     "pip install torch==2.13.0+cu129 "
     "--extra-index-url https://download.pytorch.org/whl/cu129"
 )
+#: The cards FoldJet and its kernels were developed, tuned and validated on:
+#: (label, pattern in the device name, compute capability).
+DEVELOPED = (
+    ("H100", re.compile(r"\bH100\b"), (9, 0)),
+    ("A100", re.compile(r"\bA100\b"), (8, 0)),
+    ("B200", re.compile(r"\bB200\b"), (10, 0)),
+    ("RTX 5090", re.compile(r"\bRTX 5090\b"), (12, 0)),
+)
+ISSUES = "https://github.com/CSSB-SNU/foldjet/issues"
+
+
+def developed(gpu: Gpu) -> bool:
+    """Tell whether ``gpu`` is one of the cards FoldJet was developed on."""
+    return any(
+        pattern.search(gpu.name) and gpu.capability == capability
+        for _, pattern, capability in DEVELOPED
+    )
+
+
+def untested_warning(gpu: Gpu, kernels: str) -> str:
+    """Write the warning for a card FoldJet was not developed on."""
+    cards = ", ".join(label for label, _, _ in DEVELOPED)
+    return (
+        f"WARNING: {gpu.name} ({gpu.arch}) is NOT a GPU FoldJet was developed on "
+        f"({cards}).\n"
+        f"It will try to run ({kernels}), but nothing has been tested on this card:\n"
+        "  - kernels may fail, or fall back to much slower paths;\n"
+        "  - speed and memory use are unknown (it may run out of memory where the\n"
+        "    tested cards do not);\n"
+        "  - structures have not been checked against the released models here.\n"
+        f"Check results before relying on them; report problems at {ISSUES}."
+    )
 
 
 @dataclass(frozen=True)
@@ -170,6 +203,7 @@ def describe(report: Report) -> list[str]:
     lines.extend(
         f"cuda:{gpu.index}  {gpu.name} ({gpu.arch}), "
         f"{gpu.free_gb:.0f} of {gpu.total_gb:.0f} GB free: {report.kernels(gpu)}"
+        + ("" if developed(gpu) else "  [UNTESTED CARD]")
         for gpu in report.gpus
     )
     if report.problem:
@@ -177,3 +211,15 @@ def describe(report: Report) -> list[str]:
     else:
         lines.append("Ready.")
     return lines
+
+
+def warn_if_untested(report: Report, gpu: Gpu) -> bool:
+    """Print the untested-card warning, boxed and in red, on stderr; True if shown."""
+    if developed(gpu):
+        return False
+    import click  # noqa: PLC0415 - only the CLI prints
+
+    rule = "!" * 78
+    text = untested_warning(gpu, report.kernels(gpu))
+    click.secho(f"{rule}\n{text}\n{rule}", fg="red", bold=True, err=True)
+    return True

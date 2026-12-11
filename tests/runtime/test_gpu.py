@@ -51,3 +51,38 @@ def test_detect_without_a_driver(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(gpu, "_nvidia_smi", lambda: (None, None))
     assert "No NVIDIA driver" in (gpu.detect().problem or "")
+
+
+@pytest.mark.parametrize(
+    ("name", "capability", "expected"),
+    [
+        ("NVIDIA H100 80GB HBM3", (9, 0), True),
+        ("NVIDIA H100 PCIe", (9, 0), True),
+        ("NVIDIA A100-SXM4-80GB", (8, 0), True),
+        ("NVIDIA A100 80GB PCIe", (8, 0), True),
+        ("NVIDIA B200", (10, 0), True),
+        ("NVIDIA GeForce RTX 5090", (12, 0), True),
+        ("NVIDIA H200", (9, 0), False),  # same arch, never tested
+        ("NVIDIA H800", (9, 0), False),
+        ("NVIDIA RTX A5000", (8, 6), False),
+        ("NVIDIA L40S", (8, 9), False),
+        ("NVIDIA GeForce RTX 4090", (8, 9), False),
+    ],
+)
+def test_developed_cards(
+    name: str,
+    capability: tuple[int, int],
+    expected: bool,  # noqa: FBT001 - pytest parameter
+) -> None:
+    assert gpu.developed(Gpu(0, name, capability, 80.0, 80.0)) is expected
+
+
+def test_untested_card_warns_loudly(capsys: pytest.CaptureFixture[str]) -> None:
+    report = Report("12.9", "575.51", "12.9", (H100, A5000), None)
+    assert not gpu.warn_if_untested(report, H100)
+    assert capsys.readouterr().err == ""
+    assert gpu.warn_if_untested(report, A5000)
+    err = capsys.readouterr().err
+    assert "NOT a GPU FoldJet was developed on" in err
+    assert "RTX A5000" in err
+    assert "[UNTESTED CARD]" in gpu.describe(report)[3]
