@@ -112,7 +112,7 @@ def test_fused_muon_matches_the_torch_op_graph(monkeypatch):
         for parameter in parameters:
             parameter.grad.zero_()
         graph = rfd4_optim.OptimizerGraph(optimizers, clip=1.0, skip_nan=True)
-        assert bool(graph._fused) is fused
+        assert bool(graph._fused) is fused and bool(graph._fused_adam) is fused
         for step in range(1, 6):
             _grads(parameters, step)
             if step == 3:

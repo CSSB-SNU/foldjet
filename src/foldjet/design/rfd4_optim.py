@@ -151,11 +151,13 @@ class OptimizerGraph:
                     optimizer.state[parameter]["step"].fill_(value)
 
     def _prepare_fused(self) -> dict:
-        """The fused Muon passes (engine ``rfd4_optim``): per (optimizer, group) the same-shape buckets with their address tables.
+        """The fused passes (engine ``rfd4_optim``): per (optimizer, group) the Muon same-shape buckets or the Adam step buckets, with
+        their address tables. ``self._fused_adam`` is the Adam half.
 
         Empty when the kernels do not serve the parameters or ``FOLDJET_FUSED_OPT=0``; the step then runs the torch ops below.
         """
         fused: dict = {}
+        self._fused_adam: dict = {}
         if os.environ.get("FOLDJET_FUSED_OPT", "1") == "0":
             return fused
         try:
@@ -163,47 +165,69 @@ class OptimizerGraph:
         except ImportError:
             return fused
         for i, optimizer in enumerate(self.optimizers):
-            if type(optimizer).__name__ != "GroupedMuon":
-                continue
-            groups = []
-            for group in optimizer.param_groups:
-                shapes: dict = {}
-                for parameter in group["params"]:
-                    shapes.setdefault(parameter.shape, []).append(parameter)
-                buckets = []
-                for shape, parameters in shapes.items():
-                    buffers = [optimizer.state[p]["momentum_buffer"] for p in parameters]
-                    if ops.supported(parameters) is not None or ops.supported(buffers) is not None:
-                        break
-                    buckets.append((shape, parameters, *(ops.pointers(t) for t in (
-                        [p.grad for p in parameters], buffers, parameters))))
-                else:
-                    groups.append(buckets)
-                    continue
+            if type(optimizer).__name__ == "GroupedMuon":
                 groups = []
-                break
-            if groups:
-                fused[i] = groups
+                for group in optimizer.param_groups:
+                    shapes: dict = {}
+                    for parameter in group["params"]:
+                        shapes.setdefault(parameter.shape, []).append(parameter)
+                    buckets = []
+                    for shape, parameters in shapes.items():
+                        buffers = [optimizer.state[p]["momentum_buffer"] for p in parameters]
+                        if ops.supported(parameters) is not None or ops.supported(buffers) is not None:
+                            break
+                        buckets.append((shape, parameters, *(ops.pointers(t) for t in (
+                            [p.grad for p in parameters], buffers, parameters))))
+                    else:
+                        groups.append(buckets)
+                        continue
+                    groups = []
+                    break
+                if groups:
+                    fused[i] = groups
+            elif type(optimizer) is torch.optim.Adam:
+                groups = []
+                for group, steps in zip(optimizer.param_groups, self._steps[i], strict=True):
+                    buckets = []
+                    for count, parameters in steps:
+                        tensors = [
+                            parameters,
+                            [p.grad for p in parameters],
+                            [optimizer.state[p]["exp_avg"] for p in parameters],
+                            [optimizer.state[p]["exp_avg_sq"] for p in parameters],
+                        ]
+                        if any(ops.adam_supported(t) is not None for t in tensors):
+                            break
+                        buckets.append((count, ops.AdamTable(*tensors)))
+                    else:
+                        groups.append(buckets)
+                        continue
+                    groups = []
+                    break
+                if groups:
+                    self._fused_adam[i] = groups
         return fused
 
     def _step(self) -> None:
-        need_norms = self.skip_nan or (self.clip and self._fused)
+        owned = set(self._fused) | set(self._fused_adam)
+        need_norms = self.skip_nan or (self.clip and owned)
         norms = torch.stack(torch._foreach_norm(self._grads)) if need_norms else None  # noqa: SLF001
         keep = ~norms.isnan().any() if self.skip_nan else torch.ones((), dtype=torch.bool, device=self.device)
         on = keep.float()
-        # gradients of the fused optimizers are selected and scaled inside their kernels
+        # gradients of the fused optimizers are selected, scaled and zeroed inside their kernels
         offsets, end = [], 0
         for optimizer in self.optimizers:
             count = sum(len(g["params"]) for g in optimizer.param_groups)
             offsets.append((end, end + count))
             end += count
+        mine = [any(lo <= i < hi and k in owned for k, (lo, hi) in enumerate(offsets)) for i in range(len(self._grads))]
         zero = torch.zeros((), device=self.device)
         for i, grad in enumerate(self._grads):
-            if self.skip_nan and not any(lo <= i < hi and k in self._fused for k, (lo, hi) in enumerate(offsets)):
+            if self.skip_nan and not mine[i]:
                 torch.where(keep, grad, zero.to(grad.dtype), out=grad)
         for k, (optimizer, rates, steps) in enumerate(zip(self.optimizers, self._lr, self._steps, strict=True)):
             factor = None
-            if k in self._fused:
+            if k in owned:
                 if self.clip:
                     total = torch.linalg.vector_norm(norms[offsets[k][0] : offsets[k][1]])
                     factor = torch.clamp(self.clip / (total + 1e-6), max=1.0)
@@ -212,35 +236,52 @@ class OptimizerGraph:
             elif self.clip:
                 self._clip([p.grad for g in optimizer.param_groups for p in g["params"]])
             for j, (group, rate, buckets) in enumerate(zip(optimizer.param_groups, rates, steps, strict=True)):
-                if type(optimizer) is torch.optim.Adam:
+                if k in self._fused_adam:
+                    self._adam_fused(group, rate, on, factor, self._fused_adam[k][j])
+                elif type(optimizer) is torch.optim.Adam:
                     self._adam(optimizer, group, rate, buckets, on)
                 elif k in self._fused:
                     self._muon_fused(group, rate, on, factor, self._fused[k][j])
                 else:
                     self._muon(optimizer, group, rate, on)
         self._skipped += (~keep).long()
-        rest = [g for i, g in enumerate(self._grads) if not any(lo <= i < hi and k in self._fused for k, (lo, hi) in enumerate(offsets))]
+        rest = [g for g, taken in zip(self._grads, mine, strict=True) if not taken]
         if rest:
             torch._foreach_zero_(rest)  # noqa: SLF001
 
-    def _muon_fused(self, group: dict, rate: torch.Tensor, on: torch.Tensor, factor: torch.Tensor, buckets: list) -> None:
-        """``_muon`` with the elementwise passes fused: gradients are zeroed by the first kernel."""
-        from rfproteina.utils.grouped_muon import _orthogonalize
-
+    def _adam_fused(self, group: dict, rate: torch.Tensor, on: torch.Tensor, factor: torch.Tensor, buckets: list) -> None:
+        """``_adam`` in one multi-tensor kernel per step-count bucket (the counts advance here, as there)."""
         from foldjet_engine.kernels.rfd4_optim.cuda import ops
 
+        beta1, beta2 = (float(b) for b in group["betas"])
+        for count, table in buckets:
+            count += on.double()
+            ops.adam(table, on, factor, rate, count, beta1, beta2, group["eps"])
+
+    def _muon_fused(self, group: dict, rate: torch.Tensor, on: torch.Tensor, factor: torch.Tensor, buckets: list) -> None:
+        """``_muon`` with the elementwise passes fused: gradients are zeroed by the first kernel, the Newton-Schulz start (norm, clamp,
+        divide) is two small kernels, the iterations are upstream's own (``_orthogonalize``'s loop)."""
+        from foldjet_engine.kernels.rfd4_optim.cuda import ops
+
+        a, b, c = group["ns_coefficients"]
         for shape, parameters, grads, buffers, pointers in buckets:
             staged = torch.empty((len(parameters), *shape), dtype=torch.bfloat16, device=self.device)
-            ops.muon_prep(grads, buffers, staged, group["momentum"], group["nesterov"], on, factor)
-            updates = _orthogonalize(staged, group["ns_coefficients"], group["ns_steps"], group["eps"])
+            part = ops.partials(staged)
+            ops.muon_prep(grads, buffers, staged, part, group["momentum"], group["nesterov"], on, factor)
+            ops.ns_norm(staged, part, group["eps"])
             transposed = shape[0] > shape[1]
+            updates = staged.transpose(-1, -2) if transposed else staged
+            for _ in range(group["ns_steps"]):
+                gram = torch.bmm(updates, updates.transpose(-1, -2))
+                polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+                updates = torch.baddbmm(updates, polynomial, updates, beta=a)
             if group["adjust_lr_fn"] in (None, "original"):
                 ratio = math.sqrt(max(1, shape[0] / shape[1]))
             elif group["adjust_lr_fn"] == "match_rms_adamw":
                 ratio = 0.2 * math.sqrt(max(shape))
             else:
                 ratio = 1.0
-            ops.muon_apply(pointers, updates.transpose(-1, -2) if transposed else updates, shape, transposed, on, rate,
+            ops.muon_apply(pointers, updates, shape, transposed, on, rate,
                            group["weight_decay"], ratio)
 
     def _clip(self, grads: list[torch.Tensor]) -> None:
