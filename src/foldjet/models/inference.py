@@ -115,9 +115,11 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
                 raise click.ClickException(message) from None
             # The release blob (<model>.bin.zst) -> the file the loader reads, once.
             from foldjet.models.checkpoints.miniworld import convert_model
+            from foldjet.progress import spinner
 
             _say(f"Writing the {model} checkpoint (once)")
-            convert_model(model)
+            with spinner(f"Writing the {model} checkpoint"):
+                convert_model(model)
     if ccd:
         from foldjet.data.ccd import default_path
         from foldjet.data.ccd.prepare import main as ccd_main
@@ -156,6 +158,7 @@ def check_gpu(device: str | None) -> str | None:
 def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications."""
     query = _query(arguments)
+    output = run_directory(arguments.out, model=arguments.model, name=query.name)
     device = check_gpu(arguments.device)
     if arguments.download:
         provision(
@@ -163,7 +166,6 @@ def execute(arguments: FoldArguments) -> int:
             weights=arguments.checkpoint is None,
             ccd=arguments.ccd_db is None and not query.is_yaml,
         )
-    output = run_directory(arguments.out, model=arguments.model, name=query.name)
     config = resolve_cli_config(arguments)
     inputs = query.source
     if arguments.msa_server:

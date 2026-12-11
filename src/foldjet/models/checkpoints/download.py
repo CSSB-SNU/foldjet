@@ -29,6 +29,7 @@ from foldjet.models.checkpoints.lock import (
     accepted_pins,
     sha256,
 )
+from foldjet.progress import bar, spinner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -157,23 +158,61 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
             raise ValueError(message)
         destination.parent.mkdir(parents=True, exist_ok=True)
         partial = destination.with_suffix(destination.suffix + ".partial")
-        # Public HTTPS sources receive no Hugging Face credentials. A failed
-        # transfer stays uninstalled; retry restarts only this incomplete file.
-        request = urllib.request.Request(  # noqa: S310 - HTTPS checked above
-            artifact.url, headers={"User-Agent": "foldjet/0.1.0"}
-        )
-        with (
-            urllib.request.urlopen(request, timeout=60) as incoming,  # noqa: S310
-            partial.open("wb") as outgoing,
-        ):
-            shutil.copyfileobj(incoming, outgoing, length=1 << 20)
-        _verify(partial, artifact)
+        # Public HTTPS sources receive no Hugging Face credentials. A failed or
+        # interrupted transfer stays uninstalled; the next run resumes it.
+        _download(artifact, partial)
+        report(f"Checking {Path(artifact.name).name} (SHA-256)")
+        try:
+            _verify(partial, artifact)
+        except CheckpointMismatchError:
+            partial.unlink()  # a bad resume must not poison the next attempt
+            raise
         partial.replace(destination)
     return destination
 
 
+def _download(artifact: Artifact, partial: Path) -> None:
+    """Fetch ``artifact.url`` into ``partial``, resuming what an earlier run left."""
+    have = partial.stat().st_size if partial.exists() else 0
+    if have > artifact.size:
+        partial.unlink()
+        have = 0
+    headers = {"User-Agent": "foldjet/0.1.0"}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    request = urllib.request.Request(  # noqa: S310 - HTTPS checked by the caller
+        artifact.url, headers=headers
+    )
+    if have == artifact.size:
+        return
+    with urllib.request.urlopen(request, timeout=60) as incoming:  # noqa: S310
+        resumed = have and incoming.status == 206  # noqa: PLR2004 - Partial Content
+        if not resumed:
+            have = 0
+        name = Path(artifact.name).name
+        with (
+            partial.open("ab" if resumed else "wb") as outgoing,
+            bar(f"Downloading {name}", artifact.size) as progress,
+        ):
+            task = progress.tasks[0].id
+            progress.update(task, completed=have)
+            try:
+                while chunk := incoming.read(1 << 20):
+                    outgoing.write(chunk)
+                    progress.update(task, advance=len(chunk))
+            except KeyboardInterrupt:
+                progress.console.print(
+                    f"Download of {name} interrupted; run the same command again "
+                    "to continue where it stopped."
+                )
+                raise
+
+
 def _convert(model: str, source: Path, output: Path) -> None:
-    with (output / "conversion.log").open("w") as log:
+    with (
+        (output / "conversion.log").open("w") as log,
+        spinner(f"Converting {model} (CPU, a few minutes)"),
+    ):
         try:
             _run_converter(model, source, output, log)
         except subprocess.CalledProcessError as error:

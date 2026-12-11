@@ -23,7 +23,7 @@ from typing import Any
 
 __all__ = ["BatchResult", "collect_inputs", "plan_batch", "predict_batch"]
 
-_SUFFIXES = (".yaml", ".yml", ".json")
+_SUFFIXES = (".yaml", ".yml", ".json", ".fasta", ".fa", ".faa", ".fas")
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ class BatchResult:
 
 
 def collect_inputs(inputs: str | Path | Iterable[str | Path]) -> list[Path]:
-    """Input files of a batch: a directory (its ``*.yaml`` / ``*.yml`` / ``*.json``, sorted), a list file (``.txt``: one path per line,
+    """Input files of a batch: a directory (its ``*.yaml`` / ``*.yml`` / ``*.json`` / FASTA files, sorted), a list file (``.txt``: one path per line,
     relative to the list), one input file, or an iterable of any of these.
     """
     if isinstance(inputs, (str, Path)):
