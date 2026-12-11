@@ -187,6 +187,16 @@ def _resolve_device(device: str | torch.device | None) -> torch.device:
         raise InputError(message)
     if not torch.cuda.is_available():
         message = "CUDA is unavailable; load_model requires a CUDA runtime"
+        built = torch.version.cuda
+        if built is not None:
+            # The usual cause: a torch built for a newer CUDA than the driver runs
+            # (PyPI's default torch is the CUDA 13 build).
+            message += (
+                f". This torch is built for CUDA {built}; `nvidia-smi` shows "
+                "the newest CUDA your driver runs. For CUDA 12.x drivers: "
+                "pip install torch==2.13.0+cu129 "
+                "--extra-index-url https://download.pytorch.org/whl/cu129"
+            )
         raise RuntimeError(message)
     index = torch.cuda.current_device() if selected.index is None else selected.index
     if index >= torch.cuda.device_count():

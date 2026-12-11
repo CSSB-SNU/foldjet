@@ -108,9 +108,14 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
             if not result.installed:
                 message = (
                     f"Could not install the {model} weights: {result.message}\n"
-                    "See docs/guides/WEIGHTS.md."
+                    "See https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md"
                 )
                 raise RuntimeError(message) from None
+            # The release blob (<model>.bin.zst) -> the file the loader reads, once.
+            from foldjet.models.checkpoints.miniworld import convert_model
+
+            _say(f"Writing the {model} checkpoint (once)")
+            convert_model(model)
     if ccd:
         from foldjet.data.ccd import default_path
         from foldjet.data.ccd.prepare import main as ccd_main
