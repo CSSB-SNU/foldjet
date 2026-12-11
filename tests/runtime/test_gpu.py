@@ -1,0 +1,53 @@
+"""GPU detection: the verdict and the advice, without needing a GPU."""
+
+from __future__ import annotations
+
+import pytest
+
+from foldjet import gpu
+from foldjet.gpu import Gpu, Report
+
+H100 = Gpu(0, "NVIDIA H100 80GB HBM3", (9, 0), 85.0, 80.0)
+A5000 = Gpu(1, "NVIDIA RTX A5000", (8, 6), 25.0, 24.0)
+
+
+def test_older_compares_cuda_versions() -> None:
+    assert gpu._older("12.9", "13.0")
+    assert not gpu._older("13.0", "12.9")
+    assert not gpu._older("12.9", "12.9")
+
+
+def test_kernels_per_card_and_torch_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gpu, "_kernel_wheel", lambda _arch: True)
+    ready = Report("12.9", "575.51", "12.9", (H100, A5000), None)
+    assert ready.kernels(H100) == "prebuilt CUDA kernels"
+    assert ready.kernels(A5000).startswith("Triton kernels")
+    cu13 = Report("13.0", "580.95", "13.0", (H100,), None)
+    assert "compiled on first use" in cu13.kernels(H100)
+
+
+def test_best_is_the_gpu_with_most_free_memory() -> None:
+    assert Report("12.9", None, None, (A5000, H100), None).best() == H100
+    assert Report("12.9", None, None, (), None).best() is None
+
+
+def test_detect_explains_a_torch_newer_than_the_driver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(gpu, "_nvidia_smi", lambda: ("575.51.03", "12.9"))
+    report = gpu.detect()
+    assert report.problem is not None
+    assert "CUDA 13.0" in report.problem
+    assert "cu129" in report.problem
+    assert gpu.describe(report)[-1].startswith("Cannot run:")
+
+
+def test_detect_without_a_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(torch.version, "cuda", "12.9")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(gpu, "_nvidia_smi", lambda: (None, None))
+    assert "No NVIDIA driver" in (gpu.detect().problem or "")

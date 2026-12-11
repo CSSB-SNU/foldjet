@@ -17,7 +17,21 @@ pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 ```
 
 The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt kernels. Without it you get PyPI's CUDA 13
-torch, and every kernel compiles on first use (needs `nvcc`, takes minutes).
+torch, which a CUDA 12 driver cannot run.
+
+Check the machine:
+
+```
+$ foldjet gpu
+torch CUDA build: 12.9
+NVIDIA driver:    575.51.03 (runs CUDA up to 12.9)
+cuda:0  NVIDIA H100 80GB HBM3 (sm90), 84 of 85 GB free: prebuilt CUDA kernels
+Ready.
+```
+
+Prebuilt CUDA kernels cover A100 / H100 / B200 / RTX 5090 class GPUs (sm80, sm90, sm100, sm120); other NVIDIA GPUs run the
+engine's Triton kernels. When something is wrong, `foldjet gpu` (and `foldjet fold`, before downloading anything) says what and
+how to fix it.
 
 From source, with [pixi](https://pixi.sh): `git clone https://github.com/CSSB-SNU/foldjet.git && cd foldjet && pixi install`
 ([DEVELOPING.md](docs/guides/DEVELOPING.md)).
