@@ -481,6 +481,8 @@ class TrainStepRunner:
         self.prepare_stream: torch.cuda.Stream | None = None
         #: "warn" / "error": report the host syncs of a capture (to find what breaks it)
         self.sync_debug: str | None = None
+        #: modules that skip their host-side input checks while a graph is captured
+        self.checked_modules: tuple[str, ...] = ("rfproteina.nn.feature_factory",)
 
     @property
     def pool(self) -> object | None:
@@ -677,8 +679,9 @@ class TrainStepRunner:
             try:
                 self._warm_up(run, first=not self.graphs)
                 hosted = self._host_features(batch)
-                features = importlib.import_module("rfproteina.nn.feature_factory")
-                features.torch = _compiling_torch()
+                features = [importlib.import_module(n) for n in self.checked_modules]
+                for module in features:
+                    module.torch = _compiling_torch()
                 scalars = importlib.import_module("rfproteina.utils.align")
                 scalars.torch = _device_scalar_torch()
                 if self._pool is None:
@@ -699,8 +702,8 @@ class TrainStepRunner:
                     finally:
                         torch.cuda.set_sync_debug_mode(previous)
             finally:
-                if features is not None:
-                    features.torch = torch
+                for module in features or ():
+                    module.torch = torch
                 if scalars is not None:
                     scalars.torch = torch
                 _INSIDE_STEP_GRAPH = False

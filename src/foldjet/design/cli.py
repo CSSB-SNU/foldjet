@@ -127,6 +127,13 @@ def score_command(
 
 @design.command("train")
 @click.option(
+    "--model",
+    default="flow",
+    show_default=True,
+    type=click.Choice(["flow", "autoencoder"]),
+    help="Which of the two models to train.",
+)
+@click.option(
     "--weights",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
@@ -146,16 +153,16 @@ def score_command(
 )
 @click.option(
     "--experiment",
-    default="tutorial/finetune_test_dataset",
+    default=None,
     show_default=True,
-    help="Upstream experiment configuration.",
+    help="Upstream experiment (experiment_ae for the autoencoder). Default: test_dataset.",
 )
 @click.option(
     "--engine",
     default="auto",
     show_default=True,
     type=click.Choice(["auto", "off"]),
-    help="auto: trunk on foldjet-engine (H100, RTX 5090). off: upstream's trunk.",
+    help="auto: trunk on foldjet-engine (H100, RTX 5090). off: upstream's trunk. Flow only.",
 )
 @click.option(
     "--graph/--no-graph",
@@ -175,21 +182,34 @@ def train_command(
     weights: Path,
     data: Path,
     out: Path,
-    experiment: str,
+    experiment: str | None,
+    model: str,
     engine: str,
     graph: bool,
     overrides: tuple[str, ...],
 ) -> int:
-    """Train RFD4-Proteina's flow model with upstream's Lightning run (one GPU)."""
+    """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU."""
     try:
-        from foldjet.design import rfd4_train
+        from foldjet.design import rfd4_ae_train, rfd4_train
 
-        argv = rfd4_train.arguments(
-            weights, out, experiment=experiment, overrides=overrides
-        )
-        runners = rfd4_train.train(
-            argv, data=data, engine=engine == "auto", graph=graph
-        )
+        if model == "autoencoder":
+            argv = rfd4_ae_train.arguments(
+                weights,
+                out,
+                experiment=experiment or rfd4_ae_train.TUTORIAL,
+                overrides=overrides,
+            )
+            runners = rfd4_ae_train.train(argv, data=data, graph=graph)
+        else:
+            argv = rfd4_train.arguments(
+                weights,
+                out,
+                experiment=experiment or rfd4_train.TUTORIAL,
+                overrides=overrides,
+            )
+            runners = rfd4_train.train(
+                argv, data=data, engine=engine == "auto", graph=graph
+            )
         for runner in runners:
             click.echo(
                 f"training step graphs: {runner.captures} captured, "

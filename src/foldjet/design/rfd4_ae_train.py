@@ -1,0 +1,390 @@
+"""RFD4-Proteina autoencoder training: upstream's Lightning run with its step on a graph.
+
+Data, model, optimizers, callbacks and checkpoints are upstream's
+``partial_autoencoder/train.py``. Only ``AutoEncoder.training_step`` is replaced: the
+same encoder, decoder and loss calls inside one CUDA graph with their backward, the
+optimizer step in another, and upstream's logging outside both. One GPU.
+"""
+# ruff: noqa: PLC0415, SLF001 - the upstream package and the engine are optional
+
+from __future__ import annotations
+
+import collections
+import contextlib
+import os
+import sys
+import warnings
+from typing import TYPE_CHECKING
+
+import torch
+
+from foldjet.design import rfd4, rfd4_train
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+    from pathlib import Path
+
+#: ``--experiment`` default: the released model on upstream's small PLINDER subset
+TUTORIAL = "test_dataset"
+
+#: upstream has no autoencoder tutorial: its test data with the default training config
+_TUTORIAL_OVERRIDES = (
+    "~experiment_ae",
+    "datasets=none",
+    "+datasets/train@datasets.train.test_dataset=test_dataset",
+    "datasets.train.test_dataset.probability=1.0",
+    "dataloaders.train.dataloader_params.batch_size=4",
+    "opt.steps_per_epoch=50",
+    "opt.max_epochs=3",
+)
+
+#: the KL weight of this step, a batch entry so that annealing does not change the graph
+_KL = "_foldjet_kl_weight"
+
+
+def _step_function(model):  # noqa: ANN001, ANN202
+    """The part of upstream's ``training_step`` up to the loss."""
+    from rfproteina.model_masks import compute_ae_supervision_mask
+    from rfproteina.partial_autoencoder import autoencoder as upstream
+
+    loss_cfg = model.cfg_ae.loss
+    accumulation = model.cfg_ae.opt.get("accumulate_grad_batches", 1)
+
+    def step(batch: dict) -> tuple[torch.Tensor, dict]:
+        batch = dict(batch)
+        kl_weight = batch.pop(_KL)
+        batch["coord_mask"] = batch["atom37_mask"]
+        coords_nm = batch["coords"] / 10.0
+        batch["coords_nm"] = coords_nm
+        output_enc = model.encoder(batch)
+        mask = compute_ae_supervision_mask(batch)
+        batch["z_latent"] = output_enc["z_latent"]
+        batch["ca_coors_nm"] = coords_nm[..., 1, :]
+        output_dec = model.decoder(batch)
+
+        token_metrics: dict = {}
+        losses = model.compute_kl_penalty(
+            mean=output_enc["mean"],
+            log_scale=output_enc["log_scale"],
+            mask=mask,
+            w=kl_weight,
+            token_metrics=token_metrics,
+        )
+        token_weights = batch.get("loss_weight")
+        if loss_cfg.get("balanced_fraction", 0):
+            token_weights = upstream.blended_token_weights(
+                batch["residue_type"], mask, loss_cfg.balanced_fraction
+            )
+        common = {
+            "output_dec": output_dec,
+            "batch": batch,
+            "loss_mask": mask,
+            "token_weights": token_weights,
+            "token_metrics": token_metrics,
+        }
+        losses.update(
+            model.compute_struct_rec_loss(
+                **common,
+                reduce_mode="sum",
+                loss_ty=loss_cfg.struct.type,
+                weight=loss_cfg.struct.weight,
+                atom_permutation=loss_cfg.struct.get("atom_permutation", False),
+                atom_permutation_align=loss_cfg.struct.get("atom_permutation_align", False),
+            )
+        )
+        losses.update(model.compute_seq_rec_loss(**common, weight=loss_cfg.seq.weight))
+        losses.update(
+            model.compute_atom_presence_loss(**common, weight=loss_cfg.atom_presence.weight)
+        )
+        total = upstream.optimization_loss(losses, loss_cfg.struct.type)
+        read = {
+            "losses": losses,
+            "groups": _group_statistics(upstream, batch, mask, token_metrics),
+            "mask": mask,
+            "mean": output_enc["mean"],
+            "log_scale": output_enc["log_scale"],
+            "z": output_enc["z_latent"],
+        }
+        step.group_keys = [k for k in token_metrics if k not in _NOT_AVERAGED]
+        return total / accumulation, _detached(read)
+
+    return step
+
+
+def _detached(tree: object) -> object:
+    from torch.utils._pytree import tree_map
+
+    return tree_map(lambda x: x.detach(), tree)
+
+
+#: per-token diagnostics that are not averaged on their own
+_NOT_AVERAGED = ("atom_count", "squared_error_ang")
+
+
+def _group_statistics(upstream, batch: dict, mask: torch.Tensor, token_metrics: dict) -> dict:  # noqa: ANN001
+    """Per residue group, the sums upstream's ``log_token_type_metrics`` averages.
+
+    Upstream indexes every metric with a boolean mask for each group (a host wait each,
+    a hundred a logging step). Here the groups are one masked sum on the GPU.
+    """
+    names = [key for key in token_metrics if key not in _NOT_AVERAGED]
+    groups = upstream._RESIDUE_GROUP_IDS[batch["residue_type"].long()]  # noqa: SLF001
+    ids = torch.arange(len(upstream.VALIDATION_RESIDUE_GROUPS) + 1, device=mask.device)
+    selected = mask[None] & (groups[None] == ids[:, None, None])  # [group, b, n]
+    zero = torch.zeros((), device=mask.device)
+
+    def total(value: torch.Tensor, where: torch.Tensor) -> torch.Tensor:
+        return torch.where(where, value.float()[None], zero).sum((1, 2))
+
+    atoms = token_metrics["atom_count"]
+    occupied = selected & (atoms > 0)[None]
+    error = (token_metrics["squared_error_ang"] / atoms.clamp(min=1)).sqrt()
+    return {
+        "metrics": torch.stack([total(token_metrics[key], selected) for key in names]),
+        "tokens": selected.sum((1, 2)),
+        "rmsd": total(error, occupied),
+        "occupied": occupied.sum((1, 2)),
+    }
+
+
+def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
+    """What ``log_token_type_metrics`` logs, from :func:`_group_statistics`."""
+    from rfproteina.partial_autoencoder import autoencoder
+
+    sums, tokens, rmsd, occupied = (
+        groups[k].cpu() for k in ("metrics", "tokens", "rmsd", "occupied")
+    )
+    structure = {"l1": ("struct_l1",), "l2": ("struct_l2",), "l12": ("struct_l1", "struct_l2")}
+    objective = ("kl_w", "ce_seq", "atom_presence_bce", *structure[model.cfg_ae.loss.struct.type])
+    for index, name in enumerate((*autoencoder.VALIDATION_RESIDUE_GROUPS, "other")):
+        if not tokens[index]:
+            continue
+        scalars = {key: float(sums[i, index] / tokens[index]) for i, key in enumerate(keys)}
+        if occupied[index]:
+            scalars["rmsd_no_align_a37_ang"] = float(rmsd[index] / occupied[index])
+        scalars["token_count"] = float(tokens[index])
+        scalars["loss"] = sum(scalars[key] for key in objective)
+        for key, value in scalars.items():
+            model.log(
+                f"train_by_token_type/{name}/{key}", value, on_step=True, on_epoch=False, sync_dist=False
+            )
+
+
+def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Tensor, group_keys: list[str]) -> None:  # noqa: ANN001
+    """Upstream's logging of one training step, from what the step left behind.
+
+    Upstream's statistics run every 50th step; the others return at once, and so
+    they are not started here.
+    """
+    mask, mean, log_scale = read["mask"], read["mean"], read["log_scale"]
+    examples = batch["padding_mask"].shape[0]
+    every = 5000
+    sampled = model.global_step % 50 == 0
+    if sampled:
+        for name, value in (("mean", mean), ("scale", torch.exp(log_scale)), ("z", read["z"])):
+            model.log_tensor_statistics(
+                bs=examples,
+                v=value,
+                log_prefix=f"train_stats_latent_{name}_LS",
+                mask=mask,
+                histogram_every_n=every,
+            )
+    # a device tensor: a host number would be copied by a call that waits for the GPU
+    model.log("kl_weight", kl_weight, on_step=True, on_epoch=False, sync_dist=False)
+    model.log_losses(examples, read["losses"], "train")
+    interval = model.trainer.log_every_n_steps
+    if interval > 0 and model.global_step % interval == 0:
+        _log_groups(model, read["groups"], group_keys)
+    model.log("train/loss", loss, on_step=True, on_epoch=True, batch_size=examples)
+    per_component = None
+    if sampled:
+        per_component = model._per_component_kl(mean=mean, log_scale=log_scale, mask=mask)
+        model.log_tensor_statistics(
+            bs=examples,
+            v=per_component,
+            log_prefix="train_kl_latent",
+            mask=mask,
+            histogram_every_n=every,
+        )
+        model.log_tensor_statistics(
+            bs=examples,
+            v=(per_component > 0.1) * 1.0,
+            log_prefix="train_kl_latent_active_thresh_0p1",
+            mask=mask,
+            do_hist=False,
+            stats_to_log=["mean"],
+        )
+    if model.global_step % every == 2000:
+        per_component = model._per_component_kl(mean=mean, log_scale=log_scale, mask=mask)
+        for kind in range(model.decoder.logit_linear[-1].out_features):
+            model.log_tensor_statistics(
+                bs=examples,
+                v=(per_component > 0.1) * 1.0,
+                log_prefix="train_stats_latent_kl_latent_active_thresh_0p1_per_restype",
+                mask=mask * (batch["residue_type"] == kind),
+                do_hist=False,
+                suffix=f"_restype_{kind}",
+                stats_to_log=["mean"],
+            )
+
+
+@contextlib.contextmanager
+def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
+    """Replace the autoencoder's ``training_step`` (validation stays upstream's)."""
+    from lightning.pytorch.trainer import call
+    from rfproteina.partial_autoencoder import autoencoder
+    from rfproteina.partial_autoencoder.autoencoder import AutoEncoder
+
+    upstream, groups = AutoEncoder.training_step, autoencoder._RESIDUE_GROUP_IDS
+    runners: list[rfd4.TrainStepRunner] = []
+    side = torch.cuda.Stream() if graph else None
+    ahead: collections.deque = collections.deque()
+
+    def aside():  # noqa: ANN202
+        return contextlib.nullcontext() if side is None else torch.cuda.stream(side)
+
+    def runner_of(model) -> rfd4.TrainStepRunner:  # noqa: ANN001
+        runner = model.__dict__.get("_foldjet_step")
+        if runner is None:
+            graphs = 8 if graph else 0
+            if graphs and model.cfg_ae.loss.struct.get("atom_permutation", False):
+                warnings.warn(
+                    "loss.struct.atom_permutation searches permutations on the host: "
+                    "the forward and backward run without a CUDA graph",
+                    stacklevel=2,
+                )
+                graphs = 0
+            runner = rfd4.TrainStepRunner(model, _step_function(model), max_graphs=graphs)
+            model.__dict__["_foldjet_step"] = runner
+            runners.append(runner)
+        return runner
+
+    def training_step(self, batch: dict, batch_idx: int):  # noqa: ANN001, ANN202
+        if batch_idx == -1:  # the validation loss
+            return upstream(self, batch, batch_idx)
+        if self.trainer.world_size > 1:
+            msg = "graph training runs on one GPU"
+            raise ValueError(msg)
+        if len(ahead) >= rfd4_train._AHEAD:
+            ahead.popleft().synchronize()
+        batch = dict(batch.items())
+        accumulation = self.cfg_ae.opt.get("accumulate_grad_batches", 1)
+        optimizers = self.optimizers()
+        if not isinstance(optimizers, list):
+            optimizers = [optimizers]
+        clip = self.cfg_ae.opt.get("gradient_clip_val", 1.0)
+        optimizer_graph = (
+            rfd4_train._optimizer_graph(self, optimizers, clip)
+            if graph and accumulation == 1
+            else None
+        )
+        kl = self.cfg_ae.loss.kl
+        anneal = min(1.0, self.global_step / kl.patience) if kl.anneal else 1.0
+        runner = runner_of(self)
+        runner.checked_modules = (
+            "rfproteina.nn.feature_factory",
+            "rfproteina.partial_autoencoder.decoder",
+        )
+        runner.prepare_stream = side
+        inputs = batch
+        if not self.cfg_ae.loss.struct.get("atom_permutation", False):
+            inputs = {k: v for k, v in batch.items() if k not in rfd4_train._METADATA}
+        inputs = {**inputs, _KL: torch.full((), kl.weight * anneal, device=self.device)}
+        scaled, read = runner(inputs)
+        loss = scaled * accumulation
+        call._call_callback_hooks(self.trainer, "on_before_backward", loss)
+        call._call_callback_hooks(self.trainer, "on_after_backward")
+
+        _log(self, batch, read, loss, inputs[_KL], runner.step.group_keys)
+        examples = batch["padding_mask"].shape[0]
+        # the progress bar would read this value to the host after every step
+        self.log(
+            "train_loss",
+            loss,
+            on_step=True,
+            on_epoch=True,
+            prog_bar=self.trainer.progress_bar_callback is not None,
+            logger=True,
+            batch_size=examples,
+            sync_dist=False,
+        )
+        with aside():  # logging a host number copies it, and the host waits
+            self.update_n_log_nsamples_processed(examples)
+            self.log_nparams()
+        if side is not None:
+            torch.cuda.current_stream().wait_stream(side)
+        if (batch_idx + 1) % accumulation == 0:
+            rfd4_train._update(self, optimizers, optimizer_graph, clip)
+        if side is not None:
+            done = torch.cuda.Event()
+            done.record()
+            ahead.append(done)
+        return loss
+
+    AutoEncoder.training_step = training_step
+    # upstream makes a tensor of this tuple in the loss; a graph cannot copy from the host
+    autoencoder._RESIDUE_GROUP_IDS = torch.tensor(groups, device="cuda")
+    try:
+        with (
+            warnings.catch_warnings(),
+            rfd4_train._cheap_callbacks(),
+            rfd4_train._side_transfer(side),
+        ):
+            warnings.filterwarnings("ignore", message="To copy construct from a tensor")
+            yield runners
+    finally:
+        AutoEncoder.training_step = upstream
+        autoencoder._RESIDUE_GROUP_IDS = groups
+
+
+def arguments(
+    weights: Path,
+    out: Path,
+    *,
+    experiment: str = TUTORIAL,
+    overrides: Sequence[str] = (),
+) -> list[str]:
+    """Build the autoencoder training command line. Later ``overrides`` win.
+
+    ``experiment``: :data:`TUTORIAL`, or an upstream ``experiment_ae`` name.
+    """
+    checkpoint = weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt"
+    chosen = (
+        _TUTORIAL_OVERRIDES
+        if experiment == TUTORIAL
+        else (f"experiment_ae={experiment}",)
+    )
+    return [
+        "rfd4-train-ae",
+        *chosen,
+        f"pretrain_ckpt_path={rfd4._quoted(checkpoint)}",
+        f"+out_dir={rfd4._quoted(out)}",
+        "+single=true",
+        "log.log_wandb=false",
+        "nn_ae.use_torch_compile=false",
+        "opt.dist_strategy=auto",
+        *overrides,
+    ]
+
+
+def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRunner]:
+    """Run upstream's autoencoder training with ``argv``; ``DATA_PATH`` is ``data``."""
+    try:
+        from rfproteina.partial_autoencoder.train import main as upstream
+    except ImportError as error:
+        msg = (
+            "RFD4 training needs the upstream rfd4-proteina package in this "
+            "environment (docs/guides/DESIGN.md)"
+        )
+        raise ImportError(msg) from error
+
+    os.environ.setdefault("DATA_PATH", str(data.resolve()))
+    os.environ.setdefault("WANDB_MODE", "disabled")
+    previous = sys.argv
+    sys.argv = argv
+    try:
+        with graph_training_step(graph=graph) as runners:
+            upstream()
+    finally:
+        sys.argv = previous
+    return runners
