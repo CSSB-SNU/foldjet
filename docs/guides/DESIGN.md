@@ -148,9 +148,13 @@ With `--graph` the host also keeps the GPU fed between the training graphs:
 The first step is upstream's own (it makes the optimizer states). With gradient accumulation, or a callback that reads
 gradients before the step, the optimizer step stays upstream's.
 
-Same node, alternating with upstream, 7 data workers, median of steps 11 to 60: a step took **301 ms upstream and 86 ms here**,
+Without recycles (`n_recycle_max` 1). Same node, alternating with upstream, 7 data workers, median of steps 11 to 60: a step took **301 ms upstream and 86 ms here**,
 and the GPU was idle for about 4 ms of it (41 ms before these changes). The table above is from earlier code, measured with a
 synchronization after each part.
+With the recycles of the released training config (`n_recycle_max` 9, Poisson, lambda 3), `exploration_k` 1, batch 4 at 256
+tokens, steps 61 to 160: mean **592 ms upstream and 167 ms here** (median 577 and 118). The recycle depth changes from step to
+step, so compare the means.
+
 
 Gradients of one real batch against upstream in fp64 (same weights and random draws, all 558 trainable tensors): relative L2
 error 2.4 % for the engine (eager and graph give the same numbers) and 2.5 % for upstream's own bf16.
