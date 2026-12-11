@@ -103,6 +103,17 @@ def models(*, as_json: bool, plain: bool) -> int:
     return 0
 
 
+@app.command("gpu")
+def gpu() -> int:
+    """Show the GPUs, driver and torch CUDA build, and whether FoldJet runs here."""
+    from foldjet.gpu import describe, detect
+
+    report = detect()
+    for line in describe(report):
+        click.echo(line)
+    return 1 if report.problem else 0
+
+
 def _utility(name: str, module: str, help_text: str) -> None:
     """Forward admin commands without reparsing their flags."""
 

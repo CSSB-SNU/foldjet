@@ -6,6 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import click
+
 from foldjet.api import (
     _validate_target as _validate_input,  # noqa: F401 - legacy helper export
 )
@@ -110,7 +112,7 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
                     f"Could not install the {model} weights: {result.message}\n"
                     "See https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md"
                 )
-                raise RuntimeError(message) from None
+                raise click.ClickException(message) from None
             # The release blob (<model>.bin.zst) -> the file the loader reads, once.
             from foldjet.models.checkpoints.miniworld import convert_model
 
@@ -125,9 +127,35 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
             ccd_main(["download"])
 
 
+def check_gpu(device: str | None) -> str | None:
+    """Stop early, with the fix, where FoldJet cannot run; else name the GPU it uses.
+
+    Without ``--device`` the GPU with the most free memory is chosen.
+    """
+    from foldjet.gpu import detect
+
+    report = detect()
+    if report.problem:
+        raise click.ClickException(report.problem)
+    if device is None:
+        gpu = report.best()
+        device = None if gpu is None else f"cuda:{gpu.index}"
+    else:
+        suffix = device.rpartition(":")[2] if ":" in device else "0"
+        index = int(suffix) if suffix.isdigit() else -1
+        gpu = next((g for g in report.gpus if g.index == index), None)
+    if gpu is not None:
+        _say(
+            f"GPU: cuda:{gpu.index} {gpu.name} ({gpu.arch}, {gpu.free_gb:.0f} GB "
+            f"free), {report.kernels(gpu)}"
+        )
+    return device
+
+
 def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications."""
     query = _query(arguments)
+    device = check_gpu(arguments.device)
     if arguments.download:
         provision(
             arguments.model,
@@ -154,7 +182,7 @@ def execute(arguments: FoldArguments) -> int:
         ccd_db=arguments.ccd_db,
         engine_cache_dir=arguments.engine_cache_dir,
         verbose=True,
-        device=arguments.device,
+        device=device,
     )
     print(summary(result.report, output), flush=True)  # noqa: T201 - CLI output
     return 0
