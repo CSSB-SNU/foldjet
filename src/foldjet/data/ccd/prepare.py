@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from foldjet.data.ccd.build import prepare
+from foldjet.progress import spinner
 
 #: The CCD sources every released FoldJet database was built from (Hugging Face,
 #: aurekaresearch/OpenDDE at the revision of its pinned checkpoint). The hashes are
@@ -85,8 +86,10 @@ def main(argv: list[str] | None = None) -> int:
 
             # per-molecule hydrogen notes, not errors
             RDLogger.DisableLog("rdApp.warning")
-            prepare(components, rdkit, out)
-        CCDDatabase(out).verify()
+            with spinner("Building the CCD database"):
+                prepare(components, rdkit, out)
+        with spinner("Checking the CCD database"):
+            CCDDatabase(out).verify()
         _say(f"CCD database ready: {out}")
     elif args.action == "prepare":
         if args.components is None or args.rdkit is None:

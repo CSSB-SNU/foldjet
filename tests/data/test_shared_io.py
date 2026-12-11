@@ -158,6 +158,7 @@ def test_resolved_input_and_msa_limit_reach_runtime_without_reparse(
     monkeypatch.setattr(runtime, "predict", predict)
     monkeypatch.setattr(loading, "load_configured", lambda *_a, **_k: object())
     monkeypatch.setattr(execution, "Execution", lambda *_a: object())
+    monkeypatch.setattr(inference, "check_gpu", lambda device: device)
     (tmp_path / "weights.pt").touch()
     config = tmp_path / "config.yaml"
     config.write_text(

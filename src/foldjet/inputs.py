@@ -172,6 +172,18 @@ def read_inputs(
     origin = Path(source).expanduser().resolve()
     if origin.suffix.lower() == ".json":
         return None, json.loads(origin.read_text()), origin
+    from foldjet.query import FASTA_SUFFIXES, YAML_SUFFIXES, from_fasta, target_name
+
+    if origin.suffix.lower() in FASTA_SUFFIXES or (
+        origin.suffix.lower() not in YAML_SUFFIXES
+        and origin.is_file()
+        and origin.read_text().lstrip().startswith(">")
+    ):
+        text = origin.read_text()
+        payload = from_fasta(
+            text, name=target_name(origin.stem), base_dir=origin.parent
+        )
+        return None, payload, origin
     return load(origin), None, origin
 
 

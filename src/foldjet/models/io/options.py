@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,25 @@ import rich_click as click
 from foldjet.models import known_models
 from foldjet.models.config.runtime import IMAGE_KINDS
 from foldjet.modules.engine.backends import BACKENDS
+
+
+class ModelChoice(click.Choice):
+    """A model name; a typo gets the closest names instead of the whole list."""
+
+    def __init__(self) -> None:
+        """Accept the registered model names."""
+        super().__init__(known_models())
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> Any:
+        """Return ``value`` if it names a model, else fail with suggestions."""
+        if value in self.choices:
+            return value
+        close = difflib.get_close_matches(str(value), list(self.choices), n=3)
+        hint = f" Did you mean {' or '.join(repr(c) for c in close)}?" if close else ""
+        self.fail(
+            f"Unknown model {value!r}.{hint} `foldjet models` lists all.", param, ctx
+        )
+        return None  # unreachable: fail() raises
 
 
 @dataclass(frozen=True)
@@ -138,7 +158,7 @@ class FoldCommand(click.RichCommand):
         }
     }
 )
-@click.argument("model", type=click.Choice(known_models()), metavar="MODEL")
+@click.argument("model", type=ModelChoice(), metavar="MODEL")
 @click.argument("query", required=False, metavar="INPUT")
 @click.option(
     "--msa-server",

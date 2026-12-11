@@ -17,7 +17,13 @@ DEFAULT_PARENT = "foldjet_out"
 
 def output_directory(value: str | Path) -> Path:
     """Resolve a library-owned destination relative to the caller's directory."""
-    return Path(value).expanduser().resolve()
+    path = Path(value).expanduser().resolve()
+    if path.exists() and not path.is_dir():
+        message = (
+            f"--out {value} is a file; give a directory (it is created if missing)"
+        )
+        raise ValueError(message)
+    return path
 
 
 def default_parent() -> Path:
