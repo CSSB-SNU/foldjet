@@ -96,6 +96,9 @@ def _runner(
             return total / accumulation, losses
 
         runner = rfd4.TrainStepRunner(model, step, max_graphs=24 if graph else 0)
+        # every step starts from zeroed gradients (the optimizer step zeroes them): the
+        # engine writes a weight gradient into .grad instead of adding it
+        runner.grads_zeroed = accumulation == 1
         model.__dict__["_foldjet_step"] = runner
         runners.append(runner)
     return runner
@@ -324,10 +327,14 @@ def graph_training_step(
         exploration_k = self.cfg_exp.training.get("exploration_k", 1)
         accumulation = self.cfg_exp.opt.get("accumulate_grad_batches", 1)
         if engine and not self.__dict__.get("_foldjet_ae"):
-            from foldjet_engine.modules import rfd4_ae
+            from foldjet_engine.modules import rfd4_ae, rfd4_embed
 
             if self.autoencoder is not None:
                 rfd4_ae.connect(self.autoencoder.encoder)
+            # the initial pair representation: one kernel each way instead of the dense
+            # feature tensor and its ~120 elementwise kernels
+            if os.environ.get("FOLDJET_PAIR_EMBED") != "0":
+                rfd4_embed.connect(self.nn.pair_repr_builder)
             self.__dict__["_foldjet_ae"] = True
         if len(ahead) >= _AHEAD:
             ahead.popleft().synchronize()

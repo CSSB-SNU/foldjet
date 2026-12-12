@@ -153,7 +153,7 @@ class NetworkRunner:
             self.graphs[key] = self._capture(leaves, spec)
         graph, buffers, outputs, hosted = self.graphs[key]
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
-        torch._foreach_copy_(buffers, tensors)  # noqa: SLF001
+        copy_into(buffers, tensors)
         # the features no graph can hold, as upstream draws them
         for module, held in hosted:
             held.copy_(module(batch))
@@ -421,6 +421,29 @@ def _static_batch(leaves: list, spec: object) -> tuple[list[torch.Tensor], dict]
     return buffers, tree_unflatten(static, spec)
 
 
+def copy_into(buffers: list[torch.Tensor], values: list[torch.Tensor]) -> None:
+    """``buffer.copy_(value)`` for every pair, as one multi-tensor copy per dtype.
+
+    A multi-tensor copy takes one dtype per call; one call over a mixed batch falls back
+    to a copy per tensor (about 170 launches for a training batch).
+    """
+    if len(buffers) != len(values):
+        msg = f"{len(values)} values for {len(buffers)} buffers"
+        raise ValueError(msg)
+    groups: dict = {}
+    for buffer, value in zip(buffers, values, strict=True):
+        fast = buffer.dtype == value.dtype and buffer.is_contiguous() and value.is_contiguous()
+        mine, theirs = groups.setdefault(buffer.dtype if fast else None, ([], []))
+        mine.append(buffer)
+        theirs.append(value)
+    for dtype, (mine, theirs) in groups.items():
+        if dtype is None:
+            for buffer, value in zip(mine, theirs, strict=True):
+                buffer.copy_(value)
+        else:
+            torch._foreach_copy_(mine, theirs)  # noqa: SLF001
+
+
 def hand_over(tree: object, side: torch.cuda.Stream) -> None:
     """Let the current stream use the tensors of ``tree`` made on ``side``.
 
@@ -434,6 +457,17 @@ def hand_over(tree: object, side: torch.cuda.Stream) -> None:
     for leaf in tree_leaves(tree):
         if isinstance(leaf, torch.Tensor) and leaf.is_cuda:
             leaf.record_stream(current)
+
+
+def _grads_in_place(*, zeroed: bool = False) -> contextlib.AbstractContextManager:
+    """The engine's in-place parameter-gradient accumulation (``FOLDJET_GRADS_IN_PLACE=0``: off)."""
+    if os.environ.get("FOLDJET_GRADS_IN_PLACE") == "0":
+        return contextlib.nullcontext()
+    try:
+        from foldjet_engine.kernels._grad_into import grads_in_place
+    except ImportError:  # an engine without it
+        return contextlib.nullcontext()
+    return grads_in_place(zeroed=zeroed)
 
 
 class TrainStepRunner:
@@ -478,6 +512,9 @@ class TrainStepRunner:
         #: a side stream for the features computed outside the graph: some of them
         #: read values back, and there the host waits for that stream's work only
         self.prepare_stream: torch.cuda.Stream | None = None
+        #: every call starts from zero gradients (no accumulation over calls): the engine then
+        #: writes the first gradient of a weight into .grad instead of adding it
+        self.grads_zeroed = False
         #: "warn" / "error": report the host syncs of a capture (to find what breaks it)
         self.sync_debug: str | None = None
         #: modules that skip their host-side input checks while a graph is captured
@@ -521,7 +558,7 @@ class TrainStepRunner:
         self._check_grads()
         graph, buffers, result, hosted, _held = entry
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
-        torch._foreach_copy_(buffers, tensors)  # noqa: SLF001
+        copy_into(buffers, tensors)
         for (_, held), value in zip(hosted, self._hosted_values(hosted, batch), strict=True):
             held.copy_(value)
         graph.replay()
@@ -544,14 +581,16 @@ class TrainStepRunner:
             return self._backward(batch)
 
     def _backward(self, batch: dict) -> torch.Tensor | tuple[torch.Tensor, object]:
-        """``step`` and the backward of its loss."""
+        """``step`` and the backward of its loss.
+
+        The engine's backward passes add parameter gradients straight into the kept ``.grad``
+        tensors (no accumulation kernel per parameter): ``grads_in_place``.
+        """
         result = self.step(batch)
-        if isinstance(result, tuple):
-            loss, extras = result
+        loss, extras = result if isinstance(result, tuple) else (result, None)
+        with _grads_in_place(zeroed=self.grads_zeroed):
             loss.backward()
-            return loss.detach(), extras
-        result.backward()
-        return result.detach()
+        return (loss.detach(), extras) if isinstance(result, tuple) else loss.detach()
 
     def _try_capture(self, key: tuple, leaves: list, spec: object) -> tuple | None:
         if not self.max_graphs:
@@ -857,6 +896,56 @@ def checkpoint_blocks(module: torch.nn.Module) -> None:
         block.forward = run
 
 
+def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001, ANN202 - upstream's signature
+    """Upstream ``LocalLatentsTransformer._run_trunk`` without the projections of the first cycle.
+
+    The first cycle reads zero states: upstream adds ``proj(norm(0))``, an RMSNorm and a
+    matrix product over the whole pair tensor that are exactly zero, forward and
+    backward (their weight gradients from that cycle are zero too). They are skipped;
+    the projections' parameters keep zero gradients, as upstream gives them when there
+    is no later cycle.
+    """
+    from rfproteina.nn.feature_factory import RECYCLE_GRAD_DEPTHS
+    from torch.utils.checkpoint import checkpoint
+
+    trunk = model._trunk_step  # noqa: SLF001
+    if not model.recycle_enabled:
+        return trunk(s_init, z_init, c, seq_mask)
+    if torch.is_grad_enabled():
+        for module in (model.s_cycle_norm, model.s_cycle_proj, model.z_cycle_norm, model.z_cycle_proj):
+            for parameter in module.parameters():
+                if parameter.requires_grad and parameter.grad is None:
+                    parameter.grad = torch.zeros_like(parameter)
+    n_recycle = max(1, int(input.get("n_recycle", 1)))
+    grad_k = n_recycle if model.recycle_grad == "all" else RECYCLE_GRAD_DEPTHS[model.recycle_grad]
+    condition_remaining = model.condition_on_recycle_remaining and n_recycle > 1
+    if condition_remaining:
+        condition_remaining = (
+            bool(torch.rand(()) < model.recycle_condition_probability)
+            if model.training
+            else input.get("condition_on_recycle_remaining", True)
+        )
+    s = z = None
+    for cycle in range(n_recycle):
+        if cycle == 0:
+            z_in, s_in = z_init.contiguous(), s_init
+        else:
+            z_in = (z_init + model.z_cycle_proj(model.z_cycle_norm(z))).contiguous()
+            s_in = s_init + model.s_cycle_proj(model.s_cycle_norm(s))
+        grad_on = torch.is_grad_enabled() and cycle >= n_recycle - grad_k
+        with torch.set_grad_enabled(grad_on):
+            if cycle > 0 and condition_remaining:
+                c = model.cond_factory({**input, "recycle_remaining": n_recycle - cycle - 1})
+                c = model.transition_c_2(model.transition_c_1(c, seq_mask), seq_mask)
+            if grad_on and model.recycle_checkpoint:
+                s, z = checkpoint(trunk, s_in, z_in, c, seq_mask, use_reentrant=False)
+            else:
+                s, z = trunk(s_in, z_in, c, seq_mask)
+        if not grad_on:
+            s, z = s.detach(), z.detach()
+    return s, z
+
+
 @contextlib.contextmanager
 def engine_trunk(
     *,
@@ -883,6 +972,7 @@ def engine_trunk(
     runners: list[TrunkRunner] = []
     saved = (
         LocalLatentsTransformer._trunk_step,  # noqa: SLF001
+        LocalLatentsTransformer._run_trunk,  # noqa: SLF001
         LocalLatentsTransformer.reserve_shape_cache,
         Proteina.call_nn,
     )
@@ -925,6 +1015,7 @@ def engine_trunk(
         return runner(s, z, c, seq_mask.bool())
 
     LocalLatentsTransformer._trunk_step = step  # noqa: SLF001
+    LocalLatentsTransformer._run_trunk = _run_trunk  # noqa: SLF001
     # upstream would torch.compile its own trunk here; the length padding stays
     LocalLatentsTransformer.reserve_shape_cache = lambda _self, _lengths: None
     if graph and network:
@@ -934,6 +1025,7 @@ def engine_trunk(
     finally:
         (
             LocalLatentsTransformer._trunk_step,  # noqa: SLF001
+            LocalLatentsTransformer._run_trunk,  # noqa: SLF001
             LocalLatentsTransformer.reserve_shape_cache,
             Proteina.call_nn,
         ) = saved
