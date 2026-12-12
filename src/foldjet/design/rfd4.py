@@ -66,6 +66,14 @@ _OUTSIDE_THE_GRAPH = frozenset(
 )
 
 
+def _outside(module: torch.nn.Module) -> bool:
+    """A data-shaped feature module computed eagerly before every replay (not one the engine
+    made graph-safe: ``_foldjet_graph_safe``)."""
+    return type(module).__name__ in _OUTSIDE_THE_GRAPH and not getattr(
+        module, "_foldjet_graph_safe", False
+    )
+
+
 @contextlib.contextmanager
 def _no_gc() -> Iterator[None]:
     """No garbage collection during a capture: a collected tensor frees CUDA memory."""
@@ -207,7 +215,7 @@ class NetworkRunner:
                     hosted = [
                         (m, m(batch))
                         for m in self.model.nn.modules()
-                        if type(m).__name__ in _OUTSIDE_THE_GRAPH
+                        if _outside(m)
                     ]
                     for module, held in hosted:
                         module.forward = lambda _batch, held=held: held
@@ -232,7 +240,7 @@ class NetworkRunner:
                     features.torch = torch
                 _INSIDE_STEP_GRAPH = False
                 for module in self.model.nn.modules():
-                    if type(module).__name__ in _OUTSIDE_THE_GRAPH:
+                    if _outside(module):
                         module.__dict__.pop("forward", None)
         return graph, buffers, outputs, hosted
 
@@ -628,7 +636,7 @@ class TrainStepRunner:
         hosted = [
             (m, m(batch))
             for m in self.model.modules()
-            if type(m).__name__ in _OUTSIDE_THE_GRAPH
+            if _outside(m)
             and not (on_host and getattr(m, "_foldjet_on_host", False))
         ]
         for module, held in hosted:
@@ -748,7 +756,7 @@ class TrainStepRunner:
                     scalars.torch = torch
                 _INSIDE_STEP_GRAPH = False
                 for module in self.model.modules():
-                    if type(module).__name__ in _OUTSIDE_THE_GRAPH:
+                    if _outside(module):
                         module.__dict__.pop("forward", None)
         torch.cuda.synchronize()
         torch.cuda.set_rng_state(rng_state)
