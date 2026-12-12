@@ -899,6 +899,18 @@ def checkpoint_blocks(module: torch.nn.Module) -> None:
         block.forward = run
 
 
+def _norm_linear(norm, lin, x):  # noqa: ANN001, ANN202
+    """``lin(norm(x))``: the engine's row norm and GEMM where it serves (no inductor kernel), else upstream's modules."""
+    if os.environ.get("FOLDJET_HEADS") != "0":
+        try:
+            from foldjet_engine.modules.rfd4_heads import norm_linear
+        except ImportError:
+            pass
+        else:
+            return norm_linear(norm, lin, x)
+    return lin(norm(x))
+
+
 def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001, ANN202 - upstream's signature
     """Upstream ``LocalLatentsTransformer._run_trunk`` without the projections of the first cycle.
 
@@ -933,8 +945,8 @@ def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001
         if cycle == 0:
             z_in, s_in = z_init.contiguous(), s_init
         else:
-            z_in = (z_init + model.z_cycle_proj(model.z_cycle_norm(z))).contiguous()
-            s_in = s_init + model.s_cycle_proj(model.s_cycle_norm(s))
+            z_in = (z_init + _norm_linear(model.z_cycle_norm, model.z_cycle_proj, z)).contiguous()
+            s_in = s_init + _norm_linear(model.s_cycle_norm, model.s_cycle_proj, s)
         grad_on = torch.is_grad_enabled() and cycle >= n_recycle - grad_k
         with torch.set_grad_enabled(grad_on):
             if cycle > 0 and condition_remaining:
