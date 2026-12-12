@@ -28,6 +28,17 @@ from foldjet.modules.engine.transformers import atom_dit_stack, engine_key_windo
 from foldjet.utils import atom_layout
 
 
+def _like(mask: torch.Tensor, act: torch.Tensor) -> torch.Tensor:
+    """``mask`` (0 / 1, fp32 or bool) in ``act``'s floating dtype.
+
+    Exact, and the product stays one vectorized same-dtype pass: a bf16 x fp32
+    product runs torch's mixed-dtype elementwise loop, ~5x slower over the atoms.
+    """
+    if act.is_floating_point() and mask.dtype != act.dtype:
+        return mask.to(act.dtype)
+    return mask
+
+
 def _mask_atoms(act: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """``act * mask[..., None]``: in place without autograd, a new tensor with it.
 
@@ -36,7 +47,7 @@ def _mask_atoms(act: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """
     if torch.is_grad_enabled():
         return act * mask[..., None]
-    act *= mask[..., None]
+    act *= _like(mask, act)[..., None]
     return act
 
 
@@ -705,7 +716,7 @@ class AtomCrossAttEncoder(nn.Module):
                 queries_act = queries_act + self._chiral_features(
                     batch, token_atoms_act
                 )
-            queries_act *= state.queries_mask[..., None]
+            queries_act *= _like(state.queries_mask, queries_act)[..., None]
             queries_act += state.query_base
 
         extra = (
@@ -800,14 +811,21 @@ class AtomCrossAttDecoder(nn.Module):
         layout = batch.atom_cross_att
         token_act = self.project_token_features_for_broadcast(token_act)
         tokens, atoms_per_token = layout.queries_to_token_atoms.shape
-        per_atom = torch.broadcast_to(
-            token_act[..., :, None, :],
-            (*token_act.shape[:-2], tokens, atoms_per_token, _ATOM_WIDTH),
-        )
-        queries_act = _gather(layout.token_atoms_to_queries, per_atom, -3, -2)
         if torch.is_grad_enabled():
+            per_atom = torch.broadcast_to(
+                token_act[..., :, None, :],
+                (*token_act.shape[:-2], tokens, atoms_per_token, _ATOM_WIDTH),
+            )
+            queries_act = _gather(layout.token_atoms_to_queries, per_atom, -3, -2)
             queries_act = queries_act + enc.skip_connection
         else:
+            # The same values without the broadcast [tokens, atoms per token] copy: a
+            # query's slot holds its token's row, so gather the token rows directly
+            # (source index // atoms per token), then zero the padding slots.
+            info = layout.token_atoms_to_queries
+            lead = (slice(None),) * (token_act.ndim - 2)
+            queries_act = token_act[(*lead, info.gather_idxs // atoms_per_token)]
+            queries_act *= _like(info.gather_mask, queries_act)[..., None]
             queries_act = queries_act.add_(enc.skip_connection)
         queries_act = _mask_atoms(queries_act, enc.queries_mask)
         q_cond, k_cond, extra = self._conditioning(enc)
