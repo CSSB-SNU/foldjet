@@ -126,16 +126,14 @@ def _update_average(average: torch.nn.Module, model: torch.nn.Module) -> None:
         groups: dict = {}
         for mine, theirs in zip(averaged, current, strict=True):
             groups.setdefault(mine.dtype, []).append((mine, theirs))
-        average.__dict__["_foldjet_pairs"] = list(groups.values())
+        # detached views of the same storages, made once: the tensors are the same objects at every step
+        average.__dict__["_foldjet_pairs"] = [
+            ([m.detach() for m, _ in group], [t.detach() for _, t in group]) for group in groups.values()
+        ]
         return
     with torch.no_grad():
-        for group in pairs:
-            mine, theirs = zip(*group, strict=True)
-            average.multi_avg_fn(
-                [t.detach() for t in mine],
-                [t.detach() for t in theirs],
-                average.n_averaged,
-            )
+        for mine, theirs in pairs:
+            average.multi_avg_fn(mine, theirs, average.n_averaged)
         average.n_averaged += 1
 
 
@@ -246,7 +244,6 @@ def _side_transfer(side: torch.cuda.Stream | None) -> Iterator[None]:
 
 def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:  # noqa: ANN001
     """Step the optimizers (or their graph) as one ``global_step``, then the schedulers."""
-    from foldjet_engine.kernels._capture import weights_changed
     from lightning.pytorch.trainer import call
 
     if optimizer_graph is None:
@@ -264,14 +261,26 @@ def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:  # 
     progress = module.trainer.fit_loop.epoch_loop.manual_optimization
     # after a NaN, upstream's optimizers find no gradient and change nothing
     dropped = optimizer_graph is None and module.__dict__.get("_foldjet_dropped", False)
-    with _without_gradients(list(module.parameters()), hide=dropped):
+    with _without_gradients(list(module.parameters()) if dropped else [], hide=dropped):
         for index, optimizer in enumerate(optimizers):
             if optimizer_graph is None:
                 optimizer.step()
             else:  # Lightning's step counting, without the step
                 optimizer._on_before_step()  # noqa: SLF001
                 optimizer._on_after_step()  # noqa: SLF001
-            weights_changed(optimizer.optimizer)
+            # weights_changed(optimizer.optimizer), with the parameter list made once
+            bumped = optimizer.__dict__.get("_foldjet_bumped")
+            if bumped is None:
+                seen: set[int] = set()
+                bumped = [
+                    p
+                    for g in optimizer.optimizer.param_groups
+                    for p in g["params"]
+                    if not p.is_inference() and not (id(p) in seen or seen.add(id(p)))
+                ]
+                optimizer.__dict__["_foldjet_bumped"] = bumped
+            if bumped:
+                torch.autograd.graph.increment_version(bumped)
             # one training step is one global_step, as upstream counts it
             if index < len(optimizers) - 1:
                 progress.optim_step_progress.total.completed -= 1
