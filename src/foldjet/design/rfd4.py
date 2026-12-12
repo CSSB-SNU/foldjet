@@ -623,10 +623,13 @@ class TrainStepRunner:
 
     def _host_features(self, batch: dict) -> list:
         """Compute the data-shaped features once, and make the network read them."""
+        # the engine's feature rows take these from the host batch instead (when it has them)
+        on_host = any(str(k).startswith("_foldjet_seqfeat_") for k in batch)
         hosted = [
             (m, m(batch))
             for m in self.model.modules()
             if type(m).__name__ in _OUTSIDE_THE_GRAPH
+            and not (on_host and getattr(m, "_foldjet_on_host", False))
         ]
         for module, held in hosted:
             module.forward = lambda _batch, held=held: held

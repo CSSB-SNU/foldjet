@@ -223,19 +223,68 @@ def _without_gradients(parameters: list, *, hide: bool) -> Iterator[None]:
             parameter.grad = grad
 
 
+def _connect_engine(module) -> None:  # noqa: ANN001
+    """Put the engine kernels into the network (once): AE encoder, pair embedding, per-token features."""
+    if module.__dict__.get("_foldjet_ae"):
+        return
+    from foldjet_engine.modules import rfd4_ae, rfd4_embed
+
+    if module.autoencoder is not None:
+        rfd4_ae.connect(module.autoencoder.encoder)
+    # the initial pair representation: one kernel each way instead of the dense
+    # feature tensor and its ~120 elementwise kernels
+    if os.environ.get("FOLDJET_PAIR_EMBED") != "0":
+        rfd4_embed.connect(module.nn.pair_repr_builder)
+    # the per-token features: the data-only ones made on the host with the batch
+    # (host_inputs), the rest in one kernel; the conditioning Transitions
+    if os.environ.get("FOLDJET_SEQ_FEATS") != "0":
+        try:
+            from foldjet_engine.modules import rfd4_seqfeat
+        except ImportError:  # an engine without it
+            pass
+        else:
+            rfd4_seqfeat.connect_network(module.nn)
+    module.__dict__["_foldjet_ae"] = True
+
+
+#: attribute of a moved batch: the per-token feature host tensors (on the GPU) to merge into it
+_HOSTED = "_foldjet_host_inputs"
+
+
+def _host_inputs(module, batch) -> dict:  # noqa: ANN001
+    """The connected per-token feature factories' host tensors for a host batch (any mapping), pinned."""
+    try:
+        from foldjet_engine.modules import rfd4_seqfeat
+    except ImportError:
+        return {}
+    extra = rfd4_seqfeat.host_inputs(module.nn, dict(batch.items()))
+    return {k: v.pin_memory() for k, v in extra.items()}
+
+
 @contextlib.contextmanager
-def _side_transfer(side: torch.cuda.Stream | None) -> Iterator[None]:
+def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> Iterator[None]:
     """Move training batches to the GPU on ``side``, beside the running step."""
     from lightning.pytorch.strategies import Strategy
 
     transfer = Strategy.batch_to_device
 
     def batch_to_device(self, batch, *args, **kwargs):  # noqa: ANN001, ANN202
+        extra = {}
+        if engine and self.lightning_module.trainer.training and hasattr(batch, "items"):
+            _connect_engine(self.lightning_module)
+            extra = _host_inputs(self.lightning_module, batch)
         if side is None or not self.lightning_module.trainer.training:
-            return transfer(self, batch, *args, **kwargs)
+            moved = transfer(self, batch, *args, **kwargs)
+            if extra:
+                object.__setattr__(moved, _HOSTED, transfer(self, extra, *args, **kwargs))
+            return moved
         with torch.cuda.stream(side):
             moved = transfer(self, batch, *args, **kwargs)
+            extra = transfer(self, extra, *args, **kwargs) if extra else {}
         rfd4.hand_over(dict(moved.items()), side)
+        if extra:
+            rfd4.hand_over(extra, side)
+            object.__setattr__(moved, _HOSTED, extra)
         return moved
 
     Strategy.batch_to_device = batch_to_device
@@ -326,21 +375,14 @@ def graph_training_step(
             raise ValueError(msg)
         exploration_k = self.cfg_exp.training.get("exploration_k", 1)
         accumulation = self.cfg_exp.opt.get("accumulate_grad_batches", 1)
-        if engine and not self.__dict__.get("_foldjet_ae"):
-            from foldjet_engine.modules import rfd4_ae, rfd4_embed
-
-            if self.autoencoder is not None:
-                rfd4_ae.connect(self.autoencoder.encoder)
-            # the initial pair representation: one kernel each way instead of the dense
-            # feature tensor and its ~120 elementwise kernels
-            if os.environ.get("FOLDJET_PAIR_EMBED") != "0":
-                rfd4_embed.connect(self.nn.pair_repr_builder)
-            self.__dict__["_foldjet_ae"] = True
+        if engine:
+            _connect_engine(self)
         if len(ahead) >= _AHEAD:
             ahead.popleft().synchronize()
         with aside():
+            hosted = getattr(batch, _HOSTED, None) or {}
             batch = rfd4.prepare_training_batch(
-                self, dict(batch.items()), exploration_k=exploration_k
+                self, {**dict(batch.items()), **hosted}, exploration_k=exploration_k
             )
         if side is not None:
             rfd4.hand_over(dict(batch.items()), side)
@@ -396,7 +438,7 @@ def graph_training_step(
 
     Proteina.training_step = training_step
     try:
-        with _cheap_callbacks(), _side_transfer(side):
+        with _cheap_callbacks(), _side_transfer(side, engine=engine):
             yield runners
     finally:
         Proteina.training_step = upstream
