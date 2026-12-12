@@ -244,6 +244,16 @@ def _connect_engine(module) -> None:  # noqa: ANN001
             pass
         else:
             rfd4_seqfeat.connect_network(module.nn)
+    # the output heads (one norm kernel, one GEMM) and the training losses (three
+    # kernels each way) instead of ~330 small kernels
+    if os.environ.get("FOLDJET_HEADS") != "0":
+        try:
+            from foldjet_engine.modules import rfd4_heads
+        except ImportError:
+            pass
+        else:
+            rfd4_heads.connect_heads(module.nn)
+            rfd4_heads.connect_loss(module.fm, module.nn)
     module.__dict__["_foldjet_ae"] = True
 
 
