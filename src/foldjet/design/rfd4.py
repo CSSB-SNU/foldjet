@@ -153,8 +153,7 @@ class NetworkRunner:
             self.graphs[key] = self._capture(leaves, spec)
         graph, buffers, outputs, hosted = self.graphs[key]
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
-        for buffer, value in zip(buffers, tensors, strict=True):
-            buffer.copy_(value)
+        torch._foreach_copy_(buffers, tensors)  # noqa: SLF001
         # the features no graph can hold, as upstream draws them
         for module, held in hosted:
             held.copy_(module(batch))
@@ -522,8 +521,7 @@ class TrainStepRunner:
         self._check_grads()
         graph, buffers, result, hosted, _held = entry
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
-        for buffer, value in zip(buffers, tensors, strict=True):
-            buffer.copy_(value)
+        torch._foreach_copy_(buffers, tensors)  # noqa: SLF001
         for (_, held), value in zip(hosted, self._hosted_values(hosted, batch), strict=True):
             held.copy_(value)
         graph.replay()
