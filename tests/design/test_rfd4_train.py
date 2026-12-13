@@ -179,6 +179,26 @@ def test_cached_average_update_matches_torch():
         assert torch.equal(a, b)
 
 
+def test_a_checkpoint_with_adapters_is_refused_as_the_finetune_start(tmp_path):
+    """The released flow checkpoint is the fine-tuned model: upstream would fail on it
+    minutes in, in hundreds of key errors."""
+    torch = pytest.importorskip("torch")
+    plain, adapted = tmp_path / "pre.ckpt", tmp_path / "done.ckpt"
+    torch.save({"state_dict": {"nn.a.to_qkv.weight": torch.zeros(2, 2)}}, plain)
+    torch.save(
+        {
+            "state_dict": {
+                "nn.a.to_qkv.base_layer.weight": torch.zeros(2, 2),
+                "nn.a.to_qkv.lora_A.default.weight": torch.zeros(1, 2),
+            }
+        },
+        adapted,
+    )
+    rfd4_train.check_pretrain_checkpoint(plain)  # a pretrained checkpoint passes
+    with pytest.raises(ValueError, match="already holds LoRA adapters"):
+        rfd4_train.check_pretrain_checkpoint(adapted)
+
+
 def test_one_norm_finds_a_nan_but_not_an_overflow():
     torch = pytest.importorskip("torch")
     clean = [torch.ones(3), torch.full((2, 2), 1e30)]
@@ -186,24 +206,39 @@ def test_one_norm_finds_a_nan_but_not_an_overflow():
     assert rfd4_train._has_nan([*clean, torch.tensor([1.0, float("nan")])])
 
 
-def _losses(out, *options, overrides=()):
+def _losses(out, *options, overrides=(), logged=True):
+    """Run a short training and return its logged step losses.
+
+    ``logged`` off: upstream's own logging and checkpointing (``nolog`` turns both off),
+    for a run whose checkpoint is the result; nothing is returned.
+    """
     command = [
         *(sys.executable, "-m", "foldjet.cli", "design", "train"),
         *("--weights", WEIGHTS, "--data", DATA, "--out", str(out), *options),
     ]
+    fixed = (
+        (
+            "++nolog=true",
+            "++log.log_every_n_steps=1",
+            "opt.steps_per_epoch=5",
+            "opt.max_epochs=1",
+            # fixed weights: every mode then sees the same model at every step
+            "opt.lr=0.0",
+        )
+        if logged
+        else ()
+    )
     for override in (
-        "++nolog=true",
         "++opt.limit_val_batches=0",
         "++opt.num_sanity_val_steps=0",
-        "++log.log_every_n_steps=1",
-        "opt.steps_per_epoch=5",
-        "opt.max_epochs=1",
-        # fixed weights: every mode then sees the same model at every step
-        "opt.lr=0.0",
+        *fixed,
         *overrides,
     ):
         command += ["--set", override]
+    out.mkdir(parents=True, exist_ok=True)
     subprocess.run(command, check=True, cwd=out.parent)
+    if not logged:
+        return None
     with next(out.rglob("metrics.csv")).open(newline="") as handle:
         rows = csv.DictReader(handle)
         return [float(r["train/loss_step"]) for r in rows if r["train/loss_step"]]
@@ -232,6 +267,59 @@ def test_optimizer_graph_follows_upstream_with_accumulation(tmp_path):
     graph = _losses(tmp_path / "graph", overrides=overrides)
     assert len(graph) == 6
     assert graph == pytest.approx(eager, rel=5e-3)
+
+
+#: The release recipes' own training and validation datasets, replaced by the test
+#: dataset: everything else about the recipe (architecture, optimizers, crop, LoRA)
+#: is upstream's own. ``_hero_streaming`` holds the shared streaming sources the
+#: dropped datasets read, whose paths interpolate an environment variable.
+_RELEASE_DATASETS = (
+    *("afdb_monomer", "omol", "plinder", "pdb_interfaces", "ted_dimers"),
+    *("tcr_interfaces_distill", "na_complex", "rna_monomer", "cpsea_pdb"),
+    *("antibody_interfaces_distill", "tcr_interfaces_pdb", "cpsea_afdb"),
+    *("antibody_interfaces_pdb", "pdb_dna_interface"),
+)
+_RELEASE_VALIDATION = (
+    *("unconditional", "unindexed_motif_scaffold_subset", "disco_subset"),
+    *("indexed_motif_scaffold_subset", "mcsa_subset", "mcsa_subset_no_ligand"),
+    *("mcsa_subset_fixed_ligand", "ppi_bb_only_subset_12", "sequence_bias"),
+    *("dna_binder_structure_context", "dna_binder_sequence_context"),
+)
+_TEST_DATASET = (
+    *(f"datasets.train.{name}=null" for name in _RELEASE_DATASETS),
+    *(f"datasets.val.{name}=null" for name in _RELEASE_VALIDATION),
+    "~_hero_streaming",
+    "+datasets/train@datasets.train.test_dataset=test_dataset",
+    "datasets.train.test_dataset.probability=1.0",
+    # two updates of two micro-steps, not the recipe's own 512 / 256 examples
+    "opt.accumulate_grad_batches=2",
+    "opt.steps_per_epoch=2",
+    "opt.max_epochs=1",
+    "log.last_ckpt_every_n_epochs=1",
+    "dataloaders.num_workers=0",
+    "dataloaders.prefetch_factor=null",
+    "dataloaders.multiprocessing_context=null",
+    "dataloaders.train.dataloader_params.persistent_workers=false",
+)
+
+
+@pytest.mark.skipif(not (WEIGHTS and DATA), reason="needs the weights and the data")
+def test_the_release_recipes_run_and_the_adapters_train(tmp_path):
+    """Both of the paper's stages, with only their datasets replaced: pretraining from
+    scratch, then LoRA fine-tuning at crop 384 from the checkpoint it wrote."""
+    torch = pytest.importorskip("torch")
+    pre = tmp_path / "pre"
+    _losses(pre, "--recipe", "pretrain", overrides=_TEST_DATASET, logged=False)
+    start = pre / "checkpoints" / "last.ckpt"
+    assert start.exists()
+    out = tmp_path / "ft"
+    _losses(out, "--recipe", "finetune", "--init", str(start), overrides=_TEST_DATASET, logged=False)
+    state = torch.load(out / "checkpoints" / "last.ckpt", map_location="cpu", weights_only=False)
+    adapters = {k: v for k, v in state["state_dict"].items() if ".lora_B." in k}
+    # 14 blocks x (to_qkv, to_out_node); B starts at zero, so a nonzero one is a
+    # gradient that reached it through the engine trunk
+    assert len(adapters) == 28
+    assert all(v.abs().max() > 0 for v in adapters.values())
 
 
 @pytest.mark.skipif(not (WEIGHTS and DATA), reason="needs the weights and the data")

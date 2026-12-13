@@ -809,6 +809,26 @@ def arguments(
     ]
 
 
+def check_pretrain_checkpoint(init: Path) -> None:
+    """Refuse a starting checkpoint that already holds LoRA adapters.
+
+    The fine-tuning stage adds adapters to the pretrained model, so it starts from a
+    checkpoint without them. The released flow checkpoint is the *fine-tuned* model and
+    carries its adapters, and upstream loads a starting checkpoint strictly: without
+    this it fails a few minutes in, in hundreds of missing and unexpected keys.
+    """
+    loaded = torch.load(init, map_location="cpu", mmap=True, weights_only=False)
+    state = loaded.get("state_dict", loaded) if isinstance(loaded, dict) else {}
+    if any(".lora_" in key for key in state):
+        msg = (
+            f"{init} already holds LoRA adapters: the fine-tuning stage starts from a "
+            "pretrained checkpoint without them (the paper's 320k EMA). The released "
+            "flow checkpoint is the fine-tuned model; merge its adapters with "
+            "upstream's PEFT tooling to start again from it."
+        )
+        raise ValueError(msg)
+
+
 def _bind_local_gpu() -> None:
     """Make this process's GPU (its local rank) current in a multi-process run.
 

@@ -241,6 +241,8 @@ def train_command(
             )
             runners = rfd4_ae_train.train(argv, data=data, graph=graph)
         else:
+            if init is not None:
+                rfd4_train.check_pretrain_checkpoint(init)
             argv = rfd4_train.arguments(
                 weights,
                 out,
