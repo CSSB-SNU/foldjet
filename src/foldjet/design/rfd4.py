@@ -547,7 +547,8 @@ class TrainStepRunner:
     One graph per batch layout and recycle depth (the number of recycles without
     grad is part of the recorded operations); the features whose shapes depend on
     the data run before each replay. What the graph cannot serve (more than
-    ``max_graphs`` layouts, a capture that fails) runs ``step`` eagerly, counted in
+    ``max_graphs`` layouts, a capture that fails, a pool that ran out of memory --
+    after which no further layout is captured) runs ``step`` eagerly, counted in
     ``fallbacks``. The engine trunk must be tied (``engine_trunk(share_parameters=
     True)``) and without its own graph.
 
@@ -673,8 +674,32 @@ class TrainStepRunner:
             return None
         try:
             entry = self._capture(leaves, spec)
-        except torch.OutOfMemoryError:
-            raise
+        except torch.OutOfMemoryError as error:
+            # The graphs' shared pool is full, and an eager step needs the memory the
+            # captured graphs hold: drop them all and run eagerly from now on. A run of
+            # tens of thousands of updates must not die when training first draws a
+            # recycle depth that no longer fits (a long crop on a smaller card).
+            captured = len(self.graphs)
+            self.graphs.clear()
+            self.max_graphs = 0
+            self._pool = None
+            self.failed["full"] = "out of memory"
+            torch.cuda.synchronize()
+            # the engine's caches hold packs and casts made inside the pool, which keep
+            # it alive after the graphs are gone
+            with contextlib.suppress(ImportError):
+                from foldjet_engine.capture import clear_weight_caches
+
+                clear_weight_caches(self.model)
+            torch.cuda.empty_cache()
+            warnings.warn(
+                f"training step graphs: {captured} captured, then out of memory "
+                f"({str(error)[:200]}): the graphs are dropped and every step runs "
+                "eagerly (a shorter crop, fewer recycle depths or activation "
+                "checkpointing keeps them)",
+                stacklevel=3,
+            )
+            return None
         except Exception as error:  # noqa: BLE001 - this layout runs eagerly from now on
             warnings.warn(
                 f"training step graph capture failed ({type(error).__name__}: "

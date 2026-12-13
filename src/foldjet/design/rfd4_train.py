@@ -797,6 +797,13 @@ def arguments(
             f"opt.accumulate_grad_batches={accumulation}",
             f"opt.steps_per_epoch={epoch}",
             f"opt.max_epochs={epochs}",
+            # Crop 384 does not fit an 80 GB card: with upstream's `checkpointing: none`
+            # the step graphs run out of memory after two recycle depths, and eager
+            # training runs out within fifty steps. Recomputing each pair update holds
+            # all of it (13 graphs, 0 eager steps, 186 ms a step on an H100) and changes
+            # nothing but memory and speed; the paper's H200s have 141 GB.
+            # `--set nn.checkpointing=none` restores upstream's setting.
+            *(["nn.checkpointing=low"] if recipe == "finetune" else []),
         ]
     return [
         "rfd4-train",
