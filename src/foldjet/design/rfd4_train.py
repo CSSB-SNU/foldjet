@@ -50,6 +50,14 @@ _RECIPE_CANDIDATES = 4
 #: pretraining, 1,000 in the LoRA config): the updates it checkpoints and validates on
 _RECIPE_EPOCHS = {"pretrain": 2000, "finetune": 1000}
 
+#: What one fine-tuning step costs a card, at the recipe's crop of 384 tokens, with the
+#: recycle-depth graphs and upstream's ``nn.checkpointing: none``: a fixed part and a
+#: part for each batch row. Measured on an H100 (reserved, 14 graphs, 120 steps): one
+#: row 37.7 GiB, two rows 65.6 GiB, four rows out of memory. The step itself holds
+#: 3.7 GiB of weights, optimizer state and EMA, and 8.2 GiB of pair-shaped activations
+#: a row (B x N x N x C, so 2.25 times the crop-256 pretraining stage).
+_FINETUNE_BASE_GIB, _FINETUNE_ROW_GIB = 10.0, 28.0
+
 #: Batch entries for logging and validation, which the flow model and its loss do not
 #: read. They differ in every batch (atom and token counts), and a graph is specific
 #: to the numbers in its batch: kept, they would capture a new graph every step.
@@ -797,13 +805,21 @@ def arguments(
             f"opt.accumulate_grad_batches={accumulation}",
             f"opt.steps_per_epoch={epoch}",
             f"opt.max_epochs={epochs}",
-            # Crop 384 does not fit an 80 GB card: with upstream's `checkpointing: none`
-            # the step graphs run out of memory after two recycle depths, and eager
-            # training runs out within fifty steps. Recomputing each pair update holds
-            # all of it (13 graphs, 0 eager steps, 186 ms a step on an H100) and changes
-            # nothing but memory and speed; the paper's H200s have 141 GB.
-            # `--set nn.checkpointing=none` restores upstream's setting.
-            *(["nn.checkpointing=low"] if recipe == "finetune" else []),
+            # The paper's four rows of crop 384 do not fit an 80 GB card: with
+            # upstream's `checkpointing: none` the step graphs run out of memory after
+            # two recycle depths, and eager training runs out within fifty steps.
+            # Recomputing each pair update holds all of it (14 graphs, 0 eager steps,
+            # 171 ms a step on an H100) and changes nothing but memory and speed. A
+            # card that holds the step keeps upstream's setting, which is faster: one
+            # row a step fits an H100 (14 graphs, 48.7 ms against 54.9 recomputed), and
+            # the paper's H200s have 141 GB. `--set nn.checkpointing=<level>` wins over
+            # this either way.
+            *(
+                ["nn.checkpointing=low"]
+                if recipe == "finetune"
+                and _recomputes_pair_updates(_batch_rows(overrides))
+                else []
+            ),
         ]
     return [
         "rfd4-train",
@@ -814,6 +830,30 @@ def arguments(
         "nn.use_torch_compile=false",
         *overrides,
     ]
+
+
+def _recomputes_pair_updates(rows: int) -> bool:
+    """Whether a fine-tuning step of ``rows`` batch rows needs recomputed pair updates.
+
+    True when this card cannot hold the step's graphs with upstream's
+    ``nn.checkpointing: none`` (:data:`_FINETUNE_ROW_GIB`), and on a host without a GPU,
+    where the 80 GB card the recipe is usually run on is the safe assumption.
+    """
+    if not torch.cuda.is_available():
+        return True
+    _bind_local_gpu()  # the properties of this process's own card, not of device 0
+    card = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+    return _FINETUNE_BASE_GIB + _FINETUNE_ROW_GIB * rows > card / 2**30
+
+
+def _batch_rows(overrides: Sequence[str]) -> int:
+    """The batch rows a step runs: the recipe's own, unless an override replaces it."""
+    rows = _RECIPE_ROWS
+    for override in overrides:
+        key, _, value = override.partition("=")
+        if key.lstrip("+~") == "dataloaders.batch_size" and value:
+            rows = int(value)
+    return rows
 
 
 def check_pretrain_checkpoint(init: Path) -> None:

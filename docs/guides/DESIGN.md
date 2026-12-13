@@ -150,7 +150,7 @@ whole epochs of upstream's own epoch length instead.
 | starts from | scratch (the autoencoder of `--weights`) | `--init`, LoRA rank 32, scaling 64 |
 | crop / padding | 256 tokens | 384 tokens |
 | updates | 320,000 (160 epochs of 2,000) | 60,000 (60 of 1,000) |
-| activation checkpointing | none (upstream's) | `low`, to fit 80 GB (see below) |
+| activation checkpointing | none (upstream's) | `low` on a card the step does not fit (see below) |
 | optimizers | Muon and Adam | Muon on the adapters |
 
 `finetune` trains PEFT adapters on the attention `to_qkv` and `to_out_node` projections. The engine's kernels read a
@@ -158,12 +158,24 @@ projection's weight tensor past the adapter's own forward, so each adapter is re
 layer's weight: `W + scaling * B @ A` is what the kernels take, and its gradient reaches `A` and `B` through autograd. The
 first step of a run prints the global batch it is actually training with.
 
-Fine-tuning's crop of 384 tokens does not fit an 80 GB card with upstream's `nn.checkpointing: none`: the step graphs run out
-of memory after two recycle depths, and even `--no-graph` runs out within fifty steps (the paper's H200s have 141 GB). The
-recipe therefore recomputes each pair update (`nn.checkpointing=low`), which changes only memory and speed — measured on an
-H100, 4 rows of 384 tokens, Poisson recycles: 13 graphs captured, no eager steps, 186 ms a step. `--set
-nn.checkpointing=none` restores upstream's setting. When a capture does run out of memory, the runner drops its graphs and
-falls back to eager steps rather than ending the run.
+Fine-tuning's four rows of 384 tokens do not fit an 80 GB card with upstream's `nn.checkpointing: none`: the step graphs run
+out of memory after two recycle depths, and even `--no-graph` runs out within fifty steps (the paper's H200s have 141 GB).
+What a step holds is almost all pair-shaped (B x N x N x C), so the crop costs 2.25 times the pretraining stage: at four
+rows the forward saves 31.6 GiB, two thirds of it the triangle multiplications' own buffers and the rest the pair
+transition's, and a step peaks at 38.0 GiB (upstream's trunk saves 51.8 and peaks at 58.0 for the same step).
+
+The recipe therefore recomputes each pair update (`nn.checkpointing=low`) when that card cannot hold the step, and keeps
+upstream's setting when it can, which is faster. Recomputing changes nothing but memory and speed. Measured on an H100,
+crop 384, Poisson recycles, 14 graphs captured and no eager steps in every case:
+
+| batch rows a step | `nn.checkpointing=none` | `low` |
+|---|---|---|
+| 1 (`--set dataloaders.batch_size=1 --set training.exploration_k=1`) | 48.7 ms, 37.7 GiB reserved | 54.9 ms |
+| 2 | 65.6 GiB reserved | |
+| 4 (the recipe's own) | out of memory at step 5 | 171 ms, 46.5 GiB reserved |
+
+`--set nn.checkpointing=<level>` wins over the recipe either way. When a capture does run out of memory, the runner drops
+its graphs and falls back to eager steps rather than ending the run.
 
 ### Checked
 

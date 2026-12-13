@@ -55,9 +55,20 @@ def test_recipes_keep_the_papers_global_batch(tmp_path):
     assert f"pretrain_ckpt_path='{init.resolve()}'" in fine
     assert {"hardware.ngpus_per_node_=8", "hardware.nnodes_=2"} <= set(fine)
     assert {"opt.steps_per_epoch=1000", "opt.max_epochs=60"} <= set(fine)  # 60,000
-    # crop 384 fits an 80 GB card only with recomputed pair updates
+    # the paper's four rows of crop 384 fit an 80 GB card only with recomputed pair
+    # updates; one row fits as upstream has it, and keeps upstream's setting
     assert "nn.checkpointing=low" in fine
     assert not any(a.startswith("nn.checkpointing") for a in pre)
+    one_row = rfd4_train.arguments(
+        weights,
+        out,
+        recipe="finetune",
+        init=init,
+        overrides=["dataloaders.batch_size=1", "training.exploration_k=1"],
+    )
+    assert not any(a.startswith("nn.checkpointing") for a in one_row)
+    assert rfd4_train._batch_rows(["dataloaders.batch_size=2"]) == 2
+    assert rfd4_train._batch_rows([]) == 4
     # the paper's counts, as they are written in the paper
     assert [batch for _, batch, _ in rfd4_train.RECIPES.values()] == [512, 256]
     assert [n for _, _, n in rfd4_train.RECIPES.values()] == [320_000, 60_000]
