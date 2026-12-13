@@ -15,6 +15,10 @@ import warnings
 
 import torch
 
+#: the Newton-Schulz baddbmms as GEMMs that read their addend (engine ``ops.gemm_beta``) instead of torch.baddbmm's copy of it into the
+#: result first; FOLDJET_FUSED_NS=0: torch.baddbmm
+FUSED_NS = os.environ.get("FOLDJET_FUSED_NS", "1") != "0"
+
 
 def unsupported(optimizers: list[torch.optim.Optimizer]) -> str | None:
     """Why these optimizers cannot run as the graph, or None.
@@ -294,11 +298,22 @@ class OptimizerGraph:
             ops.muon_prep(grads, buffers, staged, part, group["momentum"], group["nesterov"], on, factor)
             ops.ns_norm(staged, part, group["eps"])
             transposed = shape[0] > shape[1]
-            updates = staged.transpose(-1, -2) if transposed else staged
-            for _ in range(group["ns_steps"]):
-                gram = torch.bmm(updates, updates.transpose(-1, -2))
-                polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
-                updates = torch.baddbmm(updates, polynomial, updates, beta=a)
+            if FUSED_NS:
+                # upstream's loop on X = the update in the parameter's orientation (X = U, or U^T when transposed: U^T stays contiguous,
+                # (P U)^T = X P^T, the same products), each baddbmm as one GEMM reading its addend (no copy of it into the result)
+                x = staged
+                for _ in range(group["ns_steps"]):
+                    gram = torch.bmm(x.transpose(-1, -2), x) if transposed else torch.bmm(x, x.transpose(-1, -2))
+                    polynomial = ops.gemm_beta(gram, gram, gram, alpha=c, beta=b)
+                    x = (ops.gemm_beta(x, polynomial.transpose(-1, -2), x, beta=a) if transposed
+                         else ops.gemm_beta(polynomial, x, x, beta=a))
+                updates, transposed = x, False
+            else:
+                updates = staged.transpose(-1, -2) if transposed else staged
+                for _ in range(group["ns_steps"]):
+                    gram = torch.bmm(updates, updates.transpose(-1, -2))
+                    polynomial = torch.baddbmm(gram, gram, gram, beta=b, alpha=c)
+                    updates = torch.baddbmm(updates, polynomial, updates, beta=a)
             if group["adjust_lr_fn"] in (None, "original"):
                 ratio = math.sqrt(max(1, shape[0] / shape[1]))
             elif group["adjust_lr_fn"] == "match_rms_adamw":

@@ -162,3 +162,24 @@ def test_fused_average_matches_the_ema_callback():
     assert graph.skipped == 1
     for a, b in zip(reference, fused, strict=True):
         torch.testing.assert_close(b, a, rtol=0, atol=1e-7)
+
+
+def test_gemm_beta_matches_baddbmm():
+    """ops.gemm_beta (the Newton-Schulz baddbmm reading its addend) against torch.baddbmm, both against fp64: plain and transposed
+    operands, wide and tall stacks."""
+    ops = pytest.importorskip("foldjet_engine.kernels.rfd4_optim.cuda.ops")
+    if torch.cuda.get_device_capability() != (9, 0):
+        pytest.skip("H100 extension")
+    torch.manual_seed(0)
+    for m, k, n in ((96, 96, 320), (64, 64, 64), (320, 96, 96)):
+        a = torch.randn(3, m, k, device="cuda").bfloat16()
+        bt = torch.randn(3, n, k, device="cuda").bfloat16()
+        c = torch.randn(3, m, n, device="cuda").bfloat16()
+        for b in (bt.transpose(-1, -2), bt.transpose(-1, -2).contiguous()):
+            got = ops.gemm_beta(a, b, c, alpha=-4.7750, beta=2.0315)
+            ref = torch.baddbmm(c, a, b, beta=2.0315, alpha=-4.7750)
+            exact = torch.baddbmm(c.double(), a.double(), b.double(), beta=2.0315, alpha=-4.7750)
+            err_got, err_ref = ((x.double() - exact).pow(2).mean().sqrt() for x in (got, ref))
+            assert got.dtype == torch.bfloat16 and got.shape == ref.shape
+            assert err_got <= 1.05 * err_ref + 1e-6
+            torch.testing.assert_close(got, ref, rtol=1.6e-2, atol=1e-2)
