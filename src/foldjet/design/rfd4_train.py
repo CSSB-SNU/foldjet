@@ -628,9 +628,12 @@ def graph_training_step(
         optimizers = self.optimizers()
         if not isinstance(optimizers, list):
             optimizers = [optimizers]
+        # also with accumulation: the gradients add up in .grad and the graph applies and
+        # zeroes them at the boundary; its NaN check replaces the callback's, which would
+        # make the host wait for the GPU after every micro-step
         optimizer_graph = (
             _optimizer_graph(self, optimizers, self.cfg_exp.opt.gradient_clip_val)
-            if graph and accumulation == 1
+            if graph
             else None
         )
         physical, length = batch["padding_mask"].shape

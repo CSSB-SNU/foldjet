@@ -153,6 +153,18 @@ def test_engine_training_follows_upstream(tmp_path):
 
 
 @pytest.mark.skipif(not (WEIGHTS and DATA), reason="needs the weights and the data")
+def test_optimizer_graph_follows_upstream_with_accumulation(tmp_path):
+    """Accumulated micro-steps, then the optimizer graph's update and zeroing at the
+    boundary: the weights move as upstream's optimizers move them."""
+    # steps_per_epoch counts optimizer steps: 3 updates of 2 micro-steps
+    overrides = ("opt.steps_per_epoch=3", "opt.accumulate_grad_batches=2", "opt.lr=1e-4")
+    eager = _losses(tmp_path / "eager", "--no-graph", overrides=overrides)
+    graph = _losses(tmp_path / "graph", overrides=overrides)
+    assert len(graph) == 6
+    assert graph == pytest.approx(eager, rel=5e-3)
+
+
+@pytest.mark.skipif(not (WEIGHTS and DATA), reason="needs the weights and the data")
 def test_graphs_follow_recycling_noise_candidates_and_checkpointing(tmp_path):
     """What changes a graph from step to step: the recycle depth and its condition."""
     overrides = (
