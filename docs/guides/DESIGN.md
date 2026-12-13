@@ -1,7 +1,8 @@
 # Design models
 
-Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation** and **RFD4-Proteina training**
-(below). Not connected: MPNN sequence generation (autoregressive sampling), BoltzGen, PXDesign, BindCraft.
+Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training** and
+**PXDesign's token diffusion transformer** (below). Not connected: MPNN sequence generation (autoregressive sampling),
+PXDesign's atom attention, BoltzGen, BindCraft.
 
 ## Engine
 
@@ -259,3 +260,46 @@ config turns it off), and the engine then recomputes every trunk block:
 Losses are the same with and without it; forward + backward of 8 elements took 144 ms instead of 125 ms (eager).
 
 Not checked yet: more than one GPU, other cards, long runs, and the quality of a trained model.
+
+## Design binders (PXDesign)
+
+PXDesign ([bytedance/PXDesign](https://github.com/bytedance/PXDesign), Apache-2.0) designs a binder by diffusion alone: its
+release holds no trunk, only a condition embedder (1.2 M parameters, run once a design) and a Protenix diffusion module
+(137.8 M) that the sampler runs `N_step` times for every batch of samples. `foldjet.design.pxdesign.connect` puts that
+module's token transformer — 16 blocks, the 48 % of a step — on the engine's `TokenDiTStack("protenix", ...)`, the same blocks
+the engine runs for Protenix folding:
+
+```python
+from foldjet.design import pxdesign
+
+with pxdesign.connect(model):            # model: upstream's ProtenixDesign
+    ...                                  # upstream's sampler, now on the engine
+```
+
+The blocks share upstream's parameter objects, so the release's weights are what run and nothing is copied, and only the
+module's `forward` is replaced: upstream's data pipeline, conditioning, atom attention, sampler and output files are its own.
+Tokens are padded up to a whole tile of 128 and the padding masked out of the keys, as the folding path pads its buckets.
+
+Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
+`protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
+
+### Checked
+
+H100, released weights (`pxdesign_v0.1.0`), upstream's quick-start target (PD-L1, 196 tokens, 1,250 atoms, an 80-residue
+binder), `--dtype bf16`, the whole diffusion loop timed on the GPU:
+
+| samples x steps | upstream | with the engine's token blocks |
+|---|---|---|
+| 16 x 200 | 23.31 s | **13.88 s** |
+| 64 x 200 | 91.35 s | **53.75 s** |
+
+Where a step goes, upstream (16 samples, one call of the diffusion module, 57.8 ms): token transformer 27.9 ms (48 %), atom
+attention encoder 14.9 ms (26 %), decoder 12.8 ms (22 %), conditioning 1.9 ms (3 %). The atom attention is still upstream's.
+
+On one call of the token transformer with the released weights, the engine stack on its `pytorch` backend is upstream's own
+block to a relative rms of 1e-6 (fp32 and bf16 alike). The H100 kernels (`cuda`, the default on that card) compute in bf16
+whatever the input dtype, at a relative rms of 1.2e-3 against upstream — so a sampling trajectory from a given seed follows a
+different path, as two bf16 implementations of a diffusion sampler do, and the designs of a seed are not upstream's designs.
+
+Not checked yet: the designs' quality against upstream's (the filtering pipeline needs AF2 and JAX), other targets and
+lengths, other cards, and PXDesign's atom attention.
