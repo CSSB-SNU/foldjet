@@ -138,16 +138,18 @@ depth from the step number, so the ranks stay in step.
 ### The paper's recipes
 
 `--recipe` runs a stage of RFD4-Proteina's own flow training (its Table S12) instead of a tutorial config: upstream's release
-experiment, its datasets under `--data`, and the paper's global batch — 512 examples per update for `pretrain`, 256 for
-`finetune` — kept with the gradient accumulation the GPUs given need. Each example is four noise candidates
-(`training.exploration_k=4`), so a GPU holds four rows of one example per micro-step.
+experiment, its datasets under `--data`, the paper's global batch — 512 examples per update for `pretrain`, 256 for
+`finetune` — kept with the gradient accumulation the GPUs given need, and its update count. Each example is four noise
+candidates (`training.exploration_k=4`), so a GPU holds four rows of one example per micro-step. Upstream's release configs
+leave the run unbounded (`opt.max_epochs` 10,000,000, the paper's checkpoints taken at the count below), so the recipe sets
+whole epochs of upstream's own epoch length instead.
 
 | | `pretrain` | `finetune` |
 |---|---|---|
 | upstream experiment | `sota` | `sota_finetune` |
 | starts from | scratch (the autoencoder of `--weights`) | `--init`, LoRA rank 32, scaling 64 |
 | crop / padding | 256 tokens | 384 tokens |
-| updates | 320,000 | 60,000 |
+| updates | 320,000 (160 epochs of 2,000) | 60,000 (60 of 1,000) |
 | optimizers | Muon and Adam | Muon on the adapters |
 
 `finetune` trains PEFT adapters on the attention `to_qkv` and `to_out_node` projections. The engine's kernels read a

@@ -43,6 +43,10 @@ def test_recipes_keep_the_papers_global_batch(tmp_path):
     assert {"hf_ckpt_path=null", "pretrain_ckpt_path=null"} <= set(pre)
     autoencoder = weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt"
     assert f"autoencoder_ckpt_path='{autoencoder.resolve()}'" in pre
+    # the paper's 320,000 updates: upstream's configs leave the run unbounded
+    assert {"opt.steps_per_epoch=2000", "opt.max_epochs=160"} <= set(pre)
+    # the batch the accumulation counts on
+    assert {"dataloaders.batch_size=4", "training.exploration_k=4"} <= set(pre)
     fine = rfd4_train.arguments(
         weights, out, recipe="finetune", init=init, gpus=8, nodes=2
     )
@@ -50,6 +54,10 @@ def test_recipes_keep_the_papers_global_batch(tmp_path):
     assert "opt.accumulate_grad_batches=16" in fine  # 256 = 1 x 16 x 16
     assert f"pretrain_ckpt_path='{init.resolve()}'" in fine
     assert {"hardware.ngpus_per_node_=8", "hardware.nnodes_=2"} <= set(fine)
+    assert {"opt.steps_per_epoch=1000", "opt.max_epochs=60"} <= set(fine)  # 60,000
+    # the paper's counts, as they are written in the paper
+    assert [batch for _, batch, _ in rfd4_train.RECIPES.values()] == [512, 256]
+    assert [n for _, _, n in rfd4_train.RECIPES.values()] == [320_000, 60_000]
     one = rfd4_train.arguments(weights, out, recipe="pretrain")
     assert "opt.accumulate_grad_batches=512" in one
     assert "+single=true" in one

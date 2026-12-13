@@ -31,15 +31,24 @@ if TYPE_CHECKING:
 TUTORIAL = "tutorial/finetune_test_dataset"
 
 #: The paper's two flow-training stages (RFD4-Proteina, Section S4.2 and Table S12):
-#: upstream's release experiment and the global batch, in examples per optimizer
-#: update (each example is K = 4 noised candidates). Pretraining: from scratch,
-#: 320,000 updates, crop 256, Muon and Adam. Fine-tuning: LoRA (rank 32, scaling 64,
-#: no dropout) on the attention projections from the pretrained model, 60,000
-#: updates, crop 384, Muon. Both recipes pin one example per GPU per micro-step; the
-#: global batch is kept with gradient accumulation over the GPUs given.
-RECIPES = {"pretrain": ("sota", 512), "finetune": ("sota_finetune", 256)}
-#: examples per GPU per micro-step in both recipes (4 rows, exploration_k = 4)
-_RECIPE_EXAMPLES = 1
+#: upstream's release experiment, the global batch in examples per optimizer update,
+#: and the updates the stage is trained for. Each example is K = 4 noised candidates.
+#: Pretraining: from scratch, crop 256, Muon and Adam. Fine-tuning: LoRA (rank 32,
+#: scaling 64, no dropout) on the attention projections of the pretrained model, crop
+#: 384, Muon. Upstream's release configs leave the run unbounded (``max_epochs``
+#: 10,000,000): the paper's counts are set here, as whole epochs of
+#: ``opt.steps_per_epoch`` updates, which is what upstream checkpoints on.
+RECIPES = {
+    "pretrain": ("sota", 512, 320_000),
+    "finetune": ("sota_finetune", 256, 60_000),
+}
+#: examples per GPU per micro-step: both recipes take ``dataloaders.batch_size`` 4
+#: rows of ``training.exploration_k`` 4 candidates, which the recipe pins
+_RECIPE_ROWS = 4
+_RECIPE_CANDIDATES = 4
+#: each recipe's ``opt.steps_per_epoch``, upstream's own (the default 2,000 for
+#: pretraining, 1,000 in the LoRA config): the updates it checkpoints and validates on
+_RECIPE_EPOCHS = {"pretrain": 2000, "finetune": 1000}
 
 #: Batch entries for logging and validation, which the flow model and its loss do not
 #: read. They differ in every batch (atom and token counts), and a graph is specific
@@ -726,9 +735,10 @@ def arguments(
     environment gives the ranks).
 
     ``recipe`` (a key of :data:`RECIPES`) replaces ``experiment`` with the paper's stage:
-    its global batch is kept with the gradient accumulation these GPUs need, and the
-    flow model starts from scratch (pretrain) or from the pretrained checkpoint
-    ``init`` (finetune, LoRA), with the autoencoder of ``weights``.
+    its global batch is kept with the gradient accumulation these GPUs need, the run
+    ends at its update count, and the flow model starts from scratch (pretrain) or from
+    the pretrained checkpoint ``init`` (finetune, LoRA), with the autoencoder of
+    ``weights``.
     """
     world = gpus * nodes
     placement = (
@@ -750,12 +760,21 @@ def arguments(
         if recipe not in RECIPES:
             msg = f"recipe {recipe!r}: one of {', '.join(RECIPES)}"
             raise ValueError(msg)
-        experiment, batch = RECIPES[recipe]
-        if batch % (world * _RECIPE_EXAMPLES):
+        experiment, batch, updates = RECIPES[recipe]
+        examples = _RECIPE_ROWS // _RECIPE_CANDIDATES
+        if batch % (world * examples):
             msg = (
                 f"the {recipe} batch of {batch} examples does not split over "
                 f"{world} GPUs"
             )
+            raise ValueError(msg)
+        accumulation = batch // (world * examples)
+        # the run ends at the paper's update count: whole epochs of the recipe's own
+        # epoch length, which is what upstream validates and checkpoints on
+        epoch = _RECIPE_EPOCHS[recipe]
+        epochs, over = divmod(updates, epoch)
+        if over:
+            msg = f"{updates} updates is not whole epochs of {epoch}"
             raise ValueError(msg)
         if (recipe == "finetune") != (init is not None):
             msg = (
@@ -771,7 +790,13 @@ def arguments(
             "pretrain_ckpt_path="
             + ("null" if init is None else rfd4._quoted(init)),  # noqa: SLF001
             f"autoencoder_ckpt_path={rfd4._quoted(autoencoder)}",  # noqa: SLF001
-            f"opt.accumulate_grad_batches={batch // (world * _RECIPE_EXAMPLES)}",
+            # the batch the accumulation was computed from, so an inherited default
+            # cannot change it quietly
+            f"dataloaders.batch_size={_RECIPE_ROWS}",
+            f"training.exploration_k={_RECIPE_CANDIDATES}",
+            f"opt.accumulate_grad_batches={accumulation}",
+            f"opt.steps_per_epoch={epoch}",
+            f"opt.max_epochs={epochs}",
         ]
     return [
         "rfd4-train",
