@@ -46,6 +46,65 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
     return _BACKENDS[capability]
 
 
+#: ``FOLDJET_RFD4_PSK=1``: the rfd4-proteina-psk architecture variant (not the release).
+#: Each pair update runs one bidirectional TriMul (``PSK_TRI_HIDDEN`` channels per
+#: direction) in place of the outgoing-then-incoming pair. A checkpoint's TriMul weights
+#: are dropped and the new module keeps its initial weights.
+PSK = os.environ.get("FOLDJET_RFD4_PSK", "0") != "0"
+PSK_TRI_HIDDEN = 384
+
+
+class _UpstreamBidirTriMul(torch.nn.Module):
+    """The upstream model's parameters of the psk bidirectional TriMul, under the keys of
+    the engine adapter (``tri_mult.*``); only the engine trunk runs it."""
+
+    def __init__(self, pair_dim: int, hidden: int) -> None:
+        super().__init__()
+        two = 2 * hidden
+        self.linear_a_p = torch.nn.Linear(pair_dim, two, bias=False)
+        self.linear_a_g = torch.nn.Linear(pair_dim, two, bias=False)
+        self.linear_b_p = torch.nn.Linear(pair_dim, two, bias=False)
+        self.linear_b_g = torch.nn.Linear(pair_dim, two, bias=False)
+        self.linear_g = torch.nn.Linear(pair_dim, pair_dim, bias=False)
+        self.linear_z = torch.nn.Linear(two, pair_dim, bias=False)
+        self.layer_norm_in = torch.nn.LayerNorm(pair_dim, bias=False)
+        self.layer_norm_out = torch.nn.LayerNorm(two, bias=False)
+        with torch.no_grad():  # the engine module's initialisation
+            for lin in (self.linear_a_g, self.linear_b_g, self.linear_g, self.linear_z):
+                lin.weight.zero_()
+
+    def forward(self, *_args: object) -> torch.Tensor:
+        msg = "the psk bidirectional TriMul runs in the engine trunk only"
+        raise RuntimeError(msg)
+
+
+@contextlib.contextmanager
+def _psk_pair_updates() -> Iterator[None]:
+    """Build upstream's pair updates with the psk TriMul while inside."""
+    from rfproteina.nn.modules.pair_update import PairReprUpdate
+
+    saved = PairReprUpdate.__init__
+
+    def load_hook(module, state_dict, prefix, *_args):  # noqa: ANN001, ANN202
+        for key in [k for k in state_dict if k.startswith((prefix + "tri_mult_out.", prefix + "tri_mult_in."))]:
+            del state_dict[key]
+        for key, value in module.tri_mult.state_dict().items():
+            state_dict.setdefault(prefix + "tri_mult." + key, value)
+
+    def init(self, *args, **kwargs) -> None:  # noqa: ANN001, ANN002, ANN003
+        saved(self, *args, **kwargs)
+        if self.use_tri_mult:
+            del self.tri_mult_out, self.tri_mult_in
+            self.tri_mult = _UpstreamBidirTriMul(self.linear_x.out_features // 2, PSK_TRI_HIDDEN)
+            self._register_load_state_dict_pre_hook(load_hook, with_module=True)
+
+    PairReprUpdate.__init__ = init
+    try:
+        yield
+    finally:
+        PairReprUpdate.__init__ = saved
+
+
 def lengths_for_this_gpu() -> tuple[int, ...]:
     """Return the padded token counts, refusing a card without an engine trunk."""
     backends_for_this_gpu()  # the same refusal for an unsupported card
@@ -992,6 +1051,7 @@ def engine_trunk(
     Yields the runners built so far, one per upstream model.
     """
     from foldjet_engine.modules import RFD4Trunk, load_rfd4_trunk_state_dict
+    from foldjet_engine.modules.rfd4 import RFD4TrunkConfig
     from rfproteina.nn.local_latents_transformer import LocalLatentsTransformer
     from rfproteina.proteina import Proteina
 
@@ -1020,7 +1080,14 @@ def engine_trunk(
             # data transforms: keep their state
             numpy_state = np.random.get_state()
             with torch.random.fork_rng(devices=[]), torch.inference_mode(mode=False):
-                module = RFD4Trunk(backend=backend, trimul_backend=trimul_backend)
+                config = (
+                    RFD4TrunkConfig(tri_hidden=PSK_TRI_HIDDEN, bidir_trimul=True)
+                    if PSK
+                    else None
+                )
+                module = RFD4Trunk(
+                    config, backend=backend, trimul_backend=trimul_backend
+                )
                 load_rfd4_trunk_state_dict(module, model.state_dict())
                 if share_parameters:
                     tie_parameters(module, model)
@@ -1048,7 +1115,8 @@ def engine_trunk(
     if graph and network:
         Proteina.call_nn = call_nn
     try:
-        yield runners
+        with _psk_pair_updates() if PSK else contextlib.nullcontext():
+            yield runners
     finally:
         (
             LocalLatentsTransformer._trunk_step,  # noqa: SLF001
