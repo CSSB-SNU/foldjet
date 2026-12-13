@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from foldjet.design import rfd4
+from foldjet.design import rfd4, rfd4_data
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -160,6 +160,82 @@ def _scalars(data):  # noqa: ANN001, ANN202
 
 
 @contextlib.contextmanager
+def _deferred_logging() -> Iterator[None]:
+    """Lightning's training-step logging, written one logging interval late.
+
+    Every ``log_every_n_steps`` Lightning turns the logged GPU scalars into floats,
+    which waits for every kernel queued so far; the GPU then idles while the host
+    prepares the next step (an 11-step period took twice as long as the others).
+    Here the scalars go to pinned host memory by an asynchronous copy, and that
+    interval's metrics reach the loggers at the next logging step, under their own
+    step number, when the copy has long finished. Validation logging, and the end
+    of each epoch, write what is pending first; nothing is lost or reordered.
+    """
+    from lightning.fabric.utilities.apply_func import apply_to_collection
+    from lightning.pytorch.trainer.connectors.logger_connector.logger_connector import (
+        _LoggerConnector,
+    )
+
+    log_metrics, epoch_metrics = (
+        _LoggerConnector.log_metrics,
+        _LoggerConnector.update_train_epoch_metrics,
+    )
+    pending: list = []
+
+    def flush() -> None:
+        while pending:
+            connector, metrics, step, ids, host, done = pending.pop(0)
+            if done is not None:
+                done.synchronize()
+            known = dict(zip(ids, host.tolist(), strict=True)) if host is not None else {}
+            scalars = apply_to_collection(
+                metrics, torch.Tensor, lambda t, known=known: known.get(id(t), t)
+            )
+            log_metrics(connector, scalars, step)
+
+    def deferred(self, metrics, step=None) -> None:  # noqa: ANN001
+        if not self.trainer.loggers or not metrics:
+            return
+        if not self.trainer.training:
+            flush()
+            log_metrics(self, metrics, step)
+            return
+        metrics = dict(metrics)
+        if step is None:  # as Lightning resolves it, at this step
+            step_metric = metrics.pop("step", None)
+            if step_metric is not None:
+                step = int(step_metric)
+            else:
+                metrics.setdefault("epoch", self.trainer.current_epoch)
+                step = self.trainer.fit_loop.epoch_loop._batches_that_stepped  # noqa: SLF001
+        leaves: list[torch.Tensor] = []
+        apply_to_collection(metrics, torch.Tensor, leaves.append)
+        gpu = [t for t in leaves if t.is_cuda and t.numel() == 1 and t.is_floating_point()]
+        host = done = None
+        if gpu:
+            host = torch.empty(len(gpu), dtype=torch.float32, pin_memory=True)
+            host.copy_(torch.stack([t.detach().float().reshape(()) for t in gpu]), non_blocking=True)
+            done = torch.cuda.Event()
+            done.record()
+        flush()  # the previous interval's: its copy finished long ago
+        pending.append((self, metrics, step, [id(t) for t in gpu], host, done))
+
+    def epoch_end(self) -> None:  # noqa: ANN001
+        epoch_metrics(self)
+        flush()
+
+    _LoggerConnector.log_metrics = deferred
+    _LoggerConnector.update_train_epoch_metrics = epoch_end
+    try:
+        yield
+    finally:
+        _LoggerConnector.log_metrics = log_metrics
+        _LoggerConnector.update_train_epoch_metrics = epoch_metrics
+        with contextlib.suppress(Exception):  # a run that stopped mid-epoch
+            flush()
+
+
+@contextlib.contextmanager
 def _cheap_callbacks() -> Iterator[None]:
     """Two of upstream's callbacks, with the same result and far less host work.
 
@@ -259,16 +335,30 @@ def _connect_engine(module) -> None:  # noqa: ANN001
 
 #: attribute of a moved batch: the per-token feature host tensors (on the GPU) to merge into it
 _HOSTED = "_foldjet_host_inputs"
+#: attribute of a moved batch: the ints of its host inputs (kept on the host)
+_HOST_COUNTS = "_foldjet_host_counts"
 
 
-def _host_inputs(module, batch) -> dict:  # noqa: ANN001
-    """The connected per-token feature factories' host tensors for a host batch (any mapping), pinned."""
+def _host_inputs(module, batch) -> tuple[dict, dict]:  # noqa: ANN001
+    """The connected per-token feature factories' host inputs for a host batch (any mapping):
+    (tensors, pinned; ints, which stay on the host: read on the GPU they would cost a wait)."""
     try:
         from foldjet_engine.modules import rfd4_seqfeat
     except ImportError:
-        return {}
+        return {}, {}
     extra = rfd4_seqfeat.host_inputs(module.nn, dict(batch.items()))
-    return {k: v.pin_memory() for k, v in extra.items()}
+    tensors = {k: v.pin_memory() for k, v in extra.items() if isinstance(v, torch.Tensor)}
+    return tensors, {k: v for k, v in extra.items() if not isinstance(v, torch.Tensor)}
+
+
+def _group_counts(batch):  # noqa: ANN001, ANN202
+    """While the network runs ``batch``: its host ints (the engine's coordinate-group count)."""
+    counts = getattr(batch, _HOST_COUNTS, None)
+    if not counts:
+        return contextlib.nullcontext()
+    from foldjet_engine.modules import rfd4_seqfeat
+
+    return rfd4_seqfeat.group_counts(counts)
 
 
 @contextlib.contextmanager
@@ -279,14 +369,16 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
     transfer = Strategy.batch_to_device
 
     def batch_to_device(self, batch, *args, **kwargs):  # noqa: ANN001, ANN202
-        extra = {}
+        extra, counts = {}, {}
         if engine and self.lightning_module.trainer.training and hasattr(batch, "items"):
             _connect_engine(self.lightning_module)
-            extra = _host_inputs(self.lightning_module, batch)
+            extra, counts = _host_inputs(self.lightning_module, batch)
         if side is None or not self.lightning_module.trainer.training:
             moved = transfer(self, batch, *args, **kwargs)
             if extra:
                 object.__setattr__(moved, _HOSTED, transfer(self, extra, *args, **kwargs))
+            if counts:
+                object.__setattr__(moved, _HOST_COUNTS, counts)
             return moved
         with torch.cuda.stream(side):
             moved = transfer(self, batch, *args, **kwargs)
@@ -295,6 +387,8 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
         if extra:
             rfd4.hand_over(extra, side)
             object.__setattr__(moved, _HOSTED, extra)
+        if counts:
+            object.__setattr__(moved, _HOST_COUNTS, counts)
         return moved
 
     Strategy.batch_to_device = batch_to_device
@@ -389,6 +483,7 @@ def graph_training_step(
             _connect_engine(self)
         if len(ahead) >= _AHEAD:
             ahead.popleft().synchronize()
+        counts = _group_counts(batch)
         with aside():
             hosted = getattr(batch, _HOSTED, None) or {}
             batch = rfd4.prepare_training_batch(
@@ -415,7 +510,8 @@ def graph_training_step(
         inputs = {k: v for k, v in batch.items() if k not in _METADATA}
         runner = _runner(self, graph=graph, runners=runners)
         runner.prepare_stream = side
-        scaled, losses = runner(inputs)
+        with counts:
+            scaled, losses = runner(inputs)
         loss = scaled * accumulation
         # upstream's callbacks hear of the backward from manual_backward, which the
         # graph does not go through
@@ -448,7 +544,7 @@ def graph_training_step(
 
     Proteina.training_step = training_step
     try:
-        with _cheap_callbacks(), _side_transfer(side, engine=engine):
+        with _cheap_callbacks(), _deferred_logging(), _side_transfer(side, engine=engine):
             yield runners
     finally:
         Proteina.training_step = upstream
@@ -500,7 +596,9 @@ def train(
             )
             if engine
             else contextlib.nullcontext()
-        ), graph_training_step(graph=graph, engine=engine) as runners:
+        ), rfd4_data.fast_data_pipeline(), graph_training_step(
+            graph=graph, engine=engine
+        ) as runners:
             upstream()
     finally:
         sys.argv = previous

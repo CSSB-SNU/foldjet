@@ -726,7 +726,11 @@ class TrainStepRunner:
             scalars = None
             try:
                 self._warm_up(run, first=not self.graphs)
+                # held for the capture only (each replay computes them again): a random
+                # feature (CoordGroupSeqFeat's permutation) must not draw here twice
+                rng_state = torch.cuda.get_rng_state()
                 hosted = self._host_features(batch)
+                torch.cuda.set_rng_state(rng_state)
                 features = [importlib.import_module(n) for n in self.checked_modules]
                 for module in features:
                     module.torch = _compiling_torch()

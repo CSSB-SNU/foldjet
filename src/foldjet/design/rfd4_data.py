@@ -1,0 +1,126 @@
+"""RFD4-Proteina training data: upstream's pipeline with less CPU work per example.
+
+The data loader workers, not the GPU, set the pace of a graph training step: one
+batch of four crops takes about half a second of one CPU core. Two upstream steps
+take most of it, and both are replaced here by ones with the same results:
+
+* the structure parse: upstream's file loaders carry a parse ``cache_dir`` but leave
+  ``save_to_cache`` / ``load_from_cache`` off, so every example parses its mmCIF again
+  (about half the time). With a cache directory configured, both are switched on
+  (``FOLDJET_PARSE_CACHE=0``: upstream's setting). The cache holds the parse result
+  only; cropping, noise and every later transform still run per example.
+* the batch invariant checks: one ``np.unique`` per residue and annotation (about
+  200 000 calls per batch, a fifth of the time). The same test, every value of a
+  segment equal to its first, is one comparison over the whole array.
+
+The patches are made before the workers start: forked workers inherit them.
+"""
+# ruff: noqa: PLC0415 - the upstream package is optional
+
+from __future__ import annotations
+
+import contextlib
+import os
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+
+def segments_uniform(starts: np.ndarray, values: np.ndarray) -> np.ndarray | None:
+    """Per segment ``[starts[i], starts[i + 1])``: whether all its values are equal.
+
+    Equal as upstream's ``_segment_has_one_value``: ``np.unique(segment).size <= 1``
+    for one value per entry (NaNs count as one value), all entries equal to the first
+    (NaN equal to NaN) for vector values. None where the vectorized form does not
+    apply (an empty segment, values without elementwise equality): ask upstream then.
+    """
+    starts = np.asarray(starts)
+    lengths = np.diff(starts)
+    if lengths.size == 0:
+        return np.zeros(0, dtype=bool)
+    if (lengths <= 0).any() or not isinstance(values, np.ndarray):
+        return None
+    segment = values[starts[0] : starts[-1]]
+    first = np.repeat(values[starts[:-1]], lengths, axis=0)
+    with np.errstate(invalid="ignore"):
+        equal = segment == first
+    if not isinstance(equal, np.ndarray) or equal.shape != segment.shape or equal.dtype != bool:
+        return None
+    if np.issubdtype(values.dtype, np.floating) or np.issubdtype(values.dtype, np.complexfloating):
+        equal |= np.isnan(segment) & np.isnan(first)
+    if equal.ndim > 1:
+        equal = equal.reshape(equal.shape[0], -1).all(axis=1)
+    return np.logical_and.reduceat(equal, starts[:-1] - starts[0])
+
+
+def _segments_any(starts: np.ndarray, values: np.ndarray) -> np.ndarray | None:
+    """``np.any`` per segment of a boolean vector; None where that does not apply."""
+    starts = np.asarray(starts)
+    lengths = np.diff(starts)
+    if lengths.size == 0:
+        return np.zeros(0, dtype=bool)
+    if (lengths <= 0).any() or not isinstance(values, np.ndarray) or values.dtype != bool or values.ndim != 1:
+        return None
+    return np.logical_or.reduceat(values[starts[0] : starts[-1]], starts[:-1] - starts[0])
+
+
+def _fast_segment_wise(upstream: Callable, one_value: Callable) -> Callable:
+    def apply_segment_wise(starts, data, function, axis=None):  # noqa: ANN001, ANN202
+        if axis is None:
+            fast = None
+            if function is one_value:
+                fast = segments_uniform(starts, data)
+            elif function is np.any:
+                fast = _segments_any(starts, data)
+            if fast is not None:
+                return fast
+        return upstream(starts, data, function, axis)
+
+    return apply_segment_wise
+
+
+def _cached_parse(resolve: Callable) -> Callable:
+    def resolve_parse_config(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        config = resolve(*args, **kwargs)
+        if config.cache_dir and not (config.save_to_cache or config.load_from_cache):
+            config = config.replace(save_to_cache=True, load_from_cache=True)
+        return config
+
+    return resolve_parse_config
+
+
+@contextlib.contextmanager
+def fast_data_pipeline() -> Iterator[None]:
+    """Upstream's training data with the two replacements of the module docstring.
+
+    ``FOLDJET_FAST_DATA=0``: upstream's pipeline unchanged.
+    """
+    if os.environ.get("FOLDJET_FAST_DATA") == "0":
+        yield
+        return
+    restore: list = []
+    try:
+        from rfproteina.transforms import invariants
+    except ImportError:
+        invariants = None
+    if invariants is not None and hasattr(invariants, "_segment_has_one_value"):
+        restore.append((invariants, "apply_segment_wise", invariants.apply_segment_wise))
+        invariants.apply_segment_wise = _fast_segment_wise(
+            invariants.apply_segment_wise, invariants._segment_has_one_value  # noqa: SLF001
+        )
+    if os.environ.get("FOLDJET_PARSE_CACHE") != "0":
+        try:
+            from atomworks.ml.datasets.loaders import cif
+        except ImportError:
+            cif = None
+        if cif is not None and hasattr(cif, "_resolve_parse_config"):
+            restore.append((cif, "_resolve_parse_config", cif._resolve_parse_config))  # noqa: SLF001
+            cif._resolve_parse_config = _cached_parse(cif._resolve_parse_config)  # noqa: SLF001
+    try:
+        yield
+    finally:
+        for owner, name, value in reversed(restore):
+            setattr(owner, name, value)
