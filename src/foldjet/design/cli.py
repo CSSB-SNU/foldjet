@@ -171,6 +171,14 @@ def score_command(
     help="Run the forward and backward of a step as a CUDA graph.",
 )
 @click.option(
+    "--gpus",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="GPUs on this node, one process each: launch under `srun --ntasks-per-node=N` "
+    "(gradients averaged once per optimizer update). Flow only.",
+)
+@click.option(
     "--set",
     "overrides",
     multiple=True,
@@ -179,6 +187,7 @@ def score_command(
 )
 def train_command(
     *,
+    gpus: int,
     weights: Path,
     data: Path,
     out: Path,
@@ -188,11 +197,14 @@ def train_command(
     graph: bool,
     overrides: tuple[str, ...],
 ) -> int:
-    """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU."""
+    """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU or (flow) several."""
     try:
         from foldjet.design import rfd4_ae_train, rfd4_train
 
         if model == "autoencoder":
+            if gpus > 1:
+                msg = "--gpus > 1 trains the flow model only"
+                raise ValueError(msg)
             argv = rfd4_ae_train.arguments(
                 weights,
                 out,
@@ -206,6 +218,7 @@ def train_command(
                 out,
                 experiment=experiment or rfd4_train.TUTORIAL,
                 overrides=overrides,
+                gpus=gpus,
             )
             runners = rfd4_train.train(
                 argv, data=data, engine=engine == "auto", graph=graph

@@ -3,7 +3,10 @@
 Data, model, optimizers, schedulers, callbacks and checkpoints are upstream's
 ``rfd4-train``. Only ``Proteina.training_step`` is replaced: the same step, with the
 forward and backward on :class:`~foldjet.design.rfd4.TrainStepRunner` and the trunk on
-foldjet-engine (training upstream's own parameters). One GPU.
+foldjet-engine (training upstream's own parameters). One GPU, or one process per GPU under
+SLURM (``srun --ntasks-per-node=N``, see :func:`arguments`): the model is not wrapped in
+DDP (the backward runs in a CUDA graph its reducer never sees); the gradients are
+averaged over the ranks once per optimizer update instead.
 """
 # ruff: noqa: PLC0415 - the upstream package and the engine are optional
 
@@ -38,6 +41,9 @@ _PASSIVE_CALLBACKS = ("LightningTimingCallback", "SkipNanGradCallback", "TLossMo
 
 #: optimizer steps the host may be ahead of the GPU (bounds the batches held)
 _AHEAD = 2
+
+#: bytes per all-reduce of the gradient average (one bucket per dtype run)
+_BUCKET = 256 << 20
 
 
 def _skips_nan(trainer) -> bool:  # noqa: ANN001
@@ -456,6 +462,74 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
         Strategy.batch_to_device = transfer
 
 
+def _world() -> int:
+    """Return the number of training processes (1 without torch.distributed)."""
+    import torch.distributed as dist
+
+    return dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
+
+
+def _broadcast_parameters(module) -> None:  # noqa: ANN001
+    """Every rank starts from rank 0's parameters and buffers (what DDP does when it wraps a model)."""
+    import torch.distributed as dist
+
+    with torch.no_grad():
+        for tensor in [*module.parameters(), *module.buffers()]:
+            if tensor.is_cuda:
+                dist.broadcast(tensor.data, src=0)
+
+
+def _all_reduce_gradients(module) -> None:  # noqa: ANN001
+    """Average every trainable parameter's gradient over the ranks: DDP's all-reduce, once per update.
+
+    A gradient no micro-step reached is a zero tensor (every rank sends the same list).
+    The gradients go in buckets of at most ``_BUCKET`` bytes, flattened per dtype.
+    """
+    import torch.distributed as dist
+
+    scale = 1.0 / dist.get_world_size()
+    parameters = [p for p in module.parameters() if p.requires_grad]
+    for parameter in parameters:
+        if parameter.grad is None:
+            parameter.grad = torch.zeros_like(parameter)
+    runs: dict = {}
+    for parameter in parameters:
+        runs.setdefault(parameter.grad.dtype, []).append(parameter.grad)
+
+    def reduce(bucket: list) -> None:
+        flat = torch._utils._flatten_dense_tensors(bucket)  # noqa: SLF001
+        dist.all_reduce(flat)
+        flat.mul_(scale)
+        for grad, part in zip(bucket, torch._utils._unflatten_dense_tensors(flat, bucket), strict=True):  # noqa: SLF001
+            grad.copy_(part)
+
+    for grads in runs.values():
+        bucket: list = []
+        size = 0
+        for grad in grads:
+            nbytes = grad.numel() * grad.element_size()
+            if bucket and size + nbytes > _BUCKET:
+                reduce(bucket)
+                bucket, size = [], 0
+            bucket.append(grad)
+            size += nbytes
+        if bucket:
+            reduce(bucket)
+
+
+@contextlib.contextmanager
+def _undistributed_model() -> Iterator[None]:
+    """Keep Lightning's DDP strategy from wrapping the model (ranks, sampler and process group stay)."""
+    from lightning.pytorch.strategies import DDPStrategy
+
+    configure = DDPStrategy.configure_ddp
+    DDPStrategy.configure_ddp = lambda _self: None
+    try:
+        yield
+    finally:
+        DDPStrategy.configure_ddp = configure
+
+
 def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:  # noqa: ANN001
     """Step the optimizers (or their graph) as one ``global_step``, then the schedulers."""
     from lightning.pytorch.trainer import call
@@ -532,9 +606,10 @@ def graph_training_step(
     def training_step(self, batch: dict, batch_idx: int) -> dict:  # noqa: ANN001
         if batch_idx == -1:  # the validation loss
             return upstream(self, batch, batch_idx)
-        if self.trainer.world_size > 1:
-            msg = "graph training runs on one GPU"
-            raise ValueError(msg)
+        world = _world()
+        if world > 1 and not self.__dict__.get("_foldjet_synced"):
+            _broadcast_parameters(self)  # before any kernel caches a cast of them
+            self.__dict__["_foldjet_synced"] = True
         exploration_k = self.cfg_exp.training.get("exploration_k", 1)
         accumulation = self.cfg_exp.opt.get("accumulate_grad_batches", 1)
         if engine:
@@ -587,6 +662,8 @@ def graph_training_step(
             torch.cuda.current_stream().wait_stream(side)
 
         if boundary:
+            if world > 1:
+                _all_reduce_gradients(self)
             _update(self, optimizers, optimizer_graph, self.cfg_exp.opt.gradient_clip_val)
 
         if side is not None:
@@ -602,7 +679,7 @@ def graph_training_step(
 
     Proteina.training_step = training_step
     try:
-        with _cheap_callbacks(), _deferred_logging(), _side_transfer(side, engine=engine):
+        with _cheap_callbacks(), _deferred_logging(), _side_transfer(side, engine=engine), _undistributed_model():
             yield runners
     finally:
         Proteina.training_step = upstream
@@ -614,20 +691,42 @@ def arguments(
     *,
     experiment: str = TUTORIAL,
     overrides: Sequence[str] = (),
+    gpus: int = 1,
 ) -> list[str]:
-    """Build the ``rfd4-train`` command line. Later ``overrides`` win."""
+    """Build the ``rfd4-train`` command line. Later ``overrides`` win.
+
+    ``gpus`` > 1: upstream's cluster run, one process per GPU, which each SLURM task of
+    ``srun --ntasks-per-node=gpus`` is (Lightning's SLURM environment gives the ranks).
+    """
+    placement = (
+        ["+single=true", "opt.dist_strategy=auto"]
+        if gpus == 1
+        else ["opt.dist_strategy=ddp", f"hardware.ngpus_per_node_={gpus}", "hardware.nnodes_=1"]
+    )
     return [
         "rfd4-train",
         f"experiment={experiment}",
         f"hf_ckpt_path={rfd4._quoted(weights)}",  # noqa: SLF001
         "pretrain_ckpt_path=null",
         f"+out_dir={rfd4._quoted(out)}",  # noqa: SLF001
-        "+single=true",
+        *placement,
         "log.log_wandb=false",
         "nn.use_torch_compile=false",
-        "opt.dist_strategy=auto",
         *overrides,
     ]
+
+
+def _bind_local_gpu() -> None:
+    """Make this process's GPU (its local rank) current in a multi-process run.
+
+    Before any CUDA object exists: the side stream and the step graphs belong to the
+    current device.
+    """
+    local = os.environ.get("LOCAL_RANK")
+    if local is None and int(os.environ.get("SLURM_NTASKS", "1")) > 1:
+        local = os.environ.get("SLURM_LOCALID")
+    if local is not None and torch.cuda.is_available():
+        torch.cuda.set_device(int(local))
 
 
 def train(
@@ -645,6 +744,7 @@ def train(
 
     os.environ.setdefault("DATA_PATH", str(data.resolve()))
     os.environ.setdefault("WANDB_MODE", "disabled")
+    _bind_local_gpu()
     previous = sys.argv
     sys.argv = argv
     try:

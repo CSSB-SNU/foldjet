@@ -26,6 +26,63 @@ def test_arguments_name_the_weights_and_let_overrides_win(tmp_path):
     assert argv[-1] == "opt.lr=0.0"
 
 
+def test_arguments_place_one_process_per_gpu(tmp_path):
+    one = rfd4_train.arguments(tmp_path / "w", tmp_path / "out")
+    four = rfd4_train.arguments(tmp_path / "w", tmp_path / "out", gpus=4)
+    assert "+single=true" in one
+    assert "opt.dist_strategy=auto" in one
+    assert "+single=true" not in four
+    assert {"opt.dist_strategy=ddp", "hardware.ngpus_per_node_=4", "hardware.nnodes_=1"} <= set(four)
+
+
+def _ranks(rank, world, port, results):  # a spawned rank
+    import torch
+    import torch.distributed as dist
+
+    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world)
+    torch.manual_seed(rank)  # different initial weights on each rank
+    model = torch.nn.Sequential(torch.nn.Linear(6, 5), torch.nn.Linear(5, 3, bias=False)).cuda()
+    model[0].weight.grad = torch.full_like(model[0].weight, float(rank + 1))
+    model[0].bias.grad = torch.arange(5.0, device="cuda") * (rank + 1)
+    # model[1].weight: no gradient on any rank
+    rfd4_train._broadcast_parameters(model)
+    old = rfd4_train._BUCKET
+    rfd4_train._BUCKET = 64  # several buckets
+    try:
+        rfd4_train._all_reduce_gradients(model)
+    finally:
+        rfd4_train._BUCKET = old
+    results[rank] = [t.detach().cpu() for t in model.parameters()] + [p.grad.cpu() for p in model.parameters()]
+    dist.destroy_process_group()
+
+
+def test_ranks_start_equal_and_average_their_gradients():
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA tensors")
+    import socket
+
+    mp = torch.multiprocessing.get_context("spawn")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    world = 2
+    results = mp.Manager().dict()
+    procs = [mp.Process(target=_ranks, args=(r, world, port, results)) for r in range(world)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(120)
+        assert p.exitcode == 0
+    a, b = results[0], results[1]
+    for x, y in zip(a, b, strict=True):
+        assert torch.equal(x, y)  # rank 0's weights everywhere, the same averaged gradients
+    grads = a[3:]
+    assert torch.equal(grads[0], torch.full_like(grads[0], 1.5))  # (1 + 2) / 2
+    assert torch.equal(grads[1], torch.arange(5.0) * 1.5)
+    assert torch.equal(grads[2], torch.zeros_like(grads[2]))  # none anywhere -> zeros
+
+
 def test_cached_average_update_matches_torch():
     torch = pytest.importorskip("torch")
     from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
