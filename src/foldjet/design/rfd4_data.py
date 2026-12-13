@@ -13,7 +13,9 @@ take most of it, and both are replaced here by ones with the same results:
   200 000 calls per batch, a fifth of the time). The same test, every value of a
   segment equal to its first, is one comparison over the whole array.
 
-The patches are made before the workers start: forked workers inherit them.
+The patches are made before the workers start: forked workers inherit them. The
+training process itself runs torch's CPU ops on one thread (``FOLDJET_MAIN_THREADS``):
+its idle intra-op pool otherwise spins on the cores the workers need.
 """
 # ruff: noqa: PLC0415 - the upstream package is optional
 
@@ -101,6 +103,13 @@ def fast_data_pipeline() -> Iterator[None]:
     if os.environ.get("FOLDJET_FAST_DATA") == "0":
         yield
         return
+    import torch
+
+    # The training process's own CPU work is small (host features, batch hand-over), but each
+    # torch CPU op wakes the intra-op pool: one OpenMP thread per core, which then spins and
+    # takes the cores from the loader workers (8 cores, 7 workers: 180 ms steps instead of 65)
+    threads = torch.get_num_threads()
+    torch.set_num_threads(max(1, int(os.environ.get("FOLDJET_MAIN_THREADS", "1"))))
     restore: list = []
     try:
         from rfproteina.transforms import invariants
@@ -124,3 +133,4 @@ def fast_data_pipeline() -> Iterator[None]:
     finally:
         for owner, name, value in reversed(restore):
             setattr(owner, name, value)
+        torch.set_num_threads(threads)

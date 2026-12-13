@@ -49,6 +49,17 @@ def test_segments_uniform_is_upstreams_check():
     assert rfd4_data.segments_uniform(np.array([2, 5, 5, 9]), values) is None  # empty segment: upstream's
 
 
+def test_one_main_thread_while_training_then_restored(monkeypatch):
+    torch = pytest.importorskip("torch")
+    before = torch.get_num_threads()
+    with rfd4_data.fast_data_pipeline():
+        assert torch.get_num_threads() == 1
+    assert torch.get_num_threads() == before
+    monkeypatch.setenv("FOLDJET_FAST_DATA", "0")
+    with rfd4_data.fast_data_pipeline():
+        assert torch.get_num_threads() == before
+
+
 def test_patched_segment_wise_falls_back_and_restores():
     invariants = pytest.importorskip("rfproteina.transforms.invariants")
     upstream = invariants.apply_segment_wise
