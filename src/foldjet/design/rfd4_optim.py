@@ -61,6 +61,8 @@ class OptimizerGraph:
         clip: float | None,
         skip_nan: bool,
         pool: object | None = None,
+        average: dict | None = None,
+        average_weight: float = 0.0,
     ) -> None:
         """Make the graph's own tensors and capture it.
 
@@ -75,6 +77,11 @@ class OptimizerGraph:
         self.optimizers = list(optimizers)
         self.clip = clip
         self.skip_nan = skip_nan
+        #: id(parameter) -> its EMA average (fp32, the shape of the parameter): updated inside the fused kernels as
+        #: lerp(average, new parameter, average_weight); ``self.averaged``: the ids so served
+        self._average = average or {}
+        self._average_weight = float(average_weight)
+        self.averaged: set = set()
         parameters = [
             p for o in self.optimizers for g in o.param_groups for p in g["params"]
         ]
@@ -164,9 +171,17 @@ class OptimizerGraph:
             from foldjet_engine.kernels.rfd4_optim.cuda import ops
         except ImportError:
             return fused
+        def averages(parameters: list) -> list | None:
+            emas = [self._average.get(id(p)) for p in parameters]
+            ok = all(
+                e is not None and e.dtype == torch.float32 and e.is_contiguous() and e.shape == p.shape and e.device == p.device
+                for e, p in zip(emas, parameters, strict=True)
+            )
+            return emas if ok else None
+
         for i, optimizer in enumerate(self.optimizers):
             if type(optimizer).__name__ == "GroupedMuon":
-                groups = []
+                groups, served = [], []
                 for group in optimizer.param_groups:
                     shapes: dict = {}
                     for parameter in group["params"]:
@@ -176,8 +191,12 @@ class OptimizerGraph:
                         buffers = [optimizer.state[p]["momentum_buffer"] for p in parameters]
                         if ops.supported(parameters) is not None or ops.supported(buffers) is not None:
                             break
+                        emas = averages(parameters)
+                        if emas is not None:
+                            served += parameters
                         buckets.append((shape, parameters, *(ops.pointers(t) for t in (
-                            [p.grad for p in parameters], buffers, parameters))))
+                            [p.grad for p in parameters], buffers, parameters)),
+                            None if emas is None else ops.pointers(emas)))
                     else:
                         groups.append(buckets)
                         continue
@@ -185,8 +204,9 @@ class OptimizerGraph:
                     break
                 if groups:
                     fused[i] = groups
+                    self.averaged |= {id(p) for p in served}
             elif type(optimizer) is torch.optim.Adam:
-                groups = []
+                groups, served = [], []
                 for group, steps in zip(optimizer.param_groups, self._steps[i], strict=True):
                     buckets = []
                     for count, parameters in steps:
@@ -198,7 +218,10 @@ class OptimizerGraph:
                         ]
                         if any(ops.adam_supported(t) is not None for t in tensors):
                             break
-                        buckets.append((count, ops.AdamTable(*tensors)))
+                        emas = averages(parameters)
+                        if emas is not None:
+                            served += parameters
+                        buckets.append((count, ops.AdamTable(*tensors, emas=emas)))
                     else:
                         groups.append(buckets)
                         continue
@@ -206,6 +229,7 @@ class OptimizerGraph:
                     break
                 if groups:
                     self._fused_adam[i] = groups
+                    self.averaged |= {id(p) for p in served}
         return fused
 
     def _step(self) -> None:
@@ -256,7 +280,7 @@ class OptimizerGraph:
         beta1, beta2 = (float(b) for b in group["betas"])
         for count, table in buckets:
             count += on.double()
-            ops.adam(table, on, factor, rate, count, beta1, beta2, group["eps"])
+            ops.adam(table, on, factor, rate, count, beta1, beta2, group["eps"], self._average_weight)
 
     def _muon_fused(self, group: dict, rate: torch.Tensor, on: torch.Tensor, factor: torch.Tensor, buckets: list) -> None:
         """``_muon`` with the elementwise passes fused: gradients are zeroed by the first kernel, the Newton-Schulz start (norm, clamp,
@@ -264,7 +288,7 @@ class OptimizerGraph:
         from foldjet_engine.kernels.rfd4_optim.cuda import ops
 
         a, b, c = group["ns_coefficients"]
-        for shape, parameters, grads, buffers, pointers in buckets:
+        for shape, parameters, grads, buffers, pointers, emas in buckets:
             staged = torch.empty((len(parameters), *shape), dtype=torch.bfloat16, device=self.device)
             part = ops.partials(staged)
             ops.muon_prep(grads, buffers, staged, part, group["momentum"], group["nesterov"], on, factor)
@@ -282,7 +306,7 @@ class OptimizerGraph:
             else:
                 ratio = 1.0
             ops.muon_apply(pointers, updates, shape, transposed, on, rate,
-                           group["weight_decay"], ratio)
+                           group["weight_decay"], ratio, emas, self._average_weight)
 
     def _clip(self, grads: list[torch.Tensor]) -> None:
         """``torch.nn.utils.clip_grad_norm_(parameters, self.clip)``."""

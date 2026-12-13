@@ -70,14 +70,65 @@ def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN
     if why is not None:
         return None
     runner = module.__dict__.get("_foldjet_step")
+    callback, average = _average_callback(module)
+    pairs = {} if average is None else _average_pairs(average, module)
     graph = rfd4_optim.OptimizerGraph(
         raw,
         clip=clip,
         skip_nan=_skips_nan(module.trainer),
         pool=None if runner is None else runner.pool,
+        average=pairs,
+        average_weight=0.0 if callback is None else 1.0 - float(callback.decay),
     )
     module.__dict__["_foldjet_optim"] = graph
+    if average is not None:
+        _leave_to_kernels(average, module, raw, graph.averaged, pairs)
     return graph
+
+
+def _average_callback(module):  # noqa: ANN001, ANN202
+    """Upstream's EMA callback and its average when the optimizer kernels may update it:
+    every step, torch's EMA function, already started (else (None, None))."""
+    for callback in module.trainer.callbacks:
+        if type(callback).__name__ != "SimpleEMA":
+            continue
+        average = callback.ema_model
+        function = getattr(average, "multi_avg_fn", None)
+        if (
+            os.environ.get("FOLDJET_FUSED_EMA", "1") != "0"
+            and callback.update_every_n == 1
+            and getattr(function, "__name__", "") == "ema_update"
+            and "_foldjet_pairs" in average.__dict__
+        ):
+            return callback, average
+    return None, None
+
+
+def _average_pairs(average, module) -> dict:  # noqa: ANN001
+    """id(model parameter) -> its average (the averaged copy has the model's parameter order)."""
+    return {
+        id(theirs): mine
+        for mine, theirs in zip(average.module.parameters(), module.parameters(), strict=True)
+    }
+
+
+def _leave_to_kernels(average, module, optimizers: list, served: set, pairs: dict) -> None:  # noqa: ANN001
+    """Drop from the callback's update what it need not do any more.
+
+    The parameters the optimizer kernels average (``served``), and the frozen ones no
+    optimizer touches whose average equals them: lerp(x, x, w) is x, every step.
+    """
+    stepped = {id(p) for o in optimizers for g in o.param_groups for p in g["params"]}
+    skip = set(served)
+    for parameter in module.parameters():
+        key = id(parameter)
+        if key in stepped or parameter.requires_grad or key in skip:
+            continue
+        if torch.equal(pairs[key], parameter):
+            skip.add(key)
+    average.__dict__["_foldjet_skip"] = skip
+    average.__dict__.pop("_foldjet_pairs", None)
+    _average_lists(average, module)
 
 
 def _runner(
@@ -124,20 +175,27 @@ def _update_average(average: torch.nn.Module, model: torch.nn.Module) -> None:
     if pairs is None:
         # the first call also initializes the average
         average.update_parameters(model)
-        averaged = [*average.module.parameters(), *average.module.buffers()]
-        current = [*model.parameters(), *model.buffers()]
-        groups: dict = {}
-        for mine, theirs in zip(averaged, current, strict=True):
-            groups.setdefault(mine.dtype, []).append((mine, theirs))
-        # detached views of the same storages, made once: the tensors are the same objects at every step
-        average.__dict__["_foldjet_pairs"] = [
-            ([m.detach() for m, _ in group], [t.detach() for _, t in group]) for group in groups.values()
-        ]
+        _average_lists(average, model)
         return
     with torch.no_grad():
         for mine, theirs in pairs:
             average.multi_avg_fn(mine, theirs, average.n_averaged)
         average.n_averaged += 1
+
+
+def _average_lists(average, model) -> None:  # noqa: ANN001
+    """The (average, current) tensor lists per dtype, made once: the tensors are the same
+    objects at every step. Without those the optimizer kernels average (``_foldjet_skip``)."""
+    skip = average.__dict__.get("_foldjet_skip", set())
+    averaged = [*average.module.parameters(), *average.module.buffers()]
+    current = [*model.parameters(), *model.buffers()]
+    groups: dict = {}
+    for mine, theirs in zip(averaged, current, strict=True):
+        if id(theirs) not in skip:
+            groups.setdefault(mine.dtype, []).append((mine, theirs))
+    average.__dict__["_foldjet_pairs"] = [
+        ([m.detach() for m, _ in group], [t.detach() for _, t in group]) for group in groups.values()
+    ]
 
 
 def _scalars(data):  # noqa: ANN001, ANN202

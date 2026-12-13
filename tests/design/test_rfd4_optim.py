@@ -125,3 +125,40 @@ def test_fused_muon_matches_the_torch_op_graph(monkeypatch):
         torch.testing.assert_close(b, a, rtol=1e-4, atol=1e-6)
     for a, b in zip(runs[False][0][:5], runs[True][0][:5], strict=True):
         torch.testing.assert_close(runs[True][1].state[b]["momentum_buffer"], runs[False][1].state[a]["momentum_buffer"], rtol=0, atol=0)
+
+
+def test_fused_average_matches_the_ema_callback():
+    """The EMA updated inside the fused kernels equals torch's EMA function run after each step (through a NaN step)."""
+    pytest.importorskip("foldjet_engine.kernels.rfd4_optim.cuda.ops")
+    if torch.cuda.get_device_capability() != (9, 0):
+        pytest.skip("the fused passes are H100 kernels")
+    from torch.optim.swa_utils import get_ema_multi_avg_fn
+
+    decay = 0.9
+    update = get_ema_multi_avg_fn(decay)
+    shapes = [(96, 32), (32, 96), (64, 64), (64, 64), (128, 16), (24,), (8,)]
+    torch.manual_seed(1)
+    parameters = [torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes]
+    optimizers = _build(parameters)
+    for parameter in parameters:
+        parameter.grad = torch.zeros_like(parameter)
+    _grads(parameters, 0)
+    _upstream_step(optimizers, parameters, 1.0)
+    for parameter in parameters:
+        parameter.grad.zero_()
+    fused = [p.detach().clone() for p in parameters]  # averaged by the kernels
+    reference = [p.detach().clone() for p in parameters]  # by the callback's function
+    graph = rfd4_optim.OptimizerGraph(
+        optimizers, clip=1.0, skip_nan=True,
+        average={id(p): a for p, a in zip(parameters, fused, strict=True)}, average_weight=1 - decay,
+    )
+    assert graph.averaged == {id(p) for p in parameters}
+    for step in range(1, 6):
+        _grads(parameters, step)
+        if step == 3:
+            parameters[0].grad[0, 0] = float("nan")
+        graph()
+        update(reference, [p.detach() for p in parameters], None)
+    assert graph.skipped == 1
+    for a, b in zip(reference, fused, strict=True):
+        torch.testing.assert_close(b, a, rtol=0, atol=1e-7)
