@@ -35,6 +35,68 @@ def test_arguments_place_one_process_per_gpu(tmp_path):
     assert {"opt.dist_strategy=ddp", "hardware.ngpus_per_node_=4", "hardware.nnodes_=1"} <= set(four)
 
 
+def test_recipes_keep_the_papers_global_batch(tmp_path):
+    weights, out, init = tmp_path / "w", tmp_path / "out", tmp_path / "pre.ckpt"
+    pre = rfd4_train.arguments(weights, out, recipe="pretrain", gpus=4)
+    assert "experiment=sota" in pre
+    assert "opt.accumulate_grad_batches=128" in pre  # 512 = 1 x 4 x 128
+    assert {"hf_ckpt_path=null", "pretrain_ckpt_path=null"} <= set(pre)
+    autoencoder = weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt"
+    assert f"autoencoder_ckpt_path='{autoencoder.resolve()}'" in pre
+    fine = rfd4_train.arguments(
+        weights, out, recipe="finetune", init=init, gpus=8, nodes=2
+    )
+    assert "experiment=sota_finetune" in fine
+    assert "opt.accumulate_grad_batches=16" in fine  # 256 = 1 x 16 x 16
+    assert f"pretrain_ckpt_path='{init.resolve()}'" in fine
+    assert {"hardware.ngpus_per_node_=8", "hardware.nnodes_=2"} <= set(fine)
+    one = rfd4_train.arguments(weights, out, recipe="pretrain")
+    assert "opt.accumulate_grad_batches=512" in one
+    assert "+single=true" in one
+    with pytest.raises(ValueError, match="init"):
+        rfd4_train.arguments(weights, out, recipe="finetune")
+    with pytest.raises(ValueError, match="init"):
+        rfd4_train.arguments(weights, out, recipe="pretrain", init=init)
+    with pytest.raises(ValueError, match="split"):
+        rfd4_train.arguments(weights, out, recipe="pretrain", gpus=3)
+
+
+def test_lora_adapter_reaches_the_tied_engine_layer():
+    """The engine reads a projection's weight directly: the adapter must be in it."""
+    torch = pytest.importorskip("torch")
+    peft = pytest.importorskip("peft")
+    rfd4 = pytest.importorskip("foldjet.design.rfd4")
+
+    class Attention(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.to_qkv = torch.nn.Linear(8, 24)
+            self.other = torch.nn.Linear(8, 8)
+
+    torch.manual_seed(0)
+    source, target = Attention(), Attention()
+    config = peft.LoraConfig(r=4, lora_alpha=8.0, target_modules=["to_qkv"])
+    source.requires_grad_(False)
+    peft.inject_adapter_in_model(config, source)
+    with torch.no_grad():  # B starts at zero: make the adapter count
+        source.to_qkv.lora_B["default"].weight.normal_()
+    target.load_state_dict(rfd4.base_state_dict(source))
+    assert rfd4.tie_parameters(target, source) == 4
+    assert rfd4.attach_lora(target, source) == 1
+    x = torch.randn(5, 8)
+    expected = source.to_qkv(x)
+    torch.testing.assert_close(target.to_qkv(x), expected, rtol=1e-4, atol=1e-4)
+    # as the engine's kernels take it: the weight tensor itself
+    got = torch.nn.functional.linear(x, target.to_qkv.weight, target.to_qkv.bias)
+    torch.testing.assert_close(got, expected, rtol=1e-4, atol=1e-4)
+    a, b = source.to_qkv.lora_A["default"].weight, source.to_qkv.lora_B["default"].weight
+    want = torch.autograd.grad(expected.square().sum(), (a, b))
+    have = torch.autograd.grad(got.square().sum(), (a, b))
+    for w, h in zip(want, have, strict=True):
+        torch.testing.assert_close(h, w, rtol=1e-4, atol=1e-4)
+    assert not target.to_qkv.parametrizations.weight.original.requires_grad
+
+
 def _ranks(rank, world, port, results):  # a spawned rank
     import torch
     import torch.distributed as dist
@@ -162,6 +224,33 @@ def test_optimizer_graph_follows_upstream_with_accumulation(tmp_path):
     graph = _losses(tmp_path / "graph", overrides=overrides)
     assert len(graph) == 6
     assert graph == pytest.approx(eager, rel=5e-3)
+
+
+@pytest.mark.skipif(not (WEIGHTS and DATA), reason="needs the weights and the data")
+def test_lora_finetune_follows_upstream(tmp_path):
+    """The finetune recipe's adapter (rank 32, scaling 64, attention projections) on the
+    engine trunk trains as on upstream's: the adapted weights change the loss, as there."""
+    lora = (
+        "lora.r=32",
+        "nn.attention_type=torch",
+        "opt.steps_per_epoch=4",
+        "++training.exploration_k=4",
+        "++training.n_recycle_max=3",
+        "++training.n_recycle_sampler=poisson",
+        "++training.n_recycle_sync=true",
+    )
+    trained = (*lora, "opt.lr=1e-2")
+    upstream = _losses(tmp_path / "off", "--engine", "off", "--no-graph", overrides=trained)
+    graph = _losses(tmp_path / "graph", overrides=trained)
+    frozen = _losses(tmp_path / "frozen", overrides=(*lora, "opt.lr=0.0"))
+    print("upstream", upstream, "graph", graph, "frozen", frozen)  # noqa: T201
+    assert len(graph) == 4
+    apart = max(abs(g - u) / abs(u) for g, u in zip(graph, upstream, strict=True))
+    assert apart < 5e-3
+    # not vacuous: an engine that skipped the adapters would give the frozen losses;
+    # the trained ones are far further from those than from upstream's
+    moved = abs(graph[-1] - frozen[-1]) / abs(frozen[-1])
+    assert moved > 3 * apart
 
 
 @pytest.mark.skipif(not (WEIGHTS and DATA), reason="needs the weights and the data")

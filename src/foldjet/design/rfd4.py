@@ -903,9 +903,14 @@ def tie_parameters(target: torch.nn.Module, source: torch.nn.Module) -> int:
     trunk then trains the upstream model: gradients land in the parameters an optimizer
     over ``source`` owns, and its updates are what the trunk reads.
     Returns the number tied; a name the source lacks, or a shape or dtype mismatch,
-    raises.
+    raises. A PEFT-adapted layer of ``source`` is named as its base layer (``x.weight``
+    for ``x.base_layer.weight``); :func:`attach_lora` then adds its adapter.
     """
-    owned = dict(source.named_parameters())
+    owned = {
+        _base_name(name): p
+        for name, p in source.named_parameters()
+        if ".lora_" not in name
+    }
     saved_as = {t.data_ptr(): key for key, t in target.state_dict().items()}
     count = 0
     for name, parameter in list(target.named_parameters()):
@@ -925,6 +930,78 @@ def tie_parameters(target: torch.nn.Module, source: torch.nn.Module) -> int:
         owner_name, _, leaf = name.rpartition(".")
         holder = target.get_submodule(owner_name) if owner_name else target
         holder._parameters[leaf] = other  # noqa: SLF001
+        count += 1
+    return count
+
+
+def _base_name(name: str) -> str:
+    """A PEFT base layer's key as the unadapted model saves it."""
+    return name.replace(".base_layer.", ".")
+
+
+def base_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """``model.state_dict()`` without its PEFT adapters, under the unadapted keys."""
+    return {
+        _base_name(k): v for k, v in model.state_dict().items() if ".lora_" not in k
+    }
+
+
+class _LoRAWeight(torch.nn.Module):
+    """``W + scale * B @ A``: a PEFT LoRA layer's effective weight (no dropout).
+
+    The engine's fused kernels read a projection's weight tensor directly, past the
+    adapter's forward; as a parametrization of that weight the adapter is in it. The
+    sum is not a leaf, so the kernels hand its gradient back to autograd, which takes
+    it to A and B.
+    """
+
+    def __init__(
+        self, a: torch.nn.Parameter, b: torch.nn.Parameter, scale: float
+    ) -> None:
+        super().__init__()
+        self.a, self.b, self.scale = a, b, scale
+
+    def forward(self, weight: torch.Tensor) -> torch.Tensor:
+        return weight + self.scale * (self.b @ self.a).to(weight.dtype)
+
+
+def attach_lora(target: torch.nn.Module, source: torch.nn.Module) -> int:
+    """Put each PEFT LoRA adapter of ``source`` into the weight of the ``target``
+    layer that shares its base weight (after :func:`tie_parameters`). Returns the
+    number attached. One adapter per layer, no dropout, adapter-only training."""
+    from torch.nn.utils import parametrize
+
+    adapted = {}
+    for name, layer in source.named_modules():
+        lora_a = getattr(layer, "lora_A", None)
+        if not isinstance(lora_a, torch.nn.ModuleDict) or not len(lora_a):
+            continue
+        if len(lora_a) != 1:
+            msg = f"{name}: {len(lora_a)} LoRA adapters (one is supported)"
+            raise ValueError(msg)
+        (key,) = lora_a.keys()
+        dropout = layer.lora_dropout[key]
+        if not isinstance(dropout, torch.nn.Identity) and dropout.p:
+            msg = f"{name}: LoRA dropout {dropout.p} (training here takes 0)"
+            raise ValueError(msg)
+        if getattr(layer, "use_dora", {}).get(key, False):
+            msg = f"{name}: DoRA is not supported"
+            raise ValueError(msg)
+        adapted[id(layer.base_layer.weight)] = (
+            lora_a[key].weight,
+            layer.lora_B[key].weight,
+            float(layer.scaling[key]),
+        )
+    count = 0
+    for module in target.modules():
+        if not isinstance(module, torch.nn.Linear) or parametrize.is_parametrized(module):
+            continue
+        entry = adapted.get(id(module.weight))
+        if entry is None:
+            continue
+        parametrize.register_parametrization(
+            module, "weight", _LoRAWeight(*entry), unsafe=True
+        )
         count += 1
     return count
 
@@ -1088,9 +1165,15 @@ def engine_trunk(
                 module = RFD4Trunk(
                     config, backend=backend, trimul_backend=trimul_backend
                 )
-                load_rfd4_trunk_state_dict(module, model.state_dict())
+                load_rfd4_trunk_state_dict(module, base_state_dict(model))
+                adapters = getattr(model, "peft_config", None)
+                if adapters and not share_parameters:
+                    msg = "a PEFT adapter on the trunk: merge it into the weights first"
+                    raise ValueError(msg)
                 if share_parameters:
                     tie_parameters(module, model)
+                    if adapters:
+                        attach_lora(module, model)
                 module = module.to(s.device)
                 if not share_parameters:
                     module.eval()

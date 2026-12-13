@@ -158,6 +158,28 @@ def score_command(
     help="Upstream experiment (experiment_ae for the autoencoder). Default: test_dataset.",
 )
 @click.option(
+    "--recipe",
+    default=None,
+    type=click.Choice(["pretrain", "finetune"]),
+    help="The paper's flow-training stage (Table S12) instead of --experiment: "
+    "pretrain from scratch (512 examples per update, crop 256) or LoRA finetune "
+    "from --init (256 per update, crop 384); the batch is kept over the GPUs given. "
+    "The training data are upstream's release datasets under --data.",
+)
+@click.option(
+    "--init",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Pretrained flow checkpoint the finetune recipe starts from (Lightning .ckpt).",
+)
+@click.option(
+    "--nodes",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Nodes of --gpus GPUs each (one SLURM task per GPU on every node). Flow only.",
+)
+@click.option(
     "--engine",
     default="auto",
     show_default=True,
@@ -188,10 +210,13 @@ def score_command(
 def train_command(
     *,
     gpus: int,
+    nodes: int,
     weights: Path,
     data: Path,
     out: Path,
     experiment: str | None,
+    recipe: str | None,
+    init: Path | None,
     model: str,
     engine: str,
     graph: bool,
@@ -201,9 +226,12 @@ def train_command(
     try:
         from foldjet.design import rfd4_ae_train, rfd4_train
 
+        if recipe is not None and experiment is not None:
+            msg = "--recipe and --experiment exclude each other"
+            raise ValueError(msg)
         if model == "autoencoder":
-            if gpus > 1:
-                msg = "--gpus > 1 trains the flow model only"
+            if gpus > 1 or nodes > 1 or recipe is not None or init is not None:
+                msg = "--gpus, --nodes, --recipe and --init train the flow model only"
                 raise ValueError(msg)
             argv = rfd4_ae_train.arguments(
                 weights,
@@ -219,6 +247,9 @@ def train_command(
                 experiment=experiment or rfd4_train.TUTORIAL,
                 overrides=overrides,
                 gpus=gpus,
+                nodes=nodes,
+                recipe=recipe,
+                init=init,
             )
             runners = rfd4_train.train(
                 argv, data=data, engine=engine == "auto", graph=graph

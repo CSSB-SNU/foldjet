@@ -30,6 +30,17 @@ if TYPE_CHECKING:
 #: Upstream's own tutorial: the released model on its small PLINDER subset.
 TUTORIAL = "tutorial/finetune_test_dataset"
 
+#: The paper's two flow-training stages (RFD4-Proteina, Section S4.2 and Table S12):
+#: upstream's release experiment and the global batch, in examples per optimizer
+#: update (each example is K = 4 noised candidates). Pretraining: from scratch,
+#: 320,000 updates, crop 256, Muon and Adam. Fine-tuning: LoRA (rank 32, scaling 64,
+#: no dropout) on the attention projections from the pretrained model, 60,000
+#: updates, crop 384, Muon. Both recipes pin one example per GPU per micro-step; the
+#: global batch is kept with gradient accumulation over the GPUs given.
+RECIPES = {"pretrain": ("sota", 512), "finetune": ("sota_finetune", 256)}
+#: examples per GPU per micro-step in both recipes (4 rows, exploration_k = 4)
+_RECIPE_EXAMPLES = 1
+
 #: Batch entries for logging and validation, which the flow model and its loss do not
 #: read. They differ in every batch (atom and token counts), and a graph is specific
 #: to the numbers in its batch: kept, they would capture a new graph every step.
@@ -638,6 +649,15 @@ def graph_training_step(
         )
         physical, length = batch["padding_mask"].shape
         examples = physical // exploration_k
+        if not self.__dict__.get("_foldjet_batch_told"):
+            self.__dict__["_foldjet_batch_told"] = True
+            if self.global_rank == 0:
+                print(  # noqa: T201 - once per run, as upstream's own startup lines
+                    f"global batch: {examples} examples x {world} GPUs x "
+                    f"{accumulation} accumulated = {examples * world * accumulation} "
+                    f"examples per update ({exploration_k} candidates each)",
+                    flush=True,
+                )
         batch = dict(batch.items())
         batch["n_recycle"] = self.handle_recycling()
         rfd4.draw_recycle_condition(self.nn, batch)
@@ -695,22 +715,67 @@ def arguments(
     experiment: str = TUTORIAL,
     overrides: Sequence[str] = (),
     gpus: int = 1,
+    nodes: int = 1,
+    recipe: str | None = None,
+    init: Path | None = None,
 ) -> list[str]:
     """Build the ``rfd4-train`` command line. Later ``overrides`` win.
 
-    ``gpus`` > 1: upstream's cluster run, one process per GPU, which each SLURM task of
-    ``srun --ntasks-per-node=gpus`` is (Lightning's SLURM environment gives the ranks).
+    ``gpus`` > 1 or ``nodes`` > 1: upstream's cluster run, one process per GPU, which
+    each SLURM task of ``srun --ntasks-per-node=gpus`` is (Lightning's SLURM
+    environment gives the ranks).
+
+    ``recipe`` (a key of :data:`RECIPES`) replaces ``experiment`` with the paper's stage:
+    its global batch is kept with the gradient accumulation these GPUs need, and the
+    flow model starts from scratch (pretrain) or from the pretrained checkpoint
+    ``init`` (finetune, LoRA), with the autoencoder of ``weights``.
     """
+    world = gpus * nodes
     placement = (
         ["+single=true", "opt.dist_strategy=auto"]
-        if gpus == 1
-        else ["opt.dist_strategy=ddp", f"hardware.ngpus_per_node_={gpus}", "hardware.nnodes_=1"]
+        if world == 1
+        else [
+            "opt.dist_strategy=ddp",
+            f"hardware.ngpus_per_node_={gpus}",
+            f"hardware.nnodes_={nodes}",
+        ]
     )
+    if recipe is None:
+        start = [
+            f"experiment={experiment}",
+            f"hf_ckpt_path={rfd4._quoted(weights)}",  # noqa: SLF001
+            "pretrain_ckpt_path=null",
+        ]
+    else:
+        if recipe not in RECIPES:
+            msg = f"recipe {recipe!r}: one of {', '.join(RECIPES)}"
+            raise ValueError(msg)
+        experiment, batch = RECIPES[recipe]
+        if batch % (world * _RECIPE_EXAMPLES):
+            msg = (
+                f"the {recipe} batch of {batch} examples does not split over "
+                f"{world} GPUs"
+            )
+            raise ValueError(msg)
+        if (recipe == "finetune") != (init is not None):
+            msg = (
+                "the finetune recipe starts from a pretrained flow checkpoint (init)"
+                if init is None
+                else "init is the finetune recipe's starting checkpoint"
+            )
+            raise ValueError(msg)
+        autoencoder = weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt"
+        start = [
+            f"experiment={experiment}",
+            "hf_ckpt_path=null",
+            "pretrain_ckpt_path="
+            + ("null" if init is None else rfd4._quoted(init)),  # noqa: SLF001
+            f"autoencoder_ckpt_path={rfd4._quoted(autoencoder)}",  # noqa: SLF001
+            f"opt.accumulate_grad_batches={batch // (world * _RECIPE_EXAMPLES)}",
+        ]
     return [
         "rfd4-train",
-        f"experiment={experiment}",
-        f"hf_ckpt_path={rfd4._quoted(weights)}",  # noqa: SLF001
-        "pretrain_ckpt_path=null",
+        *start,
         f"+out_dir={rfd4._quoted(out)}",  # noqa: SLF001
         *placement,
         "log.log_wandb=false",

@@ -111,7 +111,7 @@ foldjet design train --weights /path/to/RFD4-Proteina --data /path/to/data --out
 Upstream's `rfd4-train` (Hydra, Lightning, optimizer, checkpoints), starting from the released weights, with three parts
 replaced: the flow model's trunk runs on `RFD4Trunk` (the engine trains upstream's own parameters, so checkpoints are upstream's),
 the frozen autoencoder's encoder blocks run on the engine's kernels (H100), and forward + backward of a step are replayed from
-one CUDA graph. One GPU. `--data` is upstream's `DATA_PATH`; `--experiment` picks the config (default
+one CUDA graph. `--data` is upstream's `DATA_PATH`; `--experiment` picks the config (default
 `tutorial/finetune_test_dataset`, upstream's small PLINDER subset, which loads data in the main process: hence the three
 `dataloaders` settings above).
 
@@ -119,10 +119,41 @@ one CUDA graph. One GPU. `--data` is upstream's `DATA_PATH`; `--experiment` pick
 |---|---|
 | `--engine auto\|off` | `off`: upstream's trunk and encoder |
 | `--graph/--no-graph` | CUDA graph of forward + backward (default on) |
+| `--gpus N`, `--nodes M` | one process per GPU, under `srun --ntasks-per-node=N` (flow only) |
+| `--recipe pretrain\|finetune` | the paper's training stage instead of `--experiment` |
+| `--init pre.ckpt` | the pretrained flow checkpoint `--recipe finetune` starts from |
 | `--set key=value` | any further Hydra override of `rfd4-train`; repeatable |
 
 A graph is captured per batch shape, recycle depth and recycle condition; batches padded to one length (upstream's default,
 256) need one per depth.
+
+### Several GPUs
+
+`--gpus N` (and `--nodes M`) runs one process per GPU; launch it under `srun --ntasks-per-node=N`, whose tasks Lightning's SLURM
+environment numbers. The processes are not wrapped in `DistributedDataParallel` (its hooks never see the graph's backward):
+rank 0's parameters are broadcast at the first step, and every optimizer update averages the gradients, flattened into buckets
+of 256 MiB. Upstream shards the data by rank itself. `training.n_recycle_sync=true` (both release recipes) draws the recycle
+depth from the step number, so the ranks stay in step.
+
+### The paper's recipes
+
+`--recipe` runs a stage of RFD4-Proteina's own flow training (its Table S12) instead of a tutorial config: upstream's release
+experiment, its datasets under `--data`, and the paper's global batch — 512 examples per update for `pretrain`, 256 for
+`finetune` — kept with the gradient accumulation the GPUs given need. Each example is four noise candidates
+(`training.exploration_k=4`), so a GPU holds four rows of one example per micro-step.
+
+| | `pretrain` | `finetune` |
+|---|---|---|
+| upstream experiment | `sota` | `sota_finetune` |
+| starts from | scratch (the autoencoder of `--weights`) | `--init`, LoRA rank 32, scaling 64 |
+| crop / padding | 256 tokens | 384 tokens |
+| updates | 320,000 | 60,000 |
+| optimizers | Muon and Adam | Muon on the adapters |
+
+`finetune` trains PEFT adapters on the attention `to_qkv` and `to_out_node` projections. The engine's kernels read a
+projection's weight tensor past the adapter's own forward, so each adapter is registered as a parametrization of the engine
+layer's weight: `W + scaling * B @ A` is what the kernels take, and its gradient reaches `A` and `B` through autograd. The
+first step of a run prints the global batch it is actually training with.
 
 ### Checked
 
