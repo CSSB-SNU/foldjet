@@ -304,15 +304,21 @@ Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` 
 H100, released weights (`pxdesign_v0.1.0`), upstream's quick-start target (PD-L1, 196 tokens, 1,250 atoms, an 80-residue
 binder), `--dtype bf16`, 200 steps, one seed, the whole diffusion loop timed on the GPU:
 
-| samples x steps | upstream | token blocks | token + atom blocks |
-|---|---|---|---|
-| 16 x 200 | 23.26 s | 13.81 s | **6.70 s** (3.47x) |
-| 64 x 200 | 91.02 s | 53.84 s | **22.83 s** (3.99x) |
+`--N_sample` is how many designs one run draws for the target at once (upstream asks for 10,000+ in production, and the
+samples share the target's conditioning, which is what the engine's hoisted pair bias exploits):
 
-End to end for one target in one process (featurised to written, the same runs): 24.15 s -> **8.93 s** at 16 samples and
-95.5 s -> **26.2 s** at 64. Connecting the stacks costs 1.4 s of that, once a process however many targets and samples
-follow; it was 14.2 s until the engine stopped drawing initial values for the parameters that are about to be replaced
-(they are built on the meta device).
+| designs (`--N_sample`) | diffusion loop, upstream | with the engine | end to end, upstream | with the engine |
+|---|---|---|---|---|
+| 1 | 4.19 s | 3.03 s (1.38x) | 4.69 s | 4.84 s (0.97x) |
+| 4 | 6.90 s | 3.29 s (2.10x) | 8.19 s | 5.30 s (1.55x) |
+| 16 | 23.26 s | 6.70 s (3.47x) | 24.15 s | 8.93 s (2.70x) |
+| 64 | 91.02 s | 22.83 s (3.99x) | 95.5 s | 26.2 s (3.65x) |
+
+End to end is featurised to written, one target in one process. Connecting the stacks costs 1.4 s of it, once a process
+however many targets and designs follow -- which is the whole of the one-design row: a single design is launch-bound, and
+there the engine saves nothing. It was 14.2 s until the engine stopped drawing initial values for the parameters that are
+about to be replaced (the stacks are built on the meta device). The token blocks alone (no atom blocks) were 13.81 s at 16
+designs and 53.84 s at 64.
 
 Where a step went before (16 samples, one call of the diffusion module, 58.1 ms): token transformer 28.0 ms (48 %), atom
 attention encoder 15.1 ms (26 %, of which its atom transformer 12.8), decoder 12.8 ms (22 %, of which 12.8), conditioning

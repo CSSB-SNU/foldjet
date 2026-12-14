@@ -144,6 +144,18 @@ def test_a_pair_that_differs_per_sample_is_refused():
         call(a, s, z.contiguous())
 
 
+def test_one_sample_keeps_its_written_pair():
+    """A single sample's pair is written, not broadcast (upstream's expand to one)."""
+    module = _module()
+    a, s, z = _inputs(torch.Generator("cuda").manual_seed(31))
+    one = (a[:1], s[:1], z[:1].contiguous())
+    stack = pxdesign.engine_token_transformer(module, backend="pytorch")
+    with torch.no_grad():
+        theirs = module(*one)
+        ours = pxdesign._engine_forward(stack, module)(*one)
+    assert _relative(ours, theirs) < 1e-5
+
+
 def test_an_atom_pair_that_differs_per_sample_is_refused():
     """The atom blocks hoist one bias over the samples; a per-sample pair raises."""
     module = _atom_module()

@@ -279,10 +279,11 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     def forward(a, s, z, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs  # chunking and in-place flags are the torch path's own
         # the sampler hands every sample the same pair, as a broadcast view (stride 0
-        # over the sample axes): the engine's blocks take that one pair and hoist its
-        # bias over the samples, which is what makes them worth the swap
+        # over the sample axes, or an axis of one sample, which upstream's expand to a
+        # single sample leaves written): the engine's blocks take that one pair and
+        # hoist its bias over the samples, which is what makes them worth the swap
         while z.dim() > _PAIR_DIMS:
-            if z.stride(0) != 0:
+            if z.shape[0] != 1 and z.stride(0) != 0:
                 msg = (
                     "the engine stack takes one pair for all samples; this call's pair "
                     f"{tuple(z.shape)} is not a broadcast of one ({z.stride()})"
