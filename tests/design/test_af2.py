@@ -23,6 +23,7 @@ from foldjet.design.af2 import (
     design_config,
     sequence_features,
 )
+from foldjet.design.af2._openfold.data.data_transforms import make_atom14_masks
 from foldjet.design.af2.connect import (
     PAIR_BLOCK,
     PAIR_BLOCK_PACKED,
@@ -33,7 +34,6 @@ from foldjet.design.af2.connect import (
     _update,
     pair_backends,
 )
-from foldjet.design.af2._openfold.data.data_transforms import make_atom14_masks
 from foldjet.design.af2.features import restype_atom_tables, straight_through_onehot
 from foldjet.design.af2.msa_ops import (
     MSA_KERNEL_MIN_ROWS,

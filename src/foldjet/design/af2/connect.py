@@ -472,7 +472,7 @@ def _drops(block: nn.Module) -> list[nn.Module]:
     return [m for m in block.modules() if isinstance(m, nn.Dropout) and m.p > 0.0]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _class_takes_residual_flag(cls: type) -> bool:
     """Whether an engine class's forward takes ``residual=``, read off its reference.
 
@@ -559,7 +559,8 @@ def _run(
                 # 2^-8 of |g| per operation, and over 5 x 48 of them it destroys the
                 # descent direction (measured: cosine 0.384 against the JAX reference,
                 # where keeping the engine's residual gives 0.837).
-                y = block(chain.to(dtype)) if transition else block(chain.to(dtype), residue)
+                cast = chain.to(dtype)
+                y = block(cast) if transition else block(cast, residue)
                 if transition and mask_trans and keep is not None:
                     chain = torch.where(keep, y.float(), chain)
                 else:

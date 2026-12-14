@@ -122,7 +122,7 @@ def sequence_features(
     return {"target_feat": target_feat, "msa_feat": msa_feat}
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def restype_atom_tables(device: torch.device) -> dict[str, torch.Tensor]:
     """AlphaFold's four residue-type atom tables, built **once** per device.
 
@@ -161,9 +161,10 @@ def restype_atom_tables(device: torch.device) -> dict[str, torch.Tensor]:
         for name in rc.residue_atoms[rc.restype_1to3[letter]]:
             atom37_mask[restype, rc.atom_order[name]] = 1
 
+    index = torch.int32
     return {
-        "atom14_to_atom37": torch.tensor(atom14_to_atom37, dtype=torch.int32).to(device),
-        "atom37_to_atom14": torch.tensor(atom37_to_atom14, dtype=torch.int32).to(device),
+        "atom14_to_atom37": torch.tensor(atom14_to_atom37, dtype=index).to(device),
+        "atom37_to_atom14": torch.tensor(atom37_to_atom14, dtype=index).to(device),
         "atom14_mask": torch.tensor(atom14_mask, dtype=torch.float32).to(device),
         "atom37_mask": atom37_mask.to(device),
     }
