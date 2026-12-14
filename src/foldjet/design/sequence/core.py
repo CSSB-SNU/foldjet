@@ -42,9 +42,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from foldjet.design import seeding
 from foldjet.design.structure import ALPHABET, nearest_ligand_atoms
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from foldjet.design.structure import Structure
 
 __all__ = [
@@ -101,10 +104,21 @@ def counted_positions(
     return counted
 
 
-def decoding_orders(counted: torch.Tensor, orders: int, seed: int) -> torch.Tensor:
-    """Draw ``[orders, L]`` random orders, uncounted residues ahead of counted ones."""
-    generator = torch.Generator().manual_seed(seed)
-    noise = torch.randn(orders, counted.numel(), generator=generator).abs()
+def decoding_orders(
+    counted: torch.Tensor,
+    orders: int,
+    seed: int,
+    indices: Sequence[int] | None = None,
+) -> torch.Tensor:
+    """Draw ``[orders, L]`` random orders, uncounted residues ahead of counted ones.
+
+    Order ``k`` belongs to sample ``indices[k]`` (default ``range(orders)``) and is a
+    function of ``(seed, that index)`` only, so the first order is the same whether
+    one or sixteen are asked for (docs/guides/DESIGN_SEED.md section 3).
+    """
+    noise = seeding.sample_noise(
+        seed, range(orders) if indices is None else indices, (counted.numel(),), stream="order"
+    ).abs()
     return torch.argsort((counted.float().cpu() + 0.0001) * noise).to(counted.device)
 
 

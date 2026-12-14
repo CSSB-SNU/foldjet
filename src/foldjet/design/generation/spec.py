@@ -98,6 +98,9 @@ class GenerationSpec:
     output: str = "complex"
     #: Engine options this row's :attr:`connect` takes, for a CLI to refuse the rest.
     options: tuple[str, ...] = field(default_factory=tuple)
+    #: The program's own flag for a run seed (``--seed`` of FoldJet becomes this), or
+    #: ``None`` if it has none (BoltzGen's ``run``) or takes it another way (RFD4).
+    seed_flag: str | None = None
 
 
 def _pxdesign_connect(**options: Any):  # noqa: ANN202
@@ -136,6 +139,7 @@ PXDESIGN = GenerationSpec(
     conditioning="target",
     output="complex",
     options=("backend", "parts", "draw", "workers"),
+    seed_flag="--seeds",
 )
 
 #: BoltzGen (HannesStark/boltzgen, MIT): a Boltz-2 trunk over the design spec, then a

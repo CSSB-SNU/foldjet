@@ -14,9 +14,12 @@ changes is which kernels the transformers inside it run on.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import sys
 from typing import TYPE_CHECKING, Any
+
+from foldjet.design import seeding
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -40,12 +43,26 @@ def entry_point(spec: GenerationSpec) -> Any:
     return getattr(module, attribute)
 
 
+def with_seed(spec: GenerationSpec, command: Sequence[str], seed: int) -> list[str]:
+    """Give ``command`` the program's own seed flag, if it has one and none is there.
+
+    PXDesign's is ``--seeds``; BoltzGen's ``run`` has none (the process seed covers it),
+    and RFD4's is Hydra's ``seed=``, which :func:`foldjet.design.rfd4.arguments` sets.
+    An explicit flag on the command line wins over ``--seed``.
+    """
+    flag = spec.seed_flag
+    if flag is None or any(a == flag or a.startswith(f"{flag}=") for a in command):
+        return list(command)
+    return [*command, flag, str(seed)]
+
+
 def generate(
     spec: GenerationSpec,
     argv: Sequence[str] = (),
     /,
     *,
     arguments: dict[str, Any] | None = None,
+    seed: int | None = None,
     **options: Any,
 ) -> Any:
     """Run ``spec``'s program on ``argv``, its network on the engine.
@@ -64,11 +81,22 @@ def generate(
         msg = f"{spec.model} declares no way to put the engine under it"
         raise ValueError(msg)
     command = spec.arguments(argv, **(arguments or {}))
+    if seed is not None:
+        command = with_seed(spec, command, seed)
     entry = entry_point(spec)
     held = sys.argv
     sys.argv = [spec.prog, *command]
     try:
-        with spec.connect(**options) as moved:
+        with spec.connect(**options) as moved, contextlib.ExitStack() as stack:
+            if seed is not None:
+                # after the engine is connected, before the program draws: construction
+                # inside the program is deterministic, so a run is a function of the seed
+                seeding.seed_everything(seeding.derive(seed, "process"))
+                # a release's own default_rng(None) draws OS entropy (BoltzGen's
+                # featuriser): make it a function of the seed too
+                stack.enter_context(
+                    seeding.seeded_default_rng(seeding.derive(seed, "numpy"))
+                )
             if spec.invoke == "click":
                 entry.main(args=list(command), standalone_mode=False)
             elif spec.invoke == "argv":

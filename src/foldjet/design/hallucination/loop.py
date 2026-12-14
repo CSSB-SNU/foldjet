@@ -142,6 +142,7 @@ def initial_sequence(
     spec: HallucinationSpec = BINDCRAFT,
     *,
     seed: int | None = None,
+    rng: np.random.RandomState | None = None,
     bias: Tensor | None = None,
     device: torch.device | None = None,
     dtype: torch.dtype = torch.float32,
@@ -155,15 +156,18 @@ def initial_sequence(
 
     Upstream seeds numpy's global generator in ``set_seed`` and draws the sequence as
     the very first thing afterwards, so seeding here the same way reproduces the exact
-    starting point of a BindCraft trajectory.
+    starting point of a BindCraft trajectory. The draw comes from a private
+    ``RandomState(seed)`` (the same Mersenne-Twister stream, so the same numbers) and
+    not from the global one, which nothing else then moves; ``rng`` hands in the
+    run's own, so the trajectory's later draws continue the same stream.
     """
-    if seed is not None:
-        np.random.seed(seed)
+    if rng is None:
+        rng = np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
     if spec.init == "normal":
-        x = spec.init_scale * np.random.normal(size=(binder_len, spec.width))
+        x = spec.init_scale * rng.normal(size=(binder_len, spec.width))
         return torch.as_tensor(x, device=device, dtype=dtype)
     if spec.init == "gumbel":
-        uniform = np.random.uniform(size=(binder_len, spec.width))
+        uniform = rng.uniform(size=(binder_len, spec.width))
         gumbel = torch.as_tensor(-np.log(-np.log(uniform)), device=device, dtype=dtype)
         if bias is not None:
             gumbel = gumbel + bias
@@ -365,8 +369,13 @@ class Hallucination:
             device=device, dtype=dtype
         )
         self.bias = sequence_bias(binder_len, spec, device=device, dtype=dtype)
+        # one private stream for the whole trajectory (initial draw, model sampling,
+        # mutations): nothing else that draws from NumPy's global generator moves it
+        self.rng = (
+            np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
+        )
         self.params = initial_sequence(
-            binder_len, spec, seed=seed, bias=self.bias, device=device, dtype=dtype
+            binder_len, spec, rng=self.rng, bias=self.bias, device=device, dtype=dtype
         )
         if residue_index is None:
             residue_index = default_residue_index(self.target_len, binder_len)
@@ -410,7 +419,7 @@ class Hallucination:
         if self.sample_models and count != self.model_count:
             return [
                 int(i)
-                for i in np.random.choice(
+                for i in self.rng.choice(
                     list(range(self.model_count)), (count,), replace=False
                 )
             ]
@@ -656,11 +665,11 @@ class Hallucination:
         bias = self._bias_host
         width = self.spec.width
         for _ in range(mutation_rate):
-            i = np.random.choice(np.arange(out.shape[-1]), p=i_prob / i_prob.sum())
+            i = self.rng.choice(np.arange(out.shape[-1]), p=i_prob / i_prob.sum())
             a_logits = bias[i] - np.eye(width)[out[i]] * MUTATE_EXCLUDE
             p = np.exp(a_logits - a_logits.max())
             p = p / p.sum()
-            out[i] = int((p.cumsum(-1) >= np.random.uniform()).argmax(-1))
+            out[i] = int((p.cumsum(-1) >= self.rng.uniform()).argmax(-1))
         return out
 
     def run_semigreedy(self, stage: Stage) -> None:

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from foldjet.design import seeding
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -236,15 +237,22 @@ class _Decode:
         ]
         self.sequence_table = [torch.zeros_like(table) for table in self.encoder_table]
 
+        # the draws of every step, handed in as Gumbel noise per sample and position, so
+        # a replayed graph reads a buffer and not the generator's moving Philox offset
+        self.gumbel = torch.zeros((batch, length, len(ALPHABET)), device=device)
         self.sampled = torch.zeros((batch, length), dtype=torch.int64, device=device)
         self.probabilities = torch.zeros((batch, length, len(ALPHABET)), device=device)
         self.log_probabilities = torch.zeros_like(self.probabilities)
         self.position = torch.zeros((1,), dtype=torch.int64, device=device)
         self.graph: torch.cuda.CUDAGraph | None = None
 
-    def restart(self, order: torch.Tensor) -> None:
+    def restart(
+        self, order: torch.Tensor, gumbel: torch.Tensor | None = None
+    ) -> None:
         """Take a new decoding order and put the state back to the first step."""
         self.order.copy_(order)
+        if gumbel is not None:
+            self.gumbel.copy_(gumbel)
         future, past = self.build_decoding_masks(
             self.encoded.neighbor_indices,
             self.encoded.residue_mask,
@@ -321,7 +329,7 @@ class _Decode:
         drawn = (
             probabilities.argmax(dim=-1)
             if self.argmax
-            else torch.multinomial(probabilities, 1)[:, 0]
+            else (scaled + self.gumbel[rows, at]).argmax(dim=-1)
         )
         designable = self.designable[rows, at]
         chosen = torch.where(designable > 0, drawn, self.native[rows, at])
@@ -521,6 +529,7 @@ def generate(
                 width = count
                 if graph and device.type == "cuda":
                     decode.capture()
+            indices = range(drawn, drawn + count)
             if orders is not None:
                 drawn_orders = torch.as_tensor(
                     orders[drawn : drawn + count], dtype=torch.int64, device=device
@@ -529,13 +538,21 @@ def generate(
                 # drawn at the structure's own length: the bucket must not move the
                 # RNG stream, so the padding is appended rather than ordered
                 drawn_orders = decoding_orders(
-                    torch.as_tensor(designable, device=device), count, seed + drawn
+                    torch.as_tensor(designable, device=device), count, seed, indices
                 )
             if pad:
                 drawn_orders = torch.cat(
                     [drawn_orders, tail[None].expand(count, pad)], dim=1
                 )
-            decode.restart(drawn_orders.contiguous())
+            # the amino-acid draws are per sample too, at the structure's own length:
+            # the bucket pads them with zeros and never moves a real position's noise
+            noise = None
+            if not argmax:
+                noise = seeding.sample_gumbel(
+                    seed, indices, (length, len(ALPHABET)), device=device
+                )
+                noise = torch.nn.functional.pad(noise, (0, 0, 0, pad))
+            decode.restart(drawn_orders.contiguous(), noise)
             decode.run(length)
             designs.extend(_collect(model, decode, designable, length))
             drawn += count

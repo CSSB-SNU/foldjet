@@ -662,7 +662,7 @@ def generate_command(
 
     if through:
         try:
-            moved = generation.generate(row, arguments, backend=backend)
+            moved = generation.generate(row, arguments, backend=backend, seed=seed)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         for one in moved:
@@ -682,6 +682,7 @@ def generate_command(
                 "overrides": overrides,
             },
             weights=weights,
+            seed=seed,
             engine=use_engine,
             graph=graph,
             compile=compile_,
@@ -821,6 +822,7 @@ def mpnn_train_command(
     "binder",
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
+@click.option("--seed", default=0, show_default=True, type=int)
 @click.option(
     "--backend",
     default="auto",
@@ -830,7 +832,9 @@ def mpnn_train_command(
 )
 @click.argument("model", required=False, default=BINDER_MODEL)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
-def binder_command(*, backend: str, model: str, arguments: tuple[str, ...]) -> int:
+def binder_command(
+    *, backend: str, model: str, arguments: tuple[str, ...], seed: int
+) -> int:
     """Design binders with MODEL: pxdesign (the default) or boltzgen.
 
     The older name of ``foldjet design generate``, kept working. ARGUMENTS are the
@@ -862,7 +866,7 @@ def binder_command(*, backend: str, model: str, arguments: tuple[str, ...]) -> i
         message = f"{model} is not a passthrough release; use `foldjet design generate`"
         raise click.UsageError(message)
     try:
-        moved = generation.generate(row, arguments, backend=backend)
+        moved = generation.generate(row, arguments, backend=backend, seed=seed)
     except ImportError as error:
         raise click.ClickException(str(error)) from error
     except (OSError, ValueError, RuntimeError) as error:
