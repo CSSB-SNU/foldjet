@@ -1176,9 +1176,11 @@ def engine_trunk(
     def step(model, s, z, c, seq_mask):  # noqa: ANN001, ANN202 - upstream's signature
         runner = model.__dict__.get("_foldjet_trunk")
         if runner is None:
-            # the module draws its initial weights (replaced right after) from
-            # the CPU and numpy RNGs, which also draw training's flow times and
-            # data transforms: keep their state
+            # the module's weights all come from the upstream model one line later
+            # (``load_rfd4_trunk_state_dict`` is a strict load), so the draws it would
+            # make are skipped; what is left of its initialisation draws from the CPU
+            # and numpy RNGs, which also draw training's flow times and data
+            # transforms, so keep their state
             numpy_state = np.random.get_state()
             with torch.random.fork_rng(devices=[]), torch.inference_mode(mode=False):
                 config = (
@@ -1186,9 +1188,10 @@ def engine_trunk(
                     if PSK
                     else None
                 )
-                module = RFD4Trunk(
-                    config, backend=backend, trimul_backend=trimul_backend
-                )
+                with _no_draws():
+                    module = RFD4Trunk(
+                        config, backend=backend, trimul_backend=trimul_backend
+                    )
                 load_rfd4_trunk_state_dict(module, base_state_dict(model))
                 adapters = getattr(model, "peft_config", None)
                 if adapters and not share_parameters:
@@ -1268,6 +1271,75 @@ def arguments(
     return [*argv, *overrides]
 
 
+#: The ``torch.nn.init`` draws :func:`undrawn_weights` leaves out. Each one writes into
+#: a parameter or a persistent buffer, so each one is a key of the model's state dict;
+#: the deterministic fills (``zeros_``, ``ones_``, ``constant_``) are not here because
+#: they cost nothing to run.
+DRAWS = (
+    "kaiming_uniform_",
+    "kaiming_normal_",
+    "xavier_uniform_",
+    "xavier_normal_",
+    "normal_",
+    "uniform_",
+)
+
+
+@contextlib.contextmanager
+def undrawn_weights() -> Iterator[None]:
+    """Skip the random draw inside ``Proteina.from_pretrained``, which replaces it.
+
+    That classmethod ends in ``model.load_state_dict(state, strict=True, assign=True)``:
+    **strict** means every parameter and persistent buffer of the model is a key of the
+    checkpoint, and **assign** means each one is replaced by the checkpoint's tensor
+    rather than copied into. Every draw the model makes while being built is therefore
+    thrown away, and :data:`DRAWS` -- 2.2 s of ``kaiming_uniform_`` in a command,
+    measured -- is work no sampled design can depend on. A key the checkpoint does not
+    hold is still an error from the strict load, not an undrawn tensor.
+
+    Only around that call, and only for the draws named: upstream's deterministic
+    initialisations (``zeros_`` on a gate, ``ones_`` on a gate's bias) run as they are,
+    and nothing outside the load is patched. The psk variant (:data:`PSK`) keeps the
+    initial weights of its own TriMul, which no checkpoint holds, so there the draw
+    stays.
+    """
+    from rfproteina.proteina import Proteina
+
+    if PSK:  # the psk TriMul's own initial weights go into the state dict
+        yield
+        return
+    inner = Proteina.from_pretrained
+    saved = Proteina.__dict__["from_pretrained"]
+
+    def from_pretrained(*args: Any, **options: Any) -> Any:  # noqa: ANN401
+        with _no_draws():
+            return inner(*args, **options)
+
+    Proteina.from_pretrained = staticmethod(from_pretrained)
+    try:
+        yield
+    finally:
+        Proteina.from_pretrained = saved
+
+
+def _undrawn(tensor: torch.Tensor, *_args: object, **_options: object) -> torch.Tensor:
+    """Leave the tensor as it is; the checkpoint's own tensor replaces it."""
+    return tensor
+
+
+@contextlib.contextmanager
+def _no_draws() -> Iterator[None]:
+    """Make :data:`DRAWS` do nothing while inside, whoever calls them."""
+    drawn = {name: getattr(torch.nn.init, name) for name in DRAWS}
+    for name in drawn:
+        setattr(torch.nn.init, name, _undrawn)
+    try:
+        yield
+    finally:
+        for name, draw in drawn.items():
+            setattr(torch.nn.init, name, draw)
+
+
 @contextlib.contextmanager
 def generation_context(
     *,
@@ -1276,20 +1348,23 @@ def generation_context(
     graph: bool = True,
     compile: bool = True,  # noqa: A002
     network: bool = True,
+    draw: bool = False,
 ) -> Iterator[list[TrunkRunner | NetworkRunner]]:
     """What :mod:`foldjet.design.generation` enters around an upstream RFD4 run.
 
     The engine part is :func:`engine_trunk`; what is RFD4's own, and so is here, is
     the two environment variables upstream's Hydra configuration interpolates even
     when the weights are given on the command line. ``engine=False`` runs plain
-    upstream and yields no runners.
+    upstream and yields no runners. ``draw=True`` keeps the initial draw the
+    checkpoint replaces (:func:`undrawn_weights`).
     """
     # upstream's configuration interpolates it even when the weights are given
     os.environ.setdefault("DATA_PATH", str(weights.resolve()))
     os.environ.setdefault("WANDB_MODE", "disabled")
-    with (
+    trunk = (
         engine_trunk(graph=graph, compile=compile, network=network)
         if engine
         else contextlib.nullcontext([])
-    ) as runners:
+    )
+    with contextlib.nullcontext() if draw else undrawn_weights(), trunk as runners:
         yield runners

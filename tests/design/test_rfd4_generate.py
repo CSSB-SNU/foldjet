@@ -132,6 +132,50 @@ def test_tie_parameters_shares_the_source_parameters_under_saved_names():
     assert torch.equal(target.engine.ours, source.up.weight)
 
 
+def test_a_draw_a_strict_assigning_load_replaces_is_skipped():
+    """``Proteina.from_pretrained`` ends in
+    ``load_state_dict(state, strict=True, assign=True)``: strict makes every parameter
+    and persistent buffer a key of the checkpoint, assign replaces each one. So a module
+    built without the draws, loaded that way, is the module built with them -- and a
+    deterministic fill (a gate's bias) still runs."""
+    torch = pytest.importorskip("torch")
+
+    class Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.linear = torch.nn.Linear(8, 8)  # kaiming_uniform_, then uniform_
+            self.embedding = torch.nn.Embedding(4, 8)  # normal_
+            self.gate = torch.nn.Linear(4, 4)
+            self.register_buffer("w", torch.zeros(8))  # persistent: a state-dict key
+            torch.nn.init.normal_(self.w)
+            torch.nn.init.ones_(self.gate.bias)  # deterministic: not one of DRAWS
+
+    torch.manual_seed(0)
+    drawn = Model()
+    state = {name: tensor.clone() for name, tensor in drawn.state_dict().items()}
+
+    with rfd4._no_draws():
+        undrawn = Model()
+        assert torch.equal(undrawn.gate.bias, torch.ones(4))
+    assert torch.nn.init.kaiming_uniform_ is not rfd4._undrawn  # restored
+
+    # strict: nothing the draws wrote is missing from the checkpoint
+    undrawn.load_state_dict(state, strict=True, assign=True)
+    for name, tensor in drawn.state_dict().items():
+        assert torch.equal(undrawn.state_dict()[name], tensor)
+
+
+def test_the_load_that_skips_the_draw_is_the_releases_own_again_after():
+    """``undrawn_weights`` patches one classmethod and puts it back."""
+    proteina = pytest.importorskip("rfproteina.proteina")
+    if rfd4.PSK:
+        pytest.skip("the psk TriMul keeps the initial weights no checkpoint holds")
+    saved = proteina.Proteina.__dict__["from_pretrained"]
+    with rfd4.undrawn_weights():
+        assert proteina.Proteina.__dict__["from_pretrained"] is not saved
+    assert proteina.Proteina.__dict__["from_pretrained"] is saved
+
+
 def test_signed_volume_loss_without_the_host_check_equals_upstreams():
     import torch
 

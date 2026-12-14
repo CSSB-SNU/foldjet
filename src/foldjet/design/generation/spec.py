@@ -165,7 +165,7 @@ RFD4 = GenerationSpec(
     connect=_rfd4_connect,
     conditioning="free",
     output="backbone",
-    options=("weights", "engine", "graph", "compile", "network"),
+    options=("weights", "engine", "graph", "compile", "network", "draw"),
 )
 
 #: Every generation program, by name.
