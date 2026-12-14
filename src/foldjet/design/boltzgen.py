@@ -657,6 +657,20 @@ def cached_artifacts() -> Iterator[None]:
         huggingface_hub.hf_hub_download = inner
 
 
+# A prefetch thread was built here and taken out again (2026-12-15). It put one item in
+# hand while the loop predicted the one before it, which is the work
+# `process_token_features` does serially in the main process at zero workers -- and at
+# 16, 24 and 48 designs it moved the command's wall not at all (28 against 28 s, 47
+# against 47 s, three repeats a cell, 12 batches confirmed through the thread), because
+# that work is Python under the GIL next to a step that is Python under the GIL. At 100
+# designs it also **broke the run**: upstream's loader pins its batches, and a fetch
+# that overlaps a capture puts `pin_memory` in another thread while the main thread is
+# capturing -- `cudaErrorStreamCaptureUnsupported`, which `capture_error_mode` cannot
+# help with because a pinned allocation is prohibited device-wide for the duration.
+# Zero workers means no fetch runs next to the loop, and that is load-bearing
+# (docs/guides/DESIGN.md).
+
+
 @contextlib.contextmanager
 def connected_models(
     *,
