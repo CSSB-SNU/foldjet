@@ -19,6 +19,7 @@ from foldjet.design.generation.spec import (
     RFD4,
     SPECS,
     GenerationSpec,
+    model_and_arguments,
     passthrough,
     spec_for,
 )
@@ -32,6 +33,7 @@ __all__ = [
     "GenerationSpec",
     "entry_point",
     "generate",
+    "model_and_arguments",
     "passthrough",
     "spec_for",
 ]

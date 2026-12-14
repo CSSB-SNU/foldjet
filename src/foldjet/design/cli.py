@@ -12,6 +12,10 @@ import rich_click as click
 #: 12 captures of ~1 s, so the wall time breaks even near 32; larger runs gain.
 NETWORK_GRAPH_FROM = 64
 
+#: The model ``design binder`` runs when the line names none: the older command, whose
+#: MODEL is optional in front of a release's own ``-- ...`` arguments.
+BINDER_MODEL = "pxdesign"
+
 
 @click.group("design")
 def design() -> None:
@@ -754,7 +758,7 @@ def mpnn_train_command(
     type=click.Choice(["auto", "cuda", "triton", "pytorch"]),
     help="Engine backend of the diffusion transformers (auto: this card's).",
 )
-@click.argument("model", required=False, default="pxdesign")
+@click.argument("model", required=False, default=BINDER_MODEL)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def binder_command(*, backend: str, model: str, arguments: tuple[str, ...]) -> int:
     """Design binders with MODEL: pxdesign (the default) or boltzgen.
@@ -775,6 +779,11 @@ def binder_command(*, backend: str, model: str, arguments: tuple[str, ...]) -> i
     """
     from foldjet.design import generation
 
+    # `binder -- infer ...`, the line this help gives, reaches click as one list of
+    # positionals and MODEL takes the first: put a word that is not a model back
+    model, arguments = generation.model_and_arguments(
+        model, arguments, default=BINDER_MODEL
+    )
     try:
         row = generation.spec_for(model)
     except KeyError as error:

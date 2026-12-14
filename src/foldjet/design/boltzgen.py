@@ -50,7 +50,7 @@ is here is BoltzGen's own: the leaf maps, the pair mask reading and the graph ca
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -577,6 +577,41 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def cached_artifacts() -> Iterator[None]:
+    """Resolve the release's Hugging Face artifacts from the local cache first.
+
+    Upstream resolves every checkpoint and its molecule directory through
+    ``huggingface_hub.hf_hub_download`` (``boltzgen.cli.boltzgen.get_artifact_path``),
+    which asks the hub for the file's ETag even when the cache already holds the file.
+    On a node with no route out that is a DNS lookup and ``http_backoff``'s retries --
+    **6.7 s of the design command's lead**, measured, before the cached file is used
+    anyway.
+
+    So for the duration ``hf_hub_download`` is asked for the cached copy first
+    (``local_files_only``) and upstream's own call runs only when the cache has not got
+    it, which is also what ``--force-download`` asks for. Nothing is resolved that would
+    not have been: the same file, from the same cache, or the same download.
+    """
+    import huggingface_hub  # noqa: PLC0415
+
+    inner = huggingface_hub.hf_hub_download
+
+    def hf_hub_download(*args: Any, **kwargs: Any) -> str:
+        if not kwargs.get("force_download"):
+            try:
+                return inner(*args, **kwargs, local_files_only=True)
+            except (OSError, ValueError):
+                pass  # not in the cache (LocalEntryNotFoundError): go and get it
+        return inner(*args, **kwargs)
+
+    huggingface_hub.hf_hub_download = hf_hub_download
+    try:
+        yield
+    finally:
+        huggingface_hub.hf_hub_download = inner
+
+
+@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
@@ -597,6 +632,7 @@ def connected_models(
     from boltzgen.model.models import boltz as released  # noqa: PLC0415
 
     with (
+        cached_artifacts(),
         chosen_workers(workers),
         connector.on_first_use(
             released.Boltz,

@@ -312,6 +312,31 @@ def test_the_worker_count_comes_from_the_size_of_the_run():
     assert boltzgen.WORKERS == 1
 
 
+def test_the_artifacts_are_asked_of_the_cache_before_the_hub(monkeypatch):
+    """A checkpoint the cache already holds is not an ETag request over the network."""
+    hub = pytest.importorskip("huggingface_hub")
+    asked = []
+
+    def download(repo_id, filename, **options):  # noqa: ANN001, ANN003, ANN202
+        asked.append(options.get("local_files_only", False))
+        if options.get("local_files_only") and filename == "absent.ckpt":
+            # what the hub raises for a file the cache has not got
+            raise FileNotFoundError(filename)
+        return f"/cache/{filename}"
+
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    with boltzgen.cached_artifacts():
+        here = hub.hf_hub_download("boltzgen/boltzgen-1", "here.ckpt")
+        assert here == "/cache/here.ckpt"
+        assert asked == [True]  # the hub was never asked about a file we have
+        absent = hub.hf_hub_download("boltzgen/boltzgen-1", "absent.ckpt")
+        assert absent == "/cache/absent.ckpt"
+        assert asked == [True, True, False]  # the cache first, then upstream's own call
+        hub.hf_hub_download("boltzgen/boltzgen-1", "here.ckpt", force_download=True)
+        assert asked[-1] is False  # --force-download asks for the download
+    assert hub.hf_hub_download is download  # upstream's own function is put back
+
+
 def test_a_checkpoint_swap_carries_into_the_connected_stack():
     """A design run swaps checkpoints mid-run with ``load_state_dict``, which writes
     into upstream's own parameters: the tied stack follows without re-connecting."""

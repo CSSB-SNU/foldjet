@@ -165,6 +165,59 @@ def test_an_atom_window_it_does_not_know_is_refused():
         pxdesign.engine_atom_transformer(module, backend="pytorch")
 
 
+class _Tiles(torch.nn.Module):
+    """A stand-in stack of ``backend``, recording the padded length it is handed."""
+
+    def __init__(self, backend: str) -> None:
+        super().__init__()
+        self.lengths: list[int] = []
+        self._backend = backend
+
+    @property
+    def backend(self) -> str:
+        return self._backend
+
+    def forward(  # noqa: ANN201
+        self,
+        single: torch.Tensor,
+        cond: torch.Tensor,
+        pair: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ):
+        assert cond.shape[-2] == single.shape[-2]
+        assert pair.shape[-2] == single.shape[-2]
+        assert mask is None or int(mask.sum()) == TILED_TOKENS
+        self.lengths.append(single.shape[-2])
+        return single
+
+
+#: A token count that is a whole design bucket (64) and not a whole tile (128), so the
+#: two padding rules are told apart: 192 + 64 of bucket against 256 of tile.
+TILED_TOKENS = 140
+
+
+@pytest.mark.parametrize(("backend", "tile"), [("pytorch", 64), ("cuda", 128)])
+def test_the_tokens_are_padded_to_the_tile_the_backend_needs(backend: str, tile: int):
+    """The bucket this module publishes is the design bucket, 64.
+
+    A backend whose kernels run whole 128-query tiles pads up to them inside the
+    forward (:func:`pxdesign.token_tile`) rather than in the bucket, because the tile
+    is that backend's, not PXDesign's: the fused H100 inference block's gate ends in
+    ``L % 128 == 0``, and the torch and Triton paths tile nothing.
+    """
+    stack = _Tiles(backend)
+    lead = (SAMPLES, TILED_TOKENS)
+    a = torch.zeros(*lead, 8)
+    s = torch.zeros(*lead, 4)
+    z = torch.zeros(TILED_TOKENS, TILED_TOKENS, 3)
+    out = pxdesign._engine_forward(stack, torch.nn.Identity())(a, s, z)
+    assert pxdesign.BUCKET == 64
+    assert pxdesign.token_tile(stack) == tile
+    whole = TILED_TOKENS + pxdesign.connector.pad_to(TILED_TOKENS, tile)
+    assert stack.lengths == [whole]
+    assert out.shape == a.shape
+
+
 def test_a_pair_that_differs_per_sample_is_refused():
     """The blocks take one pair for all samples; a per-sample pair is not cut."""
     module = _module()
@@ -251,6 +304,7 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
                 "decoder_atom": BLOCKS,
                 "encoder_pair": 0,  # upstream's own encoder, over one sample
                 "conditioning": 0,  # upstream's own conditioning, kept between steps
+                "graph": 0,  # the step itself, replayed once the loop has settled
             }
             assert _relative(module(a, s, z), theirs) < 1e-5
             assert _relative(atom(q, c, p), their_atoms) < 1e-5
@@ -329,6 +383,94 @@ def test_the_hoisted_conditioning_is_upstreams_at_every_noise_level():
     assert built == 3, "a different trunk is a different call"
     assert torch.equal(single, their_single)
     assert torch.equal(pair, their_pair)
+
+
+def test_a_replayed_step_is_the_eager_step():
+    """``_graphed_step`` replays the module call and nothing else.
+
+    The sampler's random draws are outside it, so a replay has to be the eager call's
+    arithmetic on the eager call's data -- and a new trunk has to re-capture rather
+    than replay a graph that points at the old one.
+    """
+
+    class Step(torch.nn.Module):
+        """A stand-in with the diffusion module's signature and no randomness."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.project = torch.nn.Linear(3, 3)
+            self.calls = 0
+
+        def forward(  # noqa: PLR0917
+            self,
+            x_noisy: torch.Tensor,
+            t_hat_noise_level: torch.Tensor,
+            input_feature_dict: dict,
+            s_inputs: torch.Tensor,
+            s_trunk: torch.Tensor,
+            z_trunk: torch.Tensor,
+            inplace_safe: bool = False,  # noqa: FBT001, FBT002 -- upstream's own
+            chunk_size: int | None = None,
+            use_conditioning: bool = True,  # noqa: FBT001, FBT002 -- upstream's own
+        ) -> torch.Tensor:
+            del input_feature_dict, inplace_safe, chunk_size, use_conditioning
+            self.calls += 1
+            scaled = self.project(x_noisy) * t_hat_noise_level[..., None, None]
+            return scaled + s_trunk.sum() + z_trunk.sum() + s_inputs.sum()
+
+    module = Step().cuda().eval()
+    graphed = pxdesign._graphed_step(module)
+    generator = torch.Generator("cuda").manual_seed(67)
+    kw = {"device": "cuda", "generator": generator}
+    fixed = {
+        "input_feature_dict": {},
+        "s_inputs": torch.randn(1, 8, 4, **kw),
+        "s_trunk": torch.randn(1, 8, 4, **kw),
+        "z_trunk": torch.randn(1, 8, 8, 4, **kw),
+    }
+    coords = [torch.randn(1, SAMPLES, 20, 3, **kw) for _ in range(6)]
+    levels = [torch.full((1, SAMPLES), t, device="cuda") for t in (9.0, 4.0, 1.0)]
+
+    with torch.no_grad():
+        for i in range(pxdesign.STEP_CAPTURE_AFTER + 1):
+            graphed(coords[i], levels[0], **fixed)
+        if graphed.engine_runner.off:
+            pytest.skip(f"this card declined the capture ({graphed.engine_runner.off})")
+        assert graphed.engine_runner.captured == 1
+        # a replayed step against the same step run eagerly
+        replayed = graphed(coords[3], levels[1], **fixed)
+        eager = module(coords[3], levels[1], **fixed)
+    assert torch.equal(replayed, eager)
+
+    # a new sampler call -- another trunk -- captures again instead of replaying
+    other = dict(fixed, z_trunk=torch.randn(1, 8, 8, 4, **kw))
+    with torch.no_grad():
+        for i in range(pxdesign.STEP_CAPTURE_AFTER + 1):
+            graphed(coords[i], levels[2], **other)
+        assert graphed.engine_runner.captured == 2
+        again = graphed(coords[4], levels[2], **other)
+        assert torch.equal(again, module(coords[4], levels[2], **other))
+
+
+def test_a_pair_check_that_reads_the_host_is_answered_once_a_shape():
+    """The trunked-pair check ends in a ``float``, which is a host read; on the
+    per-step path it is answered once a shape and the verdict kept."""
+    # upstream's own pair: one sample's values, written out over the samples
+    whole = torch.randn(1, 2, pxdesign.QUERIES, pxdesign.KEYS, 4, device="cuda")
+    pair = whole.expand(SAMPLES, -1, -1, -1, -1).contiguous()
+    bad = pair.clone()
+    bad[1] += 1.0
+    # with no memory it refuses every time, which is what the other tests rely on
+    with pytest.raises(ValueError, match="differs between them"):
+        pxdesign._one_trunked_pair(bad)
+    # with one, a shape already answered for is not read back again
+    seen: set[tuple] = set()
+    assert pxdesign._one_trunked_pair(pair, seen).shape[0] == 1
+    assert len(seen) == 1
+    assert pxdesign._one_trunked_pair(bad, seen).shape[0] == 1
+    # a shape that has not been answered for still refuses
+    with pytest.raises(ValueError, match="differs between them"):
+        pxdesign._one_trunked_pair(bad[:, :1].contiguous(), seen)
 
 
 def test_the_torch_draw_is_protenixs_draw():

@@ -49,6 +49,7 @@ __all__ = [
     "RFD4",
     "SPECS",
     "GenerationSpec",
+    "model_and_arguments",
     "spec_for",
 ]
 
@@ -181,3 +182,24 @@ def spec_for(model: str) -> GenerationSpec:
     except KeyError:
         msg = f"unknown generation model {model!r}; known: {list(MODELS)}"
         raise KeyError(msg) from None
+
+
+def model_and_arguments(
+    model: str, arguments: Sequence[str], *, default: str
+) -> tuple[str, tuple[str, ...]]:
+    """``(model, arguments)`` with a release's own first word put back where it belongs.
+
+    A passthrough release takes its own command line after a ``--``, and the model name
+    before it is optional -- so ``binder -- infer -i target.yaml`` reached click with
+    one list of positionals and the first, ``infer``, filled MODEL: the command raised
+    "unknown generation model 'infer'" on a line its own help gives. A first positional
+    that is not one of :data:`MODELS` is the release's own first word: it goes back at
+    the head of ``arguments`` and ``default`` is the model.
+
+    Only a command whose ``default`` takes a release's own arguments may do this -- a
+    model that is spelled in FoldJet's own options (rfd4) has nothing to pass through,
+    so there an unknown name is an unknown name and :func:`spec_for` should say so.
+    """
+    if model in SPECS or SPECS[default].arguments is not passthrough:
+        return model, tuple(arguments)
+    return default, (model, *arguments)

@@ -115,9 +115,24 @@ TOKEN_BLOCK = _block_map(_ATTENTION)
 ATOM_BLOCK = _block_map({**_ATTENTION, **_ATTENTION_KV})
 
 
-#: Tokens are padded up to a multiple of this before the token blocks: the H100
-#: inference kernels run whole tiles of 128 queries.
-BUCKET = 128
+#: What this package pads a shape to: the design bucket
+#: (:data:`foldjet.design.connector.BUCKET`, 64), as every design model here.
+BUCKET = connector.BUCKET
+
+#: Backend -> the tile that backend's own token kernels need, where it is more than
+#: :data:`BUCKET`. The fused H100 inference block takes whole 128-query tiles and
+#: nothing else: its gate ends in ``single.shape[2] % 128 == 0``
+#: (``foldjet_engine.kernels.integrations.token_dit.serves``), and a length off that
+#: tile is not served more slowly, it is refused -- measured, not read off the gate:
+#: the ``cuda`` backend raises ``BackendUnsupported`` ("outside the fused H100
+#: inference block's range ... L a multiple of 128") at L = 192 and L = 320, both whole
+#: design buckets, and there is no torch fallback under it
+#: (``docs/guides/DESIGN.md``, "The bucket and the tile"). So the token path pads to
+#: its tile inside :func:`_engine_forward` and masks the rest, and the bucket this
+#: module publishes is the design bucket. The ``triton`` blocks compute the token
+#: stack in torch (``TokenDiTProtenix._forward_triton``), which tiles nothing, so they
+#: take the bucket as it is.
+_TOKEN_TILES = {"cuda": 128}
 
 #: What a pair holds without a leading sample axis: ``(L, L, d_pair)``.
 _PAIR_DIMS = 3
@@ -234,8 +249,19 @@ def engine_atom_transformer(
     return connector.real(stack, "atom")
 
 
+def token_tile(stack: torch.nn.Module) -> int:
+    """The multiple ``stack``'s own kernels need, never below :data:`BUCKET`.
+
+    :data:`BUCKET` for a backend that tiles nothing, its tile for one that does
+    (:data:`_TOKEN_TILES`). Read once, when :func:`connect` installs the forward: a
+    stack's backend is chosen when it is built and the sampler cannot change it.
+    """
+    return max(BUCKET, _TOKEN_TILES.get(stack.backend, BUCKET))
+
+
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     """Upstream's ``forward(a, s, z, ...)`` on the engine's ``(single, cond, pair)``."""
+    tile = token_tile(stack)
 
     def forward(a, s, z, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs  # chunking and in-place flags are the torch path's own
@@ -258,11 +284,12 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         single = a.reshape(-1, 1, length, width)  # [A, B=1, L, d]
         cond = s.expand(*a.shape[:-1], s.shape[-1]).reshape(-1, 1, length, s.shape[-1])
         pair = z.unsqueeze(0)
-        padded = connector.pad_to(length, BUCKET)
+        padded = connector.pad_to(length, tile)
         mask = None
         if padded:
-            # the fused blocks run whole tiles: the tokens are padded up to a tile and
-            # the padding masked out of the keys, as the folding path pads its buckets
+            # the fused blocks run whole tiles: the tokens are padded up to a tile
+            # (:func:`token_tile`, the design bucket where the backend tiles nothing)
+            # and the padding masked out of the keys, as the folding path pads buckets
             single = torch.nn.functional.pad(single, (0, 0, 0, padded))
             cond = torch.nn.functional.pad(cond, (0, 0, 0, padded))
             pair = torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded))
@@ -286,19 +313,34 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
 _SAMPLE_ULPS = 8
 
 
-def _one_trunked_pair(pair: torch.Tensor) -> torch.Tensor:
+def _one_trunked_pair(
+    pair: torch.Tensor, seen: set[tuple] | None = None
+) -> torch.Tensor:
     """The one ``[1, n_window, 32, 128, d_pair]`` the samples of a call share.
 
     Upstream builds the trunked atom pair from the reference features, the trunk single
     and the trunk pair, all of which the sampler expands over the samples: the pair that
     comes out repeats over them, but as a written tensor, not as a broadcast view, and
     only to its own rounding (:data:`_SAMPLE_ULPS`). The engine's blocks hoist one
-    pair's bias for all the samples, so the repetition is checked here, on every call,
-    rather than assumed.
+    pair's bias for all the samples, so the repetition is checked rather than assumed.
+
+    **Once a shape, not once a call.** The comparison ends in a Python ``float``, which
+    is a device-to-host read: on the sampler's per-step path that drains the launch
+    queue twice a step (the encoder's call and the decoder's), which is most of what
+    makes a 1-4 design run launch-bound, and a CUDA graph cannot capture a read at all.
+    ``seen`` is the shapes already answered for. What the check guards against is a
+    release whose encoder writes genuinely different values per sample -- a property of
+    how that pair is built, which does not change from one step of a call to the next --
+    so answering it at the first call of each shape keeps the guard and pays for it
+    once. With ``encoder_pair`` connected the question does not arise: the pair comes
+    out with one sample and the first branch returns.
     """
     if pair.shape[0] == 1 or pair.stride(0) == 0:
         return pair[:1]
     one = pair[:1]
+    key = (tuple(pair.shape), pair.dtype, pair.device)
+    if seen is not None and key in seen:
+        return one
     tolerance = _SAMPLE_ULPS * torch.finfo(pair.dtype).eps
     apart = (pair - one).abs().amax()
     scale = one.abs().amax()
@@ -310,6 +352,8 @@ def _one_trunked_pair(pair: torch.Tensor) -> torch.Tensor:
             f"rounding on {float(scale):.3e}"
         )
         raise ValueError(msg)
+    if seen is not None:
+        seen.add(key)
     return one
 
 
@@ -320,7 +364,11 @@ def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     pair is :func:`_one_trunked_pair`. The atoms need no padding (the blocks window
     them themselves, ``n_window = ceil(N / 32)``), and the keys a window's clip leaves
     out are off without a mask, as upstream's local bias has them.
+
+    The pair check is answered once a shape (:func:`_one_trunked_pair`), in ``seen``,
+    because it ends in a host read and this forward is on the sampler's per-step path.
     """
+    seen: set[tuple] = set()
 
     def forward(q, c, p, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs  # chunking and in-place flags are the torch path's own
@@ -338,7 +386,7 @@ def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
                 f"d_pair] for {atoms} atoms, got {tuple(p.shape)}"
             )
             raise ValueError(msg)
-        pair = _one_trunked_pair(p.reshape(-1, *p.shape[-_ATOM_PAIR_DIMS:]))
+        pair = _one_trunked_pair(p.reshape(-1, *p.shape[-_ATOM_PAIR_DIMS:]), seen)
         single = q.reshape(-1, 1, atoms, width)  # [A=sample, B=1, N, d]
         cond = c.expand(*q.shape[:-1], c.shape[-1])
         cond = cond.reshape(-1, 1, atoms, cond.shape[-1])
@@ -498,6 +546,157 @@ def _hoisted_conditioning(
 #: Upstream frees its cache inside the conditioning past this many tokens.
 _EMPTY_CACHE_TOKENS = 2000
 
+#: Steps of a shape to run eagerly before the step is captured. A capture costs
+#: :data:`_STEP_WARMUPS` + 1 steps and a loop is ``N_step`` of them (200 by default),
+#: so it pays for itself almost at once; two is enough to be sure the shape is the
+#: loop's and not a one-off.
+STEP_CAPTURE_AFTER = 2
+
+#: Warm-up passes on the capture stream before capturing a step. One: by the time a
+#: step is captured the module has already run eagerly twice on these very shapes.
+_STEP_WARMUPS = 1
+
+
+class _GraphedStep:
+    """One diffusion step replayed from a CUDA graph.
+
+    PXDesign has no graph of its own: its sampler calls the diffusion module once a
+    step, ``N_step`` times, and at 1-4 designs there is not enough work in a step to
+    cover the launches -- which is exactly what a graph removes. Only the module call
+    is captured. Every random draw of the sampler (the centring augmentation, the
+    noise) stays in upstream's loop, outside the capture, so a replay is the same
+    kernels on the same data: the arithmetic is the eager call's, and the designs of a
+    seed are the same designs.
+
+    A step's varying inputs are the noisy coordinates and the noise level; everything
+    else -- the input features, the two trunk tensors and the input single -- is the
+    same object for every step of a call, which is what the key checks (by identity
+    and version, :func:`_same_call`, so a new sampler call re-captures rather than
+    replaying a graph that points at a freed trunk). A capture that fails turns the
+    graphs off and the module runs eagerly.
+    """
+
+    def __init__(self, module: torch.nn.Module) -> None:
+        self.module = module
+        self.graph: torch.cuda.CUDAGraph | None = None
+        self.statics: tuple[torch.Tensor, ...] = ()
+        self.out: torch.Tensor | None = None
+        self.held: tuple = ()
+        self.key: tuple | None = None
+        self.hits = 0
+        self.captured = 0
+        #: Why the graphs are off, once a capture has failed.
+        self.off: str = ""
+        self.stream: torch.cuda.Stream | None = None
+
+    def __repr__(self) -> str:
+        state = f"off ({self.off})" if self.off else f"{self.captured} captures"
+        return f"<{type(self).__name__} {state}>"
+
+    def _usable(self, varying: tuple[torch.Tensor, ...]) -> bool:
+        return (
+            not self.off
+            and not self.module.training
+            and not torch.is_grad_enabled()
+            and varying[0].is_cuda
+            and not torch.cuda.is_current_stream_capturing()
+            and not torch.compiler.is_compiling()
+        )
+
+    def __call__(self, varying: tuple, fixed: tuple, run) -> torch.Tensor:  # noqa: ANN001
+        """``run()`` eagerly, or a replay of it once the step has settled."""
+        if not self._usable(varying):
+            return run()
+        key = (*(((*t.shape,), t.dtype) for t in varying), *fixed[len(fixed) - 3 :])
+        same = key == self.key and _same_call(self.held, fixed[: len(fixed) - 3])
+        if not same:
+            self.graph, self.out, self.statics = None, None, ()
+            self.key, self.held, self.hits = key, _held(fixed[: len(fixed) - 3]), 0
+        if self.graph is None:
+            self.hits += 1
+            if self.hits <= STEP_CAPTURE_AFTER or not self._capture(varying, run):
+                return run()
+        for static, live in zip(self.statics, varying, strict=True):
+            static.copy_(live)
+        self.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
+        return self.out.clone()  # pyright: ignore[reportOptionalMemberAccess]
+
+    def _capture(self, varying: tuple, run) -> bool:  # noqa: ANN001
+        statics = tuple(t.clone() for t in varying)
+        if self.stream is None or self.stream.device != statics[0].device:
+            self.stream = torch.cuda.Stream(device=statics[0].device)
+        try:
+            self.stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(self.stream):
+                for _ in range(_STEP_WARMUPS):
+                    run(statics)
+            torch.cuda.current_stream().wait_stream(self.stream)
+            torch.cuda.synchronize()
+            graph = torch.cuda.CUDAGraph()
+            # thread_local for the same reason the BoltzGen connector needs it: a
+            # global capture mode fails any other thread's CUDA call for the duration
+            with torch.cuda.graph(
+                graph, stream=self.stream, capture_error_mode="thread_local"
+            ):
+                out = run(statics)
+        except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
+            # eager from here: a replay is an optimisation, never the arithmetic
+            self.off = f"{type(exc).__name__}: {exc}"
+            return False
+        self.graph, self.statics, self.out = graph, statics, out
+        self.captured += 1
+        return True
+
+
+def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
+    """Upstream's ``DiffusionModule.forward``, replayed once the loop has settled."""
+    inner = module.forward
+    cache = _GraphedStep(module)
+
+    def forward(  # noqa: ANN202, PLR0917 -- upstream's own signature, in its order
+        x_noisy,  # noqa: ANN001
+        t_hat_noise_level,  # noqa: ANN001
+        input_feature_dict,  # noqa: ANN001
+        s_inputs,  # noqa: ANN001
+        s_trunk,  # noqa: ANN001
+        z_trunk,  # noqa: ANN001
+        inplace_safe=False,  # noqa: ANN001, FBT002
+        chunk_size=None,  # noqa: ANN001
+        use_conditioning=True,  # noqa: ANN001, FBT002
+    ):
+        def run(statics: tuple | None = None):  # noqa: ANN202
+            live = (x_noisy, t_hat_noise_level)
+            noisy, level = statics if statics is not None else live
+            return inner(
+                x_noisy=noisy,
+                t_hat_noise_level=level,
+                input_feature_dict=input_feature_dict,
+                s_inputs=s_inputs,
+                s_trunk=s_trunk,
+                z_trunk=z_trunk,
+                inplace_safe=inplace_safe,
+                chunk_size=chunk_size,
+                use_conditioning=use_conditioning,
+            )
+
+        return cache(
+            (x_noisy, t_hat_noise_level),
+            (
+                input_feature_dict,
+                s_inputs,
+                s_trunk,
+                z_trunk,
+                inplace_safe,
+                chunk_size,
+                use_conditioning,
+            ),
+            run,
+        )
+
+    forward.engine_runner = cache
+    return forward
+
+
 #: The transformers :func:`connect` moves, under the diffusion module. ``encoder_pair``
 #: and ``conditioning`` have no stack of their own: the first is upstream's own encoder
 #: over one sample of the trunk, the second upstream's own conditioning with the branch
@@ -534,6 +733,8 @@ _PARTS = (
         None,
         _hoisted_conditioning,
     ),
+    # last: the capture has to contain whatever the parts above installed
+    connector.Part("graph", (), None, _graphed_step),
 )
 
 #: The names :func:`connect` takes.
