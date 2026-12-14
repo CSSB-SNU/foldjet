@@ -170,3 +170,21 @@ def test_without_a_seed_the_driver_seeds_nothing(monkeypatch):
     spec = _fake_release(monkeypatch, record)
     driver.generate(spec, ["infer"])
     assert record[0][0] == ("infer",)
+
+
+def test_deterministic_is_opt_in_and_only_for_the_run(monkeypatch):
+    """Off by default (speed, and the release's own behaviour); on inside the run only."""
+    torch = pytest.importorskip("torch")
+    from foldjet.design.generation import driver
+
+    seen: list = []
+    spec = _fake_release(monkeypatch, [])
+    module = sys.modules["fake_release_for_the_seed_contract"]
+    module.cli.main = lambda args=None, standalone_mode=False: seen.append(
+        torch.are_deterministic_algorithms_enabled()
+    )
+    before = torch.are_deterministic_algorithms_enabled()
+    driver.generate(spec, ["infer"], seed=1)
+    driver.generate(spec, ["infer"], seed=1, deterministic=True)
+    assert seen == [before, True]
+    assert torch.are_deterministic_algorithms_enabled() == before

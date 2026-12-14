@@ -563,6 +563,14 @@ def train_command(
 )
 @click.option("--seed", default=0, show_default=True, type=int)
 @click.option(
+    "--deterministic",
+    is_flag=True,
+    help=(
+        "torch deterministic algorithms + the cuBLAS workspace setting: the same "
+        "--seed gives the same designs bit for bit in bf16 too (slower; off by default)."
+    ),
+)
+@click.option(
     "--engine",
     default="auto",
     show_default=True,
@@ -614,6 +622,7 @@ def generate_command(
     out: Path | None,
     num: int,
     seed: int,
+    deterministic: bool,
     engine: str,
     backend: str,
     graph: bool,
@@ -662,7 +671,9 @@ def generate_command(
 
     if through:
         try:
-            moved = generation.generate(row, arguments, backend=backend, seed=seed)
+            moved = generation.generate(
+                row, arguments, backend=backend, seed=seed, deterministic=deterministic
+            )
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         for one in moved:
@@ -683,6 +694,7 @@ def generate_command(
             },
             weights=weights,
             seed=seed,
+            deterministic=deterministic,
             engine=use_engine,
             graph=graph,
             compile=compile_,

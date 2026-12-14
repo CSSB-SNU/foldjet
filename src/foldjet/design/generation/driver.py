@@ -63,6 +63,7 @@ def generate(
     *,
     arguments: dict[str, Any] | None = None,
     seed: int | None = None,
+    deterministic: bool = False,
     **options: Any,
 ) -> Any:
     """Run ``spec``'s program on ``argv``, its network on the engine.
@@ -72,6 +73,11 @@ def generate(
     for RFD4 they are the positional inputs of
     :func:`foldjet.design.rfd4.arguments` and ``arguments`` its keywords.
     ``options`` go to the row's ``connect``.
+
+    ``deterministic`` opts in to torch's deterministic algorithms and the cuBLAS
+    workspace setting around the run
+    (:func:`foldjet.design.seeding.deterministic`): without it a same-seed bf16 run is
+    not bit-reproducible, upstream included. It costs speed.
 
     Returns whatever that context yielded -- ``{part: blocks moved}`` per model for
     the connectors, the trunk runners for RFD4 -- so a caller can report what ran on
@@ -87,7 +93,11 @@ def generate(
     held = sys.argv
     sys.argv = [spec.prog, *command]
     try:
-        with spec.connect(**options) as moved, contextlib.ExitStack() as stack:
+        with (
+            seeding.deterministic(deterministic),
+            spec.connect(**options) as moved,
+            contextlib.ExitStack() as stack,
+        ):
             if seed is not None:
                 # after the engine is connected, before the program draws: construction
                 # inside the program is deterministic, so a run is a function of the seed
