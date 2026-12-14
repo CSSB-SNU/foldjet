@@ -351,6 +351,94 @@ path, as two bf16 implementations of a diffusion sampler do, and the designs of 
 Not checked yet: the designs' quality against upstream's (the filtering pipeline needs AF2 and JAX), other targets and
 lengths, other cards, and training.
 
+## Design binders by hallucination (BoltzDesign1)
+
+BoltzDesign1 ([yehlincho/BoltzDesign1](https://github.com/yehlincho/BoltzDesign1), MIT) designs a binder the other way
+round from PXDesign: it holds a relaxed one-hot sequence as the optimisation parameter and descends the folding model's own
+losses, so every step is a forward **and a backward** through Boltz-1's trunk. Its loop
+(`boltzdesign/boltzdesign_utils.py`, `boltz_hallucination`) builds the batch once and then calls
+`Boltz1.get_distogram_confidence` under grad and `total_loss.backward()` for `iters` steps; the diffusion module's outputs
+are detached, so what the gradient actually crosses is the 48-block trunk and, unless `disconnect_pairformer` is set, the
+4-block confidence stack. That is the hot path, and it is the engine's own block.
+
+`foldjet.design.boltzdesign.connect` puts those stacks on `foldjet_engine.modules.pairformer.Pairformer`:
+
+| part | blocks | where |
+|---|---|---|
+| `trunk` | 48 | `Boltz1.pairformer_module` |
+| `confidence` | 4 | `Boltz1.confidence_module.pairformer_module` |
+
+```python
+from foldjet.design import boltzdesign
+
+with boltzdesign.connect(model) as moved:   # model: upstream's Boltz1
+    ...                                     # upstream's hallucination loop
+```
+
+BoltzDesign1 vendors Boltz-1 (`boltz` 0.4.1), and its `PairformerLayer` is the engine's `PairformerBlock` statement for
+statement: the two triangle multiplications, the two triangle attentions and the pair transition, then (`no_update_s` off)
+the pair-biased single attention and the single transition, each owning its residual. The leaf map is 1:1 but for two
+places, both of them the layout `foldjet/models/checkpoints/converters/boltz2.py` already documents for Boltz-2:
+
+* each gated triangle projection is one fused `Linear(c, 2c)` read as the blocks `[left | right]`, where the engine has four
+  separate matrices. Those four are tied as **views** of upstream's fused parameters -- the same storage, no copy, and each
+  half's gradient lands on the fused tensor through the slice;
+* `attention.proj_z.0.bias`, the offset of the LayerNorm in front of the pair-bias projection, has no engine leaf and needs
+  none: it reaches the logits as one constant per head on every logit of a row, and a constant shifts no softmax. It is the
+  only upstream parameter the connected stack leaves without a gradient, and the outputs agree to fp32 rounding, which is the
+  check that it really cancels.
+
+Everything else is shared, nothing is copied, and only `PairformerModule.forward` is replaced: upstream's embedder, MSA
+module, diffusion module, confidence heads, losses and optimiser are its own. Tokens are padded up to a bucket and the
+padding masked out; the design bucket is 64, but the H100 TriMul **backward** takes whole granules of 128, so a kernel
+backend buckets to 128.
+
+Needed, none of it installed by FoldJet: BoltzDesign1's clone with its vendored `boltz` package, and the Boltz-1 release
+(`boltz1_conf.ckpt`, `ccd.pkl`) its own instructions download.
+
+### Checked
+
+H100, the released 48-block trunk (`boltz1_conf.ckpt`), one sample, forward + backward of a scalar loss on both outputs,
+median of 5 after two warm steps, against upstream's own fp32 chain on the same inputs:
+
+```
+python bench_trunk.py --blocks 48 --lengths 128 192 --repeats 5    # bd1-agent/
+```
+
+| tokens | backend | upstream | engine | | upstream peak | engine peak | rms pair | rms d_pair |
+|---|---|---|---|---|---|---|---|---|
+| 128 | `pytorch` | 305.6 ms | 309.5 ms | 0.99x | 26.7 GiB | 28.2 GiB | 1.6e-06 | 2.1e-03 |
+| 128 | `cuda` | 305.6 ms | 330.3 ms | 0.93x | 26.7 GiB | **6.4 GiB** | 3.6e-01 | 1.2e+00 |
+| 192 | `pytorch` | 616.1 ms | 647.0 ms | 0.95x | 61.9 GiB | 65.3 GiB | 1.5e-05 | 5.5e-02 |
+| 192 | `cuda` | 616.1 ms | 331.1 ms | **1.86x** | 61.9 GiB | **20.3 GiB** | 4.2e-01 | 1.0e+00 |
+
+256 tokens does not fit: upstream's trunk backward runs out of an 80 GiB card there, which is the other half of what the
+kernels are worth here -- they hold the same step in 3 to 4 times less memory.
+
+The `pytorch` backend is the engine's reference composition and it **is** upstream's, to fp32 rounding: over two released
+blocks the pair agrees to 2.4e-07 and the single to 3.2e-06, and over the whole 48-block trunk to 1.6e-06 and 1.9e-05. The
+gradient is the same statement amplified by the stack's own conditioning (1.0e-04 over two blocks, 2.1e-03 over 48).
+
+The `cuda` numbers are not a kernel fault, and they are not small. Boltz-1 runs this trunk at fp32 **on purpose**:
+`precision=32`, `torch.set_float32_matmul_precision("highest")`, and the triangle multiplication and both attentions cast
+back to fp32 inside any autocast region. The engine's H100 Pairformer kernels are bf16. The control is upstream itself under
+a bf16 autocast, on the same inputs and the same released weights:
+
+| 48 blocks, L 128, against upstream fp32 | rms pair | rms single | rms d_pair | rms d_single |
+|---|---|---|---|---|
+| upstream under `autocast(bfloat16)` | 4.7e-01 | 4.0e-01 | 1.8e+00 | 1.9e+00 |
+| engine `cuda` (bf16 kernels) | 3.6e-01 | 3.1e-01 | 1.2e+00 | 1.1e+00 |
+
+So the kernels are *closer* to upstream's fp32 trunk than upstream's own cast would be -- but a relative rms of 1.1 on the
+gradient means the descent direction is not upstream's. **bf16 is not a precision this trunk tolerates**, by anyone's
+kernels, so the `cuda` backend is a different optimiser, not a faster one; `pytorch` is the backend that reproduces
+upstream, and it is not faster. Whether the designs a bf16 hallucination finds are as good is an open question and the
+measurement that would settle it (upstream's own filtering pipeline) is not run here.
+
+Not checked: BoltzDesign1's loop end to end (this is the trunk in isolation, with synthetic trunk activations, not a
+featurised target), the MSA module (4 more blocks of a different shape -- `PairWeightedAveraging` is not a Pairformer
+block), the confidence stack's own timing, other lengths and cards, and the designs' quality.
+
 ## Design binders (BoltzGen)
 
 BoltzGen ([HannesStark/boltzgen](https://github.com/HannesStark/boltzgen), MIT) designs a binder by running a Boltz-2 trunk
@@ -476,3 +564,10 @@ release checkpoints and molecule cache that upstream's own first run downloads.
 
 Not checked yet: the designs' quality against upstream's, other targets and lengths, other cards, the MSA module and the
 inverse-folding module (neither is connected), the diffusion module (left to upstream's fused rollout), and training.
+
+One thing the stacks do not reproduce, on purpose: upstream masks a triangle attention's keys with the **pair** mask, so at
+a *masked* query row every key is masked and the softmax comes out uniform, where the engine's blocks mask the keys with the
+token mask and a masked row still attends over the real ones. The two agree wherever the token mask is set -- a masked row's
+value reaches no real row (the triangle multiplication zeroes its factors, the attentions drop it as a key, the transition
+is elementwise) and every loss BoltzDesign1 descends masks it -- so the rows that differ are rows nothing reads. Over two
+released-width blocks with a ragged mask: the whole pair 8.3e-02, the unmasked block 3.8e-07.
