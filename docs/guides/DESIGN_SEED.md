@@ -175,6 +175,24 @@ MPNN on the RTX 5090 and the A5000 (section 6).
 | MPNN sample (shipped) | differs | differs | `--seed` drew only the decoding orders; `torch.multinomial` used the unseeded CUDA stream |
 | MPNN sample (patched 06+07) | identical | identical | none |
 
+
+### 7.1 `--deterministic` (opt-in)
+
+Without it, a same-seed run in bf16 is not bit-reproducible on a GPU, upstream included:
+PXDesign's `seed_everything(seed, deterministic=False)` seeds every stream, and the
+remaining difference is GPU arithmetic (scheduling-dependent reductions) that the 50-step
+diffusion amplifies. Measured on H100 (PDL1 quick start, 4 samples, same process, twice):
+with torch's deterministic algorithms the structures are bit-identical for upstream bf16,
+upstream fp32 and engine bf16; without them upstream fp32 differs by 5e-4 A and bf16 by
+1-5 A.
+
+`foldjet design generate <model> --deterministic` (driver keyword `deterministic=True`)
+turns on `torch.use_deterministic_algorithms(True, warn_only=True)` and
+`CUBLAS_WORKSPACE_CONFIG=:4096:8` for the run and restores both afterwards. It is off by
+default, so the default speed and the release's own default behaviour stay. It does not
+change the engine's own CUDA kernels: an atomicAdd reduction there stays non-deterministic
+until its owner gives it a fixed-order path.
+
 ## 8. Patches that apply the contract
 
 `~/design-seed/patches/` (against `design` at 4d42a33): 01 `generation/spec.py` (`seed_flag`), 02 `generation/driver.py`
