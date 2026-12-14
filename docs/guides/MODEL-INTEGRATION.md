@@ -42,6 +42,8 @@ Source pins and original licenses are retained in each model's `SOURCE.json` and
   against official AlphaFold3 v3.0.1 (`231efc9bb9c13b45cc59e43f7107869084ee9624`).
 - Protenix: `4c355be4553512f72453ecbfb65e69f4c35d1413`.
 - OpenDDE: `ddfa1df8aff1babf1fddac4247b7d2351bd0ce9f`.
+- Mol-1: `442a4df50f0b299c52dc89d0fd30491cae39f0a8` (derived from Protenix `bd54a05d047b8925a241056f36d619700604068a`);
+  weights `mol-1-base.pt` SHA256 `d5b83a86884aa6870565b1a249e8f13c232dfc6dfa311089ab0c7868212b6bd6`.
 - OpenDDE checkpoint and CCD assets: Hugging Face revision
   `eddd563ce96571f784012edd8f045181c8f8627d`; checkpoint SHA256
   `7b826620390afad877ee2babc6a4d0df81b94d3a0be030959853d6a7da0807cc`.
@@ -923,3 +925,64 @@ can add inference work/memory (especially ESMFold2 distogram); keep image option
 identical when comparing runtimes. Full optional distogram logits are not added to
 raw result archives merely to save their PNG. Matplotlib is a declared runtime
 dependency and imported only when rendering.
+
+## Mol-1 -- 2026-12-14
+
+Mol-1 (Molence Bio, https://github.com/molence/Mol-1 `442a4df`, Apache-2.0) is Protenix v2's code (Protenix `bd54a05d`) with a
+different trunk. It is the `MOL1` row of `modules/dense/spec.py`: Protenix v2's conventions at a 448-channel pair, 14 pair heads and
+a 192-channel MSA, and a trunk of 8 PairMixer blocks (Mol-1's `PairMixerBlock`: a pairformer block without its two triangle
+attentions, single track kept) at 448, a bias-free projection to 320 (`trunk_pair_down`), 40 pairformer blocks at 320 with 10 heads,
+and a projection back to 448 (`trunk_pair_up`); `pairmixer_layers`, `trunk_pair_channel` and `trunk_pair_heads` are the only new
+fields. Everything else (embeddings, MSA stack, fused templates, diffusion, confidence) is Protenix v2's at the wider widths. The
+upstream files that differ from Protenix carry `Changes:` lines; the ones that change inference outputs are the trunk
+(`mol/model/modules/pairformer.py`, `mol/model/mol.py`) and the removal of ESM and constraint embedders (`embedders.py`); the rest
+are chunking, caching and kernel-selection changes that compute the same function.
+
+Release defaults differ from FoldJet's: Mol-1 runs 20 trunk passes (`N_cycle`), FoldJet 10 unless `trunk.recycles` says otherwise.
+Only the base model is released; Mol-1-constraint (pocket / contact conditioning) is served by Molence's web platform and has no
+public weights, so FoldJet has no constraint input for it.
+
+**Conversion.** `converters/mol1.py` reads 4046 of the release's 4048 tensors; the two it leaves are
+`confidence_head.{lower,upper}_bins`, the confidence head's distance edges (3.25 to 50.75 A by 1.25, a float `arange` within 2e-5 A
+of FoldJet's own edges). The blob loads strictly into the released-layout graph (no missing or extra record) and converts strictly
+into the engine graph; two conversions are byte-identical (`checkpoints.lock`). The pairformer single attention's pair-LayerNorm
+offset is dropped as for every family (softmax-invariant, `released.DISCARDED`).
+
+**Trunk against the release, teacher-forced.** The release's `PairformerStack` (all 48 blocks and both adapters, loaded strictly from
+`mol-1-base.pt`) and FoldJet's trunk loaded by `load_checkpoint` as the CLI loads it, on the stack input captured from the release's
+own 5I28 fold (first trunk pass, L = 128). Reference: the release stack in fp64. Relative error = rms(x - ref) / rms(ref).
+
+| row | single rms rel | pair rms | pair max | pair rms rel |
+|---|---|---|---|---|
+| release, fp32 | 2.26e-7 | 2.54e-5 | 1.17e-3 | 1.50e-6 |
+| FoldJet, fp32 (engine pytorch backend) | 2.28e-7 | 2.88e-5 | 1.07e-3 | 1.70e-6 |
+| release, bf16 autocast (its inference default) | 4.31e-3 | 0.828 | 28.6 | 4.89e-2 |
+| FoldJet, bf16 (engine pytorch backend) | 6.33e-3 | 0.829 | 31.9 | 4.89e-2 |
+| FoldJet, bf16 (engine kernels, `miniworld`) | 4.13e-3 | 0.783 | 24.0 | 4.62e-2 |
+
+3PTB (L = 233): release fp32 2.89e-6, FoldJet fp32 3.86e-6, FoldJet bf16 kernels 9.49e-2 pair rms rel. (rms of the reference pair
+17.0 / 14.7; of the single 5.6e4.)
+
+**Folds against the release** (`foldjet validate`, the references' conditions: no MSA, 4 trunk passes, 200 steps, 5 samples, seeds
+0-2, fp32 on both sides; release references in `tests/release_references/{5i28,3ptb}/mol1/`):
+
+| target | pLDDT release / ours (tol) | RMSD ours-release (release-release) | placement | ligand geometry release / ours | verdict |
+|---|---|---|---|---|---|
+| 5i28 | 76.81 / 76.81 (2.0) | 3.09 (2.75) | - | - | PASS |
+| 3ptb | 70.36 / 71.31 (2.4) | 15.81 (15.55) | 21.55 (21.76) | 0.049 / 0.050 | PASS |
+
+1A1K has no Mol-1 reference yet.
+
+**CLI folds** (H100, `foldjet fold mol1`, default config: engine kernels, bf16 trunk, 10 trunk passes, 200 steps, 5 samples, no
+MSA; wall time of the whole command including model load and kernel warm-up, `elapsed_seconds` of the prediction):
+
+| input | mean pLDDT | ranking score (best) | wall / prediction |
+|---|---|---|---|
+| 1UBQ (76 residues) | 74.3 | 0.923 (pTM) | 32 s / 22.8 s |
+| 3PTB (trypsin + Ca + benzamidine) | 67.7 | 0.153 (ipTM 0.156) | 20 s / 10.3 s |
+
+Per module on H100 (engine 1.0.3): `cuda` for `TriangleAttention`, `OuterProductMean`, `Transition`, `LayerNorm`, the template
+stack's 64-wide `TriangleMultiplication` and the atom blocks; the guard sends `TriangleMultiplication` 448 / 320,
+`AttentionPairBias` 448 / 320 and `TokenDiTProtenix` (pair 448) to `triton` and `MSAPairWeightedAveraging` (192, 448) to `pytorch`
+([ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md)). With `engine.ops: {trimul: pytorch, single_attention: pytorch, dit_blocks:
+pytorch}` nothing runs on Triton (1UBQ 73.8, 3PTB 67.8 pLDDT; prediction 8.6 s / 10.3 s once warm).

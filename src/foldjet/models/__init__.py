@@ -75,6 +75,12 @@ _REGISTRY = {
         "OpenDDE — Aureka AI Research; folds on structural tokens",
         "opendde",
     ),
+    "mol1": Entry(
+        "foldjet.models.architectures.af3.AlphaFold3",
+        "dense_atoms",
+        "Mol-1 (mol-1-base) — Molence Bio; Protenix-derived, PairMixer trunk",
+        "mol1",
+    ),
     "esmfold2": Entry(
         "foldjet.models.architectures.af3.AlphaFold3",
         "dense_atoms",

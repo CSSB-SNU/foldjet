@@ -33,7 +33,7 @@ refuses a blob whose size is not the locked one.
 ## Converting
 
 Every model converts in FoldJet: `src/foldjet/models/checkpoints/converters/` holds one module per release family (`boltz2`,
-`chai1`, `esmfold2` for `esmfold2` / `esmfold2_fast`, `intellifold2`, `opendde`, `openfold3` for `openfold3` / `openbind0`,
+`chai1`, `esmfold2` for `esmfold2` / `esmfold2_fast`, `intellifold2`, `mol1`, `opendde`, `openfold3` for `openfold3` / `openbind0`,
 `protenix` for `protenix1` / `protenix2`, `rosettafold3`), listed in its `REGISTRY`. `foldjet weights download` runs it on the
 CPU; nothing is fetched besides the release files, and no other repository is needed. The converters' key maps and the parameter
 layout they write follow the converters of [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now
@@ -71,6 +71,7 @@ Adding a model: write `converters/<family>.py` with `MODELS` and `convert(model,
 | `chai1` | chai-lab `models_v2/` (`trunk.pt`, `token_embedder.pt`, `diffusion_module.pt`, `confidence_head.pt`, `feature_embedding.pt`, `bond_loss_input_proj.pt`), official chaiassets.com files only (the release has no distogram head, so FoldJet's Chai-1 has none) | `chai1/chai1.bin.zst` | byte-identical to `checkpoints.lock` and `conversions.lock` (the 2026-12-08 line `6992c99c...`; a `chai1.miniworld.pt` written before it carries a third-party distogram head and is refused at load: `python -m foldjet.models.checkpoints.miniworld chai1-upgrade <file> <release dir>`) |
 | `protenix2` | `protenix-v2.pt` (`8f931f9774a3`) | `protenix/protenix2.bin.zst` | byte-identical to `conversions.lock` |
 | `protenix1` | `protenix_base_default_v1.0.0.pt` (`2b7d5a8b3049`) | `protenix/protenix1.bin.zst` | byte-identical to `conversions.lock` |
+| `mol1` | `mol-1-base.pt`, https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt (`d5b83a86884a`) | `mol1/mol1.bin.zst` | the entry `checkpoints.lock` records (2026-12-14, two conversions byte-identical); the trunk splits into a PairMixer and a pairformer stack plus two adapters; `confidence_head.{lower,upper}_bins` (the head's 3.25-50.75 A distance edges, a float `arange` within 2e-5 A of FoldJet's own) are not read |
 | AF3 | DeepMind's `af3.bin.zst`, on request | `af3/af3.bin.zst` | the release file itself |
 
 **Pin the Hugging Face revisions.** On 2026-09-14 `biohub/ESMFold2` and `biohub/ESMC-6B` were both restructured (the single

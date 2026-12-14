@@ -94,6 +94,26 @@ Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/i
 `src/foldjet/diffusion/augmentation.py` (headers), and the `_OPENDDE` reference-conformer table in
 `src/foldjet/data/constants/residue_geometry.py` (coordinates extracted from OpenDDE 1.1.1's precomputed RDKit conformers).
 
+## Mol-1 (Apache-2.0)
+
+Upstream: https://github.com/molence/Mol-1 (pin: `src/foldjet/models/checkpoints/provenance/mol1/SOURCE.json`, revision
+`442a4df50f0b299c52dc89d0fd30491cae39f0a8`), Copyright 2026 Molence Bio; its files derive from Protenix (revision
+`bd54a05d047b8925a241056f36d619700604068a`, Copyright 2024 ByteDance and/or its affiliates) and carry both notices. Licence text:
+`src/foldjet/models/checkpoints/provenance/mol1/UPSTREAM-LICENSE`; Mol-1's own third-party notices (Protenix; OneFlow, FastFold and
+OpenFold for its LayerNorm kernels; Anthropic's `opt_core` for its optional FlashPairformer backend; cuEquivariance):
+`src/foldjet/models/checkpoints/provenance/mol1/UPSTREAM-NOTICES.md`, unchanged.
+
+No Mol-1 file is vendored and nothing of it is imported at install, conversion or inference. FoldJet re-implements, on
+foldjet-engine modules, the parts of Mol-1 that differ from Protenix v2: the PairMixer block (Mol-1's `PairMixerBlock`, a pairformer
+block without triangle attention) and the trunk's width adapters (`PairformerWidthAdapter`), as the `pairmixer_layers`,
+`trunk_pair_channel` and `trunk_pair_heads` fields and the `MOL1` row of `src/foldjet/modules/dense/spec.py` and the trunk of
+`src/foldjet/models/architectures/af3.py`; `src/foldjet/models/checkpoints/converters/mol1.py` maps its release's parameter names.
+FoldJet uses none of Mol-1's LayerNorm kernels, its FlashPairformer adapter or `opt_core`.
+
+Weights: `mol-1-base.pt` (sha256 `d5b83a86884a...`, from the URL Mol-1's README names). Neither the repository, its documentation nor
+its technical report states terms for the weights separate from the repository's Apache-2.0 licence; FoldJet does not redistribute
+them. The constraint-conditioned Mol-1-constraint is served only by Molence's web platform; its weights are not released.
+
 ## AlphaFold 3 code and data tables (Apache-2.0)
 
 Copyright 2024 DeepMind Technologies Limited; Apache-2.0 AlphaFold 3 code, https://github.com/google-deepmind/alphafold3.

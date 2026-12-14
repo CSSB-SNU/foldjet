@@ -38,6 +38,10 @@ read its terms before using it. In particular:
   [output terms of use](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) (for example, not for training
   similar structure predictors). `foldjet weights download af3` prints this notice; FoldJet accepts no terms on your behalf.
 - **Protenix2**: not a public download; you import weights you are entitled to use.
+- **Mol-1**: `mol-1-base.pt`, a public download from the URL in [Mol-1's README](https://github.com/molence/Mol-1). Mol-1's
+  repository is Apache-2.0; neither it, its documentation nor its technical report states separate terms for the weights, so check
+  with Molence Bio before relying on them for anything the repository licence does not plainly cover. Only the base model is released
+  (Mol-1-constraint runs only on Molence's web platform).
 - **ESMFold2 / ESMFold2-Fast / ESM-C 6B, Chai-1, Boltz-2, OpenDDE, OpenFold3, RF3, IntelliFold2, Protenix1**: the terms on the
   release pages linked from WEIGHTS.md (Hugging Face model cards, GitHub repositories). Some are gated and need you to accept
   conditions on Hugging Face first.

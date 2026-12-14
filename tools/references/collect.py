@@ -32,6 +32,7 @@ PATTERNS = {
     "intellifold2": "**/predictions/*/*_sample-*.cif",
     "chai1": "**/pred.model_idx_*.cif",
     "opendde": "**/predictions/*_sample_*.cif",
+    "mol1": "**/predictions/*_sample_*.cif",
     "esmfold2": "sample_*.cif",
 }
 

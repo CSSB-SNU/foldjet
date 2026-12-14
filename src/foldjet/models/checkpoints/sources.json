@@ -32,6 +32,21 @@
       "reason": null,
       "aux": []
     },
+    "mol1": {
+      "converter": "mol1",
+      "files": [
+        {
+          "name": "mol-1-base.pt",
+          "url": "https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt",
+          "sha256": "d5b83a86884aa6870565b1a249e8f13c232dfc6dfa311089ab0c7868212b6bd6",
+          "size": 2393615173
+        }
+      ],
+      "checkpoint": "mol-1-base.pt",
+      "reason": null,
+      "terms": "Mol-1 weights (Molence Bio), from the URL its README names. The Mol-1 repository (github.com/molence/Mol-1) is Apache-2.0; neither it nor its documentation states separate terms for the weights. FoldJet does not redistribute them.",
+      "aux": []
+    },
     "esmfold2": {
       "converter": "esmfold2",
       "files": [

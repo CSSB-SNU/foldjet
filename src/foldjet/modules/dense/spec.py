@@ -141,6 +141,22 @@ class DenseSpec:
     #: block; AF3 norms once and projects once per super block.
     per_block_pair_layer_norm: bool = False
     trunk_layers: int = 48
+    #: PairMixer blocks run AHEAD of the ``trunk_layers`` pairformer blocks:
+    #: the pairformer block without its two triangle attentions, single track
+    #: kept (Mol-1, ``PairMixerBlock`` in mol/model/modules/pairformer.py).
+    #: They run at ``pair_channel``.
+    pairmixer_layers: int = 0
+    #: Pair width of the trunk's pairformer blocks where it is not
+    #: ``pair_channel``: a bias-free projection takes the pair down to it
+    #: before the first of them and another back up after the last (Mol-1's
+    #: ``PairformerWidthAdapter``: 448 -> 320 -> 448). Everything outside the
+    #: trunk stack -- recycling, MSA stack, templates, heads -- keeps
+    #: ``pair_channel``. None: no adapters.
+    trunk_pair_channel: int | None = None
+    #: Triangle-attention heads of the trunk's pairformer blocks where they
+    #: differ from ``pair_heads`` (Protenix's ``hidden_scale_up`` ties heads to
+    #: width / 32, so a narrower trunk has fewer). None: ``pair_heads``.
+    trunk_pair_heads: int | None = None
     #: Whether the pairformer blocks carry the two pair-axis ATTENTIONS. A
     #: family that folds from a language model keeps only the triangle
     #: multiplications and the transition.
@@ -850,6 +866,24 @@ OPENDDE = replace(
     template="af3",
 )
 
+#: Mol-1 (Molence Bio). Protenix v2's graph (its code derives from Protenix
+#: bd54a05d, the v2 line) widened to a 448-channel pair, 14 pair heads and a
+#: 192-channel MSA, whose trunk is 8 PairMixer blocks at 448 followed by 40
+#: pairformer blocks at 320 (10 heads), with a projection in and out of the
+#: narrower width. The diffusion conditions on the 448-wide trunk pair.
+MOL1 = replace(
+    PROTENIX2,
+    family="mol1",
+    pair_channel=448,
+    msa_channel=192,
+    diffusion_pair_channel=448,
+    pair_heads=14,
+    trunk_layers=40,
+    pairmixer_layers=8,
+    trunk_pair_channel=320,
+    trunk_pair_heads=10,
+)
+
 #: ESMFold2 folds from ESM-C, not from an MSA: its trunk is PAIR-ONLY at 256
 #: channels, it recycles through a discretised diagonal SSM rather than an
 #: addition, and it closes with a post-loop "coda" of pair blocks.
@@ -947,6 +981,7 @@ SPECS = {
         PROTENIX1,
         PROTENIX2,
         OPENDDE,
+        MOL1,
         ESMFOLD2,
         ESMFOLD2_FAST,
     )
@@ -1000,6 +1035,11 @@ EXACT_CONVENTIONS: dict[str, dict] = {
         "random_ref_pose": True,
     },
     "opendde": {"atom_key_window": "pad", "key_masked_atom_attention": True},
+    "mol1": {
+        "atom_key_window": "pad",
+        "key_masked_atom_attention": True,
+        "random_ref_pose": True,
+    },
     "esmfold2": {"opm_clamped_norm": True},
     "esmfold2-fast": {"opm_clamped_norm": True},
 }
