@@ -267,12 +267,12 @@ def test_the_backend_table_is_the_measured_cards():
     )
 
 
-def test_the_design_bucket_is_64_and_a_grad_call_takes_128():
-    """The design bucket is 64 tokens; a grad-enabled call is padded to the H100 TriMul
-    training granule instead."""
+def test_the_design_bucket_is_64_for_a_grad_call_too():
+    """The design bucket is 64 tokens, grad-enabled calls included: the engine pads a training call to the H100 TriMul
+    granule (128) itself, on the key axis only (``trimul_h100.update_rowpadded``)."""
     assert (ef2inv.BUCKET, ef2inv.GRANULE) == (64, 128)
     assert ef2inv._bucket(grad=False) == 64
-    assert ef2inv._bucket(grad=True) == 128
+    assert ef2inv._bucket(grad=True) == 64
 
 
 @pytest.mark.skipif(
@@ -286,10 +286,9 @@ def test_grad_route_takes_any_length_by_padding_to_the_granule():
     It refused those two until the engine grew a ``train_padded`` route, which pads the
     pair to the next multiple of 128 inside the kernel instead of turning the call away:
     the granule is still 128 (no training kernel can tile across a pair row), it is just
-    no longer the caller's problem. The connector keeps padding grad calls to 128 itself
-    -- at the lengths a design runs, 210 and 215, both roads land on 256, so the padding
-    costs the same either way and doing it here keeps the shape the measurements were
-    taken at."""
+    no longer the caller's problem. The connector buckets grad
+    calls at 64 like every other call and leaves the granule to the engine (at 210 and 215 both roads
+    land on 256)."""
     stack = ef2inv.engine_trunk(_trunk(D_RELEASE, 1), backend="cuda")
     block = stack.pairformer_blocks[0]
     served = {}
@@ -304,7 +303,8 @@ def test_grad_route_takes_any_length_by_padding_to_the_granule():
         del pair, mask
     assert all(served[tokens, False] for tokens in (64, 128, 192, 256))
     assert all(served[tokens, True] for tokens in (64, 128, 192, 256))
-    assert ef2inv._bucket(grad=True) == ef2inv.GRANULE == 128
+    assert ef2inv._bucket(grad=True) == 64
+    assert ef2inv.GRANULE == 128
     assert 210 + connector.pad_to(210, 128) == 210 + connector.pad_to(210, 64) == 256
 
 
@@ -314,7 +314,7 @@ def test_grad_route_takes_any_length_by_padding_to_the_granule():
 )
 def test_the_connected_trunk_pads_a_grad_call_onto_the_kernel():
     """A design-shaped grad call at a token count the kernel would refuse runs anyway:
-    the connector pads it to the granule and masks the padding out."""
+    the connector pads it to its bucket (the engine to its granule) and masks the padding out."""
     module = _trunk(D_RELEASE, 1)
     call, stack = _call(module, backend="cuda")
     assert stack.backend == "cuda"

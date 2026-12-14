@@ -120,13 +120,13 @@ _BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
 #: The design bucket: tokens are padded up to a multiple of this before the blocks.
 BUCKET = connector.BUCKET
 
-#: What a GRAD-ENABLED call is padded to instead. The H100 TriMul training path at
-#: ``d_pair = d_hidden = 256`` is the Hopper port of the B200 algorithm, whose
-#: training lengths are the multiples of 128 (``trimul_h100.TRAINING_GRANULE``); at
-#: 64, 192 or 320 tokens it refuses the call by name and the block raises rather than
-#: quietly running something else. Inference has no such granule (any ``L >= 16`` is
-#: served), so a no-grad call keeps the design bucket. Measured, not read:
-#: ``tests/design/test_ef2inv.py::test_grad_route_needs_the_128_granule``.
+#: The H100 TriMul training path at ``d_pair = d_hidden = 256`` tiles whole rows of 128
+#: (``trimul_h100.TRAINING_GRANULE``), but a grad-enabled call is NOT padded to it here: it
+#: buckets at :data:`BUCKET` (64, the design rule) like every other call, and the engine pads
+#: the key axis to the granule itself (``trimul_h100.update_rowpadded``: ``R x Lp`` planes, not
+#: ``Lp x Lp``). Measured under a CUDA graph (24 blocks, fwd + recompute + bwd, H100) that is
+#: 6-22 % faster than padding to 128 here at 64, 130-190 and 270-300 tokens and the same
+#: elsewhere. ``tests/design/test_ef2inv.py::test_grad_route_takes_any_length_by_padding_to_the_granule``.
 GRANULE = connector.GRANULE
 
 #: Tokens past which the H100 TriMul training path stops serving ``d_pair`` 256
@@ -220,7 +220,8 @@ def _residue_mask(
 
 def _bucket(*, grad: bool) -> int:
     """Give the multiple this call's tokens are padded up to (bucket or granule)."""
-    return connector.bucket(grad=grad)
+    del grad  # a grad call buckets like any other: the engine pads to its own granule
+    return BUCKET
 
 
 def _prepare(
