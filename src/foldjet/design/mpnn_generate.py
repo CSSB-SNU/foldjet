@@ -6,6 +6,13 @@ step choosing one position of every sequence of the batch from
 ``softmax((logits + bias) / temperature)``. Positions that are not designed keep the
 structure's own residue and are decoded first, exactly as in the original.
 
+The residues are padded up to a whole design bucket
+(:func:`foldjet.design.structure.bucketed`, 64) before the encoder, so the kernels and
+the captured graph see one of a handful of lengths rather than whatever a file holds.
+The padding is masked off and decoded by nobody: it changes no real position's
+neighbours, no real position's residue, and -- being appended to every decoding order
+rather than drawn into it -- not one number of the RNG stream either.
+
 A step runs on ``[B, 1, K]`` tensors -- the decoder projection in its decoding-step form
 (``PackedDecoderProjection.decode_step()``), the message reduction, the residual
 transition and the output head -- and the whole step is replayed from one CUDA graph, so
@@ -35,7 +42,7 @@ from foldjet.design.sequence.core import (
     log_probabilities,
     negative_log_likelihood,
 )
-from foldjet.design.structure import ALPHABET
+from foldjet.design.structure import ALPHABET, BUCKET, bucketed
 
 if TYPE_CHECKING:
     from foldjet_engine.modules.mpnn import EncodedMPNN
@@ -352,9 +359,16 @@ class _Decode:
         self.reset()
         self.graph = graph
 
-    def run(self) -> None:
-        """Decode every position."""
-        for _ in range(self.length):
+    def run(self, steps: int | None = None) -> None:
+        """Decode ``steps`` positions (default every one the tensors hold).
+
+        A bucketed run passes the real residue count: the padded positions sit at the
+        end of every decoding order, are designed by nobody and are read by no real
+        position's neighbour list, so stepping over them would only cost time. The
+        *shapes* are the bucket's, which is what the launch configurations and the
+        captured graph are keyed by; the step count is the structure's.
+        """
+        for _ in range(self.length if steps is None else steps):
             if self.graph is None:
                 self.step()
             else:
@@ -381,9 +395,14 @@ def _designable_positions(
 
 
 def _collect(
-    model: torch.nn.Module, decode: _Decode, designable: np.ndarray
+    model: torch.nn.Module, decode: _Decode, designable: np.ndarray, length: int
 ) -> list[Design]:
-    """Score a finished batch the way the original scores its samples, and pack it."""
+    """Score a finished batch the way the original scores its samples, and pack it.
+
+    ``length`` is the structure's own residue count: the bucket's padding is scored
+    with the batch (it counts for nothing, being designed by nobody) and dropped here,
+    so a design holds the residues the file holds.
+    """
     sampled = decode.sampled
     scores = log_probabilities(
         model, decode.encoded, sampled, decode.order, decode.patch
@@ -392,10 +411,10 @@ def _collect(
     total = counted.sum(-1).clamp(min=1)
     _, nll = negative_log_likelihood(scores, sampled, counted)
     matched = ((sampled == decode.native) * counted).sum(-1) / total
-    letters = sampled.cpu().numpy()
-    probabilities = decode.probabilities.float().cpu().numpy()
-    conditional = decode.log_probabilities.float().cpu().numpy()
-    order = decode.order.cpu().numpy()
+    letters = sampled[:, :length].cpu().numpy()
+    probabilities = decode.probabilities[:, :length].float().cpu().numpy()
+    conditional = decode.log_probabilities[:, :length].float().cpu().numpy()
+    order = decode.order[:, :length].cpu().numpy()
     return [
         Design(
             sequence="".join(ALPHABET[index] for index in letters[row]),
@@ -439,6 +458,9 @@ def generate(
     ``argmax`` takes the most probable amino acid at every step rather than a draw.
     ``precision`` ``"fp32"`` drops the bf16 autocast of the scoring path (the original's
     own arithmetic; the Triton kernels have no fp32 range and raise there).
+
+    Every array here is the structure's own length; the model runs on the bucketed
+    length and the designs come back trimmed, so a caller never sees the padding.
     """
     device = next(model.parameters()).device
     length = len(structure.sequence)
@@ -456,20 +478,28 @@ def generate(
         message = f"the decoding orders are {orders.shape}, not ({sequences}, {length})"
         raise ValueError(message)
 
-    native = encode_sequence(structure.sequence, length).to(device)
-    designable_t = torch.as_tensor(designable, dtype=torch.float32, device=device)
-    bias_t = torch.as_tensor(
-        bias if bias is not None else np.zeros((length, len(ALPHABET)), np.float32),
-        dtype=torch.float32,
-        device=device,
+    # the model sees a whole bucket; everything per position is padded to it, and the
+    # padding is designed by nobody, so it changes no real position's result
+    padded_structure = bucketed(structure, BUCKET)
+    padded = len(padded_structure.sequence)
+    pad = padded - length
+
+    native = encode_sequence(padded_structure.sequence, padded).to(device)
+    designable_t = torch.as_tensor(
+        np.pad(designable.astype(np.float32), (0, pad)), device=device
     )
+    bias_t = torch.zeros((padded, len(ALPHABET)), device=device)
+    if bias is not None:
+        bias_t[:length] = torch.as_tensor(bias, dtype=torch.float32, device=device)
     omit_t = torch.as_tensor(omission(omit), device=device)
+    # the bucket's rows go last in every decoding order, after every real residue
+    tail = torch.arange(length, padded, device=device)
 
     autocast = device.type == "cuda" and precision == "bf16"
     triton = model.backend == "triton" and device.type == "cuda"
     designs: list[Design] = []
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast):
-        encoded = encode(model, structure, device)
+        encoded = encode(model, padded_structure, device)
         decode: _Decode | None = None
         width = 0
         drawn = 0
@@ -480,9 +510,9 @@ def generate(
                 decode = _Decode(
                     model,
                     expanded,
-                    native=native[None].expand(count, length).contiguous(),
-                    designable=designable_t[None].expand(count, length).contiguous(),
-                    bias=bias_t[None].expand(count, length, len(ALPHABET)).contiguous(),
+                    native=native[None].expand(count, padded).contiguous(),
+                    designable=designable_t[None].expand(count, padded).contiguous(),
+                    bias=bias_t[None].expand(count, padded, len(ALPHABET)).contiguous(),
                     omit=omit_t,
                     temperature=temperature,
                     triton=triton,
@@ -496,12 +526,18 @@ def generate(
                     orders[drawn : drawn + count], dtype=torch.int64, device=device
                 )
             else:
+                # drawn at the structure's own length: the bucket must not move the
+                # RNG stream, so the padding is appended rather than ordered
                 drawn_orders = decoding_orders(
                     torch.as_tensor(designable, device=device), count, seed + drawn
                 )
+            if pad:
+                drawn_orders = torch.cat(
+                    [drawn_orders, tail[None].expand(count, pad)], dim=1
+                )
             decode.restart(drawn_orders.contiguous())
-            decode.run()
-            designs.extend(_collect(model, decode, designable))
+            decode.run(length)
+            designs.extend(_collect(model, decode, designable, length))
             drawn += count
     return designs
 

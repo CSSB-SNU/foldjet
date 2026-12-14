@@ -10,14 +10,27 @@ hydrogens and unknown elements.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from foldjet.design.connector import BUCKET, pad_to
+
 if TYPE_CHECKING:
     from biotite.structure import AtomArray
+
+__all__ = [
+    "ALPHABET",
+    "ATOMIC_NUMBER",
+    "BUCKET",
+    "Structure",
+    "bucketed",
+    "nearest_ligand_atoms",
+    "read_atoms",
+    "read_structure",
+]
 
 #: The released models' residue alphabet; index 20 is unknown.
 ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
@@ -75,6 +88,42 @@ class Structure:
     sequence: str
     ligand_coordinates: np.ndarray  # [atoms, 3]
     ligand_types: np.ndarray  # [atoms] atomic numbers
+
+
+def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
+    """``structure`` with its residues padded up to a whole multiple of ``multiple``.
+
+    The design bucket (:data:`foldjet.design.connector.BUCKET`, 64) is the package's
+    one answer to "what lengths do the kernels see", so the sequence paths pad to it
+    as the folding and the hallucination paths do: a run of 68 residues and a run of
+    120 reach the same launch configurations and the same captured graph.
+
+    The padded residues are masked off (``residue_mask`` false) and put in a chain of
+    their own, which is exactly what MPNN already does with a residue whose backbone
+    is incomplete: the neighbour search sorts a masked residue behind every real one,
+    so as long as the real residues outnumber ``k_neighbors`` every real position
+    keeps the neighbour list, the features and therefore the residue it had unpadded.
+    ``bucketed(s) is s`` when ``s`` already fills a bucket.
+    """
+    pad = pad_to(len(structure.sequence), multiple)
+    if pad == 0:
+        return structure
+
+    def grow(array: np.ndarray, *, fill: object) -> np.ndarray:
+        """``array`` with ``pad`` further rows of ``fill``."""
+        tail = np.full((pad, *array.shape[1:]), fill, dtype=array.dtype)
+        return np.concatenate([array, tail])
+
+    chains = structure.chain_index
+    return replace(
+        structure,
+        backbone=grow(structure.backbone, fill=0.0),
+        residue_mask=grow(structure.residue_mask, fill=False),
+        residue_index=grow(structure.residue_index, fill=0),
+        chain_index=grow(chains, fill=int(chains.max()) + 1 if chains.size else 0),
+        chain_id=grow(structure.chain_id, fill=""),
+        sequence=structure.sequence + "X" * pad,
+    )
 
 
 def read_atoms(path: str | Path) -> AtomArray:

@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy as np
 import torch
 
 from foldjet.design.sequence.core import (
@@ -26,11 +27,10 @@ from foldjet.design.sequence.core import (
     negative_log_likelihood,
     on_device,
 )
+from foldjet.design.structure import BUCKET, bucketed
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import numpy as np
 
     from foldjet.design.structure import Structure
 
@@ -107,20 +107,34 @@ def score(
 
     Each sequence covers every residue, in file order. ``scored_chains`` limits the
     average to those chains and decodes the others first.
+
+    The residues are padded up to a whole design bucket before the model, as
+    :mod:`foldjet.design.mpnn_generate` pads them and for the same reason; the padding
+    is masked off, scored by nobody and dropped from every result.
     """
     device = next(model.parameters()).device
     length = len(structure.sequence)
-    scored = on_device(counted_positions(structure, scored_chains), device)
-    order = decoding_orders(scored[0], orders, seed)
-    patch = torch.arange(length, device=device)[None]
+    padded_structure = bucketed(structure, BUCKET)
+    padded = len(padded_structure.sequence)
+    pad = padded - length
+
+    counted = counted_positions(structure, scored_chains)
+    scored = on_device(np.pad(counted.astype(np.float32), (0, pad)), device)
+    # drawn at the structure's own length, then the padding appended: the bucket must
+    # move neither the RNG stream nor a real residue's place in the order
+    order = decoding_orders(torch.as_tensor(counted, device=device), orders, seed)
+    if pad:
+        tail = torch.arange(length, padded, device=device)
+        order = torch.cat([order, tail[None].expand(orders, pad)], dim=1)
+    patch = torch.arange(padded, device=device)[None]
 
     results = []
     with torch.autocast(
         device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     ):
-        encoded = encode(model, structure, device)
+        encoded = encode(model, padded_structure, device)
         for sequence in sequences or [structure.sequence]:
-            tokens = encode_sequence(sequence, length).to(device)[None]
+            tokens = encode_sequence(sequence + "X" * pad, padded).to(device)[None]
             total = 0.0
             for k in range(orders):
                 # one decoding order at a time, as the original averages them
@@ -132,8 +146,8 @@ def score(
             results.append(
                 Score(
                     sequence,
-                    scores[0].cpu().numpy(),
-                    scored[0].cpu().numpy(),
+                    scores[0, :length].cpu().numpy(),
+                    scored[0, :length].cpu().numpy(),
                     float(nll[0]),
                 )
             )

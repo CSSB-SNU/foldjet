@@ -9,6 +9,8 @@ list growing to a command that needs its ``atexit`` handlers -- so both are test
 import subprocess
 import sys
 
+import pytest
+
 PYTHON = sys.executable
 
 
@@ -25,6 +27,28 @@ def test_console_returns_normally_for_every_other_command(monkeypatch):
     monkeypatch.setattr(cli, "main", lambda: 7)
     monkeypatch.setattr(sys, "argv", ["foldjet", "fold", "af3"])
     assert cli.console() == 7
+
+
+def test_the_warm_up_is_skipped_without_a_card():
+    from foldjet.design.cli import _warm_the_card
+
+    assert _warm_the_card("cpu") is None
+
+
+def test_the_warm_up_leaves_the_sampling_stream_alone():
+    """It runs `multinomial`, so it must not draw from the default CUDA generator."""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA GPU")
+    from foldjet.design.cli import _warm_the_card
+
+    torch.cuda.manual_seed(1234)
+    before = torch.cuda.get_rng_state()
+    thread = _warm_the_card("cuda")
+    assert thread is not None
+    thread.join(timeout=60)
+    assert not thread.is_alive()
+    assert torch.equal(torch.cuda.get_rng_state(), before)
 
 
 def test_console_keeps_the_exit_code_and_the_output():

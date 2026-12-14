@@ -55,6 +55,98 @@ def _model(*, ligand: bool) -> Any:
     ).eval()
 
 
+def _unbucketed(monkeypatch) -> None:
+    """Take the bucket out of both sequence paths, to compare against."""
+    from foldjet.design import mpnn, mpnn_generate
+
+    for module in (mpnn, mpnn_generate):
+        monkeypatch.setattr(module, "bucketed", lambda s, multiple=64: s)
+
+
+def test_bucketed_pads_to_a_whole_bucket(structure):
+    from foldjet.design.structure import BUCKET, bucketed
+
+    assert BUCKET == 64
+    length = len(structure.sequence)
+    padded = bucketed(structure)
+    assert len(padded.sequence) == BUCKET
+    assert padded.sequence[:length] == structure.sequence
+    assert set(padded.sequence[length:]) == {"X"}
+    assert padded.residue_mask[:length].tolist() == structure.residue_mask.tolist()
+    assert not padded.residue_mask[length:].any()
+    # a chain of its own, so no real residue is a chain neighbour of the padding
+    assert set(padded.chain_index[length:].tolist()) == {
+        int(structure.chain_index.max()) + 1
+    }
+    assert padded.backbone.shape == (BUCKET, 4, 3)
+    assert (padded.backbone[length:] == 0).all()
+    # the ligand is not a residue, so the bucket leaves it alone
+    np.testing.assert_array_equal(
+        padded.ligand_coordinates, structure.ligand_coordinates
+    )
+
+
+def test_bucketed_leaves_a_whole_bucket_alone(structure):
+    from foldjet.design.structure import bucketed
+
+    assert bucketed(structure, len(structure.sequence)) is structure
+    assert bucketed(structure, 1) is structure
+
+
+@pytest.mark.parametrize("ligand", [False, True])
+def test_the_bucket_changes_no_design(structure, ligand, monkeypatch):
+    """A bucketed run and an unpadded one give the same sequences and the same numbers.
+
+    The padding is masked off, so it leaves every real position's neighbours alone; it
+    goes last in the decoding order, so it leaves the RNG stream alone too. Both are
+    claims about the model, not about the shapes, so the test samples as well as
+    taking the argmax.
+    """
+    from foldjet.design import mpnn_generate
+
+    def run() -> list:
+        model = _model(ligand=ligand)
+        return [
+            mpnn_generate.generate(
+                model, structure, sequences=3, temperature=0.2, seed=7, graph=False
+            ),
+            mpnn_generate.generate(
+                model, structure, sequences=2, argmax=True, graph=False
+            ),
+        ]
+
+    padded = run()
+    _unbucketed(monkeypatch)
+    plain = run()
+    for one, other in zip(padded, plain, strict=True):
+        assert [d.sequence for d in one] == [d.sequence for d in other]
+        for a, b in zip(one, other, strict=True):
+            assert a.decoding_order.tolist() == b.decoding_order.tolist()
+            np.testing.assert_array_equal(a.probabilities, b.probabilities)
+            np.testing.assert_array_equal(a.log_probabilities, b.log_probabilities)
+            assert a.negative_log_likelihood == b.negative_log_likelihood
+            assert a.recovery == b.recovery
+
+
+def test_the_bucket_changes_no_score(structure, monkeypatch):
+    """The scoring path pads the same way, to the same numbers."""
+    from foldjet.design import mpnn
+
+    def run() -> list:
+        model = _model(ligand=False)
+        return mpnn.score(model, structure, orders=3, seed=5)
+
+    padded = run()
+    _unbucketed(monkeypatch)
+    plain = run()
+    for a, b in zip(padded, plain, strict=True):
+        assert a.sequence == b.sequence
+        assert len(a.scored) == len(structure.sequence)
+        np.testing.assert_array_equal(a.log_probabilities, b.log_probabilities)
+        np.testing.assert_array_equal(a.scored, b.scored)
+        assert a.negative_log_likelihood == b.negative_log_likelihood
+
+
 def test_fixed_positions(structure):
     from foldjet.design import mpnn_generate
 
