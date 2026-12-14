@@ -160,8 +160,20 @@ the generator's moving Philox offset; the decoding order of sample `i` is drawn 
 
 ## 7. Where each command stands
 
-See the report that accompanies this document for the H100 rows (PXDesign, BoltzGen, RFD4, the AF2 step, BoltzDesign1, ef2inv);
-the contract grades in section 1 are applied there.
+Measured on H100 (node01) unless noted; two runs with the same seed, same process and two processes.
+MPNN on the RTX 5090 and the A5000 (section 6).
+
+| Model | Same process | Two processes | Cause when it differs |
+|---|---|---|---|
+| RFD4 (engine, `--num 2 --seed 0`) | identical (coordinates) | identical | only `_entry.time` and absolute paths differ |
+| BoltzGen (shipped, no seed) | differs | differs | upstream featurisers call `np.random.default_rng(None)` (OS entropy) |
+| BoltzGen (patched, `--seed 3`) | identical | identical | only `design.yaml` (output path) differs |
+| PXDesign (engine and upstream) | differs (1-5 A) | differs | not isolated; upstream is also not reproducible (`seed_everything(deterministic=False)`, Python `random` in `make_random_mask`); the patch alone does not fix it |
+| BoltzDesign1 step (fwd+bwd) | identical | identical | none |
+| ef2inv step (plain and engine) | differs (distogram rel ~1e-2) | differs | the plain arm differs too, even for a gradient taken twice from one set of logits: a non-deterministic kernel, not seeding |
+| AF2 design step | not measured | not measured | environment lacked `ml_collections` |
+| MPNN sample (shipped) | differs | differs | `--seed` drew only the decoding orders; `torch.multinomial` used the unseeded CUDA stream |
+| MPNN sample (patched 06+07) | identical | identical | none |
 
 ## 8. Patches that apply the contract
 
