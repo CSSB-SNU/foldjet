@@ -511,6 +511,11 @@ def binder_command(*, backend: str, arguments: tuple[str, ...]) -> int:
     PXDesign (ByteDance, Apache-2.0) and its release must be installed; the engine runs
     its token transformer and the atom transformers of the atom attention encoder and
     decoder, and upstream does the rest, including the output files.
+
+    The engine saves per call of the diffusion module, so upstream's
+    ``--sample_diffusion_chunk_size`` (10 designs a call by default) is worth raising:
+    at 64 designs a call the sampling of the quick-start target was 7.7 times upstream's
+    instead of 3.9 (docs/guides/DESIGN.md).
     """
     try:
         from foldjet.design import pxdesign

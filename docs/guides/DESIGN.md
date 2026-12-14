@@ -320,6 +320,24 @@ there the engine saves nothing. It was 14.2 s until the engine stopped drawing i
 about to be replaced (the stacks are built on the meta device). The token blocks alone (no atom blocks) were 13.81 s at 16
 designs and 53.84 s at 64.
 
+Upstream's sampler does not run all the designs at once: `sample_diffusion_chunk_size` (10 by default) is how many share one
+call of the diffusion module, whatever `--N_sample` is. The engine's saving is per call -- one pair bias for the designs in
+it -- so that setting matters more here than upstream. 64 designs, 200 steps, the diffusion loop:
+
+| designs a call | upstream | with the engine | |
+|---|---|---|---|
+| 10 (upstream's default) | 90.65 s | 23.34 s | 3.88x |
+| 32 | 82.54 s | 12.26 s | 6.73x |
+| 64 (one call) | 80.98 s | 10.52 s | **7.70x** (8.62x against upstream's default) |
+
+```
+foldjet design binder -- infer -i target.yaml -o out --N_sample 64 \
+    --sample_diffusion_chunk_size 64 --dtype bf16
+```
+
+A larger chunk holds more of the sampler's state at once, so a long target may not take 64; upstream's own default is left
+alone.
+
 Where a step went before (16 samples, one call of the diffusion module, 58.1 ms): token transformer 28.0 ms (48 %), atom
 attention encoder 15.1 ms (26 %, of which its atom transformer 12.8), decoder 12.8 ms (22 %, of which 12.8), conditioning
 1.9 ms (3 %). What is left upstream's is the pair construction of the encoder (2.3 ms) and the conditioning.

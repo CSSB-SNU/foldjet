@@ -168,6 +168,20 @@ def test_an_atom_pair_that_differs_per_sample_is_refused():
         call(q, c, p)
 
 
+def test_a_rounding_between_the_samples_pairs_is_taken():
+    """Upstream's own pair is equal between samples only to its rounding."""
+    module = _atom_module()
+    q, c, p = _atom_inputs(torch.Generator("cuda").manual_seed(37))
+    p = p.clone()
+    ulp = torch.finfo(p.dtype).eps * float(p.abs().amax())
+    p[-1, 0, 0, 0, 0] += ulp  # one element of one sample, one ULP out
+    stack = pxdesign.engine_atom_transformer(module, backend="pytorch")
+    with torch.no_grad():
+        theirs = module(q, c, p)
+        ours = pxdesign._engine_atom_forward(stack, module)(q, c, p)
+    assert _relative(ours, theirs) < 1e-5
+
+
 def test_an_atom_pair_of_the_wrong_trunk_is_refused():
     """A trunked atom pair whose windows do not go with the atoms raises."""
     module = _atom_module()

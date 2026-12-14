@@ -316,24 +316,40 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     return forward
 
 
+#: How far apart, in units of the pair's own rounding (ULPs), the samples' trunked pairs
+#: may be and still count as the one pair. Upstream's own arithmetic is not bit-equal
+#: across the samples of a large chunk: at ``--sample_diffusion_chunk_size 32`` one row
+#: of 32 came out one ULP from the rest (the GEMM over the chunk splits its work by the
+#: chunk's size). A pair that really differed between samples would be whole parts away,
+#: not a rounding.
+_SAMPLE_ULPS = 8
+
+
 def _one_trunked_pair(pair: torch.Tensor) -> torch.Tensor:
     """The one ``[1, n_window, 32, 128, d_pair]`` the samples of a call share.
 
     Upstream builds the trunked atom pair from the reference features, the trunk single
     and the trunk pair, all of which the sampler expands over the samples: the pair that
-    comes out repeats over them, but as a written tensor, not as a broadcast view. The
-    engine's blocks hoist one pair's bias for all the samples, so the repetition is
-    checked here, on every call, rather than assumed.
+    comes out repeats over them, but as a written tensor, not as a broadcast view, and
+    only to its own rounding (:data:`_SAMPLE_ULPS`). The engine's blocks hoist one
+    pair's bias for all the samples, so the repetition is checked here, on every call,
+    rather than assumed.
     """
     if pair.shape[0] == 1 or pair.stride(0) == 0:
         return pair[:1]
-    if not torch.equal(pair[:1].expand_as(pair), pair):
+    one = pair[:1]
+    tolerance = _SAMPLE_ULPS * torch.finfo(pair.dtype).eps
+    apart = (pair - one).abs().amax()
+    scale = one.abs().amax()
+    if float(apart) > tolerance * float(scale):
         msg = (
             "the engine atom blocks hoist one pair bias for all the samples, and this "
-            f"call's trunked pair {tuple(pair.shape)} differs between them"
+            f"call's trunked pair {tuple(pair.shape)} differs between them by "
+            f"{float(apart):.3e}, past the {tolerance * float(scale):.3e} that is "
+            f"rounding on {float(scale):.3e}"
         )
         raise ValueError(msg)
-    return pair[:1]
+    return one
 
 
 def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
