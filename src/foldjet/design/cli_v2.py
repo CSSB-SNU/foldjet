@@ -1,0 +1,306 @@
+# ruff: noqa: E501, D401
+"""``foldjet design <capability> <model>``: the target command line, as a working skeleton.
+
+The proposal is ``docs/guides/DESIGN_SEED.md`` section 5; this file is the part of it
+that already runs, and it replaces nothing. ``foldjet.design.cli`` is untouched: every
+command here is either a wrapper around the command of the same behaviour that is
+there today (so its options, defaults and output are the existing ones) or a new
+command whose body is a hook its owner fills in.
+
+::
+
+    foldjet design generate    pxdesign | boltzgen | rfd4       (diffusion over coordinates)
+    foldjet design hallucinate bindcraft | boltzdesign1 | ef2inv   (gradient through a predictor)
+    foldjet design sequence score  | sample  [proteinmpnn | ligandmpnn]
+    foldjet design train       ...                              (as today)
+
+and the old names -- ``score``, ``sample``, ``binder``, ``mpnn-train``, ``mpnn-prepare``
+-- keep working, listed in :data:`ALIASES` and hidden from ``--help``.
+
+``--seed`` is on every command that draws a random number, with the one meaning
+``foldjet.design.seeding`` defines: default 0 (a run is reproducible without asking),
+and the same seed, settings, hardware and FoldJet version give the same output where the
+model allows (``docs/guides/DESIGN_SEED.md`` section 2). What a wrapper does with it:
+
+* a release that has its own seed flag gets it translated (PXDesign: ``--seeds N``);
+* a release that has none (BoltzGen's ``run``) is run inside ``seed_everything``;
+* a command with a typed ``--seed`` already (``score``, ``sample``, ``generate rfd4``,
+  ``mpnn-train``) gets the user's value unchanged, and the process is seeded as well, so
+  an unseeded generator behind it is still covered.
+
+It is wired to the console by one line a maintainer adds to ``foldjet.cli`` once the
+owners of ``cli.py`` are done: ``app.add_command(design_v2)`` in place of
+``app.add_command(design)``. Until then ``python -m foldjet.design.cli_v2`` runs it.
+"""
+
+# ruff: noqa: PLC0415 - optional commands remain lazy
+
+from __future__ import annotations
+
+import copy
+from typing import TYPE_CHECKING, Any
+
+import rich_click as click
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+__all__ = ["ALIASES", "CAPABILITIES", "design_v2", "main"]
+
+#: capability -> models. The first entry of each is the default of the old command.
+CAPABILITIES: dict[str, tuple[str, ...]] = {
+    "generate": ("pxdesign", "boltzgen", "rfd4"),
+    "hallucinate": ("bindcraft", "boltzdesign1", "ef2inv"),
+    "sequence": ("proteinmpnn", "ligandmpnn"),
+}
+
+#: every name ``foldjet design`` answers to today -> its place in the target shape.
+ALIASES: dict[str, str] = {
+    "score": "sequence score",
+    "sample": "sequence sample",
+    "generate": "generate <model>",
+    "binder": "generate <model> -- <the release's own arguments>",
+    "train": "train",
+    "mpnn-train": "train --model proteinmpnn|ligandmpnn   (proposal; `mpnn-train` stays)",
+    "mpnn-prepare": "sequence prepare   (proposal; `mpnn-prepare` stays)",
+}
+
+
+_SEED_HELP = (
+    "Run seed: the same seed and settings give the same designs "
+    "(docs/guides/DESIGN_SEED.md)."
+)
+
+
+def seed_option(function: Callable[..., Any]) -> Callable[..., Any]:
+    """The one ``--seed`` of the contract."""
+    return click.option(
+        "--seed", default=0, show_default=True, type=int, help=_SEED_HELP
+    )(function)
+
+
+def _params(command: click.Command) -> list[click.Parameter]:
+    return [copy.copy(parameter) for parameter in command.params]
+
+
+def _wrapped(
+    command: click.Command,
+    *,
+    name: str,
+    translate: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    hidden: bool = False,
+    model: Sequence[str] | None = None,
+    cls: type[click.Command] = click.Command,
+) -> click.Command:
+    """``command`` with the contract's ``--seed`` and a seeded process around its body.
+
+    ``translate`` rewrites the keyword arguments before the original body sees them (the
+    place a seed becomes a release's own flag); ``--seed`` is removed from them when the
+    original has no such parameter.
+    """
+    original = command.callback
+    if original is None:
+        message = f"{command.name} has no callback to wrap"
+        raise ValueError(message)
+    has_seed = any(parameter.name == "seed" for parameter in command.params)
+
+    def callback(**kwargs: Any) -> Any: 
+        from foldjet.design import seeding
+
+        seed = int(kwargs["seed"])
+        # the process-wide families, from a child of the run seed: an unseeded
+        # generator behind the release's own handling is covered too
+        seeding.seed_everything(seeding.derive(seed, "process"))
+        if translate is not None:
+            kwargs = translate(kwargs)
+        if not has_seed:
+            kwargs.pop("seed", None)
+        return original(**kwargs)
+
+    params = _params(command)
+    if not has_seed:
+        params.append(
+            click.Option(
+                ["--seed"],
+                default=0,
+                show_default=True,
+                type=int,
+                help=_SEED_HELP,
+            )
+        )
+    result = cls(
+        name,
+        params=params,
+        callback=callback,
+        help=command.help,
+        short_help=command.short_help,
+        context_settings=command.context_settings,
+        hidden=hidden,
+    )
+    result.model_names = tuple(model or ())  # type: ignore[attr-defined]
+    return result
+
+
+def _px_seed(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """PXDesign's own ``--seeds``, from ``--seed``, unless the command line has one."""
+    arguments = tuple(kwargs.get("arguments", ()))
+    if kwargs.get("model") == "pxdesign" and "infer" in arguments:
+        if any(a == "--seeds" or a.startswith("--seeds=") for a in arguments):
+            click.echo(
+                "pxdesign: --seeds on the command line wins; --seed is not used",
+                err=True,
+            )
+        else:
+            arguments = (*arguments, "--seeds", str(kwargs["seed"]))
+    return {**kwargs, "arguments": arguments}
+
+
+def _leading_model(models: Sequence[str]) -> type[click.Command]:
+    """A command class that takes an optional leading MODEL word, then the old command line."""
+
+    class WithModel(click.Command):
+        def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+            if args and args[0] in models:
+                ctx.meta["foldjet.design.model"] = args[0]
+                args = args[1:]
+            return super().parse_args(ctx, args)
+
+    return WithModel
+
+
+_HELP = """Design, by capability, with the model as a parameter.
+
+    generate MODEL: diffusion over coordinates (pxdesign, boltzgen, rfd4).
+    hallucinate MODEL: gradient design through a predictor (bindcraft, boltzdesign1, ef2inv).
+    sequence score|sample [MODEL]: sequence design (proteinmpnn, ligandmpnn).
+
+    Every command takes --seed (default 0). The old command names still work.
+    """
+
+
+def build() -> click.Group:
+    """Assemble the group from the commands of ``foldjet.design.cli`` as they are now."""
+    from foldjet.design import cli as old
+
+    commands = old.design.commands
+    group = click.Group("design", help=_HELP)
+
+    generate = _wrapped(commands["generate"], name="generate", translate=_px_seed)
+    group.add_command(generate)
+
+    sequence = click.Group("sequence", help="Sequence design on a fixed backbone.")
+    for verb in ("score", "sample"):
+        wrapped = _wrapped(
+            commands[verb],
+            name=verb,
+            model=CAPABILITIES["sequence"],
+            cls=_leading_model(CAPABILITIES["sequence"]),
+        )
+        sequence.add_command(wrapped)
+    group.add_command(sequence)
+
+    group.add_command(hallucinate)
+    group.add_command(_wrapped(commands["train"], name="train"))
+
+    # the old names, hidden, behaving as they do today (plus the contract's --seed)
+    group.add_command(_wrapped(commands["score"], name="score", hidden=True))
+    group.add_command(_wrapped(commands["sample"], name="sample", hidden=True))
+    group.add_command(
+        _wrapped(commands["binder"], name="binder", translate=_px_seed, hidden=True)
+    )
+    group.add_command(_wrapped(commands["mpnn-train"], name="mpnn-train", hidden=True))
+    group.add_command(commands["mpnn-prepare"])  # no random draw: no --seed
+    return group
+
+
+#: model -> ``(module, attribute)`` of the function that runs it from this command's
+#: options. The hallucination owners fill these in; the contract for them is
+#: ``run(**options) -> int`` with ``options["seed"]`` the RUN seed (not a child).
+HALLUCINATION_HOOKS: dict[str, tuple[str, str]] = {
+    "bindcraft": ("foldjet.design.bindcraft", "run_from_cli"),
+    "boltzdesign1": ("foldjet.design.boltzdesign", "run_from_cli"),
+    "ef2inv": ("foldjet.design.ef2inv", "run_from_cli"),
+}
+
+
+@click.command("hallucinate")
+@click.argument("model", type=click.Choice(CAPABILITIES["hallucinate"]))
+@click.option(
+    "--target",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="The target structure (PDB or mmCIF).",
+)
+@click.option("--binder-length", required=True, type=click.IntRange(min=1))
+@click.option("--hotspot", help="Target residues the binder should contact: A56,A58.")
+@click.option(
+    "--settings",
+    type=click.Path(exists=True, dir_okay=False),
+    help="The release's own settings file (BindCraft's JSON).",
+)
+@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1))
+@click.option("--out", required=True, type=click.Path(file_okay=False))
+@seed_option
+def hallucinate(
+    *,
+    model: str,
+    target: str,
+    binder_length: int,
+    hotspot: str | None,
+    settings: str | None,
+    num: int,
+    out: str,
+    seed: int,
+) -> int:
+    """Design a binder by gradient descent through MODEL's predictor.
+
+    Trajectory ``i`` of a run is seeded from ``derive(seed, "trajectory", i)``, so a
+    run of ``--num 1`` and one of ``--num 8`` start from the same first trajectory.
+    """
+    import importlib
+
+    from foldjet.design import seeding
+
+    module_name, attribute = HALLUCINATION_HOOKS[model]
+    try:
+        hook = getattr(importlib.import_module(module_name), attribute)
+    except (ImportError, AttributeError) as error:
+        message = (
+            f"hallucinate {model} is a skeleton: {module_name}.{attribute}(**options) "
+            "is not written yet (it belongs to that model's owner); the Python API "
+            f"({module_name}) runs it today"
+        )
+        raise click.ClickException(message) from error
+    return int(
+        hook(
+            target=target,
+            binder_length=binder_length,
+            hotspot=hotspot,
+            settings=settings,
+            num=num,
+            out=out,
+            seed=seed,
+            trajectory_seed=lambda i: seeding.derive(seed, "trajectory", i),
+        )
+    )
+
+
+design_v2 = build()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the group (``python -m foldjet.design.cli_v2 ...``)."""
+    try:
+        design_v2.main(
+            args=list(argv) if argv is not None else None, standalone_mode=False
+        )
+    except click.exceptions.Exit as error:
+        return int(error.exit_code)
+    except click.ClickException as error:
+        error.show()
+        return int(error.exit_code)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

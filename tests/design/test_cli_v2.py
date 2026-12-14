@@ -1,0 +1,92 @@
+# ruff: noqa: E501, ANN202
+"""The target command line: every old name still answers, every random command has --seed."""
+
+import rich_click as click
+from click.testing import CliRunner
+
+from foldjet.design import cli as old
+from foldjet.design import cli_v2
+
+
+def _names(command):
+    return {parameter.name for parameter in command.params}
+
+
+def test_every_existing_command_name_still_resolves():
+    for name in old.design.commands:
+        assert name in cli_v2.design_v2.commands, name
+        assert name in cli_v2.ALIASES, name
+
+
+def test_every_command_that_draws_a_number_takes_seed():
+    group = cli_v2.design_v2
+    runnable = [
+        group.commands["generate"],
+        group.commands["hallucinate"],
+        group.commands["sequence"].commands["score"],
+        group.commands["sequence"].commands["sample"],
+        group.commands["train"],
+        group.commands["score"],
+        group.commands["sample"],
+        group.commands["binder"],
+        group.commands["mpnn-train"],
+    ]
+    for command in runnable:
+        assert "seed" in _names(command), command.name
+        seed = next(p for p in command.params if p.name == "seed")
+        assert seed.default == 0
+
+
+def test_capabilities_are_the_documented_ones():
+    assert set(cli_v2.CAPABILITIES) == {"generate", "hallucinate", "sequence"}
+    group = cli_v2.design_v2
+    assert {"generate", "hallucinate", "sequence"} <= set(group.commands)
+    assert click.Choice  # the hallucinate model choice
+    models = next(p for p in group.commands["hallucinate"].params if p.name == "model")
+    assert tuple(models.type.choices) == cli_v2.CAPABILITIES["hallucinate"]
+
+
+def test_pxdesign_gets_its_own_seeds_flag_from_seed():
+    out = cli_v2._px_seed(
+        {"model": "pxdesign", "seed": 5, "arguments": ("infer", "-i", "x.yaml")}
+    )
+    assert out["arguments"][-2:] == ("--seeds", "5")
+
+
+def test_an_explicit_upstream_seeds_flag_wins():
+    given = ("infer", "--seeds", "101")
+    out = cli_v2._px_seed({"model": "pxdesign", "seed": 5, "arguments": given})
+    assert out["arguments"] == given
+
+
+def test_boltzgen_arguments_are_left_alone():
+    given = ("run", "x.yaml")
+    out = cli_v2._px_seed({"model": "boltzgen", "seed": 5, "arguments": given})
+    assert out["arguments"] == given
+
+
+def test_hallucinate_without_its_hook_says_whose_it_is():
+    result = CliRunner().invoke(
+        cli_v2.design_v2,
+        [
+            "hallucinate",
+            "ef2inv",
+            "--target",
+            __file__,
+            "--binder-length",
+            "60",
+            "--out",
+            "o",
+        ],
+    )
+    assert result.exit_code != 0
+    assert "skeleton" in result.output
+
+
+def test_the_sequence_commands_accept_a_leading_model_word():
+    for word in ("proteinmpnn", "ligandmpnn"):
+        result = CliRunner().invoke(
+            cli_v2.design_v2, ["sequence", "sample", word, "--help"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "--seed" in result.output
