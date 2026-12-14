@@ -6,13 +6,13 @@ step choosing one position of every sequence of the batch from
 ``softmax((logits + bias) / temperature)``. Positions that are not designed keep the
 structure's own residue and are decoded first, exactly as in the original.
 
-A step runs on ``[B, 1, K]`` tensors -- the engine's decoder preactivation kernel, its
-message reduction, the residual transition and the output head -- and the whole step is
-replayed from one CUDA graph, so the decode costs no host work per residue. The
-neighbour tables the preactivation gathers from span every position; only the query row
-is the decoded one. The teacher-forced score of a finished sequence is
-:meth:`ProteinMPNN.score_sequence` under that sequence's own decoding order, as the
-original scores its samples.
+A step runs on ``[B, 1, K]`` tensors -- the decoder projection in its decoding-step form
+(``PackedDecoderProjection.decode_step()``), the message reduction, the residual
+transition and the output head -- and the whole step is replayed from one CUDA graph, so
+the decode costs no host work per residue. The neighbour tables the step gathers from
+span every position; only the query row is the decoded one. The teacher-forced score of
+a finished sequence is :meth:`ProteinMPNN.score_sequence` under that sequence's own
+decoding order, as the original scores its samples.
 
 The RNG stream is not the original's: the decoding orders are drawn from ``seed`` the
 way :mod:`foldjet.design.mpnn` draws its scoring orders, and the amino acids from
@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from foldjet.design.sequence.core import (
     counted_positions,
@@ -152,58 +151,6 @@ def _expand(encoded: EncodedMPNN, batch: int) -> EncodedMPNN:
     )
 
 
-def _preactivation(
-    projection: torch.nn.Module,
-    edge_states: torch.Tensor,
-    query: torch.Tensor,
-    sequence: torch.Tensor,
-    encoder: torch.Tensor,
-    flat_indices: torch.Tensor,
-    future: torch.Tensor,
-    past: torch.Tensor,
-    *,
-    triton: bool,
-) -> torch.Tensor:
-    """``q[t] + (f + p) E We^T + p S[n] + f enc[n]`` for one decoded position per row.
-
-    This is the engine's packed decoder projection
-    (``modules.mpnn.layers.PackedDecoderProjection``) with the query row and the
-    neighbour tables apart: ``query`` is ``[B, 1, 128]`` of the decoded positions while
-    ``sequence`` / ``encoder`` are ``[B * L, 128]`` node tables the neighbours index.
-    The module cannot be called with those shapes -- its forward computes all three
-    tables from one node tensor -- so the step uses the same kernel underneath.
-    """
-    if triton:
-        from foldjet_engine.kernels.mpnn_decoder_preact.triton import (  # noqa: PLC0415
-            triton_decoder_preact,
-        )
-
-        width = projection.node_width
-        return triton_decoder_preact(
-            edge_states,
-            query,
-            sequence,
-            encoder,
-            flat_indices,
-            projection.weight[:, width : width + projection.edge_width],
-            future.reshape(-1).float(),
-            past.reshape(-1).float(),
-        )
-    width, edge_width = projection.node_width, projection.edge_width
-    weight = projection.weight
-    edges = F.linear(edge_states, weight[:, width : width + edge_width])
-    shape = (*edge_states.shape[:-1], sequence.shape[-1])
-    neighbor_sequence = sequence[flat_indices.reshape(-1)].view(shape)
-    neighbor_encoder = encoder[flat_indices.reshape(-1)].view(shape)
-    future, past = future.to(edges.dtype), past.to(edges.dtype)
-    total = query.unsqueeze(2) + (future + past) * edges
-    return (
-        total
-        + past * neighbor_sequence.to(edges.dtype)
-        + future * neighbor_encoder.to(edges.dtype)
-    )
-
-
 class _Decode:
     """The autoregressive state of a batch of sequences, and the step that advances it.
 
@@ -235,18 +182,15 @@ class _Decode:
         ].neighbor_scale  # the layers' own divisor (30 released)
         self.temperature = temperature
         self.argmax = argmax
-        self.triton = triton
         # the engine's message kernels take exactly 48 neighbours;
         # LigandMPNN's 32 take the reference reduction instead
         self.fused_message = triton and model.config.k_neighbors == _KERNEL_NEIGHBORS
         self.build_decoding_masks = build_decoding_masks
 
         batch, length = encoded.residue_mask.shape
-        width = model.config.node_width
         device = encoded.edge_states.device
         self.batch, self.length = batch, length
         self.rows = torch.arange(batch, device=device)
-        self.offsets = (self.rows * length)[:, None]
         self.patch = (
             torch.arange(length, device=device).expand(batch, length).contiguous()
         )
@@ -269,34 +213,20 @@ class _Decode:
             encoder_nodes,
             *[torch.zeros_like(encoder_nodes) for _ in self.layers[1:]],
         ]
-        # the node side of the packed projection, by blocks, as the engine's own
-        # PackedDecoderProjection node_side method computes them
-        self.query_weight, self.query_bias, self.pair_weight, self.encoder_table = (
-            [],
-            [],
-            [],
-            [],
-        )
-        with torch.autocast(device.type, enabled=False):
-            for layer in self.layers:
-                projection = layer.node_message.input_projection
-                node_width, edge_width = projection.node_width, projection.edge_width
-                start = node_width + edge_width
-                self.query_weight.append(
-                    projection.weight[:, :node_width].float().contiguous()
-                )
-                self.query_bias.append(projection.bias.float().contiguous())
-                self.pair_weight.append(
-                    projection.weight[:, start:].float().contiguous()
-                )
-                neighbor_weight = (
-                    projection.weight[:, start + node_width :].float().contiguous()
-                )
-                self.encoder_table.append(
-                    F.linear(encoder_nodes.float(), neighbor_weight)
-                    .reshape(batch * length, width)
-                    .contiguous()
-                )
+        # the decoder projection in its decoding-step form: one query row per sequence,
+        # the two neighbour tables [B, L, 128] apart from it (the engine's
+        # PackedDecoderProjection.decode_step; the parameters are the layer's own)
+        self.projection = [
+            layer.node_message.input_projection.decode_step(
+                backend="triton" if triton else "pytorch"
+            )
+            for layer in self.layers
+        ]
+        # the encoder-node table each step's future-masked neighbours are read from,
+        # in fp32 as the projection's own node side computes it under bf16 autocast
+        self.encoder_table = [
+            step.encoder_term(encoder_nodes.float()) for step in self.projection
+        ]
         self.sequence_table = [torch.zeros_like(table) for table in self.encoder_table]
 
         self.sampled = torch.zeros((batch, length), dtype=torch.int64, device=device)
@@ -337,10 +267,9 @@ class _Decode:
     def step(self) -> None:
         """Decode one position of every sequence."""
         model, rows = self.model, self.rows
-        batch, length = self.batch, self.length
+        batch = self.batch
         at = self.order.gather(1, self.position.expand(batch, 1))[:, 0]
-        neighbors = self.encoded.neighbor_indices[rows, at]
-        flat = (neighbors + self.offsets).unsqueeze(1).contiguous()
+        neighbors = self.encoded.neighbor_indices[rows, at].unsqueeze(1).contiguous()
         edges = self.encoded.edge_states[rows, at].unsqueeze(1).contiguous()
         future = self.future[rows, at].unsqueeze(1)
         past = self.past[rows, at].unsqueeze(1)
@@ -348,23 +277,21 @@ class _Decode:
         residue_mask = self.encoded.residue_mask[rows, at].unsqueeze(1)
 
         states = None
+        currents = []
         for level, layer in enumerate(self.layers):
             message = layer.node_message
+            # the row this layer reads is final once the layer below has written it,
+            # so the sequence table below takes the same tensor rather than a gather
             current = self.node[level][rows, at].unsqueeze(1)
-            with torch.autocast(current.device.type, enabled=False):
-                query = F.linear(
-                    current.float(), self.query_weight[level], self.query_bias[level]
-                )
-            preactivation = _preactivation(
-                message.input_projection,
+            currents.append(current)
+            preactivation = self.projection[level](
+                current.float(),
                 edges,
-                query,
                 self.sequence_table[level],
                 self.encoder_table[level],
-                flat,
+                neighbors,
                 future,
                 past,
-                triton=self.triton,
             )
             if self.fused_message:
                 states = message(current, preactivation, edge_mask, self.scale)
@@ -397,19 +324,21 @@ class _Decode:
 
         # the sequence embedding of the choice enters only the neighbour tables, whose
         # row for this position is final once it and the layers' states are written
-        features = model.sequence_embedding(chosen[:, None])
-        with torch.autocast(features.device.type, enabled=False):
-            for level in range(len(self.layers)):
-                pair = torch.cat(
-                    [features[:, 0].float(), self.node[level][rows, at].float()], dim=-1
-                )
-                self.sequence_table[level].view(batch, length, -1)[rows, at] = F.linear(
-                    pair, self.pair_weight[level]
-                )
+        features = model.sequence_embedding(chosen[:, None]).float()
+        for level, step in enumerate(self.projection):
+            self.sequence_table[level][rows, at] = step.sequence_term(
+                features, currents[level].float()
+            )[:, 0]
         self.position += 1
 
     def capture(self) -> None:
-        """Record one step as a CUDA graph (the state is put back afterwards)."""
+        """Record one step as a CUDA graph (the state is put back afterwards).
+
+        ``capture_error_mode="thread_local"`` as every other capture in the package:
+        torch's default ("global") makes a capture fail any CUDA call issued by any
+        *other* thread of the process, so a pinned-memory loader or a writer thread
+        running beside a decode would kill the capture, intermittently.
+        """
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
@@ -418,7 +347,7 @@ class _Decode:
         torch.cuda.current_stream().wait_stream(stream)
         self.reset()
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
+        with torch.cuda.graph(graph, capture_error_mode="thread_local"):
             self.step()
         self.reset()
         self.graph = graph

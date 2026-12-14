@@ -118,7 +118,7 @@ def encode_sequence(sequence: str, length: int) -> torch.Tensor:
 def ligand_inputs(
     model: torch.nn.Module, structure: Structure, device: torch.device
 ) -> dict[str, torch.Tensor]:
-    """The nearest ligand atoms a LigandMPNN needs; nothing for a ProteinMPNN."""
+    """Pick the nearest ligand atoms a LigandMPNN needs; nothing for a ProteinMPNN."""
     from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
 
     if not isinstance(model, LigandMPNN):
@@ -166,7 +166,7 @@ def log_probabilities(
 def negative_log_likelihood(
     scores: torch.Tensor, tokens: torch.Tensor, counted: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """``(the picked log-probabilities, the NLL)`` over the counted positions.
+    """Pick the log-probabilities of ``tokens`` and average their NLL over ``counted``.
 
     ``scores [B, L, 21]``, ``tokens [B, L]``, ``counted [B, L]`` or ``[L]``.
     """

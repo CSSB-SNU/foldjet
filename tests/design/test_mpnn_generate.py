@@ -200,6 +200,44 @@ def test_generate_batches_agree_with_one_call(structure):
     assert [d.sequence for d in whole] == [d.sequence for d in split]
 
 
+def test_capture_is_thread_local(structure):
+    """Another thread's CUDA work must survive the decode's graph capture.
+
+    The capture takes ``capture_error_mode="thread_local"``; torch's default
+    ("global") fails every non-capture-safe CUDA call made by any other thread while
+    the capture runs, which is how a pinned-memory loader beside a decode dies.
+    """
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("the capture needs a CUDA GPU")
+    import threading
+
+    from foldjet.design import mpnn_generate
+
+    model = _model(ligand=False).cuda()
+    stop, failures = threading.Event(), []
+
+    def beside() -> None:
+        try:
+            while not stop.is_set():
+                # a device-to-host read: not capture-safe, so "global" would raise here
+                torch.zeros(4, device="cuda").sum().item()
+        except RuntimeError as error:  # pragma: no cover - the defect this guards
+            failures.append(error)
+
+    thread = threading.Thread(target=beside, daemon=True)
+    thread.start()
+    try:
+        designs = mpnn_generate.generate(
+            model, structure, sequences=2, graph=True, precision="fp32"
+        )
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+    assert not failures, f"a CUDA call beside the capture failed: {failures[0]}"
+    assert len(designs) == 2
+
+
 def test_generate_rejects_bad_arguments(structure):
     from foldjet.design import mpnn_generate
 

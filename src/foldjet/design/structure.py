@@ -11,7 +11,6 @@ hydrogens and unknown elements.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -58,6 +57,9 @@ ATOMIC_NUMBER = {
     symbol.upper(): number for number, symbol in enumerate(_ELEMENTS.split(), start=1)
 }
 
+#: The twenty, as an array ``np.isin`` can take.
+_STANDARD_RESIDUES = np.array(sorted(_THREE_TO_ONE))
+
 _WATER = ("HOH", "DOD", "WAT", "TIP3", "H2O")
 
 
@@ -102,18 +104,75 @@ def _is_protein(atoms: AtomArray) -> np.ndarray:
     """Mark the atoms whose residue is an amino acid.
 
     That is one of the twenty, or has N, CA and C (ProDy's ``protein`` also takes
-    modified amino acids such as MSE).
+    modified amino acids such as MSE). One pass per atom name rather than a Python
+    loop over the residues: a 3576-residue file is 28 000 atoms.
     """
     from biotite.structure import get_residue_starts  # noqa: PLC0415
 
+    if len(atoms) == 0:
+        return np.zeros(0, bool)
     starts = get_residue_starts(atoms, add_exclusive_stop=True)
-    protein = np.zeros(len(atoms), bool)
-    for begin, end in pairwise(starts):
-        names = set(atoms.atom_name[begin:end])
-        protein[begin:end] = (
-            atoms.res_name[begin] in _THREE_TO_ONE or {"N", "CA", "C"} <= names
-        )
-    return protein
+    begin, width = starts[:-1], np.diff(starts)
+    names = atoms.atom_name
+
+    def anywhere(name: str) -> np.ndarray:
+        """Whether each residue holds an atom of that name."""
+        return np.add.reduceat((names == name).astype(np.int32), begin) > 0
+
+    standard = np.isin(atoms.res_name[begin], _STANDARD_RESIDUES)
+    backbone = anywhere("N") & anywhere("CA") & anywhere("C")
+    return np.repeat(standard | backbone, width)
+
+
+def _residue_codes(atoms: AtomArray) -> np.ndarray:
+    """One integer per atom, equal where ``(chain, number, insertion code)`` is.
+
+    The key the original's parser puts its residues in a dictionary under; here it is
+    an index instead, so the backbone is filled by one scatter rather than per atom.
+    """
+    key = np.empty(
+        len(atoms),
+        dtype=[
+            ("chain", atoms.chain_id.dtype),
+            ("number", atoms.res_id.dtype),
+            ("insertion", atoms.ins_code.dtype),
+        ],
+    )
+    key["chain"] = atoms.chain_id
+    key["number"] = atoms.res_id
+    key["insertion"] = atoms.ins_code
+    return np.unique(key, return_inverse=True)[1].reshape(len(atoms))
+
+
+def _backbone_atoms(
+    atoms: AtomArray, protein: np.ndarray, row: np.ndarray, codes: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """``([L, 4, 3] N/CA/C/O coordinates, [L, 4] whether each was found)``.
+
+    ``row`` maps a residue code to its position, -1 where there is none. A file that
+    repeats a backbone atom inside one residue is filled in file order, the last
+    occurrence winning, as the original's loop does; everything else is one scatter.
+    """
+    length = int(row.max(initial=-1)) + 1
+    slot = np.full(len(atoms), -1, np.int64)
+    for index, name in enumerate(("N", "CA", "C", "O")):
+        slot[atoms.atom_name == name] = index
+    at = row[codes]
+    chosen = protein & (slot >= 0) & (at >= 0)
+    at, which = at[chosen], slot[chosen]
+
+    backbone = np.zeros((length, 4, 3), np.float32)
+    present = np.zeros((length, 4), bool)
+    coordinates = atoms.coord[chosen]
+    flat = at * 4 + which
+    if len(np.unique(flat)) == len(flat):
+        backbone[at, which] = coordinates
+        present[at, which] = True
+    else:  # a repeated backbone atom: file order decides, as the original's loop does
+        for n, k, coordinate in zip(at, which, coordinates, strict=True):
+            backbone[n, k] = coordinate
+            present[n, k] = True
+    return backbone, present
 
 
 def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
@@ -125,44 +184,40 @@ def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
     protein = _is_protein(atoms)
     water = np.isin(atoms.res_name, _WATER)
 
-    keys = list(zip(atoms.chain_id, atoms.res_id, atoms.ins_code, strict=True))
     ca = np.flatnonzero(protein & (atoms.atom_name == "CA"))
     if len(ca) == 0:
         message = f"{path}: no protein residue with a CA atom" + (
             f" in chains {chains}" if chains else ""
         )
         raise ValueError(message)
-    row = {keys[i]: n for n, i in enumerate(ca)}
 
     length = len(ca)
-    backbone = np.zeros((length, 4, 3), np.float32)
-    present = np.zeros((length, 4), bool)
-    slot = {"N": 0, "CA": 1, "C": 2, "O": 3}
-    for i in np.flatnonzero(protein):
-        n, k = row.get(keys[i]), slot.get(atoms.atom_name[i])
-        if n is not None and k is not None:
-            backbone[n, k] = atoms.coord[i]
-            present[n, k] = True
+    codes = _residue_codes(atoms)
+    row = np.full(int(codes.max()) + 1, -1, np.int64)
+    row[codes[ca]] = np.arange(length)  # a repeated key keeps its last CA, as a dict
+    backbone, present = _backbone_atoms(atoms, protein, row, codes)
 
-    residue_index, shift, previous = np.zeros(length, np.int64), 0, None
-    for n, number in enumerate(atoms.res_id[ca]):
-        shift += number == previous
-        residue_index[n] = number + shift
-        previous = number
+    # a repeated residue number (an insertion code) shifts every later number by one
+    numbers = atoms.res_id[ca].astype(np.int64)
+    repeated = np.zeros(length, bool)
+    repeated[1:] = numbers[1:] == numbers[:-1]
+    residue_index = numbers + np.cumsum(repeated)
 
     chain_id = atoms.chain_id[ca].astype(str)
-    order = {name: n for n, name in enumerate(dict.fromkeys(chain_id))}
+    _, first, inverse = np.unique(chain_id, return_index=True, return_inverse=True)
+    chain_index = np.argsort(np.argsort(first))[inverse.reshape(length)]
 
     other = ~protein & ~water
+    elements, which = np.unique(atoms.element[other], return_inverse=True)
     types = np.array(
-        [ATOMIC_NUMBER.get(e.upper(), 0) for e in atoms.element[other]], np.int64
-    )
+        [ATOMIC_NUMBER.get(str(e).upper(), 0) for e in elements], np.int64
+    )[which.reshape(len(which))]
     keep = types > 1  # no hydrogen, no unknown element
     return Structure(
         backbone=backbone,
         residue_mask=present.all(1),
         residue_index=residue_index,
-        chain_index=np.array([order[c] for c in chain_id], np.int64),
+        chain_index=chain_index.astype(np.int64),
         chain_id=chain_id,
         sequence="".join(_THREE_TO_ONE.get(name, "X") for name in atoms.res_name[ca]),
         ligand_coordinates=np.asarray(atoms.coord[other][keep], np.float32),
