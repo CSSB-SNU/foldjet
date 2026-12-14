@@ -193,6 +193,15 @@ default, so the default speed and the release's own default behaviour stay. It d
 change the engine's own CUDA kernels: an atomicAdd reduction there stays non-deterministic
 until its owner gives it a fixed-order path.
 
+
+Measured with the flag's settings on H100 (job 81052): one ef2inv step (random-weight
+ESMFold2, plain and engine) is bit-identical in the same process and in two processes
+(distogram, loss, gradient, gradient again) once `use_deterministic_algorithms(True)` and
+`CUBLAS_WORKSPACE_CONFIG=:4096:8` are on; without them both arms differ (gradient relative
+0.04-0.26, even for two gradients from the same logits). No op warned under `warn_only`, so
+the difference is cuBLAS's own scheduling, not an engine kernel. The AF2 design step
+(port arm) is bit-identical without the flag, same process and two processes.
+
 ## 8. Patches that apply the contract
 
 `~/design-seed/patches/` (against `design` at 4d42a33): 01 `generation/spec.py` (`seed_flag`), 02 `generation/driver.py`
