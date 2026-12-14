@@ -346,6 +346,12 @@ class DenseSpec:
     #: The pair initialisation reads the single activations rather than the
     #: target features, so the single is built before the pair.
     pair_init_from_single: bool = False
+    #: Channels of a trained distance-constraint pair feature (OpenDDE-v2's
+    #: ``constraint_embedder``: [pair_present, pair_min, pair_max, site_present,
+    #: site_max], distances / 32 A). Non-zero builds its no-bias projection into
+    #: z_init; it adds only when a batch carries the feature, so an unconstrained
+    #: fold is the graph without it.
+    distance_constraint_channels: int = 0
     #: Diffusion pair conditioning concatenates the trunk pair with the token
     #: embedder's OWN pair output instead of a relative-position encoding; the
     #: relative features are already inside it.
@@ -850,6 +856,30 @@ OPENDDE = replace(
     template="af3",
 )
 
+#: OpenDDE-v2 (OpenDDE 2.0.0 ``opendde_v2``). The same graph as OpenDDE at a
+#: 512-channel single and pair (sixteen pair heads, from c_z / 32), a 256-wide
+#: diffusion pair conditioning (its single conditioning is c_s, so 512 too), and
+#: the distance-constraint pair embedder. Everything else -- the 384-wide token
+#: embedder (449 input channels), the 768-wide token transformer, the
+#: structural tokens and their 8-head refiner -- is v1's.
+OPENDDE_V2 = replace(
+    OPENDDE,
+    family="opendde-v2",
+    # OpenDDE 2.0.0 builds FOUR dummy templates when there is none, every one of
+    # them gap-typed (aatype 31, token mask off; `data/utils.py`), where the 1.x
+    # code v1 is pinned to padded one gap template with class-zero slots. Left at
+    # "first", 5I28's pass-1 template term read 7.3% rel rms off the release's
+    # (z_init itself matched to 7e-8).
+    empty_template_gap="all",
+    seq_channel=512,
+    pair_channel=512,
+    pair_heads=16,
+    diffusion_pair_channel=256,
+    # The denoiser conditions on c_s, so its single widens with the trunk.
+    diffusion_seq_channel=512,
+    distance_constraint_channels=5,
+)
+
 #: ESMFold2 folds from ESM-C, not from an MSA: its trunk is PAIR-ONLY at 256
 #: channels, it recycles through a discretised diagonal SSM rather than an
 #: addition, and it closes with a post-loop "coda" of pair blocks.
@@ -947,6 +977,7 @@ SPECS = {
         PROTENIX1,
         PROTENIX2,
         OPENDDE,
+        OPENDDE_V2,
         ESMFOLD2,
         ESMFOLD2_FAST,
     )
@@ -1000,6 +1031,7 @@ EXACT_CONVENTIONS: dict[str, dict] = {
         "random_ref_pose": True,
     },
     "opendde": {"atom_key_window": "pad", "key_masked_atom_attention": True},
+    "opendde-v2": {"atom_key_window": "pad", "key_masked_atom_attention": True},
     "esmfold2": {"opm_clamped_norm": True},
     "esmfold2-fast": {"opm_clamped_norm": True},
 }

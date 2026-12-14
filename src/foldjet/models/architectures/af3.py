@@ -155,7 +155,7 @@ class Evoformer(nn.Module):
             )
         return msa_batch
 
-    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: C901, PLR0915 - one checkpoint layout
+    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: C901, PLR0912, PLR0915 - one checkpoint layout
         super().__init__()
         self.spec = spec
         self.msa_channel = spec.msa_channel
@@ -191,6 +191,10 @@ class Evoformer(nn.Module):
         if spec.bond_type_and_contact_init:
             self.token_bonds_type_embed = nn.Linear(7, pair, bias=False)
             self.contact_conditioning = ContactConditioning(pair)
+        if spec.distance_constraint_channels:
+            self.distance_constraint_embedding = nn.Linear(
+                spec.distance_constraint_channels, pair, bias=False
+            )
 
         # A family with no template stack must not BUILD one: its checkpoint
         # carries no weights for it, and a template embedder left at random
@@ -684,6 +688,18 @@ class Evoformer(nn.Module):
             batch.token_features,
             single_init if self.spec.pair_init_from_single else target_feat,
         )
+        constraint = batch.distance_constraint
+        if constraint is not None:
+            # OpenDDE-v2's trained constraint term, one more addend of z_init.
+            if not hasattr(self, "distance_constraint_embedding"):
+                message = (
+                    "this family has no distance-constraint embedder; only "
+                    "OpenDDE-v2 reads a distance constraint"
+                )
+                raise ValueError(message)
+            pair_activations = pair_activations + self.distance_constraint_embedding(
+                constraint.to(pair_activations.dtype)
+            )
 
         pair_init = None
         if self.spec.diffusion_pair_init_cond:

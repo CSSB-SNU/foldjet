@@ -1528,6 +1528,15 @@ def build_evoformer_params(evoformer: ParameterModule) -> ParamTree:
             else {}
         ),
         **(
+            {
+                "distance_constraint_embedding": build_linear_params(
+                    l=evoformer.distance_constraint_embedding
+                )
+            }
+            if hasattr(evoformer, "distance_constraint_embedding")
+            else {}
+        ),
+        **(
             {"recycle_decay": Param(evoformer.recycle_decay)}
             if hasattr(evoformer, "recycle_decay")
             else {}

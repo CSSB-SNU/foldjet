@@ -14,6 +14,8 @@ class is compared with the dense piece it replaces:
   triangle classes have no such key: ``protenix``),
 * opendde: pair 384, 12 heads, the Boltz-style MSA block order, the structural-token
   refiner's ``extra_pair_bias``.
+* opendde-v2: the same at single and pair 512, 16 heads, a 256-wide diffusion pair and
+  512-wide diffusion single, plus the distance-constraint embedder.
 
 Shared parts of the engine graph (the MSA block parts, the converter rules) are
 covered by ``test_engine_graph.py`` for the AF3 family.
@@ -36,7 +38,11 @@ from foldjet.modules.engine.transformers import AtomDiTStack, TokenDiTStack
 from foldjet.utils import atom_layout
 
 TOLERANCE = {"rtol": 1e-4, "atol": 1e-4}
-FAMILIES = ("protenix1", "protenix2", "opendde")
+#: The 512-channel pair (opendde-v2) sums 4/3 as many fp32 terms per output: on CPU one
+#: of 147,968 MSA-block pair entries landed 1.08e-4 from the dense block (the same
+#: arithmetic in another order). Its absolute tolerance scales with the width.
+WIDE_TOLERANCE = {"rtol": 1e-4, "atol": 2e-4}
+FAMILIES = ("protenix1", "protenix2", "opendde", "opendde-v2")
 
 
 def small(family: str):
@@ -277,7 +283,9 @@ def test_msa_block_matches_dense(pair_of_models):
         )
     torch.testing.assert_close(got_msa[:, :-3], want_msa[:, :-3], **TOLERANCE)
     torch.testing.assert_close(
-        _valid(got_pair, x["pair_mask"]), _valid(want_pair, x["pair_mask"]), **TOLERANCE
+        _valid(got_pair, x["pair_mask"]),
+        _valid(want_pair, x["pair_mask"]),
+        **(WIDE_TOLERANCE if spec.pair_channel > 384 else TOLERANCE),
     )
 
 
@@ -503,6 +511,7 @@ def test_native_files_are_registered():
     assert miniworld.NATIVE_FILES["protenix1"] == "protenix1.miniworld.pt"
     assert miniworld.NATIVE_FILES["protenix2"] == "protenix2.miniworld.pt"
     assert miniworld.NATIVE_FILES["opendde"] == "opendde.miniworld.pt"
+    assert miniworld.NATIVE_FILES["opendde-v2"] == "opendde_v2.miniworld.pt"
 
 
 def test_protenix2_uses_the_protenix_triangle_key_and_the_v2_dit_keys():
@@ -514,3 +523,5 @@ def test_protenix2_uses_the_protenix_triangle_key_and_the_v2_dit_keys():
     )
     assert modules.model_keys("protenix1").triangle == "protenix"
     assert modules.model_keys("opendde").triangle == "opendde"
+    # OpenDDE-v2 is the same lineage at 512 channels: the same engine classes.
+    assert modules.model_keys("opendde-v2") == modules.model_keys("opendde")
