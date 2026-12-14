@@ -15,7 +15,7 @@ NETWORK_GRAPH_FROM = 64
 
 @click.group("design")
 def design() -> None:
-    """Design models: MPNN sequence scoring, RFD4-Proteina generation."""
+    """Design models: MPNN sequence scoring and sampling, RFD4-Proteina generation."""
 
 
 @design.command("score")
@@ -118,6 +118,195 @@ def score_command(
             out,
             log_probabilities=np.stack([r.log_probabilities for r in results]),
             scored=results[0].scored,
+            alphabet=np.array(list(ALPHABET)),
+            chain_id=parsed.chain_id,
+            residue_index=parsed.residue_index,
+        )
+    return 0
+
+
+@design.command("sample")
+@click.argument(
+    "structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+)
+@click.option(
+    "--checkpoint",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Released ProteinMPNN or LigandMPNN .pt file.",
+)
+@click.option(
+    "--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences."
+)
+@click.option(
+    "--temperature",
+    default=0.1,
+    show_default=True,
+    type=click.FloatRange(min=0, min_open=True),
+)
+@click.option(
+    "--chain",
+    "chains",
+    multiple=True,
+    help="Design only this chain; the others keep their sequence. Repeatable.",
+)
+@click.option(
+    "--fix",
+    "fixed",
+    multiple=True,
+    help="Keep these residues: CHAIN:1,5-9 (the file's numbers). Repeatable.",
+)
+@click.option(
+    "--omit", default="X", show_default=True, help="Amino acids no sample may use."
+)
+@click.option(
+    "--bias",
+    "biases",
+    multiple=True,
+    help="Add VALUE to an amino acid's logits: A=-0.5. Repeatable.",
+)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option(
+    "--batch",
+    default=0,
+    show_default=True,
+    type=click.IntRange(min=0),
+    help="Sequences decoded at once (0: all of them).",
+)
+@click.option(
+    "--argmax/--sample",
+    default=False,
+    show_default=True,
+    help="Take the most probable amino acid at every step instead of a draw.",
+)
+@click.option(
+    "--graph/--no-graph",
+    default=True,
+    show_default=True,
+    help="Replay the decoding step from one CUDA graph.",
+)
+@click.option(
+    "--backend",
+    default="triton",
+    show_default=True,
+    type=click.Choice(["triton", "cuda", "pytorch"]),
+)
+@click.option(
+    "--precision",
+    default="bf16",
+    show_default=True,
+    type=click.Choice(["bf16", "fp32"]),
+    help="fp32 is the original's arithmetic; the Triton kernels do not cover it.",
+)
+@click.option("--device", default="cuda", show_default=True)
+@click.option(
+    "--out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Write the sequences as FASTA.",
+)
+@click.option(
+    "--probs",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Also write the per-position probabilities (.npz).",
+)
+def sample_command(
+    *,
+    structure: Path,
+    checkpoint: Path,
+    num: int,
+    temperature: float,
+    chains: tuple[str, ...],
+    fixed: tuple[str, ...],
+    omit: str,
+    biases: tuple[str, ...],
+    seed: int,
+    batch: int,
+    argmax: bool,
+    graph: bool,
+    backend: str,
+    precision: str,
+    device: str,
+    out: Path | None,
+    probs: Path | None,
+) -> int:
+    """Generate sequences for the backbone (and ligand) of STRUCTURE (.pdb / .cif).
+
+    This is the original's autoregressive sampling: a random decoding order per
+    sequence, the positions that are not designed first and kept at the structure's own
+    residue. Prints the sequences and their scores as JSON.
+    """
+    amino_acids = {}
+    for entry in biases:
+        letter, _, value = entry.partition("=")
+        message = f"{entry!r}: a bias reads A=-0.5"
+        if not value:
+            raise click.ClickException(message)
+        try:
+            amino_acids[letter] = float(value)
+        except ValueError as error:
+            raise click.ClickException(message) from error
+    try:
+        import numpy as np
+
+        from foldjet.design import mpnn, mpnn_generate
+        from foldjet.design.structure import ALPHABET, read_structure
+
+        model = mpnn.load_model(checkpoint, backend=backend, device=device)
+        parsed = read_structure(structure)
+        keep = mpnn_generate.fixed_positions(parsed, fixed) if fixed else None
+        designs = mpnn_generate.generate(
+            model,
+            parsed,
+            sequences=num,
+            temperature=temperature,
+            designed_chains=chains,
+            fixed=keep,
+            omit=omit,
+            bias=mpnn_generate.logit_bias(len(parsed.sequence), amino_acids=amino_acids)
+            if amino_acids
+            else None,
+            seed=seed,
+            batch=batch,
+            argmax=argmax,
+            graph=graph,
+            precision=precision,
+        )
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(
+        json.dumps(
+            {
+                "model": type(model).__name__,
+                "backend": backend,
+                "residues": len(parsed.sequence),
+                "designed_residues": int(designs[0].designed.sum()),
+                "ligand_atoms": len(parsed.ligand_types),
+                "temperature": temperature,
+                "designs": [
+                    {
+                        "sequence": d.sequence,
+                        "negative_log_likelihood": d.negative_log_likelihood,
+                        "sequence_recovery": d.recovery,
+                    }
+                    for d in designs
+                ],
+            },
+            indent=2,
+        )
+    )
+    if out:
+        out.write_text(
+            mpnn_generate.fasta(
+                parsed, designs, name=structure.stem, temperature=temperature
+            )
+        )
+    if probs:
+        np.savez(
+            probs,
+            probabilities=np.stack([d.probabilities for d in designs]),
+            log_probabilities=np.stack([d.log_probabilities for d in designs]),
+            decoding_order=np.stack([d.decoding_order for d in designs]),
+            designed=designs[0].designed,
             alphabet=np.array(list(ALPHABET)),
             chain_id=parsed.chain_id,
             residue_index=parsed.residue_index,
