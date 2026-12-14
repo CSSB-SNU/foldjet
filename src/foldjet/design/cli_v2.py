@@ -60,6 +60,7 @@ ALIASES: dict[str, str] = {
     "sample": "sequence sample",
     "generate": "generate <model>",
     "binder": "generate <model> -- <the release's own arguments>",
+    "hallucinate": "hallucinate <model>",
     "train": "train",
     "mpnn-train": "train --model proteinmpnn|ligandmpnn   (proposal; `mpnn-train` stays)",
     "mpnn-prepare": "sequence prepare   (proposal; `mpnn-prepare` stays)",
@@ -199,7 +200,11 @@ def build() -> click.Group:
         sequence.add_command(wrapped)
     group.add_command(sequence)
 
-    group.add_command(hallucinate)
+    # the owner's own command if cli.py has one; the skeleton below until then
+    if "hallucinate" in commands:
+        group.add_command(_wrapped(commands["hallucinate"], name="hallucinate"))
+    else:
+        group.add_command(hallucinate)
     group.add_command(_wrapped(commands["train"], name="train"))
 
     # the old names, hidden, behaving as they do today (plus the contract's --seed)

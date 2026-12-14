@@ -199,3 +199,19 @@ def test_sample_gumbel_is_per_sample_and_draws_the_softmax():
     drawn = (logits + noise).argmax(dim=-1)
     frequency = torch.bincount(drawn, minlength=4) / drawn.numel()
     assert torch.allclose(frequency, logits.softmax(-1), atol=0.01)
+
+
+def test_seeded_default_rng_makes_an_entropy_call_reproducible_and_restores():
+    original = np.random.default_rng
+    runs = []
+    for _ in range(2):
+        with seeding.seeded_default_rng(5):
+            runs.append([float(np.random.default_rng(None).random()) for _ in range(3)])
+    assert runs[0] == runs[1]
+    assert len(set(runs[0])) == 3  # successive calls are different streams
+    assert np.random.default_rng is original
+    with seeding.seeded_default_rng(6):
+        assert float(np.random.default_rng(None).random()) != runs[0][0]
+        # a call that names its own seed is left alone
+        assert float(np.random.default_rng(1).random()) == float(original(1).random())
+    assert float(np.random.default_rng(None).random()) != float(np.random.default_rng(None).random())

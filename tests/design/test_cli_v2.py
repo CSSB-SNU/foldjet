@@ -42,7 +42,7 @@ def test_capabilities_are_the_documented_ones():
     group = cli_v2.design_v2
     assert {"generate", "hallucinate", "sequence"} <= set(group.commands)
     assert click.Choice  # the hallucinate model choice
-    models = next(p for p in group.commands["hallucinate"].params if p.name == "model")
+    models = next(p for p in cli_v2.hallucinate.params if p.name == "model")
     assert tuple(models.type.choices) == cli_v2.CAPABILITIES["hallucinate"]
 
 
@@ -67,17 +67,8 @@ def test_boltzgen_arguments_are_left_alone():
 
 def test_hallucinate_without_its_hook_says_whose_it_is():
     result = CliRunner().invoke(
-        cli_v2.design_v2,
-        [
-            "hallucinate",
-            "ef2inv",
-            "--target",
-            __file__,
-            "--binder-length",
-            "60",
-            "--out",
-            "o",
-        ],
+        cli_v2.hallucinate,
+        ["ef2inv", "--target", __file__, "--binder-length", "60", "--out", "o"],
     )
     assert result.exit_code != 0
     assert "skeleton" in result.output

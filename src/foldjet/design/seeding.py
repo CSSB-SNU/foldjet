@@ -51,6 +51,7 @@ __all__ = [
     "sample_gumbel",
     "sample_noise",
     "sample_seed",
+    "seeded_default_rng",
     "seed_everything",
 ]
 
@@ -255,3 +256,38 @@ def sample_gumbel(
         uniform = torch.rand(*shape, generator=generator, dtype=torch.float64)
         rows.append(-torch.log(-torch.log(uniform.clamp_(1e-300, 1 - 1e-16))))
     return torch.stack(rows).to(device=device, dtype=torch.float32)
+
+
+@contextlib.contextmanager
+def seeded_default_rng(seed: int) -> Iterator[None]:
+    """Make ``numpy.random.default_rng(None)`` a function of ``seed`` inside the block.
+
+    A release that builds its own ``np.random.default_rng(None)`` draws from OS
+    entropy, which no global seeding reaches: BoltzGen's featuriser does it for every
+    input item, so two runs of the same command design different binders. Inside this
+    block each such call gets ``default_rng(derive(seed, "default_rng", k))`` for
+    ``k`` the call's ordinal in the process, so a run is reproducible as long as it
+    makes the calls in the same order (one thread, one process: BoltzGen's featuriser
+    does). A call that passes its own seed is untouched. NumPy is restored on exit.
+    """
+    import itertools  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+
+    import numpy as np  # noqa: PLC0415
+
+    original = np.random.default_rng
+    counter = itertools.count()
+    lock = threading.Lock()
+
+    def default_rng(seed_arg: Any = None) -> np.random.Generator:  # noqa: ANN401
+        if seed_arg is not None:
+            return original(seed_arg)
+        with lock:
+            ordinal = next(counter)
+        return original(derive(seed, "default_rng", ordinal))
+
+    np.random.default_rng = default_rng  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        np.random.default_rng = original  # type: ignore[assignment]
