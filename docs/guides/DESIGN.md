@@ -1,7 +1,8 @@
 # Design models
 
 Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training**,
-**PXDesign binder design**, **BoltzDesign1 hallucination** and **BoltzGen binder design** (all below). Not connected: MPNN
+**PXDesign binder design**, **BoltzDesign1 hallucination**, **BoltzGen binder design** and **ef2inv gradient descent** (all
+below). Not connected: MPNN
 sequence generation (autoregressive sampling), and RFdiffusion2, Caliby and BindCraft, each measured first and left
 upstream's for the reasons under "Looked at and not connected".
 
@@ -591,6 +592,131 @@ token mask and a masked row still attends over the real ones. The two agree wher
 value reaches no real row (the triangle multiplication zeroes its factors, the attentions drop it as a key, the transition
 is elementwise) and every loss BoltzDesign1 descends masks it -- so the rows that differ are rows nothing reads. Over two
 released-width blocks with a ragged mask: the whole pair 8.3e-02, the unmasked block 3.8e-07.
+
+## Design binders by gradient descent (ef2inv, ESMFold2)
+
+ef2inv is the ESM cookbook's `binder_design.py` ([Biohub/esm](https://github.com/Biohub/esm), MIT) driving
+ESMFold2-Experimental. Like BoltzDesign1 it holds a soft sequence as the optimisation parameter, and every design step
+folds the target-plus-binder complex, reads a loss off the distogram and back-propagates it into `res_type_soft`. **The
+design loop needs a backward through the trunk**, and upstream's own code is where that is written down, not inferred:
+`ESMFold2ExperimentalModel.forward` opens its trunk region with `torch.set_grad_enabled(res_type_soft is not None)`, and
+`FoldingTrunk.forward` wraps every block in `torch.utils.checkpoint` exactly when `torch.is_grad_enabled()`. (The same
+reading comes out of the kit notes in `third_party/anthropic/upstream/ef2inv/CHANGES.md`, whose two largest levers are a
+backward checkpoint plan and a forward **and backward** CUDA graph of that trunk.)
+
+The trunk is also the whole step. At a 210-token complex on an H100, on upstream's own best settings, the folding trunk's
+forward and backward are about 90 % of a design step; the inputs embedder (1.7 %), the one-step diffusion sample (4.5 %)
+and the confidence head (4.4 %) are all no-grad.
+
+ESMFold2's trunk block, `PairUpdateBlock`, is a **pair-only Pairformer block with no triangle attention and no single
+track**: `tri_mul_out`, `tri_mul_in`, `pair_transition`, each owning its residual (`DropoutResidual(0.0)` at inference).
+That is `PairformerBlock(use_triangle_attention=False, d_single=0)`, and `foldjet.design.ef2inv.connect` puts upstream's
+stacks on `foldjet_engine.modules.pairformer.Pairformer`:
+
+| part | blocks | where |
+|---|---|---|
+| `trunk` | 24 (ESMFold2-Fast) / 48 (ESMFold2) | `folding_trunk` |
+| `confidence` | 4 | `confidence_head.folding_trunk` |
+| `lm_encoder`, `coda` | 4, 2 | the released (non-experimental) model's two extra pair stacks |
+
+```python
+from foldjet.design import ef2inv
+
+with ef2inv.connect(model) as moved:    # model: the fork's ESMFold2ExperimentalModel
+    ...                                 # upstream's design loop, now on the engine
+```
+
+**The widths.** `d_pair` is 256 and the triangle multiplication's hidden width is 256 as well, not AF3's 128:
+`TriangleMultiplicativeUpdate(dim)` builds `TriangleMultiplicativeBlock(input_channels=dim, latent_channels=dim)`, so
+`d_hidden == d_pair` is the released width, and the pair transition is a 4x SwiGLU (1024). That is inside the H100 TriMul
+contract -- D256 is one of its training widths and `d_hidden == d_pair` is what `_hidden_ok` wants -- but only on the
+Hopper port of the B200 algorithm, whose grad-enabled lengths are **the multiples of 128 up to 1024**. So the design bucket
+of 64 does not reach the kernel: `ef2inv.BUCKET` is 64 for the no-grad calls and `ef2inv.GRANULE` 128 for the grad ones,
+and past 1024 tokens a grad call is refused by name (`MAX_GRAD_TOKENS`) instead of raising inside the trunk. That granule
+is measured in the test file, not read off the source.
+
+Two upstream matrices are packed where the engine keeps separate ones, and both are tied as contiguous row **views** of
+upstream's weight, so the release's storage is still what runs: `proj_bundle` is one `Linear(c, 4c)` whose quarters are
+`left`, `right`, `left_gate`, `right_gate` (upstream splits `(signal, gate_logits)` first and chunks each in two), and the
+SwiGLU's `w12` is `[silu half | gate half]`. Every other leaf is upstream's own `Parameter`; a leaf either side has and the
+other does not raises. Only `FoldingTrunk.forward` is replaced, so upstream's featuriser, ESM-C features, loop, loss,
+diffusion sampler and confidence head are its own.
+
+The memory plan is a choice and it is the one that decides the speed. `connect(..., recompute=True)`, the default, keeps
+upstream's per-block checkpointing; `recompute=False` keeps the activations instead and saves the backward's second
+forward. The engine's blocks save less than upstream's statements do, so the trunk still fits -- at 256 tokens the whole
+step holds 23 GiB instead of 3.7 -- but the peak grows with the pair area and with `num_loops` (two trunk calls per step
+here), and at 384 tokens the trunk alone wants 46 GiB, so the default stays upstream's.
+
+### Checked
+
+H100, the fork's own `FoldingTrunk` and `ESMFold2ExperimentalModel` (`transformers` 4.57.6, the Biohub fork), 24 trunk
+blocks at `d_pair` 256 (the Fast family's trunk, which is the design model's), a two-chain complex of a 150-residue target
+and a 60-mer binder, one design step = forward with `res_type_soft` + backward of a distogram loss. **Weights are random**:
+`biohub/ESMFold2-Experimental-Fast` is not on this machine, and the shapes, not the values, set the time. The baseline is
+upstream's own best documented configuration, `set_chunk_size(None)` + `set_kernel_backend("cuequivariance")`; the
+cookbook's third setting, `set_kernel_backend("fused")`, raises on this stack (`torch.addmm` dtype mismatch inside the
+fused transition on the confidence head's no-grad trunk) and is not a baseline here.
+
+The whole trunk, forward+backward, one arm per process, median of 7 after 3 warm steps:
+
+| tokens (the grad path runs) | upstream cueq | engine, `recompute=True` | engine, `recompute=False` |
+|---|---|---|---|
+| 210 (-> 256) | 183.4 ms, 2.35 GiB | 183.9 ms (1.00x), **2.05 GiB** | 116.1 ms (**1.58x**), 11.6 GiB |
+| 256 (-> 256) | 235.1 ms, 3.32 GiB | 181.5 ms (1.30x), **2.14 GiB** | 117.9 ms (**1.99x**), 11.6 GiB |
+| 384 (-> 384) | 486.8 ms, 7.03 GiB | 188.3 ms (**2.59x**), 5.33 GiB | 152.6 ms (**3.19x**), 46.0 GiB |
+
+The 210-token row is the 128-granule's bill: the engine runs 256 tokens' work where upstream runs 210, which is 1.49x the
+pair area, and it eats the whole win. Give it a complex that is already a multiple of 128 and the same blocks are 1.30x on
+upstream's memory plan and 1.99x without it. One block on its own at 256 tokens is 7.47 ms for cuEquivariance and 4.79 ms
+for the engine (1.56x), 15.54 and 5.46 ms at 384 (2.84x).
+
+End to end, one design step, median of 5 after two warm steps:
+
+| tokens | upstream, chunk 64 | upstream cueq (stock best) | engine `recompute=True` | engine `recompute=False` |
+|---|---|---|---|---|
+| 210 | 694.6 ms | 374.2 ms, 3.39 GiB | 374.9 ms (1.00x), 3.70 GiB | 245.0 ms (**1.53x**), 23.1 GiB |
+| 256 | -- | 449.9 ms, 4.44 GiB | 377.2 ms (1.19x), 3.73 GiB | 244.8 ms (**1.84x**), 23.3 GiB |
+
+The trunk's share is high enough that the module ratio carries almost unchanged to the step, which is the opposite of the
+BoltzGen result above. What is **not** in this step: the cookbook also runs ESM-C 6B once a fold for the language-model
+features and a masked grad-enabled pass for its pseudo-perplexity loss. Neither goes through the folding trunk and neither
+is touched here, so both can only lower these ratios. The feature pass was measured on the side for scale -- 6.35 B
+parameters in bf16, 210 tokens, torch SDPA (this environment has neither flash-attn nor xformers, which the pinned stack
+does): **45.3 ms**, which would take the 210-token step from 374 -> 245 ms (1.53x) to roughly 420 -> 290 ms (1.45x). The
+pseudo-perplexity pass is a batch of masked copies with its own backward and is larger than that; it was not measured
+(this `transformers`' `ESMCForMaskedLM` takes no `inputs_embeds`, so the soft-sequence pass could not be driven here).
+
+Accuracy, against an fp64 reference written from ESMFold2's own statements (upstream's own path casts the contraction to
+fp32, so it cannot be its own fp64 control). One block, 256 tokens, random weights:
+
+| arm | forward rms | forward max | `d/dpair` rms | `d/dpair` max |
+|---|---|---|---|---|
+| upstream fp32, no autocast | 1.7e-06 | 1.3e-05 | 1.1e-05 | 8.5e-05 |
+| upstream bf16 autocast, torch | 1.7e-02 | 1.1e-01 | 9.8e-02 | 5.9e-01 |
+| upstream bf16 autocast, cuEq | 1.4e-02 | 8.0e-02 | 8.4e-02 | 5.4e-01 |
+| engine `cuda` | 1.6e-02 | 9.6e-02 | 9.0e-02 | 5.5e-01 |
+
+(the reference's own scale is 8.5 on the forward and 43.7 on the gradient; the worst parameter gradient is `norm_start.weight`
+at a relative rms of 7.2e-07 in fp32, 5.6e-03 for cuEq and 6.1e-03 for the engine.) Over the whole 24-block trunk at 210
+tokens the same three bf16 arms are 5.2e-01 / 4.4e-01 / 5.0e-01 on the forward (scale 36.8) and 3.7e+01 / 3.1e+01 /
+3.6e+01 on `d/dpair` (scale 1877).
+
+So the engine sits **between upstream's own two bf16 arms**, and that is the whole accuracy story: unlike Boltz-1,
+ESMFold2 runs this trunk under `torch.amp.autocast("cuda", bfloat16)` on purpose, so bf16 is the model's own numerics
+class, not a precision the connector imposes. The difference that remains is the residual chain -- upstream rounds the
+updates to bf16 and adds them into the pair it was handed, the engine's kernels keep the whole block in bf16. At the step
+level the design gradient `d loss / d res_type_soft` is 4.6e-05 rms from upstream's cuEq arm (cosine 0.9999855) where
+upstream's own torch arm is 4.8e-05 from it (cosine 0.9999880): the engine's descent direction is inside upstream's own
+arm-to-arm spread.
+
+`backend="auto"` picks `cuda` on sm_90 and `triton` on sm_120 and raises on anything else; the per-module backend was
+printed on every run above and was `cuda` for both triangle multiplications and the transition in all of them.
+
+Not checked: upstream's cookbook end to end (its pinned stack -- torch 2.11, flash-attn, TransformerEngine, the esm
+checkout -- is not installed here, and the design snapshot's weights are not on this machine, so this is the fork's model
+classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
+48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
 ## Looked at and not connected
 
