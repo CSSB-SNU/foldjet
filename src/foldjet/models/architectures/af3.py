@@ -420,7 +420,8 @@ class Evoformer(nn.Module):
         seq_mask = batch.token_features.mask
         pair_mask = (seq_mask[:, None] * seq_mask[None, :]).to(pair.dtype)
         for block in self.structural_token_refiner:
-            pair, single = engine_graph.run_block(
+            # the refiner rebinds `pair` to each block's result: the block may give its input back (3968 x 3968 x 512 = 15 GiB at n = 16)
+            pair, single = engine_graph.run_block_consuming(
                 block, pair, pair_mask, single, seq_mask, extra_pair_bias=bias
             )
         return {
