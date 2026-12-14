@@ -48,6 +48,7 @@ seed cannot represent it.
 | `rosettafold3` | RosettaCommons foundry `rf3 fold` |
 | `intellifold2` | IntelliFold `runner/intellifold_inference.py --model v2` |
 | `opendde` | OpenDDE `runner/batch_inference.py pred -n opendde_v1` |
+| `mol1` | Mol-1 (`molence/Mol-1` `442a4df`) `mol.runner.batch_inference` (base model `mol-1-base.pt`; 5i28 and 3ptb only) |
 | `esmfold2` | `transformers.ESMFold2Model` + `esm.models.esmfold2` |
 
 The exact commands are `tools/references/run_release.sh`. To regenerate

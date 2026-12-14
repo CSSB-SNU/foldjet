@@ -97,6 +97,16 @@ opendde-v2)
     -s "$SEED" -c 4 -p 200 -e 5 -n opendde_v2 --use_msa "$USE_MSA" -d fp32 \
     --trimul_kernel torch --triatt_kernel torch \
     --load_checkpoint_path "$ODR/checkpoint/opendde_v2.pt" ;;
+mol1)
+  # Mol-1 (github.com/molence/Mol-1 442a4df) in the FoldJet environment plus its
+  # missing packages (ml_collections, optree, gemmi, pdbeccdutils, modelcif, ihm,
+  # biotite==1.7.1) on PYTHONPATH; MOL_ROOT_DIR holds its common/ data archive.
+  S=${MOL1_SRC:-$REL/mol1}
+  cd "$REL" && MOL_ROOT_DIR=$REL/mol1-root LAYERNORM_TYPE=torch PYTHONPATH=$REL/mol1-deps:$S \
+    python -m mol.runner.batch_inference -i "$IN/protenix.json" -o "$OUT" \
+    -s "$SEED" -c 4 -p 200 -e 5 --use_msa "$USE_MSA" -d fp32 \
+    --trimul_kernel torch --triatt_kernel torch \
+    --load_checkpoint_path "$FOLDJET_HOME/checkpoints/mol1/mol-1-base.pt" ;;
 esmfold2)
   # The Biohub Transformers fork that carried ESMFold2/ESM-C was taken down;
   # the references use a copy of it kept beside the other release trees.

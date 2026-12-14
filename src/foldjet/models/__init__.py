@@ -83,6 +83,12 @@ _REGISTRY = {
         "needs notice to / agreement with Aureka)",
         "opendde-v2",
     ),
+    "mol1": Entry(
+        "foldjet.models.architectures.af3.AlphaFold3",
+        "dense_atoms",
+        "Mol-1 (mol-1-base) — Molence Bio; Protenix-derived, PairMixer trunk",
+        "mol1",
+    ),
     "esmfold2": Entry(
         "foldjet.models.architectures.af3.AlphaFold3",
         "dense_atoms",

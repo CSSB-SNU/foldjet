@@ -26,6 +26,7 @@ still work.
 |---|---|
 | `af3` | AlphaFold 3 (Google DeepMind; weights: public download, non-commercial terms of use) |
 | `protenix1`, `protenix2` | Protenix v1 (`protenix_base_default_v1.0.0`) and v2 (ByteDance) |
+| `mol1` | Mol-1 (Molence Bio; derived from Protenix v2, with a PairMixer trunk) |
 | `boltz2` | Boltz-2 |
 | `chai1` | Chai-1 (token stream mostly ESM2-3B) |
 | `intellifold2` | IntelliFold-v2 (the AF3 graph at wider channels) |
@@ -214,10 +215,12 @@ FoldJet also builds on:
   started from; that code has since been rewritten, keeping AlphaFold 3's module structure and parameter names;
 - [Protenix](https://github.com/bytedance/Protenix) and [OpenDDE](https://github.com/aurekaresearch/OpenDDE) (Apache-2.0): files
   and conventions listed in the notices, and the preprocessed CCD FoldJet downloads;
+- [Mol-1](https://github.com/molence/Mol-1) (Molence Bio, Apache-2.0; itself derived from Protenix): its PairMixer trunk and
+  width adapters, re-implemented on foldjet-engine modules from its released code; no Mol-1 file is carried;
 - the Apache-2.0 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) code (the sample ranking, data tables) and
   [DSSP](https://github.com/PDB-REDO/dssp) (BSD-2-Clause; the ranking's solvent accessibility);
 - [FoldBench](https://github.com/BEAM-Labs/FoldBench) (MIT), with OpenStructure and DockQ, for the benchmark;
-- AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2 and ESMFold2 / ESM-C, whose authors
+- AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2, Mol-1 and ESMFold2 / ESM-C, whose authors
   released the models and weights it runs.
 
 ## Licence

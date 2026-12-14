@@ -1498,6 +1498,27 @@ def build_evoformer_params(evoformer: ParameterModule) -> ParamTree:
             for b in evoformer.trunk_pairformer
         ]
     )
+    # Mol-1: the PairMixer stack takes the trunk's stack position and the
+    # pairformer the next; the width adapters are plain projections.
+    pairmixer_params: ParamTree = {}
+    if evoformer.trunk_pairmixer is not None:
+        pairmixer_params = cat_params(
+            stacked(
+                [
+                    build_pairformer_block_params(b=b, with_single=b.with_single)
+                    for b in evoformer.trunk_pairmixer
+                ]
+            ),
+            f"__layer_stack_no_per_layer{suffix(stack)}/trunk_pairmixer/",
+        )
+        stack += 1
+    if evoformer.trunk_pair_down is not None:
+        pairmixer_params["trunk_pair_down"] = build_linear_params(
+            l=evoformer.trunk_pair_down
+        )
+        pairmixer_params["trunk_pair_up"] = build_linear_params(
+            l=evoformer.trunk_pair_up
+        )
 
     return {
         "left_single": build_linear_params(l=evoformer.left_single),
@@ -1603,6 +1624,7 @@ def build_evoformer_params(evoformer: ParameterModule) -> ParamTree:
             l=evoformer.prev_single_embedding_layer_norm
         ),
         "prev_single_embedding": build_linear_params(l=evoformer.prev_single_embedding),
+        **pairmixer_params,
         **cat_params(
             trunk_pairformer_params,
             f"__layer_stack_no_per_layer{suffix(stack)}/trunk_pairformer/",

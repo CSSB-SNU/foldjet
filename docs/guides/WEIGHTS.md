@@ -64,6 +64,7 @@ release cache and the separate language models.
 | `intellifold2` | `intellifold2/intellifold2.bin.zst` | 3.16 | yes | recorded in the common container; parameter values bitwise equal to the earlier direct conversion |
 | `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | yes | the v1.0.0 release; checked against FoldJet's spec, no JAX |
 | `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | local import | not a public download; import a converted file you may use with `--from-dir` |
+| `mol1` | `mol1/mol1.bin.zst` | 2.15 | yes | `mol-1-base.pt` of [Mol-1](https://github.com/molence/Mol-1) (Molence Bio; the URL its README names, sha256 `d5b83a86884a`); no separate weights terms stated |
 
 Conversion constraints and the manual conversion procedure: [CHECKPOINTS.md](CHECKPOINTS.md). That a release can be downloaded and
 that it is validated as a FoldJet checkpoint are two different facts. The command never changes a lock file and never installs a

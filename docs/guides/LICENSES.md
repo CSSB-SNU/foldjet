@@ -52,6 +52,10 @@ read its terms before using it. In particular:
   publication of how a drug candidate was found must acknowledge OpenDDE-v2 where it contributed materially (Section 5).
   Redistributing the weights requires the licence and copyright notice to go with them; FoldJet does not redistribute
   them: `foldjet weights download opendde-v2` fetches them from Aureka's repository to your machine and prints these terms.
+- **Mol-1**: `mol-1-base.pt`, a public download from the URL in [Mol-1's README](https://github.com/molence/Mol-1). Mol-1's
+  repository is Apache-2.0; neither it, its documentation nor its technical report states separate terms for the weights, so check
+  with Molence Bio before relying on them for anything the repository licence does not plainly cover. Only the base model is released
+  (Mol-1-constraint runs only on Molence's web platform).
 - **ESMFold2 / ESMFold2-Fast / ESM-C 6B, Chai-1, Boltz-2, OpenDDE (v1), OpenFold3, RF3, IntelliFold2, Protenix1**: the terms on the
   release pages linked from WEIGHTS.md (Hugging Face model cards, GitHub repositories). Some are gated and need you to accept
   conditions on Hugging Face first.

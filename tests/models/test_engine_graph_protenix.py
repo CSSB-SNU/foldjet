@@ -1,4 +1,4 @@
-"""The Protenix lineage (protenix1, protenix2, opendde) is built from engine classes.
+"""The Protenix lineage (protenix1, protenix2, opendde, mol1): engine classes.
 
 Parity with the dense released-layout graph.
 
@@ -16,6 +16,8 @@ class is compared with the dense piece it replaces:
   refiner's ``extra_pair_bias``.
 * opendde-v2: the same at single and pair 512, 16 heads, a 256-wide diffusion pair and
   512-wide diffusion single, plus the distance-constraint embedder.
+* mol1: pair 448, 14 heads, MSA 192; its trunk leads with PairMixer blocks (no triangle
+  attention) at 448 and runs its pairformer blocks at 320 behind two projections.
 
 Shared parts of the engine graph (the MSA block parts, the converter rules) are
 covered by ``test_engine_graph.py`` for the AF3 family.
@@ -42,7 +44,7 @@ TOLERANCE = {"rtol": 1e-4, "atol": 1e-4}
 #: of 147,968 MSA-block pair entries landed 1.08e-4 from the dense block (the same
 #: arithmetic in another order). Its absolute tolerance scales with the width.
 WIDE_TOLERANCE = {"rtol": 1e-4, "atol": 2e-4}
-FAMILIES = ("protenix1", "protenix2", "opendde", "opendde-v2")
+FAMILIES = ("protenix1", "protenix2", "opendde", "opendde-v2", "mol1")
 
 
 def small(family: str):
@@ -50,6 +52,7 @@ def small(family: str):
     return replace(
         spec,
         trunk_layers=1,
+        pairmixer_layers=min(spec.pairmixer_layers, 1),
         msa_layers=1,
         confidence_layers=1,
         diffusion_blocks=4,
@@ -198,7 +201,8 @@ def test_the_template_stack_has_its_own_widths(pair_of_models):
 
 def test_trunk_pairformer_block_matches_dense(pair_of_models):
     dense, engine = pair_of_models
-    x = _pair_inputs(24, engine.spec.pair_channel, engine.spec.seq_channel)
+    width = engine.spec.trunk_pair_channel or engine.spec.pair_channel
+    x = _pair_inputs(24, width, engine.spec.seq_channel)
     with torch.no_grad():
         want_pair, want_single = dense.evoformer.trunk_pairformer[0](
             x["pair"], x["pair_mask"], x["single"].clone(), x["seq_mask"]
@@ -525,3 +529,57 @@ def test_protenix2_uses_the_protenix_triangle_key_and_the_v2_dit_keys():
     assert modules.model_keys("opendde").triangle == "opendde"
     # OpenDDE-v2 is the same lineage at 512 channels: the same engine classes.
     assert modules.model_keys("opendde-v2") == modules.model_keys("opendde")
+
+
+def test_mol1_trunk_pairmixer_and_width_adapters_match_dense():
+    """Mol-1's trunk: PairMixer blocks (single track, no triangle attention) at the
+    resident pair width, a projection down, the pairformer blocks, a projection up."""
+    family = "mol1"
+    spec = small(family)
+    dense = dense_model(spec, num_recycles=1, num_samples=1, diffusion_steps=1)
+    randomise(dense, 2)
+    for name in ("weight", "bias"):
+        dense.diffusion_head.fourier_embeddings.register_buffer(name, torch.randn(256))
+    engine = AlphaFold3(num_recycles=1, num_samples=1, diffusion_steps=1, spec=spec)
+    state = miniworld.convert_state(dense.state_dict(), engine)
+    for key in miniworld.LOOSE:
+        state.pop(key)
+    engine.load_state_dict(state, strict=True)
+    dense.eval(), engine.eval()
+    mixer = engine.evoformer.trunk_pairmixer[0]
+    assert mixer.tri_atten_starting is None
+    assert mixer.tri_atten_ending is None
+    assert mixer.config.d_pair == spec.pair_channel == 448
+    former = engine.evoformer.trunk_pairformer[0]
+    assert former.config.d_pair == spec.trunk_pair_channel == 320
+    assert former.config.n_head_tri_attention == spec.trunk_pair_heads == 10
+    assert engine.evoformer.trunk_pair_down.weight.shape == (320, 448)
+    assert engine.evoformer.trunk_pair_up.weight.shape == (448, 320)
+    x = _pair_inputs(20, spec.pair_channel, spec.seq_channel)
+
+    def trunk(evoformer, run) -> tuple[torch.Tensor, torch.Tensor]:
+        pair, single = x["pair"], x["single"].clone()
+        for block in evoformer.trunk_pairmixer:
+            pair, single = run(block, pair, single)
+        pair = evoformer.trunk_pair_down(pair)
+        for block in evoformer.trunk_pairformer:
+            pair, single = run(block, pair, single)
+        return evoformer.trunk_pair_up(pair), single
+
+    with torch.no_grad():
+        want_pair, want_single = trunk(
+            dense.evoformer,
+            lambda b, p, s: b(p, x["pair_mask"], s, x["seq_mask"]),
+        )
+        got_pair, got_single = trunk(
+            engine.evoformer,
+            lambda b, p, s: graph.run_block(b, p, x["pair_mask"], s, x["seq_mask"]),
+        )
+    torch.testing.assert_close(
+        _valid(got_pair, x["pair_mask"]), _valid(want_pair, x["pair_mask"]), **TOLERANCE
+    )
+    torch.testing.assert_close(
+        _valid(got_single, x["seq_mask"]),
+        _valid(want_single, x["seq_mask"]),
+        **TOLERANCE,
+    )
