@@ -130,3 +130,45 @@ All of them take `--seed N` (default 0), with the one meaning above. A command f
 
 `cli_v2.py` builds this group from the commands of `cli.py` as they are, so it cannot drift from them; wiring it in is
 one line in `foldjet.cli` (`app.add_command(design_v2)` in place of `design`) once the owners of `cli.py` are finished.
+
+## 6. What the code did before the contract (measured 2026-12-14/15)
+
+Method: the real command, same seed and settings, twice in one process and again in a second process; outputs compared
+byte for byte (`~/design-seed/repro/{cmd_run,compare}.py`; the FASTA/`.npz` of `design sample`, the structure files of the
+generators). "Same hardware" throughout.
+
+ProteinMPNN, `design sample` on 6MRR, 8 sequences, `--seed 0`, Triton backend, bf16, default CUDA-graph decode; and LigandMPNN
+on 1BC8. RTX 5090 (cssb-rtx) and RTX A5000 (cssb gpu02) gave the same pattern:
+
+| arm | same process | two processes |
+|---|---|---|
+| as shipped (code at 25f5205) | **differs**: 8 of 8 designs and the probabilities | **differs**: 8 of 8 designs |
+| as shipped, `--no-graph` | **differs** | not run |
+| as shipped, `--argmax` (no amino-acid draw) | bit-identical | bit-identical |
+| as shipped, torch seeded by the harness before each run | bit-identical | bit-identical |
+| with patches 06 + 07 | **bit-identical** (graph, `--no-graph`, `--argmax`, harness-seeded) | **bit-identical** |
+| same, LigandMPNN 1BC8 | bit-identical | bit-identical |
+| first design of `--num 1` vs `--num 8`, seed 0 | different (as shipped) | **identical** (with the patches, A5000 and 5090) |
+
+Cause: `--seed` drew only the decoding orders. The amino acids came from `torch.multinomial` on torch's global CUDA
+generator, which `--seed` never set, so the k-th run of a process was a function of how many draws had come before it, and a
+second process started from a stream that was not the seed's (the harness-seeded arm shows nothing else is wrong: the Triton
+kernels, the orders and the decode graph are deterministic, `--argmax` is bit-identical across processes). The fix is that a
+sample's draws are its own: `argmax(logits + Gumbel)` with the noise handed in as a `[B, L, 21]` buffer drawn per sample from
+`derive(seed, "sample", i, "draw")` (the same distribution as `multinomial`), so the decode graph reads a buffer instead of
+the generator's moving Philox offset; the decoding order of sample `i` is drawn from `derive(seed, "sample", i, "order")`.
+
+## 7. Where each command stands
+
+See the report that accompanies this document for the H100 rows (PXDesign, BoltzGen, RFD4, the AF2 step, BoltzDesign1, ef2inv);
+the contract grades in section 1 are applied there.
+
+## 8. Patches that apply the contract
+
+`~/design-seed/patches/` (against `design` at 4d42a33): 01 `generation/spec.py` (`seed_flag`), 02 `generation/driver.py`
+(`seed=`: the program's flag, `seed_everything` after the engine is connected, `default_rng(None)` made a function of the seed),
+03 `cli.py` (`--seed` reaches PXDesign and BoltzGen through the driver; `binder` gains `--seed`), 04
+`hallucination/loop.py` (one private NumPy stream per trajectory: the same Mersenne-Twister numbers as before, no longer
+disturbed by anything else that draws from NumPy's global generator), 05 its test, 06 `mpnn_generate.py`, 07
+`sequence/core.py`, 08 `tests/design/test_seed_contract.py` (new file, goes with them). Applying them is the owners' (or the
+user's) step: none of the owner files has been edited.
