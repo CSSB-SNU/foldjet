@@ -52,7 +52,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from foldjet.design.prediction import (
+from foldjet.design.readout import (
     ALPHAFOLD_BINS,
     BOLTZ1_BINS,
     ESMFOLD2_BINS,
@@ -214,7 +214,7 @@ class HallucinationSpec:
 
     # ---- the predictor ----------------------------------------------------------
     #: Which differentiable structure predictor the loop folds with. The adapter that
-    #: builds a :class:`foldjet.design.prediction.Prediction` from it is the model
+    #: builds a :class:`foldjet.design.readout.Prediction` from it is the model
     #: module's; this names which one.
     predictor: str = "af2-multimer"
     #: The amino-acid order of the designed columns.

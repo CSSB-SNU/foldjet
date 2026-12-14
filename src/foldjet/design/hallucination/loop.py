@@ -24,7 +24,7 @@ so the whole optimiser is :func:`norm_seq_grad` -- rescale the gradient to
 
 The predictor is any callable with the AF2 network's interface,
 ``model(feats, soft_sequence=..., num_recycles=...)`` returning something that
-satisfies :class:`foldjet.design.prediction.Predicted`, so the loop can be exercised
+satisfies :class:`foldjet.design.readout.Predicted`, so the loop can be exercised
 against a stub. Three things cross that interface and are handed over beside it: which
 of a release's parameter sets a step runs (``select_models``), whether the trunk runs
 with dropout (:attr:`Stage.dropout`), and whatever the predictor needs in its own
@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from foldjet.design.hallucination.spec import HallucinationSpec
-    from foldjet.design.prediction import Predicted
+    from foldjet.design.readout import Predicted
 
 __all__ = [
     "AA_ALPHABET",
@@ -412,6 +412,7 @@ class Hallucination:
         stage: Stage,
         values: StepValues,
         output: Predicted,
+        *,
         losses: Mapping[str, Tensor],
         total: Tensor,
         models: Sequence[int],
@@ -478,7 +479,9 @@ class Hallucination:
         losses = self.losses(output, seq, values.temp)
         total = weighted_total(losses, self.spec.weights)
         (grad,) = torch.autograd.grad(total, params)
-        row = self.record(stage, values, output, losses, total, models)
+        row = self.record(
+            stage, values, output, losses=losses, total=total, models=models
+        )
         update = norm_seq_grad(grad) if self.spec.normalise_gradient else grad
         scale = values.lr_scale if self.spec.scale_learning_rate else 1.0
         self.params = params.detach() - self.learning_rate * scale * update
@@ -582,9 +585,9 @@ class Hallucination:
                 stage,
                 values,
                 state["output"],
-                state["losses"],
-                state["total"],
-                models,
+                losses=state["losses"],
+                total=state["total"],
+                models=models,
             )
             plddt = self.binder_plddt(state["output"]).cpu().numpy()
             self.step_index += 1

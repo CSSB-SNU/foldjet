@@ -5,6 +5,42 @@ training**, **PXDesign binder design**, **BoltzDesign1 hallucination**, **BoltzG
 descent** (all below). Not connected: Caliby and BindCraft, each measured first and left
 upstream's for the reasons under "Looked at and not connected".
 
+## Layout: a package per capability, the models as data
+
+`src/foldjet/design/` is organised by **what a run does**, not by which project it came from, the way
+`foldjet.modules.dense.spec` organises the folding families. A capability is a package holding a spec and one
+implementation; a model is a row of that spec plus a file for whatever is genuinely its own.
+
+| capability | package | spec rows | one implementation |
+|---|---|---|---|
+| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `boltzdesign1`, `ef2inv` | `loop.py` + `losses.py` |
+| design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` | `driver.py` |
+| sequence design | `foldjet.design.sequence` | — (the checkpoint is the model) | `core.py` |
+
+Under all of them: `foldjet.design.readout`, the contract a design loop reads a folded structure through
+(`Prediction`/`Predicted`, with `AF2Output` kept as the name it had while AlphaFold 2 was the only predictor), and
+`foldjet.design.connector`, the mechanism that puts an engine stack under an upstream model's forward.
+
+**Why hallucination is one capability.** BindCraft, BoltzDesign1 and ef2inv are the same procedure read off their own
+sources: the same `pseudo = hard * onehot_STE + (1 - hard) * (soft * softmax(alpha * logits / temp) + (1 - soft) * params)`
+(ef2inv runs its `soft = 1` corner), the same linear `soft`/`hard`/`step` ramps, the same `lr = 0.1 * step * ((1 - soft) +
+soft * temp)`, the same rescaling of the gradient to `sqrt(live positions)` before a plain SGD step, the same two-level
+`min_k` contact loss over the same per-pair cross-entropy against the distogram renormalised below a cutoff, and the same
+`elu(rg - 2.38 * n ** 0.365)` hinge. What differs is data: the predictor and its bins, the alphabet, the initial draw
+(normal or Gumbel), the stage table, the temperature's decay (quadratic or cosine), which terms are on and at what weight,
+and whether a stage is gated on pLDDT.
+
+**Why generation is one capability.** PXDesign, BoltzGen and RFD4-Proteina all run their own sampler in this process with
+the engine installed under it, and the driver is the same six statements for all three. What the user asked —
+whether "binder design by diffusion" and "backbone generation" are two things — comes out as two fields, `conditioning`
+(a target to bind against, or a spec file) and `output` (a complex that already carries a sequence, or a backbone that
+still needs one): no statement of the driver reads either.
+
+**Why sequence design has no spec.** `foldjet_engine.modules.mpnn` *is* the model and the released checkpoint says which
+family it is, so there is no upstream to slide the engine under (no connector) and no table of rows to write. Scoring and
+sampling share `sequence/core.py` — the counted-position mask, the ligand inputs, the encoder pass and the teacher-forced
+score — and keep their own files for the decode and the order average.
+
 ## Engine
 
 The design modules are not in the pinned `foldjet-engine==1.0.1`. Until a release carries them, install the engine's `main`
@@ -17,6 +53,36 @@ pip install --no-deps "foldjet-engine @ git+https://github.com/CSSB-SNU/foldjet-
 
 That install command has not been tried (the checks below used the engine sources on `PYTHONPATH`), and the other predictors
 were not re-validated against that engine build.
+
+## Connectors
+
+The four binder-design connectors below — PXDesign, BoltzDesign1, BoltzGen and ef2inv — are one contract and four
+declarations. The contract is `foldjet.design.connector`; nothing in it knows about any particular upstream:
+
+* **the backend.** `connector.backend_for_gpu(table, ...)` takes the model's own `CUDA capability -> backend` table, so the
+  cards a model runs on are that model's data and not a constant: BoltzDesign1's blocks are the H100 ones, the other three
+  also run the portable Triton path on a 5090. An unmeasured card raises, naming the cards the table allows; `auto` never
+  falls back.
+* **the tying.** `connector.on_meta` builds the engine stack with nothing drawn, `connector.tie` makes every engine leaf
+  upstream's own `Parameter`, and `connector.real` refuses a stack with anything left on the meta device. A model declares
+  `connector.Leaves(whole, packed, absorbed, as_parameter)`: `whole` is the leaves that are one tensor on both sides,
+  `packed` is upstream's fused `Linear(c, 2c)` (or `4c`) read as the engine's separate matrices in row order, tied as
+  contiguous views of the same storage, and `absorbed` is the only way an upstream leaf may have no engine slot — a leaf
+  listed there with the reason it cancels. Anything else raises by name, on either side. `as_parameter` is off for a stack
+  whose gradients are descended: a view is not a leaf, so the halves are hung as plain attributes and autograd writes
+  through the slice onto upstream's fused tensor.
+* **the bucket.** `connector.BUCKET` is 64 and `connector.GRANULE` 128 (the H100 triangle multiplication's training
+  granule, which a call that records a backward takes instead); `connector.cast_and_pad` casts the pair and the single to
+  the backend's dtype, pads both token axes up to the multiple and gives back the rows it grew by, with the padding masked
+  out of the keys.
+* **the context.** A model declares a table of `connector.Part(name, path, build, wrap)` and its `connect` is one call of
+  `connector.connected(...)`: the names it takes, a part that needs another, a part a release has not got, `{part: blocks
+  moved}`, and upstream's own `forward` back in a `finally`. `connector.on_first_use` is the same for a run that builds its
+  models itself.
+
+What stays in a model's own file is what is genuinely its own: PXDesign's sample-axis narrowing and its trunked-pair
+tolerance, BoltzGen's CUDA graph cache, BoltzDesign1's mask reading, ef2inv's `recompute` switch and its grad-route length
+contract. `tests/design/test_connector.py` holds the contract's own tests, on toy blocks; each model's tests are unchanged.
 
 ## Score
 
@@ -87,6 +153,13 @@ torch's own generator, so a run never reproduces an original run sequence by seq
 symmetry, membrane labels, side-chain context, PSSM biases, per-position bias tables through the CLI (the `generate` API takes
 one), and `--omit` per position.
 
+Neither MPNN command is a `foldjet.design.connector` model, and neither has anything the contract above would carry. A
+connector moves an installed upstream's own modules onto engine stacks: it needs a card table, a meta build, leaves tied to
+upstream's `Parameter` objects, token buckets and a `forward` swapped for the length of a context. Here there is no upstream
+in the process at all — `foldjet_engine.modules.mpnn` *is* the model, the released checkpoint is loaded straight into it
+(`mpnn.load_model`), the backend is the caller's `--backend` and the engine refuses a shape or card itself, and the decode
+runs exact `[B, 1, K]` shapes with nothing padded.
+
 ### Checked
 
 Released weights. Upstream is dauparas/ProteinMPNN's own `sample` and dauparas/LigandMPNN's own `sample`, imported
@@ -134,49 +207,69 @@ flips on a near tie changes the context of every later position. Given the same 
 the scoring path is — teacher-forced log-probabilities of the sampled sequence against upstream in fp64, rms 1.26e-2 for the
 decode and 1.24e-2 for `design score`, against 2.3e-6 for upstream in fp32. The sampled frequencies are unaffected:
 
-| bf16, RTX 5090 | draws | cells | max \|z\| | cells over 3σ (expected) | total variation (null band) |
+| bf16 | draws | cells | max \|z\| | cells over 3σ (expected) | total variation (null band) |
 |---|---|---|---|---|---|
-| ProteinMPNN, 6MRR, T=0.3 | 512 | 497 | 3.16 | 2 (1.3) | 0.0319 (0.0319 ± 0.0018) |
-| LigandMPNN, 1BC8, T=0.3 | 256 | 407 | 2.26 | 0 (1.1) | 0.0242 (0.0286 ± 0.0018) |
+| ProteinMPNN, 6MRR, T=0.3, 5090 | 512 | 497 | 3.16 | 2 (1.3) | 0.0319 (0.0319 ± 0.0018) |
+| LigandMPNN, 1BC8, T=0.3, 5090 | 256 | 407 | 2.26 | 0 (1.1) | 0.0242 (0.0286 ± 0.0018) |
+| ProteinMPNN, 6MRR, T=0.3, A5000 | 512 | 496 | 3.31 | 2 (1.3) | 0.0324 (0.0319 ± 0.0018) |
+| LigandMPNN, 1BC8, T=0.3, A5000 | 256 | 408 | 2.25 | 0 (1.1) | 0.0233 (0.0286 ± 0.0018) |
+
+The A5000 agrees with the 5090 throughout: 98.6 % and 98.7 % argmax agreement with upstream, the first sequence of each
+exact, teacher-forced log-probabilities 1.25e-2 rms from fp64 against `design score`'s 1.27e-2.
 
 ### Speed
 
-RTX 5090, `v_48_020`, `--backend triton` under bf16 autocast against upstream's own `sample` on the same featurised inputs.
-"Decode" is the loop without the encoder; "per step" divides it by the residue count.
+`v_48_020`, `--backend triton` under bf16 autocast against upstream's own `sample` on the same featurised inputs. "Decode"
+is the loop without the encoder; "per step" divides it by the residue count.
 
-| input | sequences at once | upstream `sample` | ours, decode | upstream per step | ours per step | ours per step, no graph |
-|---|---|---|---|---|---|---|
-| 6MRR, 68 residues | 8 | 54.0 ms | 15.9 ms | 759 µs | 234 µs (3.2x) | 1432 µs (0.53x) |
-| 6MRR, 68 residues | 32 | 59.7 ms | 17.3 ms | 763 µs | 254 µs (3.0x) | 1460 µs (0.52x) |
-| 4GYT, 354 residues | 8 | 273.9 ms | 82.8 ms | 743 µs | 234 µs (3.2x) | 1426 µs (0.52x) |
+| card | input | sequences at once | upstream `sample` | ours, decode | upstream per step | ours per step | ours per step, no graph |
+|---|---|---|---|---|---|---|---|
+| RTX 5090 | 6MRR, 68 residues | 8 | 54.0 ms | 15.9 ms | 759 µs | 234 µs (3.2x) | 1432 µs (0.53x) |
+| RTX 5090 | 6MRR, 68 residues | 32 | 59.7 ms | 17.3 ms | 763 µs | 254 µs (3.0x) | 1460 µs (0.52x) |
+| RTX 5090 | 4GYT, 354 residues | 8 | 273.9 ms | 82.8 ms | 743 µs | 234 µs (3.2x) | 1426 µs (0.52x) |
+| A5000 | 6MRR, 68 residues | 8 | 208.7 ms | 24.8 ms | 2930 µs | 365 µs (8.0x) | 4423 µs (0.66x) |
+| A5000 | 4GYT, 354 residues | 8 | 1061.9 ms | 126.9 ms | 2887 µs | 358 µs (8.1x) | 4352 µs (0.66x) |
 
-Upstream's step costs the same at every length and batch width because it is driven by the host: one 68-residue, 8-sequence
-`sample` issues 24 800 kernel launches for 41 ms of GPU time and 80 ms of CPU time — about 365 launches a step, the largest
-items being `addmm` (1114 calls, 6.1 ms), `gather` (1396, 4.0 ms), the scatter/gather element kernels (1258, 3.7 ms) and
-`cat` (1648 calls, 1.1 ms on the GPU but 2.9 ms on the host). Ours is the same shape of problem — a step is far too small to
-fill the card — so the whole win is the graph: without it the engine's kernels are *slower* than upstream (0.52x), with it
-they are 3.2x.
+Upstream's step costs the same at every length and batch width because it is driven by the host: on the 5090 box one
+68-residue, 8-sequence `sample` issues 24 800 kernel launches for 41 ms of GPU time and 80 ms of CPU time — about 365
+launches a step, the largest items being `addmm` (1114 calls, 6.1 ms), `gather` (1396, 4.0 ms), the scatter/gather element
+kernels (1258, 3.7 ms) and `cat` (1648 calls, 1.1 ms on the GPU but 2.9 ms on the host). Ours is the same shape of problem
+— a step is far too small to fill the card — so the whole win is the graph: without it the engine's kernels are *slower*
+than upstream (0.52x), with it they are 3.2x.
 
-Inside one replayed step (4GYT, 8 sequences) there are 103 kernels for 235 µs of GPU time. The three engine kernel families
-are 41 % of it — the decoder preactivation 37 µs, the residual transition 32 µs, the message reduction 27 µs, three calls
-each — the per-step gathers and scatters another 21 % (22 `index_elementwise` launches, 50 µs), and the rest is the
-node-side GEMMs (6 calls, 13 µs), the output head, the draw and small element-wise work. So what is left is the step's own
-plumbing, not its arithmetic: fewer, larger index operations would be the next thing to try. Several of the decode-step
-shapes also have no entry in the engine's 5090 launch tables (`mpnn_decoder_preact_fwd_gemm_gather`, `mpnn_output_fwd`, the
-LigandMPNN context kernels) and run on the kernels' default configurations; pre-tuning them is untried.
+That is also why the A5000 multiplier is larger: the gap is the host, not the card. The same 24 400 launches cost upstream
+2.9 ms a step there (72 ms of GPU time against 365 ms of CPU time) against 0.76 ms on the 5090 box, while our replayed step
+only goes from 234 µs to 360 µs — so the whole `sample` call is 6.4x at 354 residues instead of 2.9x.
 
-End to end, the whole command against upstream's whole `protein_mpnn_run.py` (RTX 5090, warm caches, 6MRR, 32 sequences at
-batch 8, T=0.1): upstream 1.54 s, of which 0.29 s is its sampling; this command 2.58 s with the graph and 2.90 s without.
-**The decode win does not reach the command here.** Upstream spends four fifths of its wall time importing torch, loading
-weights and parsing; FoldJet's import and the engine's are heavier again, and the graph capture is paid once per batch
-width. On a 68-residue monomer there is simply not enough decoding to cover that.
+Inside one replayed step (RTX 5090, 4GYT, 8 sequences) there are 103 kernels for 235 µs of GPU time. The three engine
+kernel families are 41 % of it — the decoder preactivation 37 µs, the residual transition 32 µs, the message reduction
+27 µs, three calls each — the per-step gathers and scatters another 21 % (22 `index_elementwise` launches, 50 µs), and the
+rest is the node-side GEMMs (6 calls, 13 µs), the output head, the draw and small element-wise work. So what is left is
+the step's own plumbing, not its arithmetic: fewer, larger index operations would be the next thing to try. Several of the
+decode-step shapes also have no entry in the engine's launch tables on either card
+(`mpnn_decoder_preact_fwd_gemm_gather`, `mpnn_output_fwd`, the LigandMPNN context kernels) and run on the kernels' default
+configurations; pre-tuning them is untried.
 
-PLACEHOLDER_E2E2
+End to end — the whole command against upstream's whole `protein_mpnn_run.py`, same input, same counts, warm caches, on
+the RTX 5090:
+
+| input | sequences | upstream, whole command | (its sampling) | this command |
+|---|---|---|---|---|
+| 6MRR, 68 residues | 32, batch 8 | 1.54 s | 0.29 s | 2.58 s (2.90 s without the graph) |
+| 4GYT, 354 residues | 64, batch 16 | 2.83 s | 1.35 s | 2.86 s |
+| 2GFB, 3576 residues | 8, batch 4 | 8.87 s | 5.78 s | 7.68 s |
+
+**The decode win only reaches the command on the long chain.** Both commands pay a fixed start-up — about 2.4 s here for
+`import foldjet.design.mpnn_generate` and the checkpoint, against upstream's torch import — and on a 68-residue monomer
+there is not enough decoding to cover it; at 354 residues it is a tie; at 3576 residues the command is 1.16x. The gap
+between that and the decode's 3.2x is the rest of the run, which the graph does not touch: the encoder, the expansion of
+its output to the batch, the decoding masks, and the teacher-forced scoring pass that gives every sequence its score. On
+the long chain those are most of the time, and none of them have been looked at.
 
 ## Generate (RFD4-Proteina)
 
 ```bash
-foldjet design generate binder.yaml --weights /path/to/RFD4-Proteina --out runs/binder --num 8
+foldjet design generate rfd4 --spec binder.yaml --weights /path/to/RFD4-Proteina --out runs/binder --num 8
 ```
 
 This is the upstream pipeline ([RosettaCommons/RFD4-Proteina](https://github.com/RosettaCommons/RFD4-Proteina)) with one step
@@ -607,7 +700,7 @@ with boltzgen.connect(model) as moved:   # model: upstream's Boltz LightningModu
 or, for a whole run of upstream's CLI (it builds the models itself):
 
 ```python
-boltzgen.design(["run", "target.yaml", "--output", "out", "--steps", "design"])
+generation.generate(generation.BOLTZGEN, ["run", "target.yaml", "--output", "out", "--steps", "design"])
 ```
 
 The blocks share upstream's parameter objects, so the release's weights are what run and nothing is copied, and only the
@@ -945,8 +1038,10 @@ bias-free linears. The paying change here is a compilation cache, which has noth
 BindCraft's design step is the one the section above measured and left upstream's: 95.6 % of a trajectory is
 AlphaFold2 under JAX inside a single `jit(value_and_grad(...))` program, with no way to call an engine kernel from
 inside it. The answer to that is not a connector but a reimplementation -- AlphaFold2-Multimer in PyTorch over the
-released v3 parameters, with BindCraft's protocol on top of `torch.autograd`. `foldjet.design.bindcraft` and
-`foldjet.design.bindcraft_losses` are that protocol; the network itself is `foldjet.design.af2`.
+released v3 parameters, with BindCraft's protocol on top of `torch.autograd`. That protocol is
+`foldjet.design.hallucination` over its `bindcraft` spec row, plus `foldjet.design.bindcraft` for what is BindCraft's
+alone (its `settings_advanced` reader, its four-stage schedule and its end-of-trajectory verdict); the network itself is
+`foldjet.design.af2`.
 
 The protocol is ColabDesign's `AfDesign` binder trajectory plus the four losses BindCraft adds as callbacks. The
 parameter is `[binder_len, 20]` of logits, initialised `0.01 * normal` from numpy's generator; the sequence AF2 sees is
@@ -994,3 +1089,114 @@ Not reproduced: `optimise_beta` (it needs DSSP), and three things that cross the
 module -- dropout, which of the five parameter sets a step runs, and multimer's `pssm_hard`, which puts the *hard*
 sequence in the profile channels of `msa_feat` while `pseudo` goes in the one-hot ones. A single `soft_sequence`
 cannot say both.
+
+## The network: AlphaFold2-Multimer in PyTorch (`foldjet.design.af2`)
+
+The section above needs a network. This is it: AlphaFold2-Multimer as a PyTorch module over the released multimer v3
+parameters, differentiable with respect to a soft (continuous) sequence, with no JAX anywhere.
+
+```python
+from foldjet.design.af2 import AF2Multimer, binder_features, straight_through_onehot
+
+model = AF2Multimer.from_released_params("params_model_1_multimer_v3.npz").cuda()
+feats = binder_features(target_aatype=..., target_all_atom_positions=...,
+                        target_all_atom_mask=..., binder_length=100, device="cuda")
+soft = torch.full((215, 20), 1 / 20, device="cuda", requires_grad=True)
+out = model(feats, soft_sequence=soft, hard_sequence=straight_through_onehot(soft),
+            num_recycles=1, dropout=True)
+out.plddt.mean().backward()           # the gradient lands on `soft`
+```
+
+**The network is OpenFold's**, vendored under `src/foldjet/design/af2/_openfold/` (Apache-2.0, commit `e938c18`,
+2025-04-26; what was taken and the eight edits are in that directory's `NOTICE.md`). Writing it again would have been
+writing OpenFold again: its multimer path consumes **all 330 leaves** of `params_model_1_multimer_v3.npz` with nothing
+left over on either side -- 93 223 705 parameters, the release's own count -- and reproduces the JAX model to the numbers
+below. FoldJet's own code is the design path on top: the feature builder, the soft-sequence input, the recycling loop,
+the output contract, and the seam the engine's pair kernels plug into (`pair_ops`: 48 Evoformer, 4 extra-MSA and 2
+template pair blocks, each one module holding the same five operations).
+
+The three sequence-derived features are ColabDesign's, not AlphaFold's own pipeline's. `target_feat` is the **soft**
+sequence padded from 20 to 21 classes; `msa_feat[..., 0:20]` is the soft sequence again; `msa_feat[..., 25:45]` is the
+**hard** (straight-through) one, because multimer always runs `pssm_hard`; and `aatype` -- which decides what sidechains
+the structure module builds -- is the argmax of the soft sequence, recomputed every call. Every other channel of
+`msa_feat` is zero, the extra-MSA row is one masked-out row, and the single template is the target's structure with the
+binder's rows empty. That is why `forward` takes two sequences, not one.
+
+**How deep the MSA is, and what that decides.** A design run's `msa_feat` is **one** row (ColabDesign's `_prep_binder`
+asks `_prep_features(num_seq=1)`) and the extra-MSA stack is one masked row -- but the **Evoformer sees two**, because
+AlphaFold-Multimer concatenates one row per template onto the MSA before the trunk (`modules_multimer.py` line 408,
+OpenFold's `template_single_embedding` branch). Both sides of the check agree on that: the dumped JAX activations are
+`(2, 215, 256)` at every block, against a `(1, 215, 49)` `msa_feat`. At that depth the MSA attentions are launch-bound --
+the cost is the LayerNorms, the projections and the gate, not the attention core -- and the engine's
+`MSAColumnAttention` `cuda` backend refuses an MSA below 128 rows outright, its query tile being the depth. So the
+backend is a function of the input, not of the card: `msa_ops.msa_depths(feats)` reports the three depths and
+`msa_ops.msa_backend_for(rows)` is the rule (`pytorch` below 128 rows, `cuda` from there), with
+`msa_ops.replace_msa_ops` as the seam. For a BindCraft trajectory it answers `pytorch` for both attentions, which is
+what the model already runs.
+
+Two switches exist because ColabDesign's AlphaFold is not stock AlphaFold, and BindCraft runs ColabDesign's:
+`globals.mask_template_interchain` (AlphaFold restricts the template embedder to intra-chain pairs; ColabDesign's
+`rm_template_ic` is off, so this port's default is no restriction) and `globals.stop_rot_gradient` (AlphaFold cuts the
+gradient through the structure module's backbone rotations between layers; ColabDesign has that `stop_gradient`
+commented out and BindCraft descends what comes through, so this port's default is to let it through). The second one
+changes no forward value at all -- only the backward.
+
+### Checked, against ColabDesign's own AlphaFold
+
+The oracle is the JAX model BindCraft actually runs (ColabDesign's `modules_multimer`, float32, dropout off, the
+released `model_1_multimer_v3` parameters), on the real design input: PD-L1 chain A (115 residues) plus a 100-residue
+binder, hotspot 56, one template, single sequence, no recycling. Every Evoformer block's output was captured by running
+the haiku model eagerly with its `layer_stack` scan replaced by a Python loop over the same parameter slices; that
+rewrite is itself checked -- eager against ColabDesign's own jitted call agrees to 3.3e-04 on pLDDT and 0.020 A RMSD on
+the coordinates, which is the floor any comparison can reach.
+
+| quantity | rms | max | reference rms |
+|---|---|---|---|
+| Evoformer block 0, msa / pair | 2.0e-03 / 4.3e-03 | 5.8e-02 / 8.0e-02 | 13.34 / 16.69 |
+| Evoformer block 11, msa / pair | 3.3e-03 / 8.0e-03 | 1.4e-01 / 1.6e-01 | 25.62 / 24.38 |
+| Evoformer block 23, msa / pair | 4.7e-03 / 8.7e-03 | 1.5e-01 / 1.8e-01 | 31.97 / 27.86 |
+| Evoformer block 35, msa / pair | 6.3e-03 / 1.2e-02 | 1.9e-01 / 2.8e-01 | 35.98 / 26.11 |
+| Evoformer block 47, msa / pair | 7.3e-03 / 1.1e-02 | 2.4e-01 / 7.6e-01 | 20.75 / 14.69 |
+| `single` | 8.1e-02 | 1.91 | 271.1 |
+| `pair` | 1.1e-02 | 7.6e-01 | 14.69 |
+| `distogram_logits` | 2.0e-03 | 9.9e-02 | 4.90 |
+| `aligned_error_logits` | 1.9e-03 | 1.0e-01 | 4.40 |
+| `plddt` (0..1) | 9.4e-05 | 3.3e-04 | 0.636 |
+| `pae` (A) | 3.4e-03 | 4.2e-02 | 20.75 |
+| atom37 coordinates (A), 1690 real atoms | **0.031 A RMSD** | 0.214 A | -- |
+
+and `ptm` 0.5424236 against 0.5424119, `iptm` 0.1378880 against 0.1378758. Relative to each tensor's own rms the trunk
+agrees to 1.3e-04 .. 1.5e-04 (msa) and 2.6e-04 .. 7.7e-04 (pair) and does not drift with depth; pLDDT's max deviation,
+3.3e-04, is exactly the floor above. The feature builder is checked separately: `binder_features` reproduces every one
+of ColabDesign's structural features for this input bit for bit (max difference 0.0).
+
+**The gradient.** A forward that agrees is not enough: the design loop descends `d(loss)/d(soft_sequence)`. Taking mean
+pLDDT as the loss and `jax.grad` on the same JAX model, against `backward()` here, over the whole `[215, 20]` gradient.
+The reference matters: XLA runs an fp32 dot at TF32 on a GPU unless told otherwise, and PyTorch does not, so the JAX
+gradient was taken twice, at XLA's default precision and at `jax_default_matmul_precision="highest"` -- the second is
+the one computing the same arithmetic as this port.
+
+| | rms | max | cosine | norms |
+|---|---|---|---|---|
+| this port vs JAX at **highest** precision | 1.2e-04 | 1.3e-03 | **0.9979** | 0.12034 vs 0.12186 |
+| this port vs JAX at XLA's default (TF32) | 3.1e-04 | 4.0e-03 | 0.9863 | 0.12034 vs 0.12401 |
+| *control*: JAX against JAX, the two precisions | 2.9e-04 | 4.1e-03 | 0.9882 | 0.12401 vs 0.12186 |
+| this port before the `stop_rot_gradient` fix | 2.1e-03 | 2.1e-02 | 0.248 | 0.07944 vs 0.13298 |
+
+Read the first and third rows together: **this port's gradient is closer to the JAX model than the JAX model is to
+itself** run at the other matmul precision, against a gradient whose own rms is 1.9e-03. The loss itself comes out bit
+for bit the same -- `0.5578859448432922` in both -- and each implementation repeats itself exactly within a process. The
+last row is why `stop_rot_gradient` exists and why the backward was checked rather than assumed: the forward agreed to
+3.3e-04 with the rotation gradient cut or not, and only the gradient showed the difference.
+
+The backward runs with OpenFold's activation checkpointing on (`set_activation_checkpointing(1)`): at 215 tokens, one
+plain autograd graph over 48 Evoformer blocks does not fit in 80 GiB, and with checkpointing the whole backward peaks at
+3.5 GiB. JAX pays the same with `use_remat`.
+
+### Not checked
+
+Dropout is wired (`forward(..., dropout=True)`) and its rates and placement are AlphaFold's -- 0.15 shared row-wise on
+the MSA row attention, 0.25 shared row-wise on each of the four pair operations, none anywhere else -- but it is not
+checked numerically: two implementations cannot draw the same masks, so there is nothing to compare sample for sample.
+Recycling beyond the first pass, the other four parameter sets, bfloat16, and speed are all unmeasured; this round was
+about the forward and the gradient being right, not fast.

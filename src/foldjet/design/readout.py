@@ -17,6 +17,17 @@ that reading, written once:
   prediction, which is what lets :class:`foldjet.design.af2.AF2Output` be one without
   importing anything from here.
 
+**Not** :class:`foldjet.prediction.Prediction`, and the two should stay apart.
+That one is what every predictor in this repo *returns*, for a writer, a scorer
+or a benchmark to read, and it is built for that: ``coords`` is required and
+validated as ``(n_samples, n_atoms, 3)``, every confidence head must match that
+sample axis, and the record is frozen and checked on construction. A design step
+has no sample axis, folds one thing, may not run the structure module at all --
+so ``distogram_logits`` is what it cannot do without, not ``coords`` -- carries
+tensors that are on the autograd graph, and builds one of these on every one of
+a few hundred steps. Merging the two would mean dropping the validation that
+makes the first one worth having.
+
 ``AF2Output`` is kept as an alias of :class:`Prediction` so that code written against
 that name while there was only AlphaFold 2 keeps working. The alias is NOT
 :class:`foldjet.design.af2.AF2Output`: that class is the AF2 network's own output and
