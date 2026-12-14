@@ -60,9 +60,10 @@ class EngineConfig(BaseModel):
     #: Ops that take another backend than ``Config.backend``: ``{op: backend}``, ops
     #: from ``backends.OPS``.
     ops: dict[str, str] = Field(default_factory=dict)
-    #: An op the backend has no kernel for: ``fallback`` runs the PyTorch reference and
-    #: logs one line, ``error`` raises.
-    unsupported: Literal["fallback", "error"] = "fallback"
+    #: A call the backend refuses: ``fallback`` runs the next backend of the engine
+    #: ladder that takes it (cuda -> triton -> pytorch) and logs one line; ``pytorch``
+    #: runs the PyTorch reference directly (no Triton in the run); ``error`` raises.
+    unsupported: Literal["fallback", "pytorch", "error"] = "fallback"
     #: Residual engine modules whose every parameter is ~1e-37 (Protenix v1's
     #: confidence head, 35 / 30 trunk blocks) return their input at inference instead
     #: of running (``modules.dense.dead``); ``False`` runs them all (a bit-exact A/B,

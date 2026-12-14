@@ -45,6 +45,11 @@ Source pins and original licenses are retained in each model's `SOURCE.json` and
 - OpenDDE checkpoint and CCD assets: Hugging Face revision
   `eddd563ce96571f784012edd8f045181c8f8627d`; checkpoint SHA256
   `7b826620390afad877ee2babc6a4d0df81b94d3a0be030959853d6a7da0807cc`.
+- OpenDDE-v2: code `bc9ebfa96f775b882e401cec708200b11ecb9588` (v2.0.0 + licence
+  edits); weights Hugging Face revision `e37b53cd1a703bb96a51daa48981126721768369`,
+  `checkpoints/v2/opendde_v2.pt` SHA256
+  `7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492`
+  (OpenDDE-v2 Community License, not redistributed).
 
 The upstream source trees are retained for provenance. Unused upstream training,
 web-service, search and optional ESM utilities are not qualified FoldJet APIs.
@@ -53,6 +58,64 @@ Only the packaged loaders and inference commands described here are supported.
 Current CCD and module-boundary status is recorded in
 [code unification](../archive/CODE-UNIFICATION-20260913.md). The original port validation
 below establishes execution, not complete migration to team-gm blocks.
+
+## OpenDDE-v2 — 2026-12-14
+
+`opendde-v2` is OpenDDE 2.0.0's `opendde_v2` (Aureka, 1,021 M parameters) as the
+`OPENDDE_V2` row of `modules/dense/spec.py`: OpenDDE at a 512-channel single and pair
+(16 pair heads, c_z / 32), a 256-wide diffusion pair and a 512-wide diffusion single
+(the denoiser conditions on c_s), plus OpenDDE's distance-constraint embedder (one
+no-bias 5 -> 512 projection into z_init, added only when a batch carries
+`distance_constraint`). Its weights are under the OpenDDE-v2 Community License
+([LICENSES.md](LICENSES.md#model-weights)); the code it was read from is Apache-2.0
+(`provenance/opendde-v2/SOURCE.json`).
+
+**Conversion.** `converters/opendde.py` (`opendde_v2`) reads every one of the
+release's 4,483 tensors (bf16 in the file, exact in fp32) or refuses; the two frozen
+confidence distance-bin buffers map to no record and are checked against FoldJet's
+39 bins instead (v1's fp32 `arange` drift and v2's bf16 `999424` last edge are within
+the 1e-4 A tolerance). 484 records, then a strict miniworld conversion (4,401 keys);
+converting twice is byte-identical (`compare_conversion.py opendde_v2`), and v1 still
+converts byte-identical to its lock with the stricter converter.
+
+**One convention changed between OpenDDE 1.x and 2.0.0.** With no template, 2.0.0
+builds four dummy templates that are all gap-typed (aatype 31, token mask off) where
+the 1.x code v1 is pinned to padded one gap template and class-zero slots, so the
+row sets `empty_template_gap="all"`. Found by stage capture: z_init matched the
+release to 7e-8, the template term was 7.3% rel rms off.
+
+**Trunk against the release** (5I28, no MSA, fp32 both sides, TF32 off, the release's
+own `s_inputs` fed to FoldJet's trunk since the atom-encoder part differs by the
+random reference pose; `rel rms` = rms error / rms of the release tensor):
+
+| comparison | s_init | trunk single | trunk pair |
+|---|---:|---:|---:|
+| 1 pass, engine `pytorch` | 7.0e-8 | 3.6e-7 | 1.2e-6 |
+| 4 passes, engine `pytorch` | 7.0e-8 | 3.7e-7 | 1.2e-6 |
+| 4 passes, engine kernels (`miniworld`, fp32) | 7.0e-8 | 3.4e-4 | 1.2e-6 |
+
+**Folds against the release** (`foldjet validate`, the reference conditions: no MSA,
+4 passes, 200 steps, 5 samples, seeds 0-2, fp32, release references in
+`tests/release_references/<target>/opendde-v2/`): all three PASS.
+
+| target | pLDDT rel / ours | RMSD ours-rel (rel-rel) | placement ours-rel (rel-rel) | ligand geometry rel / ours |
+|---|---|---|---|---|
+| 5I28 | 67.03 / 67.28 | 2.04 (2.03) | - | - |
+| 3PTB | 95.06 / 94.87 | 0.21 (0.22) | 0.24 (0.21) | 0.025 / 0.025 |
+| 1A1K | 91.12 / 91.02 | 11.01 (9.57) | 7.83 (6.56) | - |
+
+**Engine (foldjet-engine 1.0.3, H100).** Every class runs `cuda` except three the
+kernels do not build for v2's shapes: `MSAPairWeightedAveraging` (d_msa 128, d_pair
+512, 8 x 8), `AttentionPairBias` with 8 heads x d_single 512 (the structural-token
+refiner) and `TokenDiTProtenix` with d_cond 512. Under the default
+`engine.unsupported: fallback` the engine ladder serves them on Triton;
+`engine.unsupported: pytorch` (added with this model) runs the PyTorch reference
+instead. [ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md) (U-backend), request R28.
+
+**Not done.** No input front-end for `distance_constraint` (the embedder is built,
+loaded and applied when a batch carries the tensor, but no input format sets it);
+`opendde_v2_co.pt` (the design-optimized checkpoint) is not in the catalog; no MSA
+or template condition was compared; `MODEL_COST` has no row (the AF3 fit is used).
 
 ## Installation candidates — 2026-10-28
 
