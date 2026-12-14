@@ -2,7 +2,8 @@
 
 Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training**,
 **PXDesign binder design**, **BoltzDesign1 hallucination** and **BoltzGen binder design** (all below). Not connected: MPNN
-sequence generation (autoregressive sampling), BindCraft.
+sequence generation (autoregressive sampling), and RFdiffusion2, Caliby and BindCraft, each measured first and left
+upstream's for the reasons under "Looked at and not connected".
 
 ## Engine
 
@@ -590,3 +591,37 @@ token mask and a masked row still attends over the real ones. The two agree wher
 value reaches no real row (the triangle multiplication zeroes its factors, the attentions drop it as a key, the transition
 is elementwise) and every loss BoltzDesign1 descends masks it -- so the rows that differ are rows nothing reads. Over two
 released-width blocks with a ragged mask: the whole pair 8.3e-02, the unmasked block 3.8e-07.
+
+## Looked at and not connected
+
+Three models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are
+properties of the models, not of a day's work, and the measurements are what would have to change for the answer to change.
+None of them has a `foldjet.design` module.
+
+**RFdiffusion2.** Its trunk is RoseTTAFold2-AllAtom, not a Pairformer. The triangle multiplication carries sixteen leaves,
+six of them bias vectors that the engine's bias-free blocks have no slot for; `BiasedAxialAttention`, 54-60 % of the pair
+block, is a different contraction over a different axis and has no engine equivalent at all. The H100 triangle-multiplication
+kernel refuses `d_hidden=32`, which is the width RFdiffusion2 runs, and the engine's pytorch reference at that width is
+slower than upstream's own torch implementation. RFdiffusion1 and RFantibody have no triangle multiplication in their design
+models at all. Upstream also pins torch 2.4 with DGL and PyRosetta, which cannot share a process with the engine's torch.
+
+**Caliby.** The whole release is 3.9 M parameters and all of it is `CalibyMPNN`: a small network in front of a very heavy
+discrete sampler. On an H100, over a 231-residue complex with upstream's defaults, 92.8 % of a 6.80 s run is the Potts DLMC
+sweep (the chroma low-complexity penalty 37.7 %, the Potts energy 12.4 %, the sweep body and its per-sweep host sync the
+rest). The model runs once an input; the sampler runs five hundred times a sequence, so no setting makes the network hot --
+at one sequence instead of eight the sweep is still 69.2 %. The three encoder layers are the only module the engine can
+take, they map onto `mpnn.layers.EncoderLayer` leaf for leaf and agree with upstream's fp32 to 3.2e-07, and they are
+**0.015 % of the run**: 231 tokens over 48 neighbours is launch-bound for the engine's kernels, which come out 0.81x
+(`triton` 0.35x). The engine's MPNN family has no sm_90 build either, so on an H100 the only backend is the one this guide
+calls a bug. Connecting Caliby means giving the engine a Potts sweep kernel family, which is engine work, not a connector.
+
+**BindCraft.** 95.6 % of a 211.9 s hallucination trajectory (PD-L1, a 100-residue binder, 215 tokens) is AlphaFold2 under
+JAX, and 61.2 % of it is XLA compilation, which no kernel replaces. The engine's pair kernels are genuinely faster than
+AF2's at that size -- triangle multiplication 1.81x, triangle attention 1.77x, transition 1.90x on the forward -- and the
+pair operations are 81.7 % of an Evoformer iteration. It still does not pay, for two independent reasons. The boundary:
+`jax.dlpack` is zero-copy only outside `jit`, jax 0.6.0 has no in-`jit` device callback, and BindCraft's design step is one
+`jit(value_and_grad(...))` program, so the only way out is `pure_callback` -- a host round trip that takes one triangle
+multiplication's forward and backward from 1.80 ms to 52.03 ms. A step crosses it 240 times: 12.5 s against the 0.389 s
+measured, 32x slower. The ceiling: even at zero boundary cost, 1.27x on an Evoformer iteration is 1.08x on the trajectory.
+On top of that AF2's weights cannot be tied, only copied and reshaped, and its six bias leaves have no slot in the engine's
+bias-free linears. The paying change here is a compilation cache, which has nothing to do with the engine.
