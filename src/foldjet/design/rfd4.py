@@ -1311,7 +1311,7 @@ def undrawn_weights() -> Iterator[None]:
     inner = Proteina.from_pretrained
     saved = Proteina.__dict__["from_pretrained"]
 
-    def from_pretrained(*args: Any, **options: Any) -> Any:  # noqa: ANN401
+    def from_pretrained(*args: Any, **options: Any) -> Any:
         with _no_draws():
             return inner(*args, **options)
 
@@ -1341,6 +1341,41 @@ def _no_draws() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def unpinned_batches() -> Iterator[None]:
+    """Build upstream's generation dataloader without pinned batches, for the captures.
+
+    ``rfproteina.generate`` builds its loader with ``pin_memory=True`` and
+    ``num_workers`` from the configuration (``inference.yaml``: **4**), so torch pins
+    every fetched batch in a thread of its own. A pinned host allocation is prohibited
+    device-wide while a CUDA graph is capturing, and this pipeline captures whenever a
+    padded length appears for the first time -- which is not only the first batch. A
+    fetch that lands on one of those captures raises
+    ``cudaErrorStreamCaptureUnsupported`` inside the pin-memory thread, and
+    ``capture_error_mode="thread_local"`` does not help: it keeps the capture from
+    blaming the other thread, it does not make the allocation legal. BoltzGen's loader
+    showed exactly this at the first design count that asks for a worker
+    (docs/guides/DESIGN.md), and upstream's own default here asks for four.
+
+    So while the engine's graphs are on, the loader is built unpinned. What a batch
+    carries to the device is small next to a trunk step, and the alternative is a run
+    that stops in the middle. PXDesign needs none of this: its
+    ``get_inference_dataloader`` passes no ``pin_memory`` at all, so there is no thread.
+    """
+    from rfproteina import generate as upstream
+
+    inner = upstream.DataLoader
+
+    def data_loader(*args: Any, **options: Any) -> Any:
+        return inner(*args, **{**options, "pin_memory": False})
+
+    upstream.DataLoader = data_loader
+    try:
+        yield
+    finally:
+        upstream.DataLoader = inner
+
+
+@contextlib.contextmanager
 def generation_context(
     *,
     weights: Path,
@@ -1366,5 +1401,9 @@ def generation_context(
         if engine
         else contextlib.nullcontext([])
     )
-    with contextlib.nullcontext() if draw else undrawn_weights(), trunk as runners:
+    with (
+        contextlib.nullcontext() if draw else undrawn_weights(),
+        unpinned_batches() if engine and graph else contextlib.nullcontext(),
+        trunk as runners,
+    ):
         yield runners

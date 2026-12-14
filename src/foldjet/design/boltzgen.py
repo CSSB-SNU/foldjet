@@ -548,9 +548,19 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     Nothing else about the loader is touched, and the padding, the batching and the
     featurisation are upstream's.
 
-    It is also why ``capture_error_mode`` matters either way: at 0 workers there is no
-    pin-memory thread for a capture to collide with, but a run that asks for workers
-    still has one.
+    .. _UNPINNED:
+
+    **A worker's pinned batches and a capture do not mix.** With a worker, torch pins
+    each fetched batch in a *thread*; at zero workers the same pinning happens inline in
+    the main thread, between steps, where a capture can never overlap it. A pinned host
+    allocation is prohibited device-wide while a graph is capturing, so the thread's
+    `pin_memory` lands on `cudaErrorStreamCaptureUnsupported` the moment a fetch runs
+    next to a capture of a new shape -- 100 designs (25 items, the first count that asks
+    for a worker) raised it in every repeat, in both arms, before and after an unrelated
+    prefetch experiment. ``capture_error_mode="thread_local"`` keeps the capture from
+    blaming the fetching thread; it cannot make the allocation legal. So a loader that
+    ends up with a worker has its pinning turned off here: what these batches carry to
+    the device is small, and a run that finishes is worth more than a pinned copy.
     """
     from boltzgen.task.predict import data_from_yaml as upstream  # noqa: PLC0415
 
@@ -567,7 +577,10 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             items = getattr(self, "predict_set", None)
             if items is not None:
                 self.num_workers = workers_for(len(items))
-        return inner(self)
+        loader = inner(self)
+        if getattr(loader, "num_workers", 0) and getattr(loader, "pin_memory", False):
+            loader.pin_memory = False  # see UNPINNED
+        return loader
 
     upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
     try:

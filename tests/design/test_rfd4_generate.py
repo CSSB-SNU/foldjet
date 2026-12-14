@@ -165,6 +165,29 @@ def test_a_draw_a_strict_assigning_load_replaces_is_skipped():
         assert torch.equal(undrawn.state_dict()[name], tensor)
 
 
+def test_the_generation_loader_is_built_without_pinned_batches():
+    """A pinned allocation is forbidden while a graph captures, and upstream's loader
+    pins in a thread of its own; inside the context it does not."""
+    upstream = pytest.importorskip("rfproteina.generate")
+    saved = upstream.DataLoader
+    asked = {}
+
+    class Loader:
+        def __init__(self, dataset=None, **options) -> None:  # noqa: ANN003
+            asked.update(options)
+
+    upstream.DataLoader = Loader
+    try:
+        with rfd4.unpinned_batches():
+            upstream.DataLoader([], num_workers=4, pin_memory=True)
+            assert asked["pin_memory"] is False  # the thread never starts
+            assert asked["num_workers"] == 4  # and the worker count is upstream's
+        upstream.DataLoader([], num_workers=4, pin_memory=True)
+        assert asked["pin_memory"] is True  # the release's own again
+    finally:
+        upstream.DataLoader = saved
+
+
 def test_the_load_that_skips_the_draw_is_the_releases_own_again_after():
     """``undrawn_weights`` patches one classmethod and puts it back."""
     proteina = pytest.importorskip("rfproteina.proteina")

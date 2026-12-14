@@ -877,6 +877,12 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     ``workers="upstream"`` to leave ``--num_workers`` alone, or an integer to fix it.
     The dataset, the sampler, the batching and the featurisation are upstream's; only
     how many processes read them changes, and the designs do not.
+
+    A worker here brings no pin-memory thread, which is why nothing else is needed:
+    ``pxdesign.data.infer_data_pipeline.get_inference_dataloader`` builds its
+    ``DataLoader`` with no ``pin_memory`` argument at all. Where a loader does pin --
+    BoltzGen's, and RFD4's four workers -- the pinning has to come off before a capture
+    can be safe (:func:`foldjet.design.rfd4.unpinned_batches`, docs/guides/DESIGN.md).
     """
     from pxdesign.runner import inference as upstream
 
