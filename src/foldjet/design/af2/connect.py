@@ -26,7 +26,8 @@ What moves, and where the seam is cut (:mod:`foldjet.design.af2.pair_ops`,
   (``residual=None``) and nothing here owns a residual. It runs the engine's ``pytorch``
   backend with fp32 masters under a bf16 activation, which is where its speed comes
   from, not from a kernel: :func:`opm_backend_for` says why.
-* **the two MSA attentions** of every Evoformer and extra-MSA block. These are swapped
+* **the two MSA attentions** of every Evoformer and extra-MSA block, *when a kernel
+  serves them*. These are swapped
   one at a time, because AlphaFold's own ``dropout_wrapper`` sits between them and
   their residual: the wrapper hands back ``engine(m) - m``, the update OpenFold's block
   expects, which is exact (Sterbenz) at the depths a design run has.
@@ -46,9 +47,14 @@ tri_mul_out / in   cuda        cuda        **pytorch**
 tri_att_start/end  cuda        cuda        cuda
 pair_transition    cuda        cuda        cuda
 outer_product_mean pytorch     pytorch     --
-msa_att_row        pytorch     pytorch     --
-msa_att_col        pytorch     pytorch     --
+msa_att_row        *upstream*  *upstream*  --
+msa_att_col        *upstream*  *upstream*  --
 =================  ==========  ==========  ==========
+
+``upstream`` means the module is not moved at all: at a design run's two rows no MSA
+kernel is reachable, and the engine's reference measures slower than OpenFold's own
+(:func:`_move_msa`). An explicit ``backend="pytorch"`` connect moves them anyway -- that
+is the verification mode.
 
 The template stack's ``pytorch`` triangle multiplication is the one hole left, and it
 is a width: the H100 bias kernels are built for ``d_pair = d_hidden = 128`` only
@@ -811,13 +817,31 @@ def _pair_dropout(owner: nn.Module) -> float:
 # ------------------------------------------------------------------- the MSA attentions
 
 
-def _engine_msa_op(block: nn.Module, name: str, backend: str) -> tuple[nn.Module, str]:
+def _msa_op_backend(block: nn.Module, name: str, backend: str) -> str:
+    """Which backend one MSA attention would take, without building anything.
+
+    The backend follows the MSA's own depth
+    (:func:`~foldjet.design.af2.msa_ops.msa_backend_for`), read off the module's widths
+    and the block's place, not off the card: at a design run's two rows every one of
+    them is ``"pytorch"``, and nothing here is special-cased for that.
+    ``MSAColumnGlobalAttention`` has no engine kernel of its own at any depth -- the
+    whole class is the reference.
+    """
+    if backend == "pytorch":
+        return "pytorch"
+    upstream = getattr(block, name)
+    if name == "msa_att_col" and not hasattr(upstream, "_msa_att"):
+        return "pytorch"
+    return msa_backend_for(_msa_rows(block), column=name == "msa_att_col")
+
+
+def _engine_msa_op(
+    block: nn.Module, name: str, want: str
+) -> tuple[nn.Module, str]:
     """Build and tie one engine MSA attention for ``getattr(block, name)``.
 
-    Returns the engine module and the backend it took. The backend follows the MSA's
-    own depth (:func:`~foldjet.design.af2.msa_ops.msa_backend_for`), read off the
-    module's widths and the block's place, not off the card: at a design run's two
-    rows every one of them is ``"pytorch"``, and nothing here is special-cased for that.
+    Returns the engine module and the backend it took (``want``,
+    :func:`_msa_op_backend`'s answer).
     """
     from foldjet_engine.modules.msa import (  # noqa: PLC0415
         MSAColumnAttention,
@@ -826,9 +850,6 @@ def _engine_msa_op(block: nn.Module, name: str, backend: str) -> tuple[nn.Module
     )
 
     upstream = getattr(block, name)
-    rows = _msa_rows(block)
-    column = name == "msa_att_col"
-    want = "pytorch" if backend == "pytorch" else msa_backend_for(rows, column=column)
     if name == "msa_att_row":
         cls, leaves = MSARowAttentionWithPairBias, connector.Leaves(MSA_ROW)
         args = (upstream.c_in, upstream.c_z, upstream.no_heads, upstream.c_hidden)
@@ -838,9 +859,6 @@ def _engine_msa_op(block: nn.Module, name: str, backend: str) -> tuple[nn.Module
     else:
         cls, leaves = MSAColumnGlobalAttention, connector.Leaves(MSA_COLUMN_GLOBAL)
         args = (upstream.c_in, upstream.no_heads, upstream.c_hidden)
-        # MSAColumnGlobalAttention has no engine kernel of its own: the whole class is
-        # the reference, whatever the depth.
-        want = "pytorch"
     engine = connector.on_meta(lambda: cls(*args, p_drop=0.0, backend=want))
     connector.tie(
         [engine],
@@ -1090,14 +1108,31 @@ def _move_opm(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
 
 
 def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
-    """Move every MSA attention of the Evoformer and extra-MSA stacks."""
+    """Move every MSA attention a kernel serves; leave the rest where they are.
+
+    At a design run's two rows :func:`_msa_op_backend` answers ``"pytorch"`` for every
+    one of them, and then there is nothing to move *for*: the engine's reference does
+    upstream's own arithmetic with a wrapper and a subtraction around it, which measures
+    **slower** than upstream (``MSARowAttentionWithPairBias`` 22.6 -> 48.4 ms over one
+    step's 104 calls, ``MSAColumnAttention`` 10.4 -> 34.0 ms; see
+    ``docs/guides/DESIGN.md``). So one no kernel serves is left upstream, and is
+    reported as ``"upstream"``.
+
+    An explicit ``backend="pytorch"`` connect is the exception: that is the verification
+    mode, which wants every module on the engine's reference whatever it costs.
+    """
     count = 0
     for kind, index, name, block in list(iter_msa_ops(af)):
-        engine, taken = _engine_msa_op(block, name, backend)
+        want = _msa_op_backend(block, name, backend)
+        key = f"msa.{kind}.{index}.{name}"
+        if want == "pytorch" and backend != "pytorch":
+            move.note(key, "upstream")
+            continue
+        engine, taken = _engine_msa_op(block, name, want)
         target = getattr(block, name)
         wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
         move.take(target, wrap, engine)
-        move.note(f"msa.{kind}.{index}.{name}", taken)
+        move.note(key, taken)
         count += 1
     return {"msa": count}
 

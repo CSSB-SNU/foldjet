@@ -31,6 +31,7 @@ from foldjet.design.af2.connect import (
     _engine_opm,
     _engine_pair_blocks,
     _Masks,
+    _msa_op_backend,
     _opm_forward,
     _run,
     _takes_residual_flag,
@@ -708,6 +709,34 @@ def test_the_fp32_streams_add_is_the_unfused_chain(live_model):
     assert torch.allclose(fused, chain, atol=1e-6)
     # and the masked rows of the transition's update really were dropped
     assert not torch.equal(fused, pair)
+
+
+def test_an_msa_attention_no_kernel_serves_is_left_upstream(small_model):
+    # at a design run's depth every MSA attention answers "pytorch", and then moving it
+    # buys nothing and costs time (DESIGN.md): connect leaves it where it is, unless the
+    # caller asked for the reference explicitly, which is the verification mode
+    _, _, name, block = next(iter_msa_ops(small_model))
+    assert _msa_op_backend(block, name, "cuda") == "pytorch"
+    assert _msa_op_backend(block, name, "pytorch") == "pytorch"
+    blocks = {id(b): b for _, _, _, b in iter_msa_ops(small_model)}.values()
+    for b in blocks:  # a folding-depth MSA, where the row attention's kernel is reached
+        b._foldjet_msa_rows = MSA_KERNEL_MIN_ROWS
+    assert _msa_op_backend(block, "msa_att_row", "cuda") == "cuda"
+    # ... but the extra-MSA stack's global column attention has no kernel at any depth
+    extra = [b for b in blocks if not hasattr(b.msa_att_col, "_msa_att")]
+    assert extra
+    for b in extra:
+        assert _msa_op_backend(b, "msa_att_col", "cuda") == "pytorch"
+    for b in blocks:
+        del b._foldjet_msa_rows  # the fixture is shared
+
+    report = {}
+    with connect(small_model, backend="cuda", parts=["msa"], report=report) as moves:
+        assert moves == {"msa": 0}
+        assert set(report.values()) == {"upstream"}
+    with connect(small_model, backend="pytorch", parts=["msa"], report=report) as moves:
+        assert moves["msa"] == 2 * (EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS)
+        assert set(report.values()) == {"pytorch"}
 
 
 # ------------------------------------------------------------- the outer product mean
