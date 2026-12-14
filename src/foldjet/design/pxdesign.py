@@ -388,6 +388,50 @@ def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     return forward
 
 
+def _one_sample_encoder(encoder: torch.nn.Module):
+    """Upstream's atom attention encoder over ONE sample's trunk single and pair.
+
+    The sampler hands the encoder the trunk single and pair expanded over the samples
+    (``expand_at_dim``: a stride-0 view), and the encoder then norms, projects and
+    broadcasts them into the atom pair once per sample -- the same values written
+    ``N_sample`` times. At 64 designs a call that was 14.6 ms of a 56 ms step, over a
+    2.4 GiB read of the same pair.
+
+    Taking the one sample back out of those two inputs computes them once. What comes
+    out keeps the samples wherever they differ: the token representation and the atom
+    single are built from the noisy coordinates, which are per sample. The atom
+    conditioning and the trunked atom pair come back with one sample, which is what the
+    engine's atom blocks take (:func:`_one_trunked_pair`) -- so this part needs
+    ``encoder_atom`` and ``decoder_atom``, the two that read them.
+    """
+    inner = encoder.forward
+
+    def forward(input_feature_dict, r_l=None, s=None, z=None, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        return inner(
+            input_feature_dict,
+            r_l,
+            _one_sample(s, "the trunk single"),
+            _one_sample(z, "the trunk pair"),
+            *args,
+            **kwargs,
+        )
+
+    return forward
+
+
+def _one_sample(x: torch.Tensor | None, what: str) -> torch.Tensor | None:
+    """``x`` with its sample axis narrowed to one, if the samples share it."""
+    if x is None or x.dim() < _PAIR_DIMS or x.shape[0] == 1:
+        return x
+    if x.stride(0) != 0:
+        msg = (
+            f"{what} {tuple(x.shape)} is not one broadcast over the samples "
+            f"({x.stride()}): the encoder cannot build its pair once for them"
+        )
+        raise ValueError(msg)
+    return x[:1]
+
+
 #: The transformers :func:`connect` moves: ``name -> (where the module sits under the
 #: diffusion module, the stack builder, the forward)``.
 _PARTS = (
@@ -404,10 +448,15 @@ _PARTS = (
         engine_atom_transformer,
         _engine_atom_forward,
     ),
+    # no stack of its own: upstream's encoder, over one sample of the trunk
+    ("encoder_pair", ("atom_attention_encoder",), None, _one_sample_encoder),
 )
 
 #: The names :func:`connect` takes.
 PARTS = tuple(name for name, *_ in _PARTS)
+
+#: A part that only works with others (the two that read what it narrows).
+_NEEDS = {"encoder_pair": ("encoder_atom", "decoder_atom")}
 
 
 @contextlib.contextmanager
@@ -420,16 +469,20 @@ def connect(
     """Run ``model``'s diffusion transformers on the engine for the duration.
 
     ``model``: PXDesign's ``ProtenixDesign``. ``parts``: which of :data:`PARTS` to move
-    (all of them by default). Yields ``{part: blocks moved}``. The module objects stay
-    upstream's (their parameters, their place in the model): only the ``forward`` the
-    sampler calls is the engine's, so upstream's conditioning, pair construction,
-    sampler and dumper are untouched.
+    (all of them by default). Yields ``{part: blocks moved}``, 0 for a part that moves
+    no blocks (``encoder_pair``). The module objects stay upstream's (their parameters,
+    their place in the model): only the ``forward`` the sampler calls is the engine's,
+    so upstream's conditioning, sampler and dumper are untouched.
     """
     wanted = set(PARTS) if parts is None else set(parts)
     unknown = sorted(wanted - set(PARTS))
     if unknown:
         msg = f"PXDesign has no part {unknown}; known: {list(PARTS)}"
         raise ValueError(msg)
+    for name, needs in _NEEDS.items():
+        if name in wanted and not wanted.issuperset(needs):
+            msg = f"the {name} part needs {list(needs)}, which this call does not move"
+            raise ValueError(msg)
     moved: dict[str, int] = {}
     restore: list[tuple[torch.nn.Module, object]] = []
     try:
@@ -439,10 +492,10 @@ def connect(
             module = model.diffusion_module
             for step in path:
                 module = getattr(module, step)
-            stack = build(module, backend=backend)
+            stack = None if build is None else build(module, backend=backend)
             restore.append((module, module.forward))
-            module.forward = wrap(stack, module)
-            moved[name] = len(stack.blocks)
+            module.forward = wrap(module) if stack is None else wrap(stack, module)
+            moved[name] = 0 if stack is None else len(stack.blocks)
         yield moved
     finally:
         for module, original in restore:

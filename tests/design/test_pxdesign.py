@@ -213,7 +213,12 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
     with torch.no_grad():
         theirs, their_atoms = module(a, s, z), atom(q, c, p)
         with pxdesign.connect(model, backend="pytorch") as moved:
-            assert moved == dict.fromkeys(pxdesign.PARTS, BLOCKS)
+            assert moved == {
+                "token": BLOCKS,
+                "encoder_atom": BLOCKS,
+                "decoder_atom": BLOCKS,
+                "encoder_pair": 0,  # upstream's own encoder, over one sample
+            }
             assert _relative(module(a, s, z), theirs) < 1e-5
             assert _relative(atom(q, c, p), their_atoms) < 1e-5
         assert _relative(module(a, s, z), theirs) == 0.0
@@ -236,3 +241,17 @@ def test_only_the_parts_asked_for_are_moved():
         model, backend="pytorch", parts=["trunk"]
     ):
         pass
+    with pytest.raises(ValueError, match="encoder_pair part needs"), pxdesign.connect(
+        model, backend="pytorch", parts=["encoder_pair"]
+    ):
+        pass
+
+
+def test_the_trunk_is_narrowed_to_one_sample_only_when_it_is_broadcast():
+    """The encoder builds its pair once, from the one trunk the samples share."""
+    pair = torch.randn(TOKENS, TOKENS, D_PAIR, device="cuda")
+    shared = pair.expand(SAMPLES, TOKENS, TOKENS, D_PAIR)
+    assert pxdesign._one_sample(shared, "z").shape[0] == 1
+    assert pxdesign._one_sample(None, "z") is None
+    with pytest.raises(ValueError, match="not one broadcast over the samples"):
+        pxdesign._one_sample(shared.contiguous(), "z")
