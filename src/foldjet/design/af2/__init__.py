@@ -25,6 +25,7 @@ from .features import (
     to_device,
 )
 from .model import AF2Multimer, AF2Output, AF2ParamBank
+from .msa_ops import msa_backend_for, msa_depths
 
 __all__ = [
     "MODEL_NAMES",
@@ -35,6 +36,8 @@ __all__ = [
     "binder_features",
     "blank_features",
     "design_config",
+    "msa_backend_for",
+    "msa_depths",
     "sequence_features",
     "straight_through_onehot",
     "to_device",

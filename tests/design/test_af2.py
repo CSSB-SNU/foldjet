@@ -20,6 +20,14 @@ from foldjet.design.af2 import (
     sequence_features,
 )
 from foldjet.design.af2.features import straight_through_onehot
+from foldjet.design.af2.msa_ops import (
+    MSA_KERNEL_MIN_ROWS,
+    MSA_OPS,
+    iter_msa_ops,
+    msa_backend_for,
+    msa_depths,
+    replace_msa_ops,
+)
 from foldjet.design.af2.pair_ops import (
     PAIR_OPS,
     iter_pair_owners,
@@ -401,3 +409,38 @@ def test_bad_recycle_count_is_refused(small_model, feats):
     soft = torch.zeros(TARGET_LEN + BINDER_LEN, 20)
     with pytest.raises(ValueError, match="num_recycles"):
         small_model(feats, soft_sequence=soft, num_recycles=-1)
+
+
+def test_msa_depths_count_the_template_row(feats):
+    # ColabDesign's _prep_binder asks for one MSA row, and the extra-MSA stack is one
+    # masked row -- but AlphaFold-Multimer concatenates one row per template onto the
+    # MSA before the Evoformer, so the trunk sees two.
+    assert feats["msa_feat"].shape[0] == 1
+    assert feats["extra_msa"].shape[0] == 1
+    assert msa_depths(feats) == {"msa_feat": 1, "evoformer": 2, "extra_msa": 1}
+
+
+def test_the_msa_backend_follows_the_depth_not_the_card():
+    # at a design run's depth the call is launch-bound, and the engine's column
+    # attention refuses an MSA below 128 rows outright
+    assert msa_backend_for(2) == "pytorch"
+    assert msa_backend_for(2, column=True) == "pytorch"
+    assert msa_backend_for(64) == "pytorch"
+    assert msa_backend_for(MSA_KERNEL_MIN_ROWS) == "cuda"
+    assert msa_backend_for(256, column=True) == "cuda"
+
+
+def test_every_msa_attention_is_reachable_and_replaceable(small_model):
+    found = list(iter_msa_ops(small_model))
+    kinds = [k for k, _, _, _ in found]
+    assert kinds.count("evoformer") == 2 * EVOFORMER_BLOCKS
+    assert kinds.count("extra_msa") == 2 * EXTRA_MSA_BLOCKS
+    assert {n for _, _, n, _ in found} == set(MSA_OPS)
+
+    seen = []
+
+    def factory(kind, index, name, old) -> None:
+        seen.append((kind, index, name))
+
+    assert replace_msa_ops(small_model, factory) == 0
+    assert len(seen) == len(found)
