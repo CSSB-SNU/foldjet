@@ -230,11 +230,13 @@ def test_initial_sequence_and_model_sampling_match_the_recorded_trajectory():
     """Seeded the way upstream seeds, the draws come out in the same order."""
     z = np.load(Path(RECORD_DIRS[0]) / "schedule.npz")
     rows = json.loads(str(z["table"]))
-    params = hl.initial_sequence(100, seed=0, dtype=torch.float64)
+    rng = np.random.RandomState(0)  # one private stream: the init draw, then the sampling
+    params = hl.initial_sequence(100, rng=rng, dtype=torch.float64)
     first = torch.as_tensor(z["params_before"][0], dtype=torch.float64)[0]
     assert torch.allclose(params, first, atol=1e-12)
     loop = hl.Hallucination.__new__(hl.Hallucination)
     loop.num_models, loop.model_count, loop.sample_models = 1, 5, True
+    loop.rng = rng
     for row in rows[:125]:
         assert loop.model_numbers() == row["models"], row["k"]
 
