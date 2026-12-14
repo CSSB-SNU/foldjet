@@ -3,7 +3,7 @@
 Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training**,
 **PXDesign binder design**, **BoltzDesign1 hallucination**, **BoltzGen binder design** and **ef2inv gradient descent** (all
 below). Not connected: MPNN
-sequence generation (autoregressive sampling), and RFdiffusion2, Caliby and BindCraft, each measured first and left
+sequence generation (autoregressive sampling), and Caliby and BindCraft, each measured first and left
 upstream's for the reasons under "Looked at and not connected".
 
 ## Engine
@@ -720,16 +720,9 @@ classes at the released widths driven as the cookbook drives them, not `run.sh d
 
 ## Looked at and not connected
 
-Three models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are
+Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are
 properties of the models, not of a day's work, and the measurements are what would have to change for the answer to change.
 None of them has a `foldjet.design` module.
-
-**RFdiffusion2.** Its trunk is RoseTTAFold2-AllAtom, not a Pairformer. The triangle multiplication carries sixteen leaves,
-six of them bias vectors that the engine's bias-free blocks have no slot for; `BiasedAxialAttention`, 54-60 % of the pair
-block, is a different contraction over a different axis and has no engine equivalent at all. The H100 triangle-multiplication
-kernel refuses `d_hidden=32`, which is the width RFdiffusion2 runs, and the engine's pytorch reference at that width is
-slower than upstream's own torch implementation. RFdiffusion1 and RFantibody have no triangle multiplication in their design
-models at all. Upstream also pins torch 2.4 with DGL and PyRosetta, which cannot share a process with the engine's torch.
 
 **Caliby.** The whole release is 3.9 M parameters and all of it is `CalibyMPNN`: a small network in front of a very heavy
 discrete sampler. On an H100, over a 231-residue complex with upstream's defaults, 92.8 % of a 6.80 s run is the Potts DLMC
