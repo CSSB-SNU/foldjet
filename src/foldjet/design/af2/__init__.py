@@ -16,6 +16,7 @@ dataclass. See ``_openfold/NOTICE.md`` for what was taken and what was changed.
 """
 
 from .config import MODEL_NAMES, design_config
+from .connect import PAIR_KERNEL_WIDTHS, PARTS, backend_for_this_gpu, connect
 from .features import (
     aatype_features,
     binder_features,
@@ -29,12 +30,16 @@ from .msa_ops import msa_backend_for, msa_depths
 
 __all__ = [
     "MODEL_NAMES",
+    "PAIR_KERNEL_WIDTHS",
+    "PARTS",
     "AF2Multimer",
     "AF2Output",
     "AF2ParamBank",
     "aatype_features",
+    "backend_for_this_gpu",
     "binder_features",
     "blank_features",
+    "connect",
     "design_config",
     "msa_backend_for",
     "msa_depths",

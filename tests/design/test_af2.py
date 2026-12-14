@@ -7,17 +7,27 @@ model on the released AlphaFold-Multimer v3 parameters is a separate, weight-bou
 check; see docs/guides/DESIGN.md.
 """
 
+import copy
+
 import pytest
 import torch
 
 from foldjet.design.af2 import (
+    PAIR_KERNEL_WIDTHS,
     AF2Multimer,
     AF2Output,
     aatype_features,
     binder_features,
     blank_features,
+    connect,
     design_config,
     sequence_features,
+)
+from foldjet.design.af2.connect import (
+    PAIR_BLOCK,
+    PAIR_BLOCK_PACKED,
+    _engine_pair_blocks,
+    pair_backends,
 )
 from foldjet.design.af2.features import straight_through_onehot
 from foldjet.design.af2.msa_ops import (
@@ -444,3 +454,130 @@ def test_every_msa_attention_is_reachable_and_replaceable(small_model):
 
     assert replace_msa_ops(small_model, factory) == 0
     assert len(seen) == len(found)
+
+
+# --------------------------------------------------------------- the engine connector
+
+
+def test_the_pair_leaf_map_accounts_for_every_leaf_of_every_block(small_model):
+    # one map for all three stacks: the Evoformer and extra-MSA PairStack and the
+    # template block hold the five operations under the same five names
+    known = set(PAIR_BLOCK) | set(PAIR_BLOCK_PACKED)
+    for kind, index, owner in iter_pair_owners(small_model):
+        theirs = set(dict(owner.named_parameters()))
+        assert theirs == known, (kind, index, sorted(theirs ^ known))
+
+
+def test_the_pair_backends_follow_the_width_not_the_card():
+    # d_pair 128: the Evoformer and the extra-MSA stack, every operation on a kernel
+    assert set(pair_backends(128, "cuda").values()) == {"cuda"}
+    # d_pair 64: the template stack. The triangle multiplication's H100 bias kernels
+    # are built for 128 only, so it is the one operation left on the reference.
+    template = pair_backends(64, "cuda")
+    assert template["tri_mul_out"] == template["tri_mul_in"] == "pytorch"
+    assert template["tri_att_start"] == template["pair_transition"] == "cuda"
+    # and the widths are the one place a kernel's arrival changes
+    assert PAIR_KERNEL_WIDTHS["tri_mul_out"] == (128,)
+    assert set(pair_backends(64, "pytorch").values()) == {"pytorch"}
+
+
+def test_connect_moves_every_block_and_gives_the_forward_back(small_model, feats):
+    total = TARGET_LEN + BINDER_LEN
+    soft = torch.full((total, 20), 1.0 / 20)
+    with torch.no_grad():
+        before = small_model(feats, soft_sequence=soft)
+
+    report = {}
+    with connect(small_model, backend="pytorch", report=report) as moves:
+        assert moves == {
+            "evoformer": EVOFORMER_BLOCKS,
+            "extra_msa": EXTRA_MSA_BLOCKS,
+            "template": TEMPLATE_BLOCKS,
+            "msa": 2 * (EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS),
+            "ipa": 1,
+        }
+        assert set(report.values()) == {"pytorch"}
+        assert report["ipa"] == "pytorch"
+        with torch.no_grad():
+            during = small_model(feats, soft_sequence=soft)
+
+    with torch.no_grad():
+        after = small_model(feats, soft_sequence=soft)
+    # the engine's reference is AlphaFold's own statements: the forward moves by the
+    # order the sums are taken in, not by anything structural
+    assert torch.allclose(during.plddt, before.plddt, atol=1e-4)
+    # and upstream's own forward comes back untouched
+    assert torch.equal(after.positions, before.positions)
+
+
+def test_connect_ties_upstreams_own_parameter_objects(small_model):
+    owners = [o for k, _, o in iter_pair_owners(small_model) if k == "evoformer"]
+    blocks = _engine_pair_blocks(owners, "evoformer", "pytorch")
+    up, eng = owners[0], blocks[0]
+    # whole tensors are the same object, not a copy
+    assert eng.tri_att_start.ln_pair.weight is up.tri_att_start.layer_norm.weight
+    assert eng.pair_transition.expand.bias is up.pair_transition.linear_1.bias
+    assert eng.tri_mul_out.to_gate.weight is up.tri_mul_out.linear_g.weight
+    # the fused [a | b] projection arrives as two contiguous row views of upstream's
+    halves = (eng.tri_mul_out.to_left.weight, eng.tri_mul_out.to_right.weight)
+    fused = up.tri_mul_out.linear_ab_p.weight
+    storage = fused.untyped_storage().data_ptr()
+    assert all(h.untyped_storage().data_ptr() == storage for h in halves)
+    assert torch.equal(torch.cat(list(halves)), fused)
+    # a view is not a leaf: an optimiser over the engine stack never sees one
+    assert "to_left.weight" not in dict(eng.tri_mul_out.named_parameters())
+    # nothing left on the meta device
+    assert not [
+        n for n, t in eng.named_parameters() if t.device.type == "meta"
+    ]
+
+
+def test_the_packed_halves_carry_their_gradient_onto_the_fused_matrix(live_model):
+    # a woken model: OpenFold's output projection is zero-initialised, so on a freshly
+    # built one the update -- and its gradient -- is exactly zero
+    owners = [o for k, _, o in iter_pair_owners(live_model) if k == "evoformer"]
+    blocks = _engine_pair_blocks(owners, "evoformer", "pytorch")
+    up, eng = owners[0], blocks[0]
+    fused = up.tri_mul_out.linear_ab_p.weight
+    fused.grad = None
+    pair = torch.randn(1, 4, 4, 128, requires_grad=True)
+    eng.tri_mul_out(pair, None).sum().backward()
+    assert fused.grad is not None
+    assert fused.grad.shape == fused.shape
+    assert fused.grad.abs().sum() > 0
+    fused.grad = None  # the model fixture is shared
+
+
+def test_an_unknown_part_is_refused(small_model):
+    with (
+        pytest.raises(ValueError, match="has no part"),
+        connect(small_model, backend="pytorch", parts=["evoformer", "nope"]),
+    ):
+        pass
+
+
+def test_a_mismatched_block_is_refused_by_name(small_model):
+    owners = [o for k, _, o in iter_pair_owners(small_model) if k == "evoformer"]
+    victim = copy.deepcopy(owners[0])
+    del victim.pair_transition.linear_1.bias
+    victim.pair_transition.linear_1.register_parameter("linear_1_bias_renamed", None)
+    with pytest.raises(KeyError, match="pair_transition"):
+        _engine_pair_blocks([victim], "evoformer", "pytorch")
+
+
+def test_a_parameter_swap_inside_the_context_is_what_the_engine_runs(feats):
+    # BindCraft draws a model per step and AF2ParamBank writes into the module's own
+    # tensors; the engine's leaves ARE those tensors, so the swap needs no reconnect
+    model = _wake_up(_small_model())
+    total = TARGET_LEN + BINDER_LEN
+    soft = torch.full((total, 20), 1.0 / 20)
+    swapped = {k: v.clone() for k, v in model.af.state_dict().items()}
+    key = "evoformer.blocks.0.pair_stack.tri_mul_out.linear_ab_p.weight"
+    swapped[key] = swapped[key] + 0.05
+    with connect(model, backend="pytorch"):
+        with torch.no_grad():
+            before = model(feats, soft_sequence=soft).pair.clone()
+        model.load_params(swapped)
+        with torch.no_grad():
+            after = model(feats, soft_sequence=soft).pair
+        assert not torch.allclose(before, after)

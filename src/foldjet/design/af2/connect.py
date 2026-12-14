@@ -1,0 +1,898 @@
+"""AlphaFold2-Multimer's pair, MSA and structure-module operations on the engine.
+
+:func:`connect` runs the port's own modules (:mod:`foldjet.design.af2.model`) on
+:mod:`foldjet_engine`'s AlphaFold 2 variants for the duration of a context and puts
+upstream's ``forward`` back at the end. Nothing is copied: every engine leaf IS
+OpenFold's own ``Parameter`` object, or a contiguous row view of one where OpenFold
+packs several of the engine's matrices into a fused projection
+(:class:`~foldjet.design.connector.Leaves`), so a design loop that swaps released
+parameter sets into the module (:class:`~foldjet.design.af2.model.AF2ParamBank`) keeps
+running what it loaded, without re-connecting.
+
+What moves, and where the seam is cut (:mod:`foldjet.design.af2.pair_ops`,
+:mod:`foldjet.design.af2.msa_ops`):
+
+* **the three pair stacks** -- the 48 Evoformer blocks, the 4 extra-MSA blocks and the
+  2 template-pair blocks. The five pair operations of one block are swapped together,
+  as one :class:`_PairOps`, because the engine's modules carry AlphaFold's residual and
+  its row / column dropout themselves: the block's residual chain then stays in the
+  kernels' dtype and the cast happens once per block rather than once per operation.
+  The Evoformer and extra-MSA blocks hold the five in a ``PairStack``; a template block
+  holds them directly and loops over the templates, so there are two wrappers and one
+  leaf map.
+* **the two MSA attentions** of every Evoformer and extra-MSA block. These are swapped
+  one at a time, because AlphaFold's own ``dropout_wrapper`` sits between them and
+  their residual: the wrapper hands back ``engine(m) - m``, the update OpenFold's block
+  expects, which is exact (Sterbenz) at the depths a design run has.
+* **the structure module's InvariantPointAttention**, which returns an update already.
+
+**Backends are chosen per module from the call, not from the card.** The card decides
+only whether an engine kernel is reachable at all (:func:`backend_for_this_gpu`); which
+operation takes it is :data:`PAIR_KERNEL_WIDTHS` for the pair operations -- the widths
+each family's H100 kernels serve -- and
+:func:`~foldjet.design.af2.msa_ops.msa_backend_for` for the MSA attentions, which
+answers ``"pytorch"`` at a design run's two rows whatever the card is. Today:
+
+=================  ==========  ==========  ==========
+operation          Evoformer   extra-MSA   template
+=================  ==========  ==========  ==========
+tri_mul_out / in   cuda        cuda        **pytorch**
+tri_att_start/end  cuda        cuda        cuda
+pair_transition    cuda        cuda        cuda
+msa_att_row        pytorch     pytorch     --
+msa_att_col        pytorch     pytorch     --
+=================  ==========  ==========  ==========
+
+The template stack's ``pytorch`` triangle multiplication is the one hole left, and it
+is a width: the H100 bias kernels are built for ``d_pair = d_hidden = 128`` only
+(``trimul_h100.AF2_WIDTHS``) and the template stack runs 64. When a 64-wide biased
+TriMul lands, adding ``64`` to :data:`PAIR_KERNEL_WIDTHS` ``["tri_mul_out"]`` is the
+whole change. The MSA attentions flip by themselves, from the depth, the day a design
+run has one.
+
+A kernel backend computes in bfloat16, so a connected pair stack casts its block to
+bf16 once, runs the five operations there and casts the result back to the dtype
+upstream handed in; what that costs end to end is in ``docs/guides/DESIGN.md``. The
+structure module's IPA kernels take the frames in fp32 and are given the caller's own
+dtype unchanged.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+from typing import TYPE_CHECKING
+
+import torch
+from torch import nn
+
+from foldjet.design import connector
+
+from .msa_ops import iter_msa_ops, msa_backend_for
+from .pair_ops import PAIR_OPS, iter_pair_owners
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, MutableMapping, Sequence
+
+__all__ = [
+    "PAIR_KERNEL_WIDTHS",
+    "PARTS",
+    "backend_for_this_gpu",
+    "connect",
+]
+
+# --------------------------------------------------------------------------- backends
+
+#: CUDA capability -> the engine backend AlphaFold 2's blocks were measured on. The
+#: triangle attention, the triangle multiplication, the pair transition, the MSA
+#: attentions and the IPA all carry H100 (sm_90a) CUDA kernels and nothing else: an
+#: AF2 design run on another card raises here rather than falling back to the portable
+#: Triton path, which on an H100 would be a bug and on another card is unmeasured.
+_BACKENDS = {(9, 0): "cuda"}
+
+#: The pair widths each operation's engine kernels serve. **This is the one place a
+#: kernel's arrival changes.** ``tri_mul_*`` is 128 only -- the H100 bias kernels are
+#: built for ``d_pair = d_hidden = 128`` (``trimul_h100.AF2_WIDTHS``), which is the
+#: Evoformer's and the extra-MSA stack's width but not the template stack's 64 -- while
+#: the triangle attention (heads of 16 and of 32) and the AF2 pair transition (any
+#: ``d`` a multiple of 64) serve both widths.
+PAIR_KERNEL_WIDTHS: dict[str, tuple[int, ...]] = {
+    "tri_mul_out": (128,),
+    "tri_mul_in": (128,),
+    "tri_att_start": (64, 128),
+    "tri_att_end": (64, 128),
+    "pair_transition": (64, 128),
+}
+
+#: The parts :func:`connect` moves.
+PARTS = ("evoformer", "extra_msa", "template", "msa", "ipa")
+
+#: The pair stacks among them.
+PAIR_PARTS = ("evoformer", "extra_msa", "template")
+
+
+def backend_for_this_gpu() -> str:
+    """Give the engine backend AlphaFold 2's blocks were measured on (H100)."""
+    return connector.backend_for_gpu(
+        _BACKENDS, blocks="AlphaFold 2 blocks", kind="AlphaFold 2 block"
+    )
+
+
+def _resolve(backend: str) -> str:
+    """``"auto"`` -> the visible card's backend; anything else is taken as given."""
+    return backend_for_this_gpu() if backend == "auto" else backend
+
+
+def pair_backends(c_z: int, backend: str) -> dict[str, str]:
+    """Which backend each of the five pair operations takes at pair width ``c_z``.
+
+    Args:
+        c_z: the stack's pair width (128 in the Evoformer and the extra-MSA stack, 64
+            in the template pair stack).
+        backend: the engine backend a kernel would run on (:func:`_resolve`'s answer);
+            ``"pytorch"`` leaves every operation on the reference.
+
+    Returns:
+        ``{operation: backend}``, one entry per
+        :data:`~foldjet.design.af2.pair_ops.PAIR_OPS`.
+
+    """
+    if backend == "pytorch":
+        return dict.fromkeys(PAIR_OPS, "pytorch")
+    return {
+        name: backend if c_z in PAIR_KERNEL_WIDTHS[name] else "pytorch"
+        for name in PAIR_OPS
+    }
+
+
+# ------------------------------------------------------------------------ the leaf maps
+
+#: One OpenFold ``TriangleAttention`` -> the engine's :class:`TriangleAttentionAF2`.
+#: ``linear`` is the pair-bias projection (``feat_2d_weights``, no bias); ``mha`` is
+#: AlphaFold's ``Attention``, whose gate and out-projection carry the ``gating_b`` /
+#: ``output_b`` vectors the AF2 variant exists for. OpenFold's ``c_hidden`` is the
+#: PER-HEAD width, so the engine's ``d_hidden`` is ``no_heads * c_hidden``.
+_TRI_ATT = {
+    "layer_norm.weight": "ln_pair.weight",
+    "layer_norm.bias": "ln_pair.bias",
+    "linear.weight": "to_bias.weight",
+    "mha.linear_q.weight": "to_query.weight",
+    "mha.linear_k.weight": "to_key.weight",
+    "mha.linear_v.weight": "to_value.weight",
+    "mha.linear_g.weight": "to_gate.weight",
+    "mha.linear_g.bias": "to_gate.bias",
+    "mha.linear_o.weight": "to_out.weight",
+    "mha.linear_o.bias": "to_out.bias",
+}
+
+#: One OpenFold ``FusedTriangleMultiplicationOutgoing`` / ``...Incoming`` -> the
+#: engine's :class:`TriangleMultiplicationAF2`, the leaves that map one to one. Every
+#: AlphaFold-Multimer v3 block is the *fused* form (``fuse_projection_weights=True``
+#: in OpenFold's multimer preset), so the four front matrices arrive as two
+#: ``Linear(c_z, 2 * c_hidden)`` and are split below.
+_TRI_MUL = {
+    "layer_norm_in.weight": "ln_pair.weight",
+    "layer_norm_in.bias": "ln_pair.bias",
+    "layer_norm_out.weight": "ln_out.weight",
+    "layer_norm_out.bias": "ln_out.bias",
+    "linear_g.weight": "to_gate.weight",
+    "linear_g.bias": "to_gate.bias",
+    "linear_z.weight": "to_out.weight",
+    "linear_z.bias": "to_out.bias",
+}
+
+#: The fused halves, in OpenFold's own row order. ``linear_ab_p`` and ``linear_ab_g``
+#: are read as ``[a | b]`` (``ab[..., :c_hidden]`` and ``ab[..., c_hidden:]``), and
+#: OpenFold's ``_combine_projections`` contracts ``a`` with ``b`` as ``sum_k a_ik b_jk``
+#: outgoing and ``sum_k a_ki b_kj`` incoming -- which is the engine's ``to_left`` /
+#: ``to_right`` in BOTH directions, with no exchange. (The engine's
+#: ``load_af2_fused`` swaps the halves for the incoming direction because it reads
+#: AlphaFold's *haiku* layout, whose incoming equation ``kjc,kic->ijc`` is the other
+#: way round; OpenFold's converter has already undone that, and this map is tied to
+#: OpenFold's computation, which is what the port is verified against.)
+_TRI_MUL_PACKED = {
+    "linear_ab_p.weight": ("to_left.weight", "to_right.weight"),
+    "linear_ab_p.bias": ("to_left.bias", "to_right.bias"),
+    "linear_ab_g.weight": ("to_left_gate.weight", "to_right_gate.weight"),
+    "linear_ab_g.bias": ("to_left_gate.bias", "to_right_gate.bias"),
+}
+
+#: One OpenFold ``PairTransition`` -> the engine's :class:`TransitionAF2`. AlphaFold 2's
+#: transition is a biased expand, a plain ReLU and a biased squeeze -- not the engine's
+#: default SwiGLU -- so the map is one to one.
+_TRANSITION = {
+    "layer_norm.weight": "ln_in.weight",
+    "layer_norm.bias": "ln_in.bias",
+    "linear_1.weight": "expand.weight",
+    "linear_1.bias": "expand.bias",
+    "linear_2.weight": "squeeze.weight",
+    "linear_2.bias": "squeeze.bias",
+}
+
+
+def _packed_under(prefix: str, packed: dict, ours: str) -> dict[str, tuple[str, ...]]:
+    """:func:`~foldjet.design.connector.under` for a packed map."""
+    return {
+        f"{prefix}.{theirs}": tuple(f"{ours}.{name}" for name in names)
+        for theirs, names in packed.items()
+    }
+
+
+#: One pair block's one-to-one leaves: OpenFold's ``PairStack`` (Evoformer, extra-MSA)
+#: or ``TemplatePairStackBlock``, which hold the five operations under the same five
+#: names, -> one :class:`_PairOps`.
+PAIR_BLOCK: dict[str, str] = {
+    **connector.under("tri_mul_out", _TRI_MUL, "tri_mul_out"),
+    **connector.under("tri_mul_in", _TRI_MUL, "tri_mul_in"),
+    **connector.under("tri_att_start", _TRI_ATT, "tri_att_start"),
+    **connector.under("tri_att_end", _TRI_ATT, "tri_att_end"),
+    **connector.under("pair_transition", _TRANSITION, "pair_transition"),
+}
+
+#: The packed projections of one pair block (the two fused fronts of each direction).
+PAIR_BLOCK_PACKED: dict[str, tuple[str, ...]] = {
+    **_packed_under("tri_mul_out", _TRI_MUL_PACKED, "tri_mul_out"),
+    **_packed_under("tri_mul_in", _TRI_MUL_PACKED, "tri_mul_in"),
+}
+
+#: AlphaFold 2's ``Attention`` inside one MSA attention -> the engine's
+#: :class:`_AF2MSAAttentionBase` leaves. ``linear_g`` / ``linear_o`` carry
+#: ``gating_b`` / ``output_b``.
+_MSA_ATTENTION = {
+    "layer_norm_m.weight": "ln_msa.weight",
+    "layer_norm_m.bias": "ln_msa.bias",
+    "mha.linear_q.weight": "to_query.weight",
+    "mha.linear_k.weight": "to_key.weight",
+    "mha.linear_v.weight": "to_value.weight",
+    "mha.linear_g.weight": "to_gate.weight",
+    "mha.linear_g.bias": "to_gate.bias",
+    "mha.linear_o.weight": "to_out.weight",
+    "mha.linear_o.bias": "to_out.bias",
+}
+
+#: :class:`MSARowAttentionWithPairBias`: the shared attention plus the pair bias.
+MSA_ROW: dict[str, str] = {
+    **_MSA_ATTENTION,
+    "layer_norm_z.weight": "ln_pair.weight",
+    "layer_norm_z.bias": "ln_pair.bias",
+    "linear_z.weight": "to_bias.weight",
+}
+
+#: :class:`MSAColumnAttention`: OpenFold wraps one plain ``MSAAttention`` in
+#: ``_msa_att``; the engine's module is the attention itself.
+MSA_COLUMN: dict[str, str] = {
+    f"_msa_att.{theirs}": ours for theirs, ours in _MSA_ATTENTION.items()
+}
+
+#: :class:`MSAColumnGlobalAttention` (the extra-MSA stack's column attention): one
+#: averaged query per residue against a single shared key / value head.
+MSA_COLUMN_GLOBAL: dict[str, str] = {
+    "layer_norm_m.weight": "ln_msa.weight",
+    "layer_norm_m.bias": "ln_msa.bias",
+    "global_attention.linear_q.weight": "to_query.weight",
+    "global_attention.linear_k.weight": "to_key.weight",
+    "global_attention.linear_v.weight": "to_value.weight",
+    "global_attention.linear_g.weight": "to_gate.weight",
+    "global_attention.linear_g.bias": "to_gate.bias",
+    "global_attention.linear_o.weight": "to_out.weight",
+    "global_attention.linear_o.bias": "to_out.bias",
+}
+
+#: OpenFold's ``InvariantPointAttentionMultimer`` -> the engine's
+#: :class:`InvariantPointAttention` (``variant="multimer"``). ``PointProjection`` holds
+#: its matrix under ``.linear``, and its output index is
+#: ``head * 3 * n_point + coordinate * n_point + point`` on both sides.
+IPA: dict[str, str] = {
+    "linear_q.weight": "to_q_scalar.weight",
+    "linear_k.weight": "to_k_scalar.weight",
+    "linear_v.weight": "to_v_scalar.weight",
+    "linear_q_points.linear.weight": "to_q_point.weight",
+    "linear_q_points.linear.bias": "to_q_point.bias",
+    "linear_k_points.linear.weight": "to_k_point.weight",
+    "linear_k_points.linear.bias": "to_k_point.bias",
+    "linear_v_points.linear.weight": "to_v_point.weight",
+    "linear_v_points.linear.bias": "to_v_point.bias",
+    "linear_b.weight": "to_bias.weight",
+    "linear_b.bias": "to_bias.bias",
+    "head_weights": "trainable_point_weights",
+    "linear_out.weight": "to_out.weight",
+    "linear_out.bias": "to_out.bias",
+}
+
+
+# ------------------------------------------------------------------- the engine blocks
+
+
+class _PairOps(nn.Module):
+    """The five engine pair operations of one AlphaFold 2 block.
+
+    A plain container: it holds the engine modules under
+    :data:`~foldjet.design.af2.pair_ops.PAIR_OPS`' own names, so one
+    :func:`~foldjet.design.connector.tie` per block maps the whole block at once and
+    names any leaf either side has and the other has not. Each engine module carries
+    AlphaFold's residual and its row / column dropout itself, which is why the five are
+    swapped together.
+    """
+
+    def __init__(
+        self, shapes: dict[str, int], backends: dict[str, str], p_drop: float
+    ) -> None:
+        """Build the five on the meta device; see :func:`_engine_pair_blocks`."""
+        from foldjet_engine.modules.transition import TransitionAF2  # noqa: PLC0415
+        from foldjet_engine.modules.triangle import (  # noqa: PLC0415
+            TriangleAttentionAF2,
+            TriangleMultiplicationAF2,
+        )
+
+        super().__init__()
+        c_z = shapes["c_z"]
+        n_head = shapes["no_heads_pair"]
+        # OpenFold's c_hidden_pair_att is the PER-HEAD width; the engine's d_hidden is
+        # the total.
+        d_att = n_head * shapes["c_hidden_pair_att"]
+        self.tri_mul_out = TriangleMultiplicationAF2(
+            c_z,
+            d_hidden=shapes["c_hidden_mul"],
+            outgoing=True,
+            p_drop=p_drop,
+            backend=backends["tri_mul_out"],
+        )
+        self.tri_mul_in = TriangleMultiplicationAF2(
+            c_z,
+            d_hidden=shapes["c_hidden_mul"],
+            outgoing=False,
+            p_drop=p_drop,
+            backend=backends["tri_mul_in"],
+        )
+        self.tri_att_start = TriangleAttentionAF2(
+            c_z,
+            n_head,
+            d_hidden=d_att,
+            starting=True,
+            p_drop=p_drop,
+            backend=backends["tri_att_start"],
+        )
+        self.tri_att_end = TriangleAttentionAF2(
+            c_z,
+            n_head,
+            d_hidden=d_att,
+            starting=False,
+            p_drop=p_drop,
+            backend=backends["tri_att_end"],
+        )
+        self.pair_transition = TransitionAF2(
+            c_z, shapes["transition_n"], backend=backends["pair_transition"]
+        )
+        #: ``{operation: the backend it runs}``, for a report.
+        self.taken = {name: getattr(self, name).backend_name for name in PAIR_OPS}
+        #: The dtype the block runs in: bf16 if any operation is on a kernel, else the
+        #: caller's own. One dtype for the whole block, so the residual chain between
+        #: the five is not cast five times.
+        self.compute_dtype = connector.activation_dtype(
+            "cuda" if any(b != "pytorch" for b in self.taken.values()) else "pytorch"
+        )
+        #: Whether the five are drawing AlphaFold's dropout (:meth:`set_dropout`). The
+        #: engine's modules are built in ``nn.Module``'s default training mode, which
+        #: the first call corrects.
+        self.dropout_on = True
+
+    def set_dropout(self, *, enabled: bool) -> None:
+        """Put the five on AlphaFold's dropout, or off it (a no-op when unchanged).
+
+        OpenFold's blocks hold ``nn.Dropout`` layers that
+        :func:`~foldjet.design.af2.model._dropout_mode` switches for one call (what
+        BindCraft's soft stages do); the engine's modules draw their own broadcast mask
+        from their ``training`` flag, so the flag is mirrored here. The engine's draw is
+        AlphaFold's: one keep value per row (starting node, triangle multiplication) or
+        per column (ending node), scaled by ``1 / (1 - p)``. ``nn.Module.train``
+        recurses, so a block that is already in the right mode is left alone: a design
+        step calls this 54 times and the flag moves once a stage, not once a block.
+        """
+        if enabled is self.dropout_on:
+            return
+        self.dropout_on = enabled
+        for name in PAIR_OPS:
+            getattr(self, name).train(enabled)
+
+
+class _Masks:
+    """One pair stack's mask, read once per call instead of once per block.
+
+    Upstream hands every block of a stack the same ``[B, L, L]`` pair mask; the engine's
+    blocks take the ``[B, L]`` residue mask it is the outer product of. Reading it is
+    two kernels, but *checking* that it really is an outer product
+    (:func:`~foldjet.design.connector.residue_mask`) ends in a ``torch.equal``, which
+    synchronises -- so the check runs once per connected context, on the first call, and
+    the reading is cached per mask object for the blocks that follow. Holding the mask
+    keeps its identity unambiguous for as long as the cache is alive.
+    """
+
+    def __init__(self) -> None:
+        """Start empty; the first call fills the cache and checks the mask."""
+        self._mask: torch.Tensor | None = None
+        self._residue: torch.Tensor | None = None
+        self._keep: torch.Tensor | None = None
+        self._checked = False
+
+    def read(
+        self, pair_mask: torch.Tensor | None
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        """Give ``(residue [B, L] bool, keep [B, L, L, 1] bool)`` of ``pair_mask``."""
+        if pair_mask is None:
+            return None, None
+        if pair_mask is not self._mask:
+            if not self._checked:
+                self._residue = connector.residue_mask(pair_mask)
+                self._checked = True
+            else:
+                self._residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
+            self._keep = (pair_mask > 0)[..., None]
+            self._mask = pair_mask
+        return self._residue, self._keep
+
+
+def _ordered(block: nn.Module) -> tuple[str, ...]:
+    """Give the order one upstream block runs its five operations in.
+
+    The Evoformer and extra-MSA ``PairStack`` always multiplies first. A template block
+    reads ``tri_mul_first`` from its config (``True`` for AlphaFold-Multimer v3).
+    """
+    if getattr(block, "tri_mul_first", True):
+        return PAIR_OPS
+    return (
+        "tri_att_start",
+        "tri_att_end",
+        "tri_mul_out",
+        "tri_mul_in",
+        "pair_transition",
+    )
+
+
+def _drops(block: nn.Module) -> list[nn.Module]:
+    """Give upstream's own dropout layers of one block, read once at connect time."""
+    return [m for m in block.modules() if isinstance(m, nn.Dropout) and m.p > 0.0]
+
+
+def _run(
+    ops: _PairOps,
+    pair: torch.Tensor,
+    pair_mask: torch.Tensor | None,
+    *,
+    order: tuple[str, ...],
+    drops: list[nn.Module],
+    masks: _Masks,
+    mask_trans: bool,
+) -> torch.Tensor:
+    """Run one block's five operations on the engine, with AlphaFold's residual chain.
+
+    ``pair`` ``[B, L, L, c_z]`` and ``pair_mask`` ``[B, L, L]`` (or ``None``), in
+    upstream's own dtype; returns the block's output in that dtype.
+    """
+    out_dtype = pair.dtype
+    residue, keep = masks.read(pair_mask)
+    ops.set_dropout(enabled=any(m.training for m in drops))
+    dtype = ops.compute_dtype
+    x = pair if dtype is None else pair.to(dtype)
+    for name in order:
+        if name == "pair_transition":
+            y = ops.pair_transition(x)
+            # OpenFold masks the transition's update where AlphaFold does not
+            # (its own DISCREPANCY note); the engine's module returns the residual
+            # output, so the mask is applied by choosing between the two.
+            x = y if not mask_trans or keep is None else torch.where(keep, y, x)
+        else:
+            x = getattr(ops, name)(x, residue)
+    return x if x.dtype == out_dtype else x.to(out_dtype)
+
+
+def _pair_stack_forward(  # noqa: ANN202
+    ops: _PairOps, block: nn.Module, masks: _Masks
+):
+    """``PairStack.forward`` on the engine (the Evoformer and extra-MSA blocks).
+
+    The signature is upstream's own, booleans and all: chunking and the attention
+    kernels OpenFold can swap in are its memory knobs, and the engine's blocks have
+    their own plans and take the call whole.
+    """
+    order, drops = _ordered(block), _drops(block)
+
+    def forward(  # noqa: PLR0917
+        z: torch.Tensor,
+        pair_mask: torch.Tensor | None = None,
+        chunk_size: int | None = None,
+        use_deepspeed_evo_attention: bool = False,  # noqa: FBT001, FBT002
+        use_lma: bool = False,  # noqa: FBT001, FBT002
+        inplace_safe: bool = False,  # noqa: FBT001, FBT002
+        _mask_trans: bool = True,  # noqa: FBT001, FBT002
+        _attn_chunk_size: int | None = None,
+    ) -> torch.Tensor:
+        del chunk_size, use_deepspeed_evo_attention, use_lma, _attn_chunk_size
+        del inplace_safe
+        return _run(
+            ops,
+            z,
+            pair_mask,
+            order=order,
+            drops=drops,
+            masks=masks,
+            mask_trans=_mask_trans,
+        )
+
+    return forward
+
+
+def _template_block_forward(  # noqa: ANN202
+    ops: _PairOps, block: nn.Module, masks: _Masks
+):
+    """``TemplatePairStackBlock.forward`` on the engine.
+
+    Upstream loops over the templates one at a time; the engine's blocks take a sample
+    axis, so the ``N_templ`` axis is folded into it and the four templates run as one
+    call. The signature is upstream's own (see :func:`_pair_stack_forward`).
+    """
+    order, drops = _ordered(block), _drops(block)
+
+    def forward(  # noqa: PLR0917
+        z: torch.Tensor,
+        mask: torch.Tensor,
+        chunk_size: int | None = None,
+        use_deepspeed_evo_attention: bool = False,  # noqa: FBT001, FBT002
+        use_lma: bool = False,  # noqa: FBT001, FBT002
+        inplace_safe: bool = False,  # noqa: FBT001, FBT002
+        _mask_trans: bool = True,  # noqa: FBT001, FBT002
+        _attn_chunk_size: int | None = None,
+    ) -> torch.Tensor:
+        del chunk_size, use_deepspeed_evo_attention, use_lma, _attn_chunk_size
+        del inplace_safe
+        shape = z.shape
+        length, width = shape[-2], shape[-1]
+        flat = z.reshape(-1, length, length, width)
+        flat_mask = None if mask is None else mask.reshape(-1, length, length)
+        out = _run(
+            ops,
+            flat,
+            flat_mask,
+            order=order,
+            drops=drops,
+            masks=masks,
+            mask_trans=_mask_trans,
+        )
+        return out.reshape(shape)
+
+    return forward
+
+
+def _engine_pair_blocks(
+    owners: Sequence[nn.Module], kind: str, backend: str
+) -> nn.ModuleList:
+    """Build and tie one :class:`_PairOps` per upstream pair block of ``kind``."""
+    shapes = _shapes_of(owners[0])
+    backends = pair_backends(shapes["c_z"], backend)
+    p_drop = _pair_dropout(owners[0])
+    leaves = connector.Leaves(
+        PAIR_BLOCK,
+        packed=PAIR_BLOCK_PACKED,
+        # a stack whose gradients are descended: the packed halves stay views, off
+        # named_parameters, and write their gradients onto upstream's fused matrix
+        as_parameter=False,
+    )
+    blocks = connector.on_meta(
+        lambda: nn.ModuleList(
+            _PairOps(shapes, backends, p_drop) for _ in range(len(owners))
+        )
+    )
+    connector.tie(
+        list(blocks),
+        list(owners),
+        leaves,
+        upstream_is=f"an AlphaFold 2 {kind} pair block",
+        engine_is="pair",
+    )
+    connector.real(
+        blocks, f"{kind} pair", blocks=list(blocks), leaves=leaves, prefix=""
+    )
+    return blocks
+
+
+def _shapes_of(owner: nn.Module) -> dict[str, int]:
+    """Read the widths of one pair block off upstream's own modules."""
+    return {
+        "c_z": owner.tri_att_start.c_in,
+        "no_heads_pair": owner.tri_att_start.no_heads,
+        "c_hidden_pair_att": owner.tri_att_start.c_hidden,
+        "c_hidden_mul": owner.tri_mul_out.c_hidden,
+        "transition_n": owner.pair_transition.n,
+    }
+
+
+def _pair_dropout(owner: nn.Module) -> float:
+    """Read the row / column dropout rate upstream applies between the five."""
+    rates = {m.p for m in owner.modules() if isinstance(m, nn.Dropout)}
+    if len(rates) != 1:
+        msg = (
+            f"an AlphaFold 2 pair block with dropout rates {sorted(rates)}: "
+            "expected one rate for the whole block"
+        )
+        raise ValueError(msg)
+    return rates.pop()
+
+
+# ------------------------------------------------------------------- the MSA attentions
+
+
+def _engine_msa_op(block: nn.Module, name: str, backend: str) -> tuple[nn.Module, str]:
+    """Build and tie one engine MSA attention for ``getattr(block, name)``.
+
+    Returns the engine module and the backend it took. The backend follows the MSA's
+    own depth (:func:`~foldjet.design.af2.msa_ops.msa_backend_for`), read off the
+    module's widths and the block's place, not off the card: at a design run's two
+    rows every one of them is ``"pytorch"``, and nothing here is special-cased for that.
+    """
+    from foldjet_engine.modules.msa import (  # noqa: PLC0415
+        MSAColumnAttention,
+        MSAColumnGlobalAttention,
+        MSARowAttentionWithPairBias,
+    )
+
+    upstream = getattr(block, name)
+    rows = _msa_rows(block)
+    column = name == "msa_att_col"
+    want = "pytorch" if backend == "pytorch" else msa_backend_for(rows, column=column)
+    if name == "msa_att_row":
+        cls, leaves = MSARowAttentionWithPairBias, connector.Leaves(MSA_ROW)
+        args = (upstream.c_in, upstream.c_z, upstream.no_heads, upstream.c_hidden)
+    elif hasattr(upstream, "_msa_att"):
+        cls, leaves = MSAColumnAttention, connector.Leaves(MSA_COLUMN)
+        args = (upstream.c_m, upstream.no_heads, upstream.c_hidden)
+    else:
+        cls, leaves = MSAColumnGlobalAttention, connector.Leaves(MSA_COLUMN_GLOBAL)
+        args = (upstream.c_in, upstream.no_heads, upstream.c_hidden)
+        # MSAColumnGlobalAttention has no engine kernel of its own: the whole class is
+        # the reference, whatever the depth.
+        want = "pytorch"
+    engine = connector.on_meta(lambda: cls(*args, p_drop=0.0, backend=want))
+    connector.tie(
+        [engine],
+        [upstream],
+        leaves,
+        upstream_is=f"an AlphaFold 2 {name}",
+        engine_is="MSA attention",
+    )
+    return connector.real(engine, "MSA attention"), want
+
+
+def _msa_rows(block: nn.Module) -> int:
+    """Give how many MSA rows the stack this block belongs to will see.
+
+    Read from the block, not from a feature dict: an extra-MSA block runs the released
+    extra-MSA depth and an Evoformer block the cluster MSA plus one row per template.
+    Neither is known here, so the rule is asked with the only thing that is -- a design
+    run's depth, which :func:`~foldjet.design.af2.msa_ops.msa_backend_for` answers
+    ``"pytorch"`` for. A caller that folds with a real MSA passes ``rows`` itself
+    through :func:`connect`'s ``msa_rows``.
+    """
+    return getattr(block, "_foldjet_msa_rows", 1)
+
+
+def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
+    """Give upstream's MSA attention the UPDATE, as OpenFold's block adds it itself.
+
+    The engine's module returns AlphaFold's residual output ``m + update``; upstream
+    wants the update, because its own ``dropout_wrapper`` sits between. ``y - m`` is
+    exact in the dtypes a design run uses (Sterbenz: ``m`` and ``y`` are within a factor
+    of two of each other wherever the update is small, and where they are not the
+    difference is one ulp of ``y`` -- the error the residual add itself carries).
+    """
+
+    def forward(
+        m: torch.Tensor,
+        z: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+        **kwargs: object,
+    ) -> torch.Tensor:
+        del kwargs  # chunk_size and upstream's swap-in attention kernels
+        key = None if mask is None else mask.bool()
+        out = engine(m, z, key) if pair else engine(m, key)
+        return out - m
+
+    return forward
+
+
+# ----------------------------------------------------------------- the structure module
+
+
+def _engine_ipa(ipa: nn.Module, backend: str) -> tuple[nn.Module, str]:
+    """Build and tie the engine's IPA onto the structure module's own."""
+    from foldjet_engine.modules.ipa import InvariantPointAttention  # noqa: PLC0415
+
+    want = backend
+    engine = connector.on_meta(
+        lambda: InvariantPointAttention(
+            ipa.c_s,
+            ipa.c_z,
+            n_head=ipa.no_heads,
+            d_hidden=ipa.c_hidden,
+            n_point_qk=ipa.no_qk_points,
+            n_point_v=ipa.no_v_points,
+            variant="multimer",
+            backend=want,
+        )
+    )
+    connector.tie(
+        [engine],
+        [ipa],
+        connector.Leaves(IPA),
+        upstream_is="AlphaFold-Multimer's InvariantPointAttention",
+        engine_is="IPA",
+        unit="module",
+    )
+    return connector.real(engine, "IPA"), want
+
+
+def _ipa_forward(engine: nn.Module):  # noqa: ANN202
+    """``InvariantPointAttentionMultimer.forward`` on the engine's kernels.
+
+    Upstream hands the frames as a ``Rigid3Array`` and the mask as a float; the engine
+    takes the rotation matrix, the translation and a bool mask. The translations are the
+    rigid's own (the structure module keeps them in its position scale), which is what
+    the engine's module documents it wants.
+    """
+
+    def forward(
+        s: torch.Tensor,
+        z: torch.Tensor | None,
+        r,  # noqa: ANN001
+        mask: torch.Tensor,
+        inplace_safe: bool = False,  # noqa: FBT001, FBT002
+        _offload_inference: bool = False,  # noqa: FBT001, FBT002
+        _z_reference_list=None,  # noqa: ANN001
+    ) -> torch.Tensor:
+        del inplace_safe
+        if _offload_inference and _z_reference_list is not None:
+            z = _z_reference_list[0]
+        return engine(
+            s,
+            z,
+            mask.bool(),
+            r.rotation.to_tensor(),
+            r.translation.to_tensor(),
+        )
+
+    return forward
+
+
+# ------------------------------------------------------------------------ the context
+
+
+@dataclasses.dataclass
+class _Move:
+    """What one :func:`connect` context is holding while it runs.
+
+    ``restore``: ``(module, its own forward)``, put back in ``finally``. ``held``: the
+    engine stacks, which nothing else in the model references -- they live exactly as
+    long as the context does. ``report``: :func:`connect`'s, filled as modules move.
+    """
+
+    restore: list[tuple[nn.Module, object]]
+    held: list[nn.Module]
+    report: MutableMapping[str, str] | None
+
+    def take(
+        self,
+        target: nn.Module,
+        forward,  # noqa: ANN001
+        engine: nn.Module | None = None,
+    ) -> None:
+        """Put ``forward`` on ``target``, keeping its own to give back."""
+        self.restore.append((target, target.forward))
+        target.forward = forward
+        if engine is not None:
+            self.held.append(engine)
+
+    def note(self, key: str, backend: str) -> None:
+        """Record which backend one module took."""
+        if self.report is not None:
+            self.report[key] = backend
+
+
+def _move_pair(
+    af: nn.Module, kind: str, backend: str, move: _Move
+) -> dict[str, int]:
+    """Move one pair stack's blocks onto the engine."""
+    owners = [owner for k, _, owner in iter_pair_owners(af) if k == kind]
+    if not owners:
+        return {}
+    blocks = _engine_pair_blocks(owners, kind, backend)
+    move.held.append(blocks)
+    wrap = _template_block_forward if kind == "template" else _pair_stack_forward
+    masks = _Masks()  # one stack, one mask: read once per call, not once per block
+    for index, (owner, ops) in enumerate(zip(owners, blocks, strict=True)):
+        move.take(owner, wrap(ops, owner, masks))
+        for name, taken in ops.taken.items():
+            move.note(f"{kind}.{index}.{name}", taken)
+    return {kind: len(owners)}
+
+
+def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
+    """Move every MSA attention of the Evoformer and extra-MSA stacks."""
+    count = 0
+    for kind, index, name, block in list(iter_msa_ops(af)):
+        engine, taken = _engine_msa_op(block, name, backend)
+        target = getattr(block, name)
+        wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
+        move.take(target, wrap, engine)
+        move.note(f"msa.{kind}.{index}.{name}", taken)
+        count += 1
+    return {"msa": count}
+
+
+def _move_ipa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
+    """Move the structure module's InvariantPointAttention."""
+    if not hasattr(af, "structure_module"):
+        return {}
+    ipa = af.structure_module.ipa
+    engine, taken = _engine_ipa(ipa, backend)
+    move.take(ipa, _ipa_forward(engine), engine)
+    move.note("ipa", taken)
+    return {"ipa": 1}
+
+
+@contextlib.contextmanager
+def connect(
+    model: nn.Module,
+    *,
+    backend: str = "auto",
+    parts: Sequence[str] | None = None,
+    msa_rows: int | None = None,
+    report: MutableMapping[str, str] | None = None,
+) -> Iterator[dict[str, int]]:
+    """Run AlphaFold2-Multimer's blocks on the engine for the duration.
+
+    Args:
+        model: an :class:`~foldjet.design.af2.model.AF2Multimer`, or the ``AlphaFold``
+            module inside one.
+        backend: ``"auto"`` is the visible card's (:func:`backend_for_this_gpu`);
+            ``"pytorch"`` connects every module to the engine's reference instead,
+            which is what a CPU test wants.
+        parts: which of :data:`PARTS` to move; all of them by default. An unknown name
+            raises before anything is moved.
+        msa_rows: how deep the MSA of the coming calls is, for
+            :func:`~foldjet.design.af2.msa_ops.msa_backend_for`. The default, ``None``,
+            is a design run's own depth, which that rule answers ``"pytorch"`` for.
+        report: an optional mapping filled with ``{"<part>.<block>.<op>": backend}``,
+            one entry per module moved -- what each one actually took, to print.
+
+    Yields:
+        ``{part: blocks moved}``. The module objects stay upstream's -- their
+        parameters, their place in the model, what ``state_dict`` sees: only the
+        ``forward`` their caller reaches is the engine's, and ``finally`` puts
+        upstream's own back.
+
+    """
+    af = getattr(model, "af", model)
+    wanted = set(PARTS) if parts is None else set(parts)
+    unknown = sorted(wanted - set(PARTS))
+    if unknown:
+        msg = f"AlphaFold 2 has no part {unknown}; known: {list(PARTS)}"
+        raise ValueError(msg)
+    chosen = _resolve(backend)
+    if msa_rows is not None:
+        for _, _, _, block in iter_msa_ops(af):
+            block._foldjet_msa_rows = msa_rows  # noqa: SLF001
+
+    moved: dict[str, int] = {}
+    move = _Move(restore=[], held=[], report=report)
+    try:
+        for kind in PAIR_PARTS:
+            if kind in wanted:
+                moved.update(_move_pair(af, kind, chosen, move))
+        if "msa" in wanted:
+            moved.update(_move_msa(af, chosen, move))
+        if "ipa" in wanted:
+            moved.update(_move_ipa(af, chosen, move))
+        yield moved
+    finally:
+        restore, held = move.restore, move.held
+        for target, original in restore:
+            target.forward = original
+        held.clear()
