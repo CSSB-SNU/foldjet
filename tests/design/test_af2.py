@@ -687,9 +687,10 @@ def test_the_fp32_streams_add_is_the_unfused_chain(live_model):
     residue, keep = _Masks().read(mask)
 
     ops.compute_dtype = torch.float32  # exercise the branch without a bf16 cast
+    fused_in = pair.clone().requires_grad_(requires_grad=True)
     fused = _run(
         ops,
-        pair,
+        fused_in,
         mask,
         order=PAIR_OPS,
         drops=[],
@@ -698,7 +699,8 @@ def test_the_fp32_streams_add_is_the_unfused_chain(live_model):
         residual="fp32",
     )
 
-    chain = pair.float()
+    plain_in = pair.clone().requires_grad_(requires_grad=True)
+    chain = plain_in.float()
     for name in PAIR_OPS:
         block = getattr(ops, name)
         transition = name == "pair_transition"
@@ -709,6 +711,23 @@ def test_the_fp32_streams_add_is_the_unfused_chain(live_model):
     assert torch.allclose(fused, chain, atol=1e-6)
     # and the masked rows of the transition's update really were dropped
     assert not torch.equal(fused, pair)
+
+    # **The backward too, and this is the regression that matters.** A gradient norm ten
+    # times the port's was once blamed on this fused add; it is not (measured: forcing
+    # every block's stream op onto the reference changes the model's gradient by nothing
+    # at all, and the cuda kernel matches its own reference to ratio 1.0 at
+    # [1, 215, 215, 128] in all four mask / cast combinations -- see DESIGN.md). What
+    # keeps that honest is checking d(loss)/d(pair) and not the output alone: the fused
+    # op returns BOTH the fp32 chain and its bf16 cast, so its backward has to sum two
+    # incoming gradients, and getting that wrong is how a per-block factor would appear.
+    weight = torch.randn_like(fused)
+    (fused.float() * weight).sum().backward()
+    (chain.float() * weight).sum().backward()
+    assert fused_in.grad is not None
+    assert plain_in.grad is not None
+    assert torch.allclose(fused_in.grad, plain_in.grad, atol=1e-6), (
+        (fused_in.grad - plain_in.grad).abs().max()
+    )
 
 
 def test_an_msa_attention_no_kernel_serves_is_left_upstream(small_model):
