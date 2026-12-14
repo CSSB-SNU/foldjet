@@ -16,7 +16,13 @@ dataclass. See ``_openfold/NOTICE.md`` for what was taken and what was changed.
 """
 
 from .config import MODEL_NAMES, design_config
-from .connect import PAIR_KERNEL_WIDTHS, PARTS, backend_for_this_gpu, connect
+from .connect import (
+    PAIR_KERNEL_WIDTHS,
+    PARTS,
+    backend_for_this_gpu,
+    connect,
+    opm_backend_for,
+)
 from .features import (
     aatype_features,
     binder_features,
@@ -43,6 +49,7 @@ __all__ = [
     "design_config",
     "msa_backend_for",
     "msa_depths",
+    "opm_backend_for",
     "sequence_features",
     "straight_through_onehot",
     "to_device",

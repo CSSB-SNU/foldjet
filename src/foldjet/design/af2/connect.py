@@ -20,6 +20,12 @@ What moves, and where the seam is cut (:mod:`foldjet.design.af2.pair_ops`,
   The Evoformer and extra-MSA blocks hold the five in a ``PairStack``; a template block
   holds them directly and loops over the templates, so there are two wrappers and one
   leaf map.
+* **the outer product mean** of every Evoformer and extra-MSA block -- the one operation
+  that reads the MSA and writes the pair. Upstream's block adds the result itself
+  (``z = z + opm(m)``), so the engine's module is asked for the raw outer product
+  (``residual=None``) and nothing here owns a residual. It runs the engine's ``pytorch``
+  backend with fp32 masters under a bf16 activation, which is where its speed comes
+  from, not from a kernel: :func:`opm_backend_for` says why.
 * **the two MSA attentions** of every Evoformer and extra-MSA block. These are swapped
   one at a time, because AlphaFold's own ``dropout_wrapper`` sits between them and
   their residual: the wrapper hands back ``engine(m) - m``, the update OpenFold's block
@@ -39,6 +45,7 @@ operation          Evoformer   extra-MSA   template
 tri_mul_out / in   cuda        cuda        **pytorch**
 tri_att_start/end  cuda        cuda        cuda
 pair_transition    cuda        cuda        cuda
+outer_product_mean pytorch     pytorch     --
 msa_att_row        pytorch     pytorch     --
 msa_att_col        pytorch     pytorch     --
 =================  ==========  ==========  ==========
@@ -70,7 +77,7 @@ from torch import nn
 
 from foldjet.design import connector
 
-from .msa_ops import iter_msa_ops, msa_backend_for
+from .msa_ops import OPM_OP, iter_msa_ops, iter_opms, msa_backend_for
 from .pair_ops import PAIR_OPS, iter_pair_owners
 
 if TYPE_CHECKING:
@@ -81,6 +88,7 @@ __all__ = [
     "PARTS",
     "backend_for_this_gpu",
     "connect",
+    "opm_backend_for",
 ]
 
 # --------------------------------------------------------------------------- backends
@@ -118,13 +126,23 @@ PAIR_KERNEL_WIDTHS: dict[str, tuple[int, ...]] = {
 #: which is the fix. :func:`_update` asks any module that takes ``residual=False`` for
 #: its update directly -- rounded once, to the update's own magnitude -- and falls back
 #: to ``engine(x) - x`` for one that does not yet, which recovers only what the kernel
-#: already rounded. So this mode is worth exactly as much as the modules that have
-#: grown the keyword: :class:`TransitionAF2` today, the two triangle modules to come.
-#: Per-module numbers are in ``docs/guides/DESIGN.md``.
+#: already rounded. All three of the Evoformer's update-only modules
+#: (:class:`TransitionAF2`, both :class:`TriangleMultiplicationAF2` and both
+#: :class:`TriangleAttentionAF2`) take the keyword today, and the add itself is the
+#: engine's :class:`StreamAddCast` -- the fp32 add, the transition's row mask and the
+#: next operation's bf16 cast in one pass over ``[B, L, L, c_z]`` instead of three or
+#: four. Per-module numbers are in ``docs/guides/DESIGN.md``.
 RESIDUAL_MODES = ("engine", "fp32")
 
 #: The parts :func:`connect` moves.
-PARTS = ("evoformer", "extra_msa", "template", "msa", "ipa")
+PARTS = (
+    "evoformer",
+    "extra_msa",
+    "template",
+    "outer_product_mean",
+    "msa",
+    "ipa",
+)
 
 #: The pair stacks among them.
 PAIR_PARTS = ("evoformer", "extra_msa", "template")
@@ -170,6 +188,33 @@ def pair_backends(
         else "pytorch"
         for name in PAIR_OPS
     }
+
+
+def opm_backend_for(d_msa: int, backend: str) -> str:  # noqa: ARG001
+    """Which backend the outer product mean takes at MSA width ``d_msa``.
+
+    ``"pytorch"`` today, on every card and at both widths -- **and the speed does not
+    come from the backend**. AlphaFold 2's outer product carries a bias on both of its
+    projections (OpenFold's ``Linear`` defaults to one), and the engine's H100 ``cuda``
+    route refuses a biased projection at ``d_msa`` 256; the engine's reference, with
+    fp32 masters under a bf16 activation, is what takes the two 256 x 32 projections and
+    the 1024 x 128 out-projection to bf16 GEMMs while the gradient comes back fp32 onto
+    upstream's own parameters. That alone is most of this operation's cost in a design
+    step (52 calls, 107 ms of the step before it moved).
+
+    **This is the one place a kernel's arrival changes**: when the engine's OPM kernels
+    take a biased projection, or a fused backward lands, return ``backend`` for the
+    widths they serve.
+
+    Args:
+        d_msa: the stack's MSA width (256 in the Evoformer, 64 in the extra-MSA stack).
+        backend: the engine backend a kernel would run on, unused today.
+
+    Returns:
+        The engine backend this operation is built on.
+
+    """
+    return "pytorch"
 
 
 # ------------------------------------------------------------------------ the leaf maps
@@ -305,6 +350,22 @@ MSA_COLUMN_GLOBAL: dict[str, str] = {
     "global_attention.linear_o.bias": "to_out.bias",
 }
 
+#: OpenFold's ``OuterProductMean`` -> the engine's :class:`OuterProductMean`. Both
+#: projections carry a bias (OpenFold's ``Linear`` default), which is the engine's
+#: ``projection_bias=True``; the out-projection is ``c_hidden**2 -> c_z`` on both sides,
+#: and the engine's product index is ``left * d_hidden + right``, OpenFold's
+#: ``einsum("...bac,...dae->...bdce")`` reshaped -- the same order.
+OPM: dict[str, str] = {
+    "layer_norm.weight": "ln_msa.weight",
+    "layer_norm.bias": "ln_msa.bias",
+    "linear_1.weight": "to_left.weight",
+    "linear_1.bias": "to_left.bias",
+    "linear_2.weight": "to_right.weight",
+    "linear_2.bias": "to_right.bias",
+    "linear_out.weight": "to_out.weight",
+    "linear_out.bias": "to_out.bias",
+}
+
 #: OpenFold's ``InvariantPointAttentionMultimer`` -> the engine's
 #: :class:`InvariantPointAttention` (``variant="multimer"``). ``PointProjection`` holds
 #: its matrix under ``.linear``, and its output index is
@@ -345,6 +406,7 @@ class _PairOps(nn.Module):
         self, shapes: dict[str, int], backends: dict[str, str], p_drop: float
     ) -> None:
         """Build the five on the meta device; see :func:`_engine_pair_blocks`."""
+        from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
         from foldjet_engine.modules.transition import TransitionAF2  # noqa: PLC0415
         from foldjet_engine.modules.triangle import (  # noqa: PLC0415
             TriangleAttentionAF2,
@@ -397,6 +459,15 @@ class _PairOps(nn.Module):
         #: the five is not cast five times.
         self.compute_dtype = connector.activation_dtype(
             "cuda" if any(b != "pytorch" for b in self.taken.values()) else "pytorch"
+        )
+        #: The fp32 residual chain's add (``residual="fp32"`` only): ``chain + update``
+        #: in fp32, the transition's row mask and the next operation's bf16 cast in ONE
+        #: pass over ``[B, L, L, c_z]``. Its ``cuda`` kernels take an fp32 chain next to
+        #: a bf16 update, which is exactly this chain, so they are reached whenever the
+        #: block runs in bf16 at all; a block on the reference falls to the module's own
+        #: ``pytorch`` form, which computes the same thing.
+        self.stream = StreamAddCast(
+            c_z, backend="cuda" if self.compute_dtype is not None else "pytorch"
         )
         #: Which of the five can be asked for their update instead of pair + update
         #: (:func:`_takes_residual_flag`), so a report can say which form each ran in
@@ -561,7 +632,9 @@ def _run(
     dtype = ops.compute_dtype
     if residual == "fp32" and dtype is not None:
         chain = pair.float()
-        for name in order:
+        cast = chain.to(dtype)
+        last = len(order) - 1
+        for index, name in enumerate(order):
             transition = name == "pair_transition"
             block = getattr(ops, name)
             if not _takes_residual_flag(block):
@@ -573,19 +646,20 @@ def _run(
                 # 2^-8 of |g| per operation, and over 5 x 48 of them it destroys the
                 # descent direction (measured: cosine 0.384 against the JAX reference,
                 # where keeping the engine's residual gives 0.837).
-                cast = chain.to(dtype)
                 y = block(cast) if transition else block(cast, residue)
                 if transition and mask_trans and keep is not None:
                     chain = torch.where(keep, y.float(), chain)
                 else:
                     chain = y.float()
+                cast = chain.to(dtype)
                 continue
-            step = _update(
-                block, chain.to(dtype), residue, takes_mask=not transition
-            ).float()
-            if transition and mask_trans and keep is not None:
-                step = torch.where(keep, step, torch.zeros_like(step))
-            chain = chain + step
+            step = _update(block, cast, residue, takes_mask=not transition)
+            # OpenFold masks the transition's update where AlphaFold does not (its own
+            # DISCREPANCY note); StreamAddCast takes that row mask, so the mask, the
+            # fp32 add and the next operation's cast are one pass. The last operation
+            # of the block has no next one, so it is not cast.
+            rows = keep if (transition and mask_trans and keep is not None) else None
+            chain, cast = ops.stream(chain, step, rows, index < last)
         return chain if chain.dtype == out_dtype else chain.to(out_dtype)
     x = pair if dtype is None else pair.to(dtype)
     for name in order:
@@ -815,6 +889,69 @@ def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
     return forward
 
 
+# --------------------------------------------------------------- the outer product mean
+
+
+def _engine_opm(opm: nn.Module, backend: str) -> tuple[nn.Module, str]:
+    """Build and tie the engine's outer product mean onto one block's own.
+
+    Returns the engine module and the backend it took (:func:`opm_backend_for`). The
+    engine's module keeps fp32 master weights, which here are upstream's own parameters:
+    the tie makes them the masters, so a bf16 activation runs the projections as bf16
+    GEMMs whose gradients come back fp32 and unrounded onto what a design loop descends.
+    """
+    from foldjet_engine.modules.msa import OuterProductMean  # noqa: PLC0415
+
+    want = opm_backend_for(opm.c_m, backend)
+    engine = connector.on_meta(
+        lambda: OuterProductMean(
+            opm.c_m,
+            opm.c_z,
+            opm.c_hidden,
+            # OpenFold's Linear carries a bias on both projections; it divides by the
+            # pair count AFTER the out-projection (so the output bias is divided too),
+            # with AlphaFold's own `n + eps`.
+            projection_bias=True,
+            normalize_before_proj=False,
+            count_offset=opm.eps,
+            master_weights=True,
+            backend=want,
+        )
+    )
+    connector.tie(
+        [engine],
+        [opm],
+        connector.Leaves(OPM),
+        upstream_is="an AlphaFold 2 OuterProductMean",
+        engine_is="outer product mean",
+        unit="module",
+    )
+    return connector.real(engine, "outer product mean"), want
+
+
+def _opm_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
+    """``OuterProductMean.forward`` on the engine, returning the pair UPDATE.
+
+    Upstream's block adds the result itself (``z = z + opm(m)``), so the engine is asked
+    for the raw outer product (``residual=None``) and nothing here owns a residual. The
+    MSA is handed over in the kernels' dtype and the update comes back in float32, which
+    is the dtype of the pair it is added into: the one rounding on this path is the
+    update's own, at the update's magnitude.
+    """
+
+    def forward(
+        m: torch.Tensor,
+        mask: torch.Tensor | None = None,
+        **kwargs: object,
+    ) -> torch.Tensor:
+        del kwargs  # chunk_size, inplace_safe: the engine's module takes the call whole
+        msa = m if dtype is None else m.to(dtype)
+        out = engine(msa, None if mask is None else mask.bool())
+        return out if out.dtype == m.dtype else out.to(m.dtype)
+
+    return forward
+
+
 # ----------------------------------------------------------------- the structure module
 
 
@@ -934,7 +1071,22 @@ def _move_pair(  # noqa: PLR0917
             asked = ops.update_only[name] and residual == "fp32"
             form = "update" if asked else "residual"
             move.note(f"{kind}.{index}.{name}", f"{taken}/{form}")
+        if residual == "fp32" and ops.compute_dtype is not None:
+            move.note(f"{kind}.{index}.stream", ops.stream.backend_name)
     return {kind: len(owners)}
+
+
+def _move_opm(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
+    """Move the outer product mean of every Evoformer and extra-MSA block."""
+    dtype = connector.activation_dtype(backend)
+    count = 0
+    for kind, index, block in list(iter_opms(af)):
+        target = getattr(block, OPM_OP)
+        engine, taken = _engine_opm(target, backend)
+        move.take(target, _opm_forward(engine, dtype), engine)
+        move.note(f"opm.{kind}.{index}", taken)
+        count += 1
+    return {"outer_product_mean": count}
 
 
 def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
@@ -959,6 +1111,28 @@ def _move_ipa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
     move.take(ipa, _ipa_forward(engine), engine)
     move.note("ipa", taken)
     return {"ipa": 1}
+
+
+def _move_all(  # noqa: PLR0917
+    af: nn.Module,
+    wanted: set[str],
+    backend: str,
+    move: _Move,
+    residual: str,
+    reference: Sequence[str],
+) -> dict[str, int]:
+    """Move every wanted part of ``af`` onto the engine; ``{part: blocks moved}``."""
+    moved: dict[str, int] = {}
+    for kind in PAIR_PARTS:
+        if kind in wanted:
+            moved.update(_move_pair(af, kind, backend, move, residual, reference))
+    if "outer_product_mean" in wanted:
+        moved.update(_move_opm(af, backend, move))
+    if "msa" in wanted:
+        moved.update(_move_msa(af, backend, move))
+    if "ipa" in wanted:
+        moved.update(_move_ipa(af, backend, move))
+    return moved
 
 
 @contextlib.contextmanager
@@ -1016,19 +1190,9 @@ def connect(
         for _, _, _, block in iter_msa_ops(af):
             block._foldjet_msa_rows = msa_rows  # noqa: SLF001
 
-    moved: dict[str, int] = {}
     move = _Move(restore=[], held=[], report=report)
     try:
-        for kind in PAIR_PARTS:
-            if kind in wanted:
-                moved.update(
-                    _move_pair(af, kind, chosen, move, residual, reference)
-                )
-        if "msa" in wanted:
-            moved.update(_move_msa(af, chosen, move))
-        if "ipa" in wanted:
-            moved.update(_move_ipa(af, chosen, move))
-        yield moved
+        yield _move_all(af, wanted, chosen, move, residual, reference)
     finally:
         restore, held = move.restore, move.held
         for target, original in restore:

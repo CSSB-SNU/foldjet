@@ -25,20 +25,26 @@ from foldjet.design.af2 import (
 )
 from foldjet.design.af2._openfold.data.data_transforms import make_atom14_masks
 from foldjet.design.af2.connect import (
+    OPM,
     PAIR_BLOCK,
     PAIR_BLOCK_PACKED,
+    _engine_opm,
     _engine_pair_blocks,
     _Masks,
+    _opm_forward,
     _run,
     _takes_residual_flag,
     _update,
+    opm_backend_for,
     pair_backends,
 )
 from foldjet.design.af2.features import restype_atom_tables, straight_through_onehot
 from foldjet.design.af2.msa_ops import (
     MSA_KERNEL_MIN_ROWS,
     MSA_OPS,
+    OPM_OP,
     iter_msa_ops,
+    iter_opms,
     msa_backend_for,
     msa_depths,
     replace_msa_ops,
@@ -498,6 +504,7 @@ def test_connect_moves_every_block_and_gives_the_forward_back(small_model, feats
             "evoformer": EVOFORMER_BLOCKS,
             "extra_msa": EXTRA_MSA_BLOCKS,
             "template": TEMPLATE_BLOCKS,
+            "outer_product_mean": EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS,
             "msa": 2 * (EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS),
             "ipa": 1,
         }
@@ -658,3 +665,115 @@ def test_the_residual_mode_is_a_switch_and_the_update_only_seam_is_wired(live_mo
     plain = ops.pair_transition(pair)
     update = _update(ops.pair_transition, pair, None, takes_mask=False)
     assert torch.allclose(plain, pair + update, atol=1e-5)
+
+
+def test_the_fp32_streams_add_is_the_unfused_chain(live_model):
+    # The fp32 stream's add, the pair transition's row mask and the next operation's
+    # cast are the engine's StreamAddCast, one pass over [B, L, L, c_z] instead of
+    # three or four. Its cuda kernels are bit-identical to the chain below by
+    # construction (the sum in fp32, one rounding); what is checked here is that the
+    # chain `_run` builds IS that: every update added into a float32 carrier, the
+    # transition's masked rows left at their old value.
+    owners = [o for k, _, o in iter_pair_owners(live_model) if k == "evoformer"]
+    ops = _engine_pair_blocks(owners, "evoformer", "pytorch")[0]
+    ops.set_dropout(enabled=False)
+    # the whole block is on the reference, so its own StreamAddCast is too
+    assert ops.stream.backend_name == "pytorch"
+    pair = torch.randn(1, 4, 4, 128)
+    mask = torch.ones(1, 4, 4)
+    mask[:, 3, :] = 0.0
+    mask[:, :, 3] = 0.0
+    residue, keep = _Masks().read(mask)
+
+    ops.compute_dtype = torch.float32  # exercise the branch without a bf16 cast
+    fused = _run(
+        ops,
+        pair,
+        mask,
+        order=PAIR_OPS,
+        drops=[],
+        masks=_Masks(),
+        mask_trans=True,
+        residual="fp32",
+    )
+
+    chain = pair.float()
+    for name in PAIR_OPS:
+        block = getattr(ops, name)
+        transition = name == "pair_transition"
+        step = _update(block, chain, residue, takes_mask=not transition)
+        if transition:
+            step = torch.where(keep, step, torch.zeros_like(step))
+        chain = chain + step
+    assert torch.allclose(fused, chain, atol=1e-6)
+    # and the masked rows of the transition's update really were dropped
+    assert not torch.equal(fused, pair)
+
+
+# ------------------------------------------------------------- the outer product mean
+
+
+def test_the_outer_product_leaf_map_accounts_for_every_leaf(small_model):
+    found = list(iter_opms(small_model))
+    assert len(found) == EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS
+    assert {kind for kind, _, _ in found} == {"evoformer", "extra_msa"}
+    for _, _, block in found:
+        theirs = set(dict(getattr(block, OPM_OP).named_parameters()))
+        assert theirs == set(OPM), sorted(theirs ^ set(OPM))
+    # both projections carry a bias, which is the engine's projection_bias=True
+    assert "linear_1.bias" in OPM
+
+
+def test_the_outer_product_runs_on_the_engine_and_ties_upstreams_parameters(live_model):
+    # the backend is not the card's: AlphaFold 2's biased projections are a shape the
+    # engine's H100 route refuses, and the speed comes from fp32 masters under a bf16
+    # activation instead
+    assert opm_backend_for(256, "cuda") == "pytorch"
+    assert opm_backend_for(64, "cuda") == "pytorch"
+
+    _, _, block = next(iter_opms(live_model))
+    up = getattr(block, OPM_OP)
+    engine, taken = _engine_opm(up, "pytorch")
+    assert taken == "pytorch"
+    # upstream's own Parameter objects, so an AF2ParamBank swap needs no reconnect
+    assert engine.ln_msa.weight is up.layer_norm.weight
+    assert engine.to_left.weight is up.linear_1.weight
+    assert engine.to_left.bias is up.linear_1.bias
+    assert engine.to_right.weight is up.linear_2.weight
+    assert engine.to_out.bias is up.linear_out.bias
+    assert not [n for n, t in engine.named_parameters() if t.device.type == "meta"]
+    # the masters stay float32 under a bulk cast to bf16
+    assert engine.master_weights
+
+    msa = torch.randn(1, 2, 5, up.c_m)
+    msa_mask = torch.ones(1, 2, 5)
+    msa_mask[:, 1, :] = 0.0
+    theirs = up(msa, mask=msa_mask)
+    ours = _opm_forward(engine, None)(msa, msa_mask)
+    # the pair UPDATE, in upstream's dtype: its block adds it itself
+    assert ours.shape == theirs.shape == (1, 5, 5, up.c_z)
+    assert ours.dtype == msa.dtype
+    assert torch.allclose(ours, theirs, atol=1e-5), (ours - theirs).abs().max()
+
+
+def test_connect_moves_every_outer_product_and_gives_it_back(small_model, feats):
+    total = TARGET_LEN + BINDER_LEN
+    soft = torch.full((total, 20), 1.0 / 20)
+    report = {}
+    with torch.no_grad():
+        before = small_model(feats, soft_sequence=soft)
+        with connect(
+            small_model,
+            backend="pytorch",
+            parts=["outer_product_mean"],
+            report=report,
+        ) as moves:
+            assert moves == {
+                "outer_product_mean": EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS
+            }
+            assert set(report.values()) == {"pytorch"}
+            assert report["opm.evoformer.0"] == "pytorch"
+            during = small_model(feats, soft_sequence=soft)
+        after = small_model(feats, soft_sequence=soft)
+    assert torch.allclose(during.plddt, before.plddt, atol=1e-4)
+    assert torch.equal(after.positions, before.positions)

@@ -40,6 +40,9 @@ if TYPE_CHECKING:
 #: The two MSA attentions, in the order a block runs them.
 MSA_OPS = ("msa_att_row", "msa_att_col")
 
+#: The block attribute holding the outer product mean (:func:`iter_opms`).
+OPM_OP = "outer_product_mean"
+
 #: Below this many rows the engine's MSA kernels are not worth reaching for, and its
 #: MSAColumnAttention cuda backend refuses the call anyway (its query tile is the
 #: MSA depth).
@@ -110,6 +113,30 @@ def iter_msa_ops(module: nn.Module) -> Iterator[tuple[str, int, str, nn.Module]]
             for name in MSA_OPS:
                 if hasattr(block, name):
                     yield kind, i, name, block
+
+
+def iter_opms(module: nn.Module) -> Iterator[tuple[str, int, nn.Module]]:
+    """Yield ``(kind, block_index, block)`` for every block that holds an outer product.
+
+    The outer product mean is the one operation that reads the MSA and writes the pair,
+    so it sits in the block itself rather than in either stack: every Evoformer block
+    and every extra-MSA block has one under ``outer_product_mean`` (52 in
+    AlphaFold-Multimer v3), the template blocks none.
+
+    Args:
+        module: the model, or any part of it.
+
+    Yields:
+        One tuple per outer product, in the order the model runs them.
+
+    """
+    for sub in module.modules():
+        kind = next((k for t, k in _STACK_TYPES if isinstance(sub, t)), None)
+        if kind is None:
+            continue
+        for i, block in enumerate(sub.blocks):
+            if hasattr(block, OPM_OP):
+                yield kind, i, block
 
 
 def replace_msa_ops(
