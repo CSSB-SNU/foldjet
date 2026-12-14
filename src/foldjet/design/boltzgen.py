@@ -33,6 +33,15 @@ leaf the engine's block has no home for (the single attention's pair-norm bias,
 which is a per-head constant on every logit and cancels in the softmax); every other
 leaf of either side must map or :func:`engine_pairformer` raises.
 
+One thing to know before reading a short A/B. Upstream's cuEq / Triton kernels are
+compiled at their first call for a given width, and with ``pairformer_module`` on the
+engine that first call is no longer there: the JIT does not disappear, it **moves** to
+whichever upstream module asks for those kernels next, which is ``msa_module`` (its
+first call went 33 -> 1,225 ms at 16 designs, 204 -> 1,592 ms at 48). It is not a cost
+this connector adds and it does not grow -- but it is charged to a different module,
+and at a small design count there is nothing to amortise it over, so a connected run
+looks worse than its steady state. Compare steady per-call times, or enough designs.
+
 The tying, the backend choice, the bucket and the ``connect`` contextmanager itself
 are :mod:`foldjet.design.connector`, the contract every design connector shares; what
 is here is BoltzGen's own: the leaf maps, the pair mask reading and the graph cache.
@@ -40,6 +49,7 @@ is here is BoltzGen's own: the leaf maps, the pair mask reading and the graph ca
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import torch
@@ -47,8 +57,7 @@ import torch
 from foldjet.design import connector
 
 if TYPE_CHECKING:
-    import contextlib
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 #: One triangle multiplication's leaves that map one-to-one (Boltz's
 #: ``TriangleMultiplicationOutgoing`` / ``Incoming`` -> the engine's
@@ -279,10 +288,28 @@ def _prepare(
 MAX_GRAPHS = 2
 
 #: How often a shape must come round before it is worth the capture.
-CAPTURE_AFTER = 2
+#:
+#: A capture is not free and a short run never earns it back: measured on an H100 at
+#: 64 blocks, one call is 134 ms eager and 63 ms replayed, so a replay saves 0.53 of a
+#: call, while the capture costs :data:`_WARMUPS_AFTER` + 1 eager passes plus the
+#: graph's own instantiation -- about 3.7 calls once the first capture of a process
+#: has been paid. A shape therefore has to come round about four more times before the
+#: capture is worth making, and betting that a shape will recur as often as it already
+#: has is what this threshold is. At 2 a design run captured shapes it then used twice
+#: (the odd padded length a target's designs fall into), which is most of why a
+#: 16-design run went backwards.
+CAPTURE_AFTER = 4
 
-#: Warm-up calls on the capture stream before the capture itself.
+#: Warm-up calls on the capture stream before the FIRST capture of a stack.
 _WARMUPS = 3
+
+#: ...and before every capture after it. The warm-ups exist so that whatever a kernel
+#: allocates on first use -- a cuBLAS workspace, an autotuned configuration, the
+#: engine's own lazily built extension -- is in place before the capture, and once a
+#: capture of this stack has succeeded in this process that work has been done; one
+#: pass is enough to put the next shape's kernels on the capture stream. Three passes
+#: cost about 0.40 s of the 0.76 s a capture took, which is paid once a shape.
+_WARMUPS_AFTER = 1
 
 
 def _capturable(stack: torch.nn.Module, args: Sequence[torch.Tensor]) -> bool:
@@ -313,13 +340,18 @@ class _Graphed:
         self.graphs: dict[tuple, tuple] = {}
         self.order: list[tuple] = []
         self.hits: dict[tuple, int] = {}
+        #: Captures made, evictions included: the first one pays the warm-up in full.
+        self.captured: int = 0
         #: Why the graphs are off, once a capture has failed (falsy while they are on).
         self.off: str = ""
         self.stream: torch.cuda.Stream | None = None
 
     def __repr__(self) -> str:
         state = f"off ({self.off})" if self.off else f"{len(self.graphs)} captured"
-        return f"<{type(self).__name__} {state}, {len(self.hits)} shapes seen>"
+        return (
+            f"<{type(self).__name__} {state}, {self.captured} captures, "
+            f"{len(self.hits)} shapes seen>"
+        )
 
     @staticmethod
     def _key(args: Sequence[torch.Tensor]) -> tuple:
@@ -347,20 +379,32 @@ class _Graphed:
         statics = tuple(a.clone() for a in args)
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
+        warmups = _WARMUPS_AFTER if self.captured else _WARMUPS
         try:
             self.stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(self.stream):
-                for _ in range(_WARMUPS):
+                for _ in range(warmups):
                     self.stack(*statics)
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, stream=self.stream):
+            # thread_local, not torch's default `global`: a global capture mode makes
+            # EVERY thread of the process fail any CUDA call that is not capture-safe
+            # for as long as the capture runs, and upstream's prediction dataloader
+            # has a pin-memory thread doing exactly that (`pin_memory: true` in
+            # BoltzGen's own design config). The capture is ours, on our own stream,
+            # in this thread; the loader's copies have nothing to do with it, and
+            # under `global` a capture that happened to overlap a prefetch killed the
+            # run with `operation not permitted when stream is capturing`.
+            with torch.cuda.graph(
+                graph, stream=self.stream, capture_error_mode="thread_local"
+            ):
                 out = self.stack(*statics)
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
             # eager from here: a replay is an optimisation, never the arithmetic
             self.off = f"{type(exc).__name__}: {exc}"
             return None
+        self.captured += 1
         while len(self.order) >= MAX_GRAPHS:
             self.graphs.pop(self.order.pop(0), None)
         entry = (graph, statics, out)
@@ -466,25 +510,100 @@ def connect(
     )
 
 
+#: Items of the prediction dataset from which one loader worker pays for itself. One
+#: ``spawn`` worker is a fresh interpreter importing torch and ``boltzgen``: measured
+#: 4.9 s each on an H100 box (10.0 s for two, 39.1 s for eight), paid once, against
+#: about 0.20 s an item it saves -- featurising an item is 0.37 s and a worker leaves
+#: about 0.17 s of it in the step. 4.9 / 0.20 is this.
+WORKERS_FROM = 25
+
+#: How many workers a run above :data:`WORKERS_FROM` gets. Two were no better than one
+#: at 12 items and eight were far worse: the residual saturates at about 0.17 s an item
+#: with the first worker (featurisation is 0.37 s and a batch is 1.8 s of GPU, so one
+#: worker already runs ahead), and every further worker is another 4.9 s.
+WORKERS = 1
+
+
+def workers_for(items: int) -> int:
+    """How many prediction-dataloader workers ``items`` items are worth."""
+    return WORKERS if items >= WORKERS_FROM else 0
+
+
+@contextlib.contextmanager
+def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
+    """Pick the predict dataloader's worker count from the size of the run.
+
+    Upstream's design step spends a fixed 4.9 s a worker starting it -- the dataloader
+    uses the ``spawn`` context whenever CUDA is initialised, so a worker is a fresh
+    interpreter importing torch and ``boltzgen`` -- against 0.37 s an item of
+    featurisation that a worker can hide. At upstream's own default of one worker a
+    16-design run (4 items) pays 4.9 s to hide 1.5 s; the whole design step followed
+    the count exactly in measurement (48 designs: 41.7 s at 0 workers, 47.3 s at 2,
+    76.8 s at 8). Upstream knows the shape of this -- it already forces 0 at four items
+    or fewer -- and the threshold is simply far too low: :data:`WORKERS_FROM`.
+
+    So for the duration this reads the dataset's length and sets the count from
+    :func:`workers_for`, which is **upstream's own flag being overridden**: pass
+    ``workers="upstream"`` to leave ``--num_workers`` alone, or an integer to fix it.
+    Nothing else about the loader is touched, and the padding, the batching and the
+    featurisation are upstream's.
+
+    It is also why ``capture_error_mode`` matters either way: at 0 workers there is no
+    pin-memory thread for a capture to collide with, but a run that asks for workers
+    still has one.
+    """
+    from boltzgen.task.predict import data_from_yaml as upstream  # noqa: PLC0415
+
+    if workers == "upstream":
+        yield
+        return
+    inner = upstream.FromYamlDataModule.predict_dataloader
+
+    def predict_dataloader(self):  # noqa: ANN001, ANN202
+        if workers != "auto":
+            self.num_workers = int(workers)  # pyright: ignore[reportArgumentType]
+        else:
+            # a release that builds its dataset later than this one is left alone
+            items = getattr(self, "predict_set", None)
+            if items is not None:
+                self.num_workers = workers_for(len(items))
+        return inner(self)
+
+    upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
+    try:
+        yield
+    finally:
+        upstream.FromYamlDataModule.predict_dataloader = inner
+
+
+@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     graphs: bool = True,
-) -> contextlib.AbstractContextManager[list[dict[str, int]]]:
+    workers: int | str = "auto",
+) -> Iterator[list[dict[str, int]]]:
     """Connect (:func:`connect`) every BoltzGen model a run builds, as it is first used.
 
     Upstream's pipeline builds its ``Boltz`` modules itself (a design run loads two
     checkpoints), so there is no model to hand :func:`connect` before the run: this
     puts the engine's stacks on each one at its first call and takes them off again at
     the end. Yields the list the moves are appended to, one entry per model.
-    """
-    from boltzgen.model.models import boltz as released
 
-    return connector.on_first_use(
-        released.Boltz,
-        lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
-    )
+    ``workers``: :func:`chosen_workers` for the prediction dataloader (default
+    ``"auto"``), ``"upstream"`` to leave upstream's ``--num_workers`` alone.
+    """
+    from boltzgen.model.models import boltz as released  # noqa: PLC0415
+
+    with (
+        chosen_workers(workers),
+        connector.on_first_use(
+            released.Boltz,
+            lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
+        ) as moved,
+    ):
+        yield moved
 
 
 # Running upstream's own CLI with these stacks connected is not BoltzGen's own

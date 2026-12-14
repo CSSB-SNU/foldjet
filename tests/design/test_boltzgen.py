@@ -249,6 +249,69 @@ def test_a_replayed_stack_computes_what_the_eager_one_does():
     assert len(run.graphs) <= boltzgen.MAX_GRAPHS
 
 
+def test_a_shape_pays_for_its_capture_before_it_is_made():
+    """What the cache spends: a shape under :data:`boltzgen.CAPTURE_AFTER` calls is
+    run eagerly and never captured, and only the FIRST capture of a stack pays the
+    full warm-up -- a capture costs eager passes, which is what a short run cannot
+    earn back."""
+    module = _pair_only()
+    _, pair, _, pair_mask = _inputs(torch.Generator("cuda").manual_seed(47), D_SMALL)
+    residue = (pair_mask.diagonal(dim1=-2, dim2=-1) > 0).contiguous()
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    passes = 0
+
+    class Counted(torch.nn.Module):
+        """The stack, counting the passes the cache spends on it."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.inner = stack
+            self.backend = stack.backend
+
+        def forward(self, *args: torch.Tensor) -> object:
+            nonlocal passes
+            passes += 1
+            return self.inner(*args)
+
+    run = boltzgen._Graphed(Counted().eval())
+    with torch.no_grad():
+        for _ in range(boltzgen.CAPTURE_AFTER - 1):
+            run(pair.contiguous(), residue)
+    assert not run.graphs, "a shape seen too few times is not worth a capture"
+    assert run.captured == 0
+    assert passes == boltzgen.CAPTURE_AFTER - 1, "those calls ran eagerly, once each"
+
+    with torch.no_grad():
+        run(pair.contiguous(), residue)
+    if run.off:
+        pytest.skip(f"this card declined the capture ({run.off})")
+    assert run.captured == 1
+    first = passes - (boltzgen.CAPTURE_AFTER - 1)
+    assert first == boltzgen._WARMUPS + 1, "the first capture warms up in full"
+
+    passes = 0
+    other = pair[:, :-8, :-8].contiguous()
+    with torch.no_grad():
+        for _ in range(boltzgen.CAPTURE_AFTER):
+            run(other, residue[:, :-8].contiguous())
+    assert run.captured == 2
+    assert passes == (boltzgen.CAPTURE_AFTER - 1) + boltzgen._WARMUPS_AFTER + 1, (
+        "the second capture of the same stack warms up once"
+    )
+
+
+def test_the_worker_count_comes_from_the_size_of_the_run():
+    """A loader worker is a fixed start-up against a per-item saving, so a short run
+    gets none and a long one gets exactly one."""
+    assert boltzgen.workers_for(0) == 0
+    assert boltzgen.workers_for(boltzgen.WORKERS_FROM - 1) == 0
+    assert boltzgen.workers_for(boltzgen.WORKERS_FROM) == boltzgen.WORKERS
+    assert boltzgen.workers_for(10_000) == boltzgen.WORKERS
+    # one, not more: the residual saturates with the first and every further one is
+    # another start-up
+    assert boltzgen.WORKERS == 1
+
+
 def test_a_checkpoint_swap_carries_into_the_connected_stack():
     """A design run swaps checkpoints mid-run with ``load_state_dict``, which writes
     into upstream's own parameters: the tied stack follows without re-connecting."""
