@@ -80,6 +80,11 @@ class DistogramBins:
     #: ``kind="midpoints"`` only: the edge below the first and above the last.
     below: float = 0.0
     above: float = 0.0
+    #: :meth:`values` per ``(device, dtype)``; not part of what this record *is*, so
+    #: it is out of the comparison and out of the hash.
+    _cache: dict[tuple[torch.device | None, torch.dtype], Tensor] = dataclasses.field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     def values(
         self,
@@ -87,7 +92,27 @@ class DistogramBins:
         device: torch.device | None = None,
         dtype: torch.dtype = torch.float32,
     ) -> Tensor:
-        """The ``[bins]`` distance each bin stands for."""
+        """The ``[bins]`` distance each bin stands for.
+
+        A hallucination asks for this once a step and the answer never changes, so it
+        is built once per ``(device, dtype)`` and handed back. The tensor is shared:
+        every reader here is a comparison or a weighted sum, none of them writes to
+        it, and a caller that means to must take its own copy.
+
+        It is built with ``full`` and ``linspace`` rather than from a Python list,
+        which matters beyond the saving: ``torch.tensor([x], device="cuda")`` is a
+        host-to-device copy, and a step that holds one cannot be captured as a CUDA
+        graph.
+        """
+        key = (device, dtype)
+        cached = self._cache.get(key)
+        if cached is None:
+            cached = self._build(device=device, dtype=dtype)
+            self._cache[key] = cached
+        return cached
+
+    def _build(self, *, device: torch.device | None, dtype: torch.dtype) -> Tensor:
+        """Build the bin values this release's ``kind`` describes."""
         if self.kind == "edges":
             zero = torch.zeros(1, device=device, dtype=dtype)
             inner = torch.linspace(
@@ -100,9 +125,9 @@ class DistogramBins:
             )
             ladder = torch.cat(
                 [
-                    torch.tensor([self.below], device=device, dtype=dtype),
+                    torch.full((1,), self.below, device=device, dtype=dtype),
                     inner,
-                    torch.tensor([self.above], device=device, dtype=dtype),
+                    torch.full((1,), self.above, device=device, dtype=dtype),
                 ]
             )
             return (ladder[:-1] + ladder[1:]) / 2

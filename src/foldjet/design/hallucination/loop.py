@@ -22,6 +22,18 @@ so the whole optimiser is :func:`norm_seq_grad` -- rescale the gradient to
 ``sqrt(number of live positions)`` -- followed by
 ``params -= learning_rate * lr_scale * grad``.
 
+One of the three adds a term there that is **not** a loss. ef2inv's step is
+
+    ``logits.grad = norm(structure_grad) + 0.15 * norm(plm_grad)``
+
+-- two gradients, each rescaled on its own and then summed. That cannot be written as
+a loss term: ``norm(a) + w * norm(b)`` is not ``norm(d(total)/d(params))`` for any
+weighted total, because the rescaling is per gradient and happens after the backward.
+It is also not a reason to give ef2inv its own loop, because everything around it is
+the same procedure -- so the loop takes :attr:`Hallucination.extra_gradients`, a
+callable returning ``(weight, gradient)`` terms, and ``None`` for the two programs
+that have none.
+
 The predictor is any callable with the AF2 network's interface,
 ``model(feats, soft_sequence=..., num_recycles=...)`` returning something that
 satisfies :class:`foldjet.design.readout.Predicted`, so the loop can be exercised
@@ -59,6 +71,13 @@ if TYPE_CHECKING:
 
     from foldjet.design.hallucination.spec import HallucinationSpec
     from foldjet.design.readout import Predicted
+
+    #: What :attr:`Hallucination.extra_gradients` is: given the loop, the step's
+    #: parameters and its options, the ``(weight, gradient)`` terms to add to the
+    #: parameter gradient AFTER each has been rescaled by :func:`norm_seq_grad`.
+    ExtraGradients = Callable[
+        ["Hallucination", Tensor, "StepValues"], Sequence[tuple[float, Tensor]]
+    ]
 
 __all__ = [
     "AA_ALPHABET",
@@ -158,9 +177,9 @@ def soft_sequence(
     bias: Tensor | None = None,
     *,
     alpha: float = DEFAULT_ALPHA,
-    temp: float = 1.0,
-    soft: float = 0.0,
-    hard: float = 0.0,
+    temp: float | Tensor = 1.0,
+    soft: float | Tensor = 0.0,
+    hard: float | Tensor = 0.0,
 ) -> dict[str, Tensor]:
     """Compute ColabDesign's ``soft_seq``: logits -> soft -> hard -> pseudo.
 
@@ -168,6 +187,11 @@ def soft_sequence(
     (``(onehot - soft).detach() + soft``), and ``pseudo`` -- the sequence handed to
     the predictor -- interpolates from the raw parameters through the softmax to the
     one-hot.
+
+    ``temp``, ``soft`` and ``hard`` are the three a stage ramps, and each may be a
+    zero-dimensional tensor instead of a float: every use of them here is arithmetic
+    that takes either, which is what lets a captured step
+    (:mod:`foldjet.design.hallucination.graph`) change them between replays.
     """
     logits = params * alpha
     if bias is not None:
@@ -285,6 +309,13 @@ class Hallucination:
     differentiates. ``spec`` is the model's row of
     :mod:`foldjet.design.hallucination.spec`; everything it carries can still be
     overridden per run, which is what a release's own settings file does.
+
+    ``extra_gradients`` is for a program that adds a gradient the losses cannot say
+    (ef2inv's ESM-C pseudo-perplexity term: see the module docstring, and
+    :func:`foldjet.design.ef2inv.pseudo_perplexity_gradient` for the one there is).
+    It is called after the loss backward, with ``(loop, params, values)``, and returns
+    ``(weight, gradient)`` pairs; each gradient is rescaled by :func:`norm_seq_grad`
+    on its own -- as upstream rescales each of its two -- and then added.
     """
 
     def __init__(
@@ -305,12 +336,14 @@ class Hallucination:
         model_count: int | None = None,
         sample_models: bool | None = None,
         select_models: Callable[[list[int]], None] | None = None,
+        extra_gradients: ExtraGradients | None = None,
         seed: int | None = None,
         device: torch.device | None = None,
         dtype: torch.dtype = torch.float32,
     ) -> None:
         self.model = model
         self.select_models = select_models
+        self.extra_gradients = extra_gradients
         self.feats = feats
         self.spec = spec
         self.binder_len = binder_len
@@ -347,6 +380,11 @@ class Hallucination:
         )
 
         self.step_index = 0
+        #: :attr:`bias` on the host, for :meth:`mutate`'s numpy draw; built on demand.
+        self._bias_host: np.ndarray | None = None
+        #: One captured step per parameter shape, empty unless :meth:`capture` ran;
+        #: see :mod:`foldjet.design.hallucination.graph`.
+        self.graphs: dict[tuple[int, ...], Any] = {}
         self.log: list[StepRecord] = []
         self.best: dict[str, Any] = {}
         self.last: dict[str, Any] = {}
@@ -395,7 +433,7 @@ class Hallucination:
         )
 
     def losses(
-        self, output: Predicted, seq: Mapping[str, Tensor], temp: float
+        self, output: Predicted, seq: Mapping[str, Tensor], temp: float | Tensor
     ) -> dict[str, Tensor]:
         """Compute every loss term for one forward pass."""
         return binder_losses(
@@ -416,17 +454,43 @@ class Hallucination:
         losses: Mapping[str, Tensor],
         total: Tensor,
         models: Sequence[int],
+        params: Tensor | None = None,
     ) -> StepRecord:
-        """Append one row to the log and update the best-so-far (by ``loss``)."""
+        """Append one row to the log and update the best-so-far (by ``loss``).
+
+        ``params``: the parameters this row's loss was computed from, where they are
+        not the loop's current ones -- a captured step updates in place, so by the
+        time the row is built ``self.params`` holds the *next* step's parameters and
+        the sequence this row is about is the copy the capture kept.
+
+        The numbers a row holds are device scalars and ``float()`` on each of them is
+        a synchronising copy, so BindCraft's row -- the total, eleven terms and the
+        two confidences -- would stop the host fourteen times a step for numbers that
+        all finished at the same moment. They are read in one transfer instead
+        (:func:`_read_scalars`): the same floats, one synchronisation.
+        """
         plddt = getattr(output, "plddt", None)
+        names = list(losses)
+        heads = [
+            name for name in ("ptm", "iptm") if getattr(output, name, None) is not None
+        ]
+        read = _read_scalars(
+            [
+                total.detach(),
+                *(losses[k].detach() for k in names),
+                *(getattr(output, name).detach() for name in heads),
+            ]
+        )
+        values_by_name = dict(zip(names, read[1 : 1 + len(names)], strict=True))
+        heads_by_name = dict(zip(heads, read[1 + len(names) :], strict=True))
         row = StepRecord(
             step=self.step_index,
             stage=stage.name,
-            loss=float(total.detach()),
-            losses={k: float(v.detach()) for k, v in losses.items()},
-            plddt=1 - float(losses["plddt"].detach()) if "plddt" in losses else 0.0,
-            ptm=_scalar(output, "ptm"),
-            i_ptm=_scalar(output, "iptm"),
+            loss=read[0],
+            losses=values_by_name,
+            plddt=1 - values_by_name["plddt"] if "plddt" in values_by_name else 0.0,
+            ptm=heads_by_name.get("ptm", 0.0),
+            i_ptm=heads_by_name.get("iptm", 0.0),
             soft=values.soft,
             temp=values.temp,
             hard=values.hard,
@@ -438,7 +502,7 @@ class Hallucination:
             "plddt": None if plddt is None else plddt.detach(),
             "positions": _detached(output, "positions"),
             "atom_mask": _detached(output, "atom_mask"),
-            "params": self.params.detach().clone(),
+            "params": (self.params if params is None else params).detach().clone(),
             "step": self.step_index,
         }
         self.last = aux
@@ -457,16 +521,15 @@ class Hallucination:
             return 0.0
         return round(float(best["plddt"][-self.binder_len :].mean()), 2)
 
-    def gradient_step(self, stage: Stage, values: StepValues) -> StepRecord:
-        """Run one forward, one backward and one update.
+    def sequence(self, params: Tensor, values: StepValues) -> dict[str, Tensor]:
+        """Draw this step's sequence out of ``params`` (:func:`soft_sequence`).
 
-        Upstream draws the parameters with numpy (float64) and updates them outside
-        the jitted program, where jax's promotion makes them float32 from the first
-        step on; we keep them in ``dtype`` throughout, which is the same thing from
-        step 1.
+        A step builds this once for the fold, and an
+        :attr:`extra_gradients` term builds its own -- the fold's graph is gone by the
+        time it runs, which is exactly why upstream's ef2inv recomputes
+        ``design = softmax(logits / T)`` before its second backward.
         """
-        params = self.params.detach().requires_grad_(requires_grad=True)
-        seq = soft_sequence(
+        return soft_sequence(
             params,
             self.bias,
             alpha=self.alpha,
@@ -474,6 +537,23 @@ class Hallucination:
             soft=values.soft,
             hard=values.hard,
         )
+
+    def gradient_step(self, stage: Stage, values: StepValues) -> StepRecord:
+        """Run one forward, one backward and one update.
+
+        Upstream draws the parameters with numpy (float64) and updates them outside
+        the jitted program, where jax's promotion makes them float32 from the first
+        step on; we keep them in ``dtype`` throughout, which is the same thing from
+        step 1.
+
+        If this shape has a captured step (:meth:`capture`), the step is that graph's
+        replay -- the same seven lines, issued once.
+        """
+        captured = self.graphs.get(tuple(self.params.shape))
+        if captured is not None:
+            return captured.step(stage, values)
+        params = self.params.detach().requires_grad_(requires_grad=True)
+        seq = self.sequence(params, values)
         models = self.model_numbers()
         output = self.forward(seq["pseudo"], models=models)
         losses = self.losses(output, seq, values.temp)
@@ -482,11 +562,30 @@ class Hallucination:
         row = self.record(
             stage, values, output, losses=losses, total=total, models=models
         )
-        update = norm_seq_grad(grad) if self.spec.normalise_gradient else grad
+        normalise = norm_seq_grad if self.spec.normalise_gradient else (lambda g: g)
+        update = normalise(grad)
+        if self.extra_gradients is not None:
+            for weight, extra in self.extra_gradients(self, params, values):
+                update = update + weight * normalise(extra)
         scale = values.lr_scale if self.spec.scale_learning_rate else 1.0
         self.params = params.detach() - self.learning_rate * scale * update
         self.step_index += 1
         return row
+
+    def capture(self, stage: Stage, values: StepValues, **kwargs: Any) -> Any:
+        """Capture this shape's gradient step as one CUDA graph, and keep it.
+
+        A trajectory folds one complex at one length, so the capture is made once and
+        every later step of that shape replays it; :meth:`run_stage` and
+        :meth:`gradient_step` use it as soon as it exists. See
+        :mod:`foldjet.design.hallucination.graph` for what has to be true of the
+        predictor for a capture to succeed, and for what a refusal tells you.
+        """
+        from foldjet.design.hallucination.graph import capture_step  # noqa: PLC0415
+
+        captured = capture_step(self, stage, values, **kwargs)
+        self.graphs[tuple(self.params.shape)] = captured
+        return captured
 
     # -- the stages ---------------------------------------------------------------
     def run_stage(self, stage: Stage) -> None:
@@ -543,11 +642,18 @@ class Hallucination:
         acid from the softmax of the bias with the current one excluded, which is what
         keeps the omitted amino acids out of the greedy stage too. BoltzDesign1's
         ``_mutate`` is the same draw with ``torch.multinomial``.
+
+        The draw is numpy's, so the bias has to be on the host; it is the same bias
+        every time (nothing writes :attr:`bias` after the trajectory is built), so it
+        is copied once per trajectory rather than once per try -- a greedy step makes
+        one try per binder residue.
         """
         out = np.array(index)
         i_prob = np.maximum(1 - plddt, 0)
         i_prob[np.isnan(i_prob)] = 0
-        bias = self.bias.detach().cpu().numpy()
+        if self._bias_host is None:
+            self._bias_host = self.bias.detach().cpu().numpy()
+        bias = self._bias_host
         width = self.spec.width
         for _ in range(mutation_rate):
             i = np.random.choice(np.arange(out.shape[-1]), p=i_prob / i_prob.sum())
@@ -654,10 +760,22 @@ class Hallucination:
         )
 
 
-def _scalar(output: Predicted, name: str) -> float:
-    """A scalar head of a prediction, 0 where the predictor has no such head."""
-    value = getattr(output, name, None)
-    return 0.0 if value is None else float(value.detach())
+def _read_scalars(values: Sequence[Tensor]) -> list[float]:
+    """Bring several device scalars to the host in one transfer.
+
+    ``float(t)`` on a CUDA tensor synchronises, so reading a row's numbers one at a
+    time pays one stall per number for values that were all finished together.
+    Stacked, they come back in one copy, and as the same floats -- widening a scalar
+    to Python's double is exact from every float dtype. A list that cannot be stacked
+    (mixed dtype or device: a float64 check, a head a predictor left on the host) is
+    read one by one, as it always was.
+    """
+    if not values:
+        return []
+    first = values[0]
+    if all(v.dtype == first.dtype and v.device == first.device for v in values):
+        return torch.stack([v.reshape(()) for v in values]).tolist()
+    return [float(v) for v in values]
 
 
 def _detached(output: Predicted, name: str) -> Tensor | None:

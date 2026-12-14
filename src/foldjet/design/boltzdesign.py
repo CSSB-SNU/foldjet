@@ -50,6 +50,7 @@ step's backward takes.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import torch
@@ -57,8 +58,7 @@ import torch
 from foldjet.design import connector
 
 if TYPE_CHECKING:
-    import contextlib
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 #: One triangle multiplication's leaves that are whole tensors: Boltz-1's
 #: ``TriangleMultiplicationOutgoing`` / ``Incoming`` and the engine's
@@ -183,11 +183,18 @@ def _leaves(*, single_track: bool) -> connector.Leaves:
 
 
 #: Tokens are padded up to a multiple of this before the stack. A design job's lengths
-#: are short, so the design bucket is 64; the H100 kernels run whole tiles and their
-#: TriMul **backward** takes whole granules of 128 (``trimul_h100.TRAINING_GRANULE``),
-#: which a hallucination step always records, so a kernel backend buckets to 128.
+#: are short, so the design bucket is 64, and the H100 TriMul training path no longer
+#: argues with that: the engine grew a row-padded route that pads the key axis to its
+#: own granule (128) inside the kernel instead of turning the call away.
 BUCKET = connector.BUCKET
-_BUCKETS = {"cuda": connector.GRANULE, "triton": connector.GRANULE}
+
+#: But Boltz-1's Pairformer has a **single** track, and the H100
+#: ``AttentionPairBias`` kernel takes whole tiles of 128 tokens with no padded route of
+#: its own ("L 192: a multiple of 128 only", measured 2026-12-14 at L 150 and 192), so
+#: a stack with single attention in it buckets to 128 and only a pair-only stack --
+#: ef2inv's trunk, where ``d_single = 0`` -- gets the design bucket. Raising this to
+#: 64 is one line here once that kernel takes a ragged length.
+SINGLE_TRACK_BUCKET = connector.GRANULE
 
 #: CUDA capability -> the engine backend of the blocks, and the dtype its kernels take.
 #: The same table :mod:`foldjet.design.pxdesign` keeps: the cards these blocks were
@@ -314,7 +321,7 @@ def _engine_forward(
     ``dtype`` is the activation dtype the backend's kernels take (bf16 for ``"cuda"``):
     the cast is part of the graph, so the backward returns upstream's own dtype and
     the gradients land fp32 on upstream's fp32 parameters. ``bucket`` is what the
-    tokens are padded up to (:data:`BUCKET`, :data:`_BUCKETS`).
+    tokens are padded up to (:data:`BUCKET`).
     """
 
     def forward(s, z, mask, pair_mask=None, chunk_size_tri_attn=None):  # noqa: ANN001, ANN202
@@ -361,10 +368,18 @@ _MASK_DIMS = 2
 
 
 def _install(stack: torch.nn.Module, upstream: torch.nn.Module):  # noqa: ANN202
-    """The forward for ``stack``, in the dtype and the bucket its backend takes."""
-    del upstream
-    backend = stack.backend
-    return _engine_forward(stack, _DTYPES.get(backend), _BUCKETS.get(backend, BUCKET))
+    """The forward for ``stack``, in the dtype and the bucket its backend takes.
+
+    The bucket is the stack's, not the backend's: a Boltz-1 layer that updates the
+    single track carries an ``AttentionPairBias``, whose H100 kernel takes whole tiles
+    of 128 (:data:`SINGLE_TRACK_BUCKET`); without one, the design bucket of 64 is
+    enough, because every other kernel here pads a ragged length itself.
+    """
+    layers = _layers(upstream)
+    single_track = bool(layers) and not layers[0].no_update_s
+    kernels = stack.backend in _DTYPES
+    bucket = SINGLE_TRACK_BUCKET if single_track and kernels else BUCKET
+    return _engine_forward(stack, _DTYPES.get(stack.backend), bucket)
 
 
 #: The stacks :func:`connect` moves, each on :func:`engine_pairformer`.
@@ -405,3 +420,128 @@ def connect(
         backend=backend,
         upstream="BoltzDesign1",
     )
+
+
+# --------------------------------------------------------------------------------
+# loading the release's weights
+# --------------------------------------------------------------------------------
+#: The initialisers ``boltz.model.layers.initialize`` offers. Every one of them ends in
+#: ``trunc_normal_init_``, which draws ``scipy.stats.truncnorm.rvs`` on the host, one
+#: call a tensor, and copies the result in.
+_INITIALISERS = (
+    "trunc_normal_init_",
+    "lecun_normal_init_",
+    "he_normal_init_",
+    "glorot_uniform_init_",
+    "final_init_",
+    "gating_init_",
+    "normal_init_",
+    "ipa_point_weights_init_",
+)
+
+
+@contextlib.contextmanager
+def without_random_init() -> Iterator[list[str]]:
+    """Turn Boltz-1's weight initialisers into no-ops while a checkpoint is loaded.
+
+    ``Boltz1.load_from_checkpoint`` constructs the model and *then* loads the state
+    dict over it, so every parameter the release ships is drawn twice: once by
+    ``boltz.model.layers.initialize`` and once from the file. The first draw is the
+    expensive one -- ``trunc_normal_init_`` goes out to ``scipy.stats.truncnorm.rvs``
+    on the host for each of a 48-block Pairformer's matrices -- and it is thrown away
+    a moment later.
+
+    A design run pays it before its first step, in the release's own loader and in
+    anything else that calls it, so this is not a harness artefact. Inside this
+    context the initialisers return without drawing, and what the parameters hold
+    until the checkpoint lands is ``torch.nn.Linear``'s own initialisation.
+
+    Yields the names it silenced. It is only safe around a load that covers the
+    parameters those initialisers would have set -- which is what the loader does
+    here, and the reason the saving is free: use it around
+    ``Boltz1.load_from_checkpoint``, never around building a model to train.
+    """
+    from boltz.model.layers import initialize  # noqa: PLC0415
+
+    silenced = []
+    with contextlib.ExitStack() as stack:
+        for name in _INITIALISERS:
+            if not hasattr(initialize, name):
+                continue
+            stack.enter_context(_as_noop(initialize, name))
+            silenced.append(name)
+        yield silenced
+
+
+@contextlib.contextmanager
+def _as_noop(module: object, name: str) -> Iterator[None]:
+    """Replace ``module.name`` with a function that does nothing, for the duration."""
+    original = getattr(module, name)
+    setattr(module, name, lambda *_args, **_kwargs: None)
+    try:
+        yield
+    finally:
+        setattr(module, name, original)
+
+
+# --------------------------------------------------------------------------------
+# the shared loop's predictor
+# --------------------------------------------------------------------------------
+def predictor(
+    model: torch.nn.Module,
+    *,
+    binder_rows: torch.Tensor | None = None,
+) -> object:
+    """Give Boltz-1 the interface the shared hallucination loop folds with.
+
+    BoltzDesign1's shipped ``distogram_only`` default calls ``Boltz1.get_distogram``
+    (``model.py`` l.255), not ``get_distogram_confidence``: the input embedder, then
+    ``recycling_steps + 1`` rounds of [MSA module, 48-block Pairformer], then the
+    distogram head. So the prediction a step reads is one head, and this is the
+    statement between the loop's ``[L, 33]`` and it.
+
+    The loop's ``[L, spec.width]`` is **already** Boltz-1's vocabulary -- the
+    ``boltzdesign1`` spec row carries ``alphabet="XXARNDCQEGHILKMFPSTWYV-"`` and
+    ``width=33``, and the loop concatenates the target's one-hot itself -- so what
+    upstream's ``update_sequence`` does with ``batch['res_type']`` is the assignment
+    here, with no mask: there is nothing to blend, the target's rows are one-hot
+    already.
+
+    ``binder_rows``: a bool ``[L]`` over the designed chain. Upstream refreshes the
+    single MSA row and the binder's profile from the new sequence every step
+    (``boltzdesign_utils`` l.794-798), both detached, and that is a feature of the
+    predictor, not of the descent -- so it happens here. Left out, the batch's own
+    ``msa`` and ``profile`` are passed through untouched, which is what a release with
+    a real MSA wants.
+
+    ``feats`` is upstream's own batch and is written in place, as upstream writes it.
+    """
+    from foldjet.design.readout import Prediction  # noqa: PLC0415
+
+    def fold(
+        feats: dict[str, torch.Tensor],
+        *,
+        soft_sequence: torch.Tensor,
+        num_recycles: int = 0,
+    ) -> Prediction:
+        res_type = soft_sequence.unsqueeze(0)
+        feats["res_type"] = res_type
+        if binder_rows is not None:
+            msa = feats["msa"].clone()
+            msa[:, 0, :, :] = res_type.detach()
+            feats["msa"] = msa
+            profile = feats["profile"].clone()
+            profile[:, binder_rows, :] = (
+                msa[:, 0, binder_rows, :].float().mean(dim=1, keepdim=True)
+            )
+            feats["profile"] = profile
+        model.predict_args = {
+            **getattr(model, "predict_args", {}),
+            "recycling_steps": num_recycles,
+        }
+        # get_distogram returns (dict_out, s, z, s_inputs); the trunk tensors are the
+        # confidence stack's inputs and a distogram-only step does not read them
+        out, _s, _z, _s_inputs = model.get_distogram(feats)
+        return Prediction(distogram_logits=out["pdistogram"][0])
+
+    return fold

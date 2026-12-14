@@ -415,7 +415,7 @@ def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
     layout: Layout,
     *,
     seq_logits: Tensor | None = None,
-    temp: float = 1.0,
+    temp: float | Tensor = 1.0,
     exp_res_logits: Tensor | None = None,
 ) -> dict[str, Tensor]:
     """Every loss term ``spec`` switches on, under ColabDesign's names.

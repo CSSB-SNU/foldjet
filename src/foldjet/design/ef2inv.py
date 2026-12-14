@@ -198,6 +198,17 @@ def engine_trunk(module: torch.nn.Module, *, backend: str = "auto") -> torch.nn.
     return connector.real(stack, "trunk")
 
 
+#: Pair masks :func:`_residue_mask` has already checked, by identity -- see there.
+#: The value keeps a reference to the tensor, so its storage cannot be freed and its
+#: address reused by another one while the entry stands.
+_CHECKED_MASKS: dict[tuple[int, int, tuple[int, ...]], torch.Tensor] = {}
+
+#: How many of those to hold before dropping the lot. A run folds one complex, so this
+#: is never reached; it is there so a caller that builds a fresh mask every call pays
+#: the check again rather than growing this dictionary without end.
+_CHECKED_MASKS_MAX = 8
+
+
 def _residue_mask(
     pair_mask: torch.Tensor | None, pair: torch.Tensor
 ) -> torch.Tensor | None:
@@ -206,6 +217,18 @@ def _residue_mask(
     ESMFold2 builds it as the outer product of the token mask
     (``tok_mask[:, :, None] * tok_mask[:, None, :]``), so its diagonal is that mask; a
     pair mask that is not such an outer product is refused rather than squeezed.
+
+    That refusal is :func:`connector.residue_mask`'s ``torch.equal``, and a
+    ``torch.equal`` on CUDA tensors is a **device-to-device-then-host read**: it
+    synchronises. Run on every trunk call it costs little time and one thing that
+    cannot be bought back -- a step holding a synchronisation **cannot be captured as
+    a CUDA graph** (measured: one connected block refuses with
+    ``cudaErrorStreamCaptureInvalidated`` with the mask and captures without it, on
+    both backends, forward alone and forward+backward). A trajectory folds the same
+    complex a few hundred times, so the mask is checked **once per tensor** and
+    remembered by identity (address, version, shape); a mask this process has not seen
+    is checked as before, blocking once. The refusal is the same refusal, and after
+    the warm-up the steady state holds no host read at all.
     """
     if pair_mask is None:
         return None
@@ -215,7 +238,17 @@ def _residue_mask(
             f"{tuple(pair.shape)}"
         )
         raise ValueError(msg)
-    return connector.residue_mask(pair_mask)
+    version = pair_mask._version  # noqa: SLF001
+    key = (pair_mask.data_ptr(), version, tuple(pair_mask.shape))
+    seen = _CHECKED_MASKS.get(key)
+    if seen is not None:
+        return seen.diagonal(dim1=-2, dim2=-1) > 0
+    residue = connector.residue_mask(pair_mask)
+    if len(_CHECKED_MASKS) >= _CHECKED_MASKS_MAX:
+        # a run folds one complex; this is a leak guard, not a cache
+        _CHECKED_MASKS.clear()
+    _CHECKED_MASKS[key] = pair_mask
+    return residue
 
 
 def _bucket(*, grad: bool) -> int:
@@ -341,3 +374,170 @@ def connect(
         require_one="trunks",
         recompute=recompute,
     )
+
+
+# --------------------------------------------------------------------------------
+# the shared loop's predictor
+# --------------------------------------------------------------------------------
+#: Where the 20 designable amino acids sit in ESMFold2's 33-token vocabulary. The
+#: cookbook pads its ``[B, L, 20]`` design by ``(2, 11)`` (``binder_design.py`` l.676),
+#: and columns 2..22 of ``PROTEIN_RESIDUE_TO_RES_TYPE`` are ALA, ARG, ASN, ASP, CYS,
+#: GLN, ... -- alphabetical by three-letter code, which **is** AlphaFold's ``restypes``
+#: order. So the spec's ``[L, 20]`` over :data:`~foldjet.design.hallucination.spec
+#: .AA_ALPHABET` is already in the model's own order and only has to be padded.
+DESIGN_PAD = (2, 11)
+
+
+def predictor(
+    model: torch.nn.Module,
+    *,
+    num_sampling_steps: int = 1,
+    seed: int = 0,
+) -> object:
+    """Give ESMFold2 the interface the shared hallucination loop folds with.
+
+    The loop hands ``[L, 20]`` over AlphaFold's restypes and asks for something that
+    satisfies :class:`foldjet.design.readout.Predicted`; this is the two statements
+    between those -- :data:`DESIGN_PAD` onto the model's vocabulary, and the model's
+    output dictionary read as a :class:`~foldjet.design.readout.Prediction`.
+
+    ``num_recycles`` is ESMFold2's ``num_loops``, which is what the cookbook varies
+    (``fold_and_get_distogram(..., num_loops=1)``). ``num_sampling_steps`` and ``seed``
+    are the sampler's and are fixed for a run, so they are bound here rather than
+    crossing the loop's interface.
+
+    What is NOT here is the ESM-C pseudo-perplexity gradient the cookbook adds beside
+    the structure one: it is a second *gradient*, separately normalised, not a second
+    loss term (see :func:`pseudo_perplexity_gradient`).
+    """
+    from foldjet.design.readout import Prediction  # noqa: PLC0415
+
+    def fold(
+        feats: dict[str, torch.Tensor],
+        *,
+        soft_sequence: torch.Tensor,
+        num_recycles: int = 1,
+    ) -> Prediction:
+        res_type_soft = torch.nn.functional.pad(soft_sequence, DESIGN_PAD).unsqueeze(0)
+        out = model(
+            **feats,
+            res_type_soft=res_type_soft,
+            num_diffusion_samples=1,
+            num_sampling_steps=num_sampling_steps,
+            num_loops=num_recycles,
+            seed=seed,
+        )
+
+        def head(name: str) -> torch.Tensor | None:
+            value = out.get(name)
+            return None if value is None else value[0]
+
+        plddt = head("plddt")
+        return Prediction(
+            distogram_logits=out["distogram_logits"][0].float(),
+            positions=head("sample_atom_coords"),
+            plddt=None if plddt is None else plddt.float(),
+            ptm=out.get("ptm"),
+            iptm=out.get("iptm"),
+        )
+
+    return fold
+
+
+#: The cookbook's pseudo-perplexity constants (``binder_design.py`` l.101-103) and the
+#: weight it gives that gradient beside the structure one (l.1098: 0.05 for an antibody
+#: design, 0.15 otherwise).
+ESMC_MASK_FRACTION = 0.15
+LM_LOSS_BATCH_SIZE = 128
+LM_MASK_PASSES = 4
+PLM_WEIGHT = 0.15
+
+#: ESM-C's ``<cls>`` and ``<eos>`` ids, and where the 20 amino acids sit in its
+#: vocabulary -- the same block the folding trunk uses, which is why the cookbook
+#: writes ``input_ids[:, 1:-1, 4:24]``.
+_LM_CLS, _LM_EOS, _LM_AA = 0, 2, slice(4, 24)
+
+
+def pseudo_perplexity_gradient(
+    esmc_model: torch.nn.Module,
+    *,
+    weight: float = PLM_WEIGHT,
+    passes: int = LM_MASK_PASSES,
+    batch_size: int = LM_LOSS_BATCH_SIZE,
+    mask_fraction: float = ESMC_MASK_FRACTION,
+) -> object:
+    """Give ef2inv's second gradient as an ``extra_gradients`` term of the loop.
+
+    ``compute_esmc_pseudoperplexity_nll`` (``binder_design.py`` l.853-947, Algorithm
+    14): ``passes`` masked copies of the **binder** are run through ESM-C and the
+    negative log-likelihood of the designed residues at the masked positions is
+    averaged. The cookbook then takes ``autograd.grad`` of it into the logits and adds
+    it to the structure gradient, each normalised on its own -- which is why this is a
+    gradient term and not a loss term.
+
+    The entry point is upstream's own: ``ESMCForMaskedLM.forward`` takes ``input_ids``
+    and no ``inputs_embeds``, so a soft sequence cannot go through it; the cookbook
+    calls the inner stack, ``esmc.transformer(x @ esmc.embed.weight, ...)`` followed by
+    ``lm_head`` (l.919-931), which is how a relaxed one-hot reaches an embedding table.
+
+    Measured on an H100 at a 60-mer binder: 116.8 ms forward+backward, against 45.3 ms
+    for the trunk's own ESM-C feature pass, so this is the larger of ef2inv's two
+    language-model terms and about a quarter of a design step.
+    """
+    import math  # noqa: PLC0415
+
+    import torch.nn.functional as F  # noqa: PLC0415
+
+    vocab = esmc_model.config.vocab_size
+    mask_id = esmc_model.config.mask_token_id
+    esmc = esmc_model.esmc
+
+    def term(
+        loop: object, params: torch.Tensor, values: object
+    ) -> list[tuple[float, torch.Tensor]]:
+        design = loop.sequence(params, values)["soft"].unsqueeze(0)
+        dtype = esmc.embed.weight.dtype
+        device = design.device
+        n_pos = design.shape[1]
+
+        onehot = F.one_hot(design.argmax(-1), design.shape[-1]).to(design.dtype)
+        straight_through = (onehot - design).detach() + design
+        ids = torch.zeros((1, n_pos + 2, vocab), dtype=dtype, device=device)
+        ids[:, 0, _LM_CLS] = 1
+        ids[:, -1, _LM_EOS] = 1
+        ids[:, 1:-1, _LM_AA] = straight_through.to(dtype)
+
+        n_masked = max(1, math.ceil(mask_fraction * n_pos))
+        rows = torch.arange(passes, device=device)[:, None]
+        drawn = torch.rand((passes, n_pos), device=device)
+        cols = drawn.topk(n_masked, dim=-1, largest=False).indices
+        masked = torch.zeros((passes, n_pos), dtype=torch.bool, device=device)
+        # `masked[rows, cols] = True` would write a host scalar into a device tensor,
+        # which is a host-to-device copy and the one thing a CUDA graph capture of
+        # this term refuses by name; the source of the scatter is on the device
+        masked.scatter_(-1, cols, torch.ones_like(cols, dtype=torch.bool))
+        mask_token = torch.zeros(vocab, dtype=dtype, device=device)
+        mask_token[mask_id] = 1
+        copies = ids.repeat(passes, 1, 1)
+        copies = torch.where(F.pad(masked, (1, 1))[:, :, None], mask_token, copies)
+
+        chunks = []
+        for start in range(0, copies.shape[0], batch_size):
+            chunk = copies[start : start + batch_size]
+            with torch.autocast(
+                "cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"
+            ):
+                hidden, *_ = esmc.transformer(
+                    chunk @ esmc.embed.weight.to(chunk.dtype),
+                    sequence_id=None,
+                    layers_to_collect=[],
+                    output_attentions=False,
+                )
+                chunks.append(esmc_model.lm_head(hidden))
+        logits = torch.cat(chunks, dim=0)
+        log_probs = logits.log_softmax(dim=-1)[:, 1:-1, _LM_AA]
+        nll = -(log_probs * design[0].to(log_probs.dtype).unsqueeze(0)).sum(-1)
+        loss = nll[rows, cols.sort(dim=-1).values].reshape(-1).mean()
+        return [(weight, torch.autograd.grad(loss, params)[0])]
+
+    return term

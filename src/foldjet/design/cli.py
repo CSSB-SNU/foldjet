@@ -870,3 +870,112 @@ def binder_command(*, backend: str, model: str, arguments: tuple[str, ...]) -> i
     for one in moved:
         click.echo(f"engine: {json.dumps(one)}", err=True)
     return 0
+
+
+@design.command("hallucinate")
+@click.argument("model", required=False, default="bindcraft")
+@click.option(
+    "--settings",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="BindCraft settings_advanced JSON; its weights and schedule replace the row's",
+)
+@click.option(
+    "--binder-length",
+    default=100,
+    show_default=True,
+    help="Residues to hallucinate (the greedy stage's tries scale with it).",
+)
+@click.option("--seed", default=0, show_default=True, help="Trajectory seed.")
+@click.option("--json", "as_json", is_flag=True, help="Print the procedure as JSON.")
+def hallucinate_command(
+    *,
+    model: str,
+    settings: Path | None,
+    binder_length: int,
+    seed: int,
+    as_json: bool,
+) -> int:
+    """Binder design by gradient descent on a sequence, with MODEL as a parameter.
+
+    MODEL is bindcraft (the default), boltzdesign1 or ef2inv. The three are one
+    procedure over three rows of data (``foldjet.design.hallucination.spec``), and this
+    prints the procedure the chosen row describes: every stage with the options that
+    ramp over it, the loss terms and their weights, and the sequence parameterisation.
+
+        foldjet design hallucinate ef2inv
+        foldjet design hallucinate bindcraft --settings default_4stage_multimer.json
+
+    Folding needs the model's own release and its own features, so a trajectory is
+    driven from Python, where the predictor is handed in:
+    :class:`foldjet.design.hallucination.Hallucination` over
+    :func:`foldjet.design.ef2inv.predictor`,
+    :func:`foldjet.design.boltzdesign.predictor`
+    or :class:`foldjet.design.af2.AF2Multimer`.
+    """
+    from foldjet.design import bindcraft as bc
+    from foldjet.design.hallucination import spec as hspec
+
+    try:
+        row = hspec.spec_for(model)
+    except KeyError as error:
+        raise click.ClickException(str(error)) from error
+
+    stages = list(row.stages)
+    if settings is not None:
+        if model != "bindcraft":
+            message = f"--settings is BindCraft's own format; {model} has no such file"
+            raise click.UsageError(message)
+        loaded = json.loads(settings.read_text())
+        row = bc.spec_from_settings(loaded)
+        stages = bc.four_stage_schedule(loaded, binder_length)
+
+    procedure = {
+        "model": row.model,
+        "predictor": row.predictor,
+        "parameter": {
+            "shape": [binder_length, row.width],
+            "alphabet": row.alphabet,
+            "init": f"{row.init_scale} * {row.init}",
+            "alpha": row.alpha,
+            "omitted": sorted(
+                {row.alphabet.index(aa) for aa in (row.omit or "").split(",") if aa}
+                | set(row.omit_columns)
+            ),
+        },
+        "optimiser": {
+            "learning_rate": row.learning_rate,
+            "normalise_gradient": row.normalise_gradient,
+            "scale_learning_rate": row.scale_learning_rate,
+        },
+        "losses": dict(sorted(row.weights.items())),
+        "stages": [
+            {
+                "name": stage.name,
+                "kind": stage.kind,
+                "iters": stage.iters,
+                "first": dataclasses.asdict(stage.values(0)),
+                "last": dataclasses.asdict(stage.values(stage.iters - 1)),
+            }
+            for stage in stages
+        ],
+        "steps": sum(stage.iters for stage in stages),
+        "seed": seed,
+    }
+    if as_json:
+        click.echo(json.dumps(procedure, indent=2))
+        return 0
+    click.echo(
+        f"{row.model}: {procedure['steps']} steps over {len(stages)} stages, "
+        f"[{binder_length}, {row.width}] on {row.predictor}"
+    )
+    for stage in procedure["stages"]:
+        first, last = stage["first"], stage["last"]
+        click.echo(
+            f"  {stage['name']:<12} {stage['iters']:>4} x {stage['kind']:<10} "
+            f"soft {first['soft']:.2f}->{last['soft']:.2f}  "
+            f"temp {first['temp']:.3f}->{last['temp']:.3f}  "
+            f"hard {first['hard']:.2f}->{last['hard']:.2f}"
+        )
+    terms = "  ".join(f"{k} {v:g}" for k, v in procedure["losses"].items())
+    click.echo(f"  losses: {terms}")
+    return 0

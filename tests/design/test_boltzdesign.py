@@ -115,7 +115,8 @@ def _engine(module: torch.nn.Module, backend: str):  # noqa: ANN202
     return stack, boltzdesign._engine_forward(
         stack,
         boltzdesign._DTYPES.get(chosen),
-        boltzdesign._BUCKETS.get(chosen, boltzdesign.BUCKET),
+        # these layers update the single track, so they take the kernel's whole tile
+        boltzdesign.SINGLE_TRACK_BUCKET,
     )
 
 
@@ -273,3 +274,23 @@ def test_an_unknown_part_raises():
         boltzdesign.connect(model, parts=["msa"]),
     ):
         pass
+
+
+def test_the_release_draws_every_weight_twice_and_can_be_told_not_to():
+    """``without_random_init`` silences the scipy draw a checkpoint load overwrites.
+
+    ``Boltz1.load_from_checkpoint`` constructs the model, which runs
+    ``boltz.model.layers.initialize`` over every matrix (``truncnorm.rvs`` on the
+    host), and then loads the state dict over all of it. Inside the context the
+    initialisers return without drawing; outside it they draw again, so nothing is
+    left patched."""
+    initialize = pytest.importorskip("boltz.model.layers.initialize")
+    weights = torch.zeros(64, 64)
+    with boltzdesign.without_random_init() as silenced:
+        assert "trunc_normal_init_" in silenced
+        assert "gating_init_" in silenced
+        for name in silenced:
+            getattr(initialize, name)(weights)
+        assert torch.count_nonzero(weights) == 0
+    initialize.trunc_normal_init_(weights)
+    assert torch.count_nonzero(weights) > 0

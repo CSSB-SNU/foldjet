@@ -11,6 +11,7 @@ computed. Point ``BINDCRAFT_RECORD_DIR`` at the dump directory to run those; the
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import torch
 import torch.nn.functional as F
 
 from foldjet.design import bindcraft as bc
+from foldjet.design import readout as ro
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination import losses as bl
 
@@ -483,10 +485,18 @@ def test_greedy_tries_scale_with_the_binder_length():
 class StubAF2:
     """An AF2 stand-in: every output is a smooth, fixed function of the sequence."""
 
-    def __init__(self, n: int, *, seed: int = 0) -> None:
+    def __init__(
+        self,
+        n: int,
+        *,
+        seed: int = 0,
+        device: torch.device | None = None,
+        dtype: torch.dtype = torch.float64,
+    ) -> None:
         g = torch.Generator().manual_seed(seed)
-        self.proj = torch.randn(20, 8, generator=g, dtype=torch.float64) / 4
-        self.bins = torch.linspace(-2, 2, 64, dtype=torch.float64)
+        self.kw = {"device": device, "dtype": dtype}
+        self.proj = (torch.randn(20, 8, generator=g, dtype=dtype) / 4).to(device)
+        self.bins = torch.linspace(-2, 2, 64, **self.kw)
         self.n = n
         self.calls = 0
 
@@ -494,44 +504,50 @@ class StubAF2:
         self.calls += 1
         h = torch.tanh(soft_sequence @ self.proj)
         pair = h @ h.transpose(0, 1)
-        dgram = pair[..., None] * self.bins + torch.linspace(
-            2, -2, 64, dtype=torch.float64
-        )
-        pos = torch.zeros(self.n, 37, 3, dtype=torch.float64)
+        dgram = pair[..., None] * self.bins + torch.linspace(2, -2, 64, **self.kw)
+        pos = torch.zeros(self.n, 37, 3, **self.kw)
         coords = torch.stack([h[:, 0] * 10, h[:, 1] * 10, h[:, 2] * 10], dim=-1)
-        pos = (
-            pos
-            + coords[:, None, :]
-            + torch.arange(37, dtype=torch.float64)[None, :, None]
-        )
+        pos = pos + coords[:, None, :] + torch.arange(37, **self.kw)[None, :, None]
         return StubOutput(
             positions=pos,
-            atom_mask=torch.ones(self.n, 37, dtype=torch.float64),
+            atom_mask=torch.ones(self.n, 37, **self.kw),
             plddt=torch.sigmoid(h.sum(-1)),
             pae=30 * torch.sigmoid(-pair),
             ptm=torch.sigmoid(pair.mean()),
             iptm=torch.sigmoid(pair.mean() - 1),
             distogram_logits=dgram,
-            aligned_error_logits=torch.zeros(self.n, self.n, 64, dtype=torch.float64),
+            aligned_error_logits=torch.zeros(self.n, self.n, 64, **self.kw),
             single=h,
             pair=pair[..., None],
         )
 
 
-def make_loop(settings, *, target_len=6, binder_len=5, seed=0):
+def make_loop(
+    settings,
+    *,
+    target_len=6,
+    binder_len=5,
+    seed=0,
+    device=None,
+    dtype=torch.float64,
+    **spec_fields: object,
+):
     n = target_len + binder_len
     spec = bc.spec_from_settings(settings)
-    model = StubAF2(n)
+    if spec_fields:
+        spec = dataclasses.replace(spec, **spec_fields)
+    model = StubAF2(n, device=device, dtype=dtype)
     chosen: list[list[int]] = []
     loop = hl.Hallucination(
         model,
         {},
-        target_aatype=torch.arange(target_len) % 20,
+        target_aatype=torch.arange(target_len, device=device) % 20,
         binder_len=binder_len,
         spec=spec,
-        hotspot=torch.tensor([1, 2]),
+        hotspot=torch.tensor([1, 2], device=device),
         seed=seed,
-        dtype=torch.float64,
+        device=device,
+        dtype=dtype,
         select_models=chosen.append,
     )
     return loop, model, chosen
@@ -634,3 +650,240 @@ def test_mutation_only_moves_one_position_and_avoids_the_omitted_amino_acid():
         assert (out != index).sum() <= 1
         assert bc.AA_ALPHABET.index("C") not in out.tolist()
         index = out
+
+
+def test_a_row_holds_the_numbers_reading_each_tensor_on_its_own_would_give():
+    """``record`` reads a step's scalars in one transfer; the floats must not move."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    stage = loop.spec.stages[0]
+    values = stage.values(0)
+    seq = hl.soft_sequence(loop.params, loop.bias, alpha=loop.alpha, temp=values.temp)
+    out = loop.model({}, soft_sequence=loop.full_sequence(seq["pseudo"]))
+    losses = loop.losses(out, seq, values.temp)
+    total = bl.weighted_total(losses, loop.spec.weights)
+    row = loop.record(stage, values, out, losses=losses, total=total, models=[0])
+    assert row.loss == float(total)
+    assert row.losses == {k: float(v) for k, v in losses.items()}
+    assert row.plddt == 1 - float(losses["plddt"])
+    assert row.ptm == float(out.ptm)
+    assert row.i_ptm == float(out.iptm)
+
+
+def test_scalars_that_cannot_be_stacked_are_read_one_at_a_time():
+    mixed = [torch.tensor(1.5), torch.tensor(2.5, dtype=torch.float64)]
+    assert hl._read_scalars(mixed) == [1.5, 2.5]
+    assert hl._read_scalars([]) == []
+    same = [torch.tensor(1.5), torch.tensor(2.5)]
+    assert hl._read_scalars(same) == [1.5, 2.5]
+
+
+def test_the_bin_values_are_built_once_per_device_and_dtype():
+    """The bins never change, so a step gets the same tensor rather than a new one."""
+    bins = ro.DistogramBins(bins=8, first=2.0, last=22.0, kind="midpoints", above=27.0)
+    first = bins.values(dtype=torch.float64)
+    assert bins.values(dtype=torch.float64) is first
+    assert bins.values(dtype=torch.float32) is not first
+    fresh = ro.DistogramBins(bins=8, first=2.0, last=22.0, kind="midpoints", above=27.0)
+    assert torch.equal(fresh.values(dtype=torch.float64), first)
+    assert fresh == bins  # the cache is not part of what the record is
+
+
+def test_an_extra_gradient_term_is_normalised_on_its_own_and_added():
+    """ef2inv's rule: norm(structure) + w * norm(plm), not norm(structure + w * plm)."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    stage, values = loop.spec.stages[0], loop.spec.stages[0].values(0)
+    before = loop.params.detach().clone()
+    plain = loop.gradient_step(stage, values)
+    plain_update = (before - loop.params.detach()) / (
+        loop.learning_rate * values.lr_scale
+    )
+
+    extra = torch.zeros_like(before)
+    extra[0, 0] = 1.0
+    loop.params = before.clone()
+    loop.extra_gradients = lambda _loop, _params, _values: [(0.25, extra)]
+    loop.gradient_step(stage, values)
+    with_extra = (before - loop.params.detach()) / (
+        loop.learning_rate * values.lr_scale
+    )
+
+    want = plain_update + 0.25 * hl.norm_seq_grad(extra)
+    assert torch.allclose(with_extra, want, atol=1e-10)
+    assert plain.loss == loop.log[0].loss
+
+
+def test_the_loop_builds_a_terms_own_sequence_from_the_parameters():
+    """An extra-gradient term runs after the fold's graph is gone, so it rebuilds."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    values = loop.spec.stages[0].values(0)
+    params = loop.params.detach().requires_grad_(requires_grad=True)
+    seq = loop.sequence(params, values)
+    direct = hl.soft_sequence(
+        params,
+        loop.bias,
+        alpha=loop.alpha,
+        temp=values.temp,
+        soft=values.soft,
+        hard=values.hard,
+    )
+    for key, value in direct.items():
+        assert torch.equal(seq[key], value)
+
+
+def test_a_ramped_option_may_be_a_tensor_so_a_captured_step_can_change_it():
+    """``soft``, ``temp`` and ``hard`` as zero-dimensional tensors give the same
+    sequence as the floats, which is what lets a CUDA graph replay the step: a graph
+    cannot re-read a Python float, and a step whose options are device scalars needs
+    no second parameterisation written for it."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    values = loop.spec.stages[1].values(3)
+    params = loop.params.detach().requires_grad_(requires_grad=True)
+    floats = loop.sequence(params, values)
+    as_tensors = hl.soft_sequence(
+        params,
+        loop.bias,
+        alpha=loop.alpha,
+        **{
+            name: torch.tensor(getattr(values, name), dtype=params.dtype)
+            for name in ("temp", "soft", "hard")
+        },
+    )
+    assert values.soft not in (0.0, 1.0)  # a ramp, not a corner
+    for key, value in floats.items():
+        assert torch.allclose(as_tensors[key], value, atol=1e-7)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="a CUDA graph needs a CUDA device"
+)
+def test_a_whole_step_captures_and_replays_the_descent_it_captured():
+    """The real thing, on a device: capture a step and run a stage through the graph,
+    against the same stage run eagerly from the same seed.
+
+    Replay is not meant to be bit-identical -- it is the same kernels on the same
+    numbers, so it is -- but what this asserts is the property that matters: after
+    three replays the parameters and the logged losses are the eager trajectory's, and
+    the row of each step is filed against the sequence that step folded."""
+    kw = {"device": torch.device("cuda"), "dtype": torch.float32}
+    eager, _, _ = make_loop(DEFAULT_4STAGE, sample_models=False, **kw)
+    graphed, _, _ = make_loop(DEFAULT_4STAGE, sample_models=False, **kw)
+    stage = eager.spec.stages[0]
+    assert torch.equal(eager.params, graphed.params)
+
+    captured = graphed.capture(stage, stage.values(0))
+    try:
+        assert tuple(graphed.params.shape) in graphed.graphs
+        for i in range(3):
+            eager.gradient_step(stage, stage.values(i))
+            graphed.gradient_step(stage, stage.values(i))
+        assert graphed.log[0].loss == pytest.approx(eager.log[0].loss, rel=1e-5)
+        assert graphed.log[-1].loss == pytest.approx(eager.log[-1].loss, rel=1e-5)
+        assert torch.allclose(graphed.params, eager.params, atol=1e-5)
+        assert torch.allclose(
+            graphed.best["params"], eager.best["params"], atol=1e-5
+        )
+    finally:
+        captured.close()
+
+
+def test_a_run_that_draws_its_model_each_step_refuses_to_be_captured():
+    """BindCraft folds one of AlphaFold's five per step. A graph decides on the host
+    once, so a captured trajectory would fold the same one a hundred and fifty times:
+    the capture says so instead of quietly doing it."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    assert loop.sample_models
+    assert loop.num_models < loop.model_count
+    stage = loop.spec.stages[0]
+    with pytest.raises(ValueError, match="sample_models"):
+        loop.capture(stage, stage.values(0))
+    loop.sample_models = False
+    assert loop.graphs == {}
+
+
+def test_a_row_can_be_filed_against_the_parameters_its_loss_came_from():
+    """A captured step updates the parameters in place, so by the time its row is
+    built ``loop.params`` is the *next* step's; the row takes the copy the capture
+    kept instead, and the best-so-far a trajectory returns is that one."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    stage = loop.spec.stages[0]
+    values = stage.values(0)
+    before = loop.params.detach().clone()
+    loop.params = loop.params + 1.0  # what an in-place update would have left behind
+    output = ro.Prediction(distogram_logits=torch.zeros(11, 11, 64))
+    losses = {"con": torch.tensor(0.5)}
+    row = loop.record(
+        stage,
+        values,
+        output,
+        losses=losses,
+        total=torch.tensor(0.5),
+        models=[0],
+        params=before,
+    )
+    assert row.loss == pytest.approx(0.5)
+    assert torch.equal(loop.best["params"], before)
+
+
+def test_the_captured_step_is_kept_by_shape_and_the_step_uses_it():
+    """``capture`` files a step by the parameters' shape and ``gradient_step`` replays
+    whatever is filed there, so a stage runs through either road unchanged. Captured
+    here by a stand-in -- the capture itself needs a device -- because what is being
+    tested is the loop's side of it: that a step defers to the graph for its shape."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE)
+    stage = loop.spec.stages[0]
+    rows = []
+
+    class _Captured:
+        def step(self, stage, values) -> str:
+            rows.append((stage.name, values.soft))
+            return "replayed"
+
+    loop.graphs[tuple(loop.params.shape)] = _Captured()
+    assert loop.gradient_step(stage, stage.values(0)) == "replayed"
+    assert rows == [(stage.name, stage.values(0).soft)]
+    loop.graphs.clear()
+    assert isinstance(loop.gradient_step(stage, stage.values(0)), hl.StepRecord)
+
+
+def test_the_hallucinate_command_prints_each_models_procedure():
+    pytest.importorskip("rich_click")
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import design
+
+    runner = CliRunner()
+    for model, steps in (("bindcraft", 140), ("boltzdesign1", 157), ("ef2inv", 150)):
+        result = runner.invoke(design, ["hallucinate", model, "--json"])
+        assert result.exit_code == 0, result.output
+        procedure = json.loads(result.output)
+        assert procedure["model"] == model
+        assert procedure["steps"] == steps
+        assert procedure["stages"], model
+        assert procedure["losses"]
+    plain = runner.invoke(design, ["hallucinate", "ef2inv"])
+    assert plain.exit_code == 0
+    assert "anneal" in plain.output
+    unknown = runner.invoke(design, ["hallucinate", "nope"])
+    assert unknown.exit_code != 0
+
+
+def test_the_hallucinate_command_reads_bindcrafts_own_settings():
+    pytest.importorskip("rich_click")
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import design
+
+    with CliRunner().isolated_filesystem():
+        Path("settings.json").write_text(json.dumps(DEFAULT_4STAGE))
+        result = CliRunner().invoke(
+            design,
+            ["hallucinate", "bindcraft", "--settings", "settings.json", "--json"],
+        )
+        assert result.exit_code == 0, result.output
+        procedure = json.loads(result.output)
+        assert procedure["steps"] == 140
+        assert procedure["losses"]["helix"] == DEFAULT_4STAGE["weights_helicity"]
+        wrong = CliRunner().invoke(
+            design, ["hallucinate", "ef2inv", "--settings", "settings.json"]
+        )
+        assert wrong.exit_code != 0
