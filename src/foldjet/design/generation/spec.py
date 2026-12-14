@@ -134,7 +134,7 @@ PXDESIGN = GenerationSpec(
     connect=_pxdesign_connect,
     conditioning="target",
     output="complex",
-    options=("backend", "parts"),
+    options=("backend", "parts", "draw"),
 )
 
 #: BoltzGen (HannesStark/boltzgen, MIT): a Boltz-2 trunk over the design spec, then a
@@ -148,7 +148,7 @@ BOLTZGEN = GenerationSpec(
     connect=_boltzgen_connect,
     conditioning="target",
     output="complex",
-    options=("backend", "parts", "graphs"),
+    options=("backend", "parts", "graphs", "workers"),
 )
 
 #: RFD4-Proteina: the same diffusion, conditioned on a spec file rather than a target,
