@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 import torch
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 #: One block's parameters: PXDesign's own leaf names (Protenix's
 #: ``DiffusionTransformerBlock``) and the engine block's (``TokenDiTProtenix``). The
@@ -155,7 +155,12 @@ def _tie(
     leaves: Mapping[str, str],
     what: str,
 ) -> None:
-    """Make every parameter of ``stack``'s blocks upstream's own object (no copy)."""
+    """Make every parameter of ``stack``'s blocks upstream's own object (no copy).
+
+    The stack comes from :func:`_on_meta`, so every one of its parameters is a meta
+    tensor until this replaces it; what is left on meta afterwards would be a parameter
+    the map does not name, which is why :func:`_on_meta` checks for one.
+    """
     for index, block in enumerate(blocks):
         theirs = dict(block.named_parameters())
         ours = stack.blocks[index]
@@ -180,6 +185,30 @@ def _tie(
             ours.get_submodule(owner)._parameters[leaf] = source  # noqa: SLF001
 
 
+def _on_meta(build: Callable[[], torch.nn.Module]) -> torch.nn.Module:
+    """Build a stack whose tensors are all meta, for :func:`_tie` to replace.
+
+    The blocks are only a place to hang upstream's parameters, and drawing 132 M of
+    them to throw away costs ~12 s (the engine's truncated normal is scipy's). Built on
+    the meta device there is nothing to draw.
+    """
+    with torch.device("meta"):
+        return build()
+
+
+def _real(stack: torch.nn.Module, what: str) -> torch.nn.Module:
+    """``stack`` once :func:`_tie` has run: nothing of it may be left on meta."""
+    left = [
+        name
+        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
+        if tensor.device.type == "meta"
+    ]
+    if left:
+        msg = f"the engine {what} stack kept nothing for {left}"
+        raise ValueError(msg)
+    return stack
+
+
 def engine_token_transformer(
     module: torch.nn.Module, *, backend: str = "auto"
 ) -> torch.nn.Module:
@@ -194,17 +223,19 @@ def engine_token_transformer(
     from foldjet_engine.modules.dit_stack import TokenDiTStack
 
     n_blocks, d_single, d_cond, d_pair, n_head = _shape(module)
-    stack = TokenDiTStack(
-        "protenix",
-        n_blocks,
-        d_single=d_single,
-        d_cond=d_cond,
-        d_pair=d_pair,
-        n_head=n_head,
-        backend=backend_for_this_gpu() if backend == "auto" else backend,
+    stack = _on_meta(
+        lambda: TokenDiTStack(
+            "protenix",
+            n_blocks,
+            d_single=d_single,
+            d_cond=d_cond,
+            d_pair=d_pair,
+            n_head=n_head,
+            backend=backend_for_this_gpu() if backend == "auto" else backend,
+        )
     )
     _tie(stack, module.blocks, TOKEN_BLOCK, "token")
-    return stack
+    return _real(stack, "token")
 
 
 def engine_atom_transformer(
@@ -227,17 +258,19 @@ def engine_atom_transformer(
         raise ValueError(msg)
     inner = module.diffusion_transformer
     n_blocks, d_single, d_cond, d_pair, n_head = _shape(inner)
-    stack = AtomDiTStack(
-        "protenix",
-        n_blocks,
-        d_single=d_single,
-        d_cond=d_cond,
-        d_pair=d_pair,
-        n_head=n_head,
-        backend=backend_for_this_gpu() if backend == "auto" else backend,
+    stack = _on_meta(
+        lambda: AtomDiTStack(
+            "protenix",
+            n_blocks,
+            d_single=d_single,
+            d_cond=d_cond,
+            d_pair=d_pair,
+            n_head=n_head,
+            backend=backend_for_this_gpu() if backend == "auto" else backend,
+        )
     )
     _tie(stack, inner.blocks, ATOM_BLOCK, "atom")
-    return stack
+    return _real(stack, "atom")
 
 
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):

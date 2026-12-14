@@ -306,8 +306,13 @@ binder), `--dtype bf16`, 200 steps, one seed, the whole diffusion loop timed on 
 
 | samples x steps | upstream | token blocks | token + atom blocks |
 |---|---|---|---|
-| 16 x 200 | 23.28 s | 13.81 s | **6.79 s** (3.43x) |
-| 64 x 200 | 91.72 s | 53.84 s | **23.08 s** (3.97x) |
+| 16 x 200 | 23.26 s | 13.81 s | **6.70 s** (3.47x) |
+| 64 x 200 | 91.02 s | 53.84 s | **22.83 s** (3.99x) |
+
+End to end for one target in one process (featurised to written, the same runs): 24.15 s -> **8.93 s** at 16 samples and
+95.5 s -> **26.2 s** at 64. Connecting the stacks costs 1.4 s of that, once a process however many targets and samples
+follow; it was 14.2 s until the engine stopped drawing initial values for the parameters that are about to be replaced
+(they are built on the meta device).
 
 Where a step went before (16 samples, one call of the diffusion module, 58.1 ms): token transformer 28.0 ms (48 %), atom
 attention encoder 15.1 ms (26 %, of which its atom transformer 12.8), decoder 12.8 ms (22 %, of which 12.8), conditioning

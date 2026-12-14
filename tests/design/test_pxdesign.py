@@ -61,6 +61,15 @@ def _relative(ours: torch.Tensor, theirs: torch.Tensor) -> float:
     return float(((ours - theirs) ** 2).mean().sqrt() / (theirs**2).mean().sqrt())
 
 
+def _on_meta(stack: torch.nn.Module) -> list[str]:
+    """What the stack is still missing: it is built on the meta device and then tied."""
+    return [
+        name
+        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
+        if tensor.device.type == "meta"
+    ]
+
+
 def test_the_engine_blocks_are_upstreams():
     """The engine stack on upstream's own parameters computes upstream's block."""
     module = _module()
@@ -92,6 +101,7 @@ def test_the_parameters_are_upstreams_own():
     theirs = {p.data_ptr() for p in module.parameters()}
     ours = [p.data_ptr() for p in stack.parameters()]
     leaves = len(pxdesign.TOKEN_BLOCK)
+    assert _on_meta(stack) == []  # built on meta, every tensor tied to upstream's
     assert len(ours) == leaves * BLOCKS, (leaves, BLOCKS)
     assert set(ours) <= theirs
 
@@ -103,6 +113,7 @@ def test_the_atom_parameters_are_upstreams_own():
     theirs = {p.data_ptr() for p in module.parameters()}
     ours = [p.data_ptr() for p in stack.parameters()]
     leaves = len(pxdesign.ATOM_BLOCK)
+    assert _on_meta(stack) == []
     assert leaves == len(pxdesign.TOKEN_BLOCK) + 4  # the K / V AdaLN
     assert len(ours) == leaves * BLOCKS, (leaves, BLOCKS)
     assert set(ours) <= theirs
