@@ -779,9 +779,7 @@ def test_a_whole_step_captures_and_replays_the_descent_it_captured():
         assert graphed.log[0].loss == pytest.approx(eager.log[0].loss, rel=1e-5)
         assert graphed.log[-1].loss == pytest.approx(eager.log[-1].loss, rel=1e-5)
         assert torch.allclose(graphed.params, eager.params, atol=1e-5)
-        assert torch.allclose(
-            graphed.best["params"], eager.best["params"], atol=1e-5
-        )
+        assert torch.allclose(graphed.best["params"], eager.best["params"], atol=1e-5)
     finally:
         captured.close()
 
