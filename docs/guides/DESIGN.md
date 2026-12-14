@@ -1,7 +1,8 @@
 # Design models
 
-Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training** and
-**PXDesign binder design** (below). Not connected: MPNN sequence generation (autoregressive sampling), BoltzGen, BindCraft.
+Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training**,
+**PXDesign binder design**, **BoltzDesign1 hallucination** and **BoltzGen binder design** (all below). Not connected: MPNN
+sequence generation (autoregressive sampling), BindCraft.
 
 ## Engine
 
@@ -265,13 +266,15 @@ Not checked yet: more than one GPU, other cards, long runs, and the quality of a
 PXDesign ([bytedance/PXDesign](https://github.com/bytedance/PXDesign), Apache-2.0) designs a binder by diffusion alone: its
 release holds no trunk, only a condition embedder (1.2 M parameters, run once a design) and a Protenix diffusion module
 (137.8 M) that the sampler runs `N_step` times for every batch of samples. `foldjet.design.pxdesign.connect` puts all three
-of that module's transformers on the engine's stacks, the same blocks the engine runs for Protenix folding:
+of that module's transformers on the engine's stacks, the same blocks the engine runs for Protenix folding, and takes the
+samples out of one more piece of upstream's own work:
 
 | part | blocks | the engine's stack |
 |---|---|---|
 | `token` | 16 | `TokenDiTStack("protenix", ...)`, the pair the sampler broadcasts over the samples taken once |
 | `encoder_atom` | 4 | `AtomDiTStack("protenix", ...)` over the trunked atom pair, 32 queries x 128 keys |
 | `decoder_atom` | 4 | the same |
+| `encoder_pair` | 0 | no stack: upstream's own encoder, over one sample of the trunk (needs the two above) |
 
 ```python
 from foldjet.design import pxdesign
@@ -296,6 +299,12 @@ features, the trunk single and the trunk pair, all of which the sampler expands 
 repeats over them -- but as a written tensor, not as a broadcast view, so the connector checks the repetition on every call
 and refuses a pair that differs between samples rather than assuming it.
 
+`encoder_pair` moves no blocks: it narrows the trunk single and the trunk pair back to one sample before upstream's own
+encoder runs, so that pair is built once a call instead of once a sample. What comes out keeps the samples wherever they
+differ -- the token representation and the atom single are built from the noisy coordinates, which are per sample -- and the
+atom conditioning and the trunked atom pair come back with one sample, which is what the atom blocks take. It refuses an
+input the sampler did not broadcast, and it needs `encoder_atom` and `decoder_atom`, the two parts that read what it narrows.
+
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
 
@@ -309,16 +318,16 @@ samples share the target's conditioning, which is what the engine's hoisted pair
 
 | designs (`--N_sample`) | diffusion loop, upstream | with the engine | end to end, upstream | with the engine |
 |---|---|---|---|---|
-| 1 | 4.19 s | 3.03 s (1.38x) | 4.69 s | 4.84 s (0.97x) |
-| 4 | 6.90 s | 3.29 s (2.10x) | 8.19 s | 5.30 s (1.55x) |
-| 16 | 23.26 s | 6.70 s (3.47x) | 24.15 s | 8.93 s (2.70x) |
-| 64 | 91.02 s | 22.83 s (3.99x) | 95.5 s | 26.2 s (3.65x) |
+| 1 | 4.19 s | 3.06 s (1.37x) | 4.66 s | 4.94 s (0.94x) |
+| 4 | 6.90 s | 3.26 s (2.12x) | 7.66 s | 5.05 s (1.52x) |
+| 16 | 23.26 s | 6.32 s (3.68x) | 23.76 s | 8.07 s (2.94x) |
+| 64 | 91.02 s | 21.58 s (4.22x) | 91.73 s | 23.36 s (3.93x) |
 
 End to end is featurised to written, one target in one process. Connecting the stacks costs 1.4 s of it, once a process
 however many targets and designs follow -- which is the whole of the one-design row: a single design is launch-bound, and
 there the engine saves nothing. It was 14.2 s until the engine stopped drawing initial values for the parameters that are
 about to be replaced (the stacks are built on the meta device). The token blocks alone (no atom blocks) were 13.81 s at 16
-designs and 53.84 s at 64.
+designs and 53.84 s at 64. End to end is the prediction call plus, for the engine, the one `connect`.
 
 Upstream's sampler does not run all the designs at once: `sample_diffusion_chunk_size` (10 by default) is how many share one
 call of the diffusion module, whatever `--N_sample` is. The engine's saving is per call -- one pair bias for the designs in
@@ -326,9 +335,9 @@ it -- so that setting matters more here than upstream. 64 designs, 200 steps, th
 
 | designs a call | upstream | with the engine | |
 |---|---|---|---|
-| 10 (upstream's default) | 90.65 s | 23.34 s | 3.88x |
-| 32 | 82.54 s | 12.26 s | 6.73x |
-| 64 (one call) | 80.98 s | 10.52 s | **7.70x** (8.62x against upstream's default) |
+| 10 (upstream's default) | 91.02 s | 21.58 s | 4.22x |
+| 32 | 82.54 s | 8.54 s | 9.66x |
+| 64 (one call) | 80.98 s | 6.89 s | **11.75x** (13.2x against upstream's default) |
 
 ```
 foldjet design binder -- infer -i target.yaml -o out --N_sample 64 \
@@ -338,9 +347,19 @@ foldjet design binder -- infer -i target.yaml -o out --N_sample 64 \
 A larger chunk holds more of the sampler's state at once, so a long target may not take 64; upstream's own default is left
 alone.
 
-Where a step went before (16 samples, one call of the diffusion module, 58.1 ms): token transformer 28.0 ms (48 %), atom
-attention encoder 15.1 ms (26 %, of which its atom transformer 12.8), decoder 12.8 ms (22 %, of which 12.8), conditioning
-1.9 ms (3 %). What is left upstream's is the pair construction of the encoder (2.3 ms) and the conditioning.
+Where a step goes, 64 designs in one call of the diffusion module, the three transformer parts and then all four, measured
+inside one job (200 steps each; the loop was 10.55 s and 6.89 s):
+
+| | upstream | token, encoder_atom, decoder_atom | + encoder_pair |
+|---|---|---|---|
+| diffusion module | 404.3 ms | 52.26 ms | 33.98 ms |
+| token transformer | 193.1 | 23.95 | 23.98 |
+| atom attention encoder | 110.8 (atom transformer 96.5) | 19.50 (5.27) | 4.01 (2.47) |
+| atom attention decoder | 96.9 (96.5) | 5.34 (5.01) | 2.52 (2.17) |
+| diffusion conditioning | 3.2 | 3.02 | 3.02 |
+
+What is left upstream's is the conditioning (3.0 ms) and, inside the encoder, the pair construction that `encoder_pair` now
+runs once a call instead of once a sample.
 
 On one call of each transformer with the released weights and a real step's inputs, the engine stack on its `pytorch` backend
 is upstream's own block to a relative rms of 1e-6 (token), 2e-6 (encoder atom) and 1e-6 (decoder atom). The H100 kernels
