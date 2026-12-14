@@ -298,8 +298,8 @@ def test_cli_reports_partial_failure_and_nonzero_exit(tmp_path, tiny_catalog):
 def test_real_catalog_covers_lock_and_pins_all_remote_assets():
     data = weights.catalog()
     assert set(data["models"]) == weights.DEFAULT_FILES.keys()
-    assert sum(not item["reason"] for item in data["models"].values()) == 11
-    assert len({weights.model_pin(name).path for name in data["models"]}) == 12
+    assert sum(not item["reason"] for item in data["models"].values()) == 12
+    assert len({weights.model_pin(name).path for name in data["models"]}) == 13
     for item in [
         *(f for m in data["models"].values() for f in m["files"]),
         *(f for group in data["aux"].values() for f in group),

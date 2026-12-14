@@ -53,6 +53,7 @@ release cache and the separate language models.
 |---|---|---:|---|---|
 | `boltz2` | `boltz2/boltz2.bin.zst` | 1.88 | yes | the confidence weights of [Boltz-2](https://huggingface.co/boltz-community/boltz-2); the affinity model is not included |
 | `opendde` | `opendde/opendde.bin.zst` | 2.47 | yes | `opendde.pt` of [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) |
+| `opendde-v2` | `opendde-v2/opendde_v2.bin.zst` | 1.54 | yes | `checkpoints/v2/opendde_v2.pt` of [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) (revision `e37b53cd`); **OpenDDE-v2 Community License**: serving it to third parties needs notice to / an agreement with Aureka ([LICENSES.md](LICENSES.md#model-weights)) |
 | `openfold3` | `openfold3/openbind0.bin.zst` | 1.37 | yes | the OpenBind 0 release of [OpenFold3](https://github.com/aqlaboratory/openfold-3) |
 | `openfold3-preview2` | `openfold3/openfold3.bin.zst` | 1.37 | yes | OpenFold3 preview-2; different weights from the row above |
 | `rosettafold3` | `rosettafold3/rosettafold3.bin.zst` | 1.36 | yes | `rf3_foundry_01_24_latest_remapped.ckpt` of [Foundry RF3](https://github.com/RosettaCommons/foundry/blob/production/models/rf3/README.md) |

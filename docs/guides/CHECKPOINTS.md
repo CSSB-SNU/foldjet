@@ -33,7 +33,7 @@ refuses a blob whose size is not the locked one.
 ## Converting
 
 Every model converts in FoldJet: `src/foldjet/models/checkpoints/converters/` holds one module per release family (`boltz2`,
-`chai1`, `esmfold2` for `esmfold2` / `esmfold2_fast`, `intellifold2`, `opendde`, `openfold3` for `openfold3` / `openbind0`,
+`chai1`, `esmfold2` for `esmfold2` / `esmfold2_fast`, `intellifold2`, `opendde` for `opendde` / `opendde_v2`, `openfold3` for `openfold3` / `openbind0`,
 `protenix` for `protenix1` / `protenix2`, `rosettafold3`), listed in its `REGISTRY`. `foldjet weights download` runs it on the
 CPU; nothing is fetched besides the release files, and no other repository is needed. The converters' key maps and the parameter
 layout they write follow the converters of [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now
@@ -63,6 +63,7 @@ Adding a model: write `converters/<family>.py` with `MODELS` and `convert(model,
 | `esmfold2` | `biohub/ESMFold2` `model.safetensors` (HF), **revision `8fc3ff4710`** (sha256 `138fd435...`, 939,505,228 bytes) | `esmfold2/esmfold2.bin.zst` + `.lm.npz` | byte-identical to `checkpoints.lock` (blob and `.lm.npz`) |
 | `esmfold2_fast` | `biohub/ESMFold2-Fast` `model.safetensors` (`60ca19f28981`) | `esmfold2-fast/esmfold2_fast.bin.zst` + `.lm.npz` | byte-identical to `checkpoints.lock` (blob and `.lm.npz`) |
 | `opendde` | `opendde.pt` from the OpenDDE release bucket (`7b826620390a`) | `opendde/opendde.bin.zst` | byte-identical to `checkpoints.lock` |
+| `opendde_v2` | `checkpoints/v2/opendde_v2.pt`, HF `aurekaresearch/OpenDDE` revision `e37b53cd` (`7befb64c6007`, bf16, OpenDDE-v2 Community License) | `opendde-v2/opendde_v2.bin.zst` (+ `opendde_v2.miniworld.pt`) | converted 2026-12-14 and locked in `checkpoints.lock`; every one of the release's 4,483 tensors read (the two confidence distance-bin buffers checked against FoldJet's bins, tolerance 1e-4 A), 484 records, strict miniworld conversion (4,401 keys) |
 | `rosettafold3` | `rf3_foundry_01_24_latest_remapped.ckpt` (`364ef592fd80`) | `rosettafold3/rosettafold3.bin.zst` | byte-identical to `checkpoints.lock` |
 | `openfold3` | `of3-p2-155k.pt`, https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt (`3ae79a701f55`) | `openfold3/openfold3.bin.zst` | byte-identical to `checkpoints.lock` |
 | `openbind0` | `of3-ob-2025-06-30-174k.pt` (`bd43301c011d`) | `openfold3/openbind0.bin.zst` | byte-identical to `checkpoints.lock` |

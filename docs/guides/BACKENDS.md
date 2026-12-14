@@ -8,7 +8,7 @@ op, single ops can be pinned elsewhere with `engine.ops`, and `engine.unsupporte
 backend: miniworld          # miniworld | cuequivariance | cuda | triton | anthropic | cueq | pytorch
 engine:
   ops: {trimul: anthropic}  # optional: single ops on another backend than `backend`
-  unsupported: fallback     # fallback (default) | error
+  unsupported: fallback     # fallback (default) | pytorch | error
 ```
 
 ## Names
@@ -55,13 +55,17 @@ children are set one by one, so an op without a kernel is refused alone instead 
 
 ## `engine.unsupported`
 
-- `fallback` (default): a module whose chosen backend refuses a call runs its engine `pytorch` backend for that call and says so in **one** log line
-  per (class, backend, reason) (logger `foldjet.backend`). At load, an op that NO class of can serve what was asked logs one line naming every
+- `fallback` (default): a module whose chosen backend refuses a call runs the next backend of the engine ladder that takes it (`cuda` ->
+  `triton` -> `pytorch`, `policy.fallback_backend`) for that call and says so in **one** log line per (class, backend, reason) (logger
+  `foldjet.backend`). At load, an op that NO class of can serve what was asked logs one line naming every
   such op.
+- `pytorch`: as `fallback`, but a refused call goes straight to the engine `pytorch` backend, never Triton (a run that must not
+  touch Triton; e.g. OpenDDE-v2's three refused classes on engine 1.0.3, ENGINE-UNSUPPORTED U-backend).
 - `error`: `BackendUnsupportedError`, at load for ops and at the call for refusals. Meant for a per-op request (`backend: pytorch`,
   `engine.ops: {trimul: anthropic}`).
 
-Nothing is substituted silently and never by another backend's kernel: the fallback is always the engine's `pytorch` backend of that module.
+Nothing is substituted silently: every refusal is logged and recorded per module (`engine_dispatch` in the run's JSON: served and refused calls
+per backend).
 The guard lives in `modules/engine/policy.py`; what FoldJet asked for and what the engine refuses is catalogued in
 [ENGINE-UNSUPPORTED.md](../ENGINE-UNSUPPORTED.md) (U-backend).
 

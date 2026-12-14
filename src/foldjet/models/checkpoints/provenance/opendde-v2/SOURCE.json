@@ -1,0 +1,427 @@
+{
+  "repository": "https://github.com/aurekaresearch/OpenDDE",
+  "revision": "bc9ebfa96f775b882e401cec708200b11ecb9588",
+  "release": "v2.0.0 (19bd569566c62e19879f1fd7cf77b55490336b69); the commits after it change only README.md and LICENSE-OpenDDE-v2.md",
+  "code_license": "Apache-2.0 (UPSTREAM-LICENSE)",
+  "weights": {
+    "repository": "https://huggingface.co/aurekaresearch/OpenDDE",
+    "revision": "e37b53cd1a703bb96a51daa48981126721768369",
+    "files": {
+      "checkpoints/v2/opendde_v2.pt": {
+        "sha256": "7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492",
+        "size": 2043703343
+      }
+    },
+    "license": "OpenDDE-v2 Community License (LICENSE-OpenDDE-v2.md, as of the revision above); not redistributed by FoldJet"
+  },
+  "files": {
+    "config/common/__init__.py": {
+      "source": "opendde/config/common/__init__.py",
+      "sha256": "f6276bc575a333cee176137ef6659798612f5e5876c0213a1cf2cc1275475aa9"
+    },
+    "config/common/parser.py": {
+      "source": "opendde/config/common/parser.py",
+      "sha256": "b3bfcb78c3333b3cdfc30c5d987ed89e830824914807fa7841bca51970999eb5"
+    },
+    "config/common/paths.py": {
+      "source": "opendde/config/common/paths.py",
+      "sha256": "7b03f2fd2cab870f5268cb85897de1e1cf4c030fb6865805eb6cda146e50518e"
+    },
+    "config/common/types.py": {
+      "source": "opendde/config/common/types.py",
+      "sha256": "1d4297a5e6b07c2fafdc3e9ef7ae5c0b2479a998aa68f4facc68ff9a8fb85738"
+    },
+    "config/data.py": {
+      "source": "opendde/config/data.py",
+      "sha256": "53707999dfae9ca249e4e290ea783bdd8d9d5bdc4704da0f8b0f5c1149da2fe0"
+    },
+    "config/dependency_url.py": {
+      "source": "opendde/config/dependency_url.py",
+      "sha256": "3b7023f26f6b5b328676b330c5707c3bbaa3184b29aa819812fb30b759dbe0d5"
+    },
+    "config/inference_defaults.py": {
+      "source": "opendde/config/inference_defaults.py",
+      "sha256": "ea8a7ce07940da4a96f5357b7e6d7da00793f572ec3f06cab055f4029d2ab180"
+    },
+    "config/inference.py": {
+      "source": "opendde/config/inference.py",
+      "sha256": "97c71be17d794f3beb133c79a8d030b619b5e4defae08aefb37a0cefcbbf0b20"
+    },
+    "config/__init__.py": {
+      "source": "opendde/config/__init__.py",
+      "sha256": "7b82ab88114810f0e46da0873cf5a4ae780d014256b083a473f3ff48b4ee6286"
+    },
+    "config/model_base.py": {
+      "source": "opendde/config/model_base.py",
+      "sha256": "a2b3c43026a5e35aedb5eff07cb0074899c12474ebcfa9988c2a164f166ed781"
+    },
+    "config/model_manifest.json": {
+      "source": "opendde/config/model_manifest.json",
+      "sha256": "dcd3f7a933b79ad90ed5668a7f692578986bb8ffcc35944a1f4460382de8a797"
+    },
+    "config/model_manifest.py": {
+      "source": "opendde/config/model_manifest.py",
+      "sha256": "f81ae51c8624a060a42cebdf97b8221d9ab2e516425dd234cd49b25987ea8753"
+    },
+    "config/model_registry.py": {
+      "source": "opendde/config/model_registry.py",
+      "sha256": "952e4e6e27d16e9109119e07d163f0aabc80055b75171e0398e8abc184ca2d6f"
+    },
+    "config/schema.py": {
+      "source": "opendde/config/schema.py",
+      "sha256": "7b252970d3353d512b957f8e77c62b2bf259f2dc61231c630acbba3ca953efc5"
+    },
+    "data/constants.py": {
+      "source": "opendde/data/constants.py",
+      "sha256": "8e0e6f5b0355a41f4982cf80a81bd51b1cd0995f46623442cdcd9822a365923f"
+    },
+    "data/constraint/distance_constraint.py": {
+      "source": "opendde/data/constraint/distance_constraint.py",
+      "sha256": "38b71386a8b455b20b92b47993406e7e461480ec88c8cdc6671b98427e0e9bfc"
+    },
+    "data/constraint/__init__.py": {
+      "source": "opendde/data/constraint/__init__.py",
+      "sha256": "584dd7b27b28a4011c7e16c247a164632c244490f0c32c76270512b2ef84a84e"
+    },
+    "data/core/ccd.py": {
+      "source": "opendde/data/core/ccd.py",
+      "sha256": "776dd3b331af03d9fcbc7e89a3b3395f567cdf7ebb7e29cdd8eaf3bc836003dc"
+    },
+    "data/core/featurizer.py": {
+      "source": "opendde/data/core/featurizer.py",
+      "sha256": "8f7430b5357cc9e01d088e73f63a74c8d81999a83a3c792df9b228bed91f88db"
+    },
+    "data/core/filter.py": {
+      "source": "opendde/data/core/filter.py",
+      "sha256": "b56dc9ab04cb4ae09fff05cb590508645c46c6ed4f6c6bd5d55cc5207625c61e"
+    },
+    "data/core/geometry_featurizer.py": {
+      "source": "opendde/data/core/geometry_featurizer.py",
+      "sha256": "52666a34336147c603fa16344094a92b7582467b0a81316b1ff4b21dd3b2c3ae"
+    },
+    "data/core/__init__.py": {
+      "source": "opendde/data/core/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "data/core/parser.py": {
+      "source": "opendde/data/core/parser.py",
+      "sha256": "3e2d449b4580a81842fbe9691400ece0c549d314fb05002773c68ad479e20589"
+    },
+    "data/core/substructure_perms.py": {
+      "source": "opendde/data/core/substructure_perms.py",
+      "sha256": "92925a0e49684a1d30476d657207ec829dbf66ffeb4da2c06c4e41b55dc8a9bf"
+    },
+    "data/design/__init__.py": {
+      "source": "opendde/data/design/__init__.py",
+      "sha256": "3de692c26b811de1ee2d1c9b24665d2d0af721b7c3bf3089e162b08377994a50"
+    },
+    "data/design/model_view.py": {
+      "source": "opendde/data/design/model_view.py",
+      "sha256": "51ebe6ba26c1452ac6db79a961446d903d41bf6c7126e17d4d1557e324edda1b"
+    },
+    "data/design/target_schema.py": {
+      "source": "opendde/data/design/target_schema.py",
+      "sha256": "172f27666a410019fe5ef13fb81d0fe2dd4533140a7905f0ecb273ed9fdf57f3"
+    },
+    "data/inference/featurizer.py": {
+      "source": "opendde/data/inference/featurizer.py",
+      "sha256": "b8c416fb03803a455dc51dcf53c74286717e5e0a208497aeb774029174917a4c"
+    },
+    "data/inference/__init__.py": {
+      "source": "opendde/data/inference/__init__.py",
+      "sha256": "86c86b11409bc814d703cf79f5ee59aeb184b566e6a73ed7b827deda719f6d7b"
+    },
+    "data/inference/input_validation.py": {
+      "source": "opendde/data/inference/input_validation.py",
+      "sha256": "bdb2878d39ea07343bab7ab69c35bc94d4499ab28d794007e178ea5502362ef9"
+    },
+    "data/inference/json_maker.py": {
+      "source": "opendde/data/inference/json_maker.py",
+      "sha256": "2bd077d52562b35de945e28e6cb3b18fd897e3d0a2b70ee45710fec330396264"
+    },
+    "data/inference/json_parser.py": {
+      "source": "opendde/data/inference/json_parser.py",
+      "sha256": "8e51d63a9d84a5408490a5344a0da693ca0f302df2e580e9459a79b43b187319"
+    },
+    "data/inference/json_to_feature.py": {
+      "source": "opendde/data/inference/json_to_feature.py",
+      "sha256": "2c68be31d59be09a33caaff2ab4c99ba0c9f0193b146a9529f9b15b65e5ea5a8"
+    },
+    "data/__init__.py": {
+      "source": "opendde/data/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "data/msa/__init__.py": {
+      "source": "opendde/data/msa/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "data/msa/msa_featurizer.py": {
+      "source": "opendde/data/msa/msa_featurizer.py",
+      "sha256": "75387ee28756458a66419e1270cdb72ac0a56c0a82acafe44bc854ef07b80660"
+    },
+    "data/msa/msa_service_client.py": {
+      "source": "opendde/data/msa/msa_service_client.py",
+      "sha256": "78c8f420805f4e82ccce38148d2a9b49c2bd560fd9c5715ff95b1c1bac750eb5"
+    },
+    "data/msa/msa_utils.py": {
+      "source": "opendde/data/msa/msa_utils.py",
+      "sha256": "bc1b00f3bea9a7a449e8586e26a03cabd0a3ef8dde4db132e227d1c5f33f03f2"
+    },
+    "data/template/__init__.py": {
+      "source": "opendde/data/template/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "data/template/template_featurizer.py": {
+      "source": "opendde/data/template/template_featurizer.py",
+      "sha256": "4f3d3773b446a9103d77249e61c467e6266871a56703b00060c3162b89d9c36c"
+    },
+    "data/template/template_parser.py": {
+      "source": "opendde/data/template/template_parser.py",
+      "sha256": "75945e24f6ad117e8a256840de96b6c68a9114d45d62e707bf2ae3ddda54c4cd"
+    },
+    "data/template/template_utils.py": {
+      "source": "opendde/data/template/template_utils.py",
+      "sha256": "c3082c3534e7b435b7c17c6534932f12168b8273c110850ebde8e500b7a4ce38"
+    },
+    "data/tokenizer.py": {
+      "source": "opendde/data/tokenizer.py",
+      "sha256": "bb829814a9f6c63ff625740af06aead9d46bf1bcf7e7dccf8202ca1f23e0b459"
+    },
+    "data/tools/common.py": {
+      "source": "opendde/data/tools/common.py",
+      "sha256": "a5a7251ca4cafdd103202cf6eda419fdebe3bb2fea9c7f954e0151632f5c707d"
+    },
+    "data/tools/__init__.py": {
+      "source": "opendde/data/tools/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "data/tools/kalign.py": {
+      "source": "opendde/data/tools/kalign.py",
+      "sha256": "cf46223703c61bad08d7e46606a205af25151d6c3ecc31f08657b2075cc0e598"
+    },
+    "data/tools/rewrite_biotite.py": {
+      "source": "opendde/data/tools/rewrite_biotite.py",
+      "sha256": "7372e9db0978c3e3a12359f9710de1ce8993cf4b5ddc462f3546e2bf76c42046"
+    },
+    "data/tools/search.py": {
+      "source": "opendde/data/tools/search.py",
+      "sha256": "a813a1dc181b6436e0293c964455d31ef4ea11b91daec83d706d2df4fc66b76f"
+    },
+    "data/utils.py": {
+      "source": "opendde/data/utils.py",
+      "sha256": "04b40e25470c54e2120c39d8d243854f1d1b85de56922071a7feac490f309a58"
+    },
+    "__init__.py": {
+      "source": "opendde/__init__.py",
+      "sha256": "b566f0a50459444da4e9978a5803e4ce75a2cb9ca1fca62cd438a3b674d29ef2"
+    },
+    "metrics/clash.py": {
+      "source": "opendde/metrics/clash.py",
+      "sha256": "840e3db5feb6922b663c0eb68f7e08009404c068f40c4ad2a0afe5df235ec2e0"
+    },
+    "metrics/__init__.py": {
+      "source": "opendde/metrics/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "metrics/rmsd.py": {
+      "source": "opendde/metrics/rmsd.py",
+      "sha256": "194bd8514f35d9a468b7f81bfcc6851e0620034f664e0c8ab822c0e97afa6101"
+    },
+    "model/generator.py": {
+      "source": "opendde/model/generator.py",
+      "sha256": "5bc3ba6df5b6fbe2d48d2463ce4777b717420dbc1ac74c9ffabaf42a48350946"
+    },
+    "model/__init__.py": {
+      "source": "opendde/model/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "model/layer_norm/__init__.py": {
+      "source": "opendde/model/layer_norm/__init__.py",
+      "sha256": "d580ccf17b47c613086c0a8f1770e722036f1a49dec2088271e387c655202c72"
+    },
+    "model/layer_norm/layer_norm.py": {
+      "source": "opendde/model/layer_norm/layer_norm.py",
+      "sha256": "46719f4ff9eae523fb84fb3a860017ed94020d217f405d822f627bbfbf61efd5"
+    },
+    "model/layer_norm/torch_ext_compile.py": {
+      "source": "opendde/model/layer_norm/torch_ext_compile.py",
+      "sha256": "e299c7d77a5a85b93725630bad533225a2069633a7b7d5a3d36d37ce64c3b316"
+    },
+    "model/modules/confidence.py": {
+      "source": "opendde/model/modules/confidence.py",
+      "sha256": "f53f3b52062f3660cff7224f1f52c4051f3872a5259bc2b0c35b98ea97294579"
+    },
+    "model/modules/diffusion.py": {
+      "source": "opendde/model/modules/diffusion.py",
+      "sha256": "a0e3ab45645ffac0ad34ef6a6285b7d36a93e22a1bb1d23f2886f764e30b3594"
+    },
+    "model/modules/embedders.py": {
+      "source": "opendde/model/modules/embedders.py",
+      "sha256": "95c125183772b821d9579604ff815b45d4a19a3eec5b5bfde0cc7ee46022e480"
+    },
+    "model/modules/fused_ops.py": {
+      "source": "opendde/model/modules/fused_ops.py",
+      "sha256": "e73d93e87136ab75654ae58fe8f7ed9934cfe021bdaee577a89a8feb0b75a0ce"
+    },
+    "model/modules/head.py": {
+      "source": "opendde/model/modules/head.py",
+      "sha256": "d061e8d43bc1fe4f6a65e4c968dd259b334b36f4c0f459088e5ecb33df7075e2"
+    },
+    "model/modules/__init__.py": {
+      "source": "opendde/model/modules/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "model/modules/pairformer.py": {
+      "source": "opendde/model/modules/pairformer.py",
+      "sha256": "a9634f8f30e72a87a684c594a92f20b32810149483ec83bfa90377c1278d1f58"
+    },
+    "model/modules/primitives.py": {
+      "source": "opendde/model/modules/primitives.py",
+      "sha256": "0b8da2e65f78389f57cd818a7deb5474fe64816822434d929a01798cb179bd63"
+    },
+    "model/modules/structural_tokens.py": {
+      "source": "opendde/model/modules/structural_tokens.py",
+      "sha256": "6a5f5b45eda9207cc61258c49cfb5717e81d1476e2d6b15b59d77149ff3e2784"
+    },
+    "model/modules/transformer.py": {
+      "source": "opendde/model/modules/transformer.py",
+      "sha256": "62c87b4095797fc4a4eb5de3021a104a1b036fd33d167aa31e229a0fab18454b"
+    },
+    "model/msa_sampling.py": {
+      "source": "opendde/model/msa_sampling.py",
+      "sha256": "cfd981c2a0b8c8452b3b37e4590ea14542dd19c363606b0c3f7e9e51f83cc83a"
+    },
+    "model/opendde.py": {
+      "source": "opendde/model/opendde.py",
+      "sha256": "d6b79c6641dd108d5c832189b122a237d1dc347e562328a07065fdca00803c88"
+    },
+    "model/sample_confidence.py": {
+      "source": "opendde/model/sample_confidence.py",
+      "sha256": "22b640c5ab83de56fce5bb862954a0ed2728ed9367fca46f9abce0684ae33dee"
+    },
+    "model/shape_complementarity.py": {
+      "source": "opendde/model/shape_complementarity.py",
+      "sha256": "d97c7335688d9861ecbb60da67d8dc16ba3904ebd08ee6e4407cdeae52c42edb"
+    },
+    "model/triangular/__init__.py": {
+      "source": "opendde/model/triangular/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "model/triangular/layers.py": {
+      "source": "opendde/model/triangular/layers.py",
+      "sha256": "c95ca89a3afdebd4ff85d14dc440c23ecc3803bb57810149d59444a012b68899"
+    },
+    "model/triangular/triangular.py": {
+      "source": "opendde/model/triangular/triangular.py",
+      "sha256": "fb90e4af1732426ea6d16e760ccad36f6179add624e7c9d0474185c85c969fc3"
+    },
+    "model/utils.py": {
+      "source": "opendde/model/utils.py",
+      "sha256": "4754c4e2d48441f06352ba6221078231ce150f901b6ee8fa3f835558ace3f98d"
+    },
+    "tfg/clash_field.py": {
+      "source": "opendde/tfg/clash_field.py",
+      "sha256": "38010674e5928d4f8c54a9514f041b8cf8a523167d72431924dfddcb5b49f9c4"
+    },
+    "tfg/clash_grid.py": {
+      "source": "opendde/tfg/clash_grid.py",
+      "sha256": "a1bf31d3b28dc1c18aba1b5ff6e7fb14c50f085fcceb83bb6ee007735198be17"
+    },
+    "tfg/config.py": {
+      "source": "opendde/tfg/config.py",
+      "sha256": "d3e30d98c61a31e161b9b7cfa0eb70a05fa3021f2cfe588c1ff4c7abb576209c"
+    },
+    "tfg/engine.py": {
+      "source": "opendde/tfg/engine.py",
+      "sha256": "4b336667ea03c1d75d2abeb27b3a11404be0182fe27dc2ed3c34c3559715958d"
+    },
+    "tfg/epitope_guidance.py": {
+      "source": "opendde/tfg/epitope_guidance.py",
+      "sha256": "0db645e18ad1d8d5f6884fba66781854fe73a4971a1c0357526dd1cffeef4980"
+    },
+    "tfg/group_contact.py": {
+      "source": "opendde/tfg/group_contact.py",
+      "sha256": "ff20bdc1df9f4ac2ea5e6f3f05248f12afffbbded7109eed961f1c4bc8c1c0df"
+    },
+    "tfg/__init__.py": {
+      "source": "opendde/tfg/__init__.py",
+      "sha256": "d5c2fa080f0046945591a5a5dee17751272cc86342465a9efbc28a8c9a268e58"
+    },
+    "tfg/pose_search_kernel.py": {
+      "source": "opendde/tfg/pose_search_kernel.py",
+      "sha256": "f890388051fd7e46bc13ba1be56703c2d466994f3f851fdc49fcf937f15a4ca6"
+    },
+    "tfg/potentials.py": {
+      "source": "opendde/tfg/potentials.py",
+      "sha256": "71523a2f368406e2524ae4f404eb70fc74e8aefbfa7ed14b033c5f7126b125a0"
+    },
+    "tfg/rigid_contact.py": {
+      "source": "opendde/tfg/rigid_contact.py",
+      "sha256": "c7ec7b1b850a6ec97bf07755c32fd2a723a6fdf84706cd4a22c01329910a7ac6"
+    },
+    "tfg/rigid_core.py": {
+      "source": "opendde/tfg/rigid_core.py",
+      "sha256": "e220ae70ae5da538d2d435c5e06ea5aa56763099498e13f1a8532c9e9ffdb652"
+    },
+    "tfg/rigid_plan.py": {
+      "source": "opendde/tfg/rigid_plan.py",
+      "sha256": "84792abc9af98256871440e124898b83962e8af26a02fac2203eab4e7aff505b"
+    },
+    "tfg/vina_steric_kernel.py": {
+      "source": "opendde/tfg/vina_steric_kernel.py",
+      "sha256": "7e813b86e86f89a2e0892c9a974f5dba1a934b7a3e750a4b74c76992ef4382b6"
+    },
+    "utils/checkpoint.py": {
+      "source": "opendde/utils/checkpoint.py",
+      "sha256": "221236198b1e8542cb87b2323cb377f858c9decaf6401ed99879938d67a3b098"
+    },
+    "utils/distributed.py": {
+      "source": "opendde/utils/distributed.py",
+      "sha256": "7afd0ac34708e940bbfc2938e4a15114a05bc3ac35f0b579a4e23c9bad850008"
+    },
+    "utils/download.py": {
+      "source": "opendde/utils/download.py",
+      "sha256": "018b47d171a57a660557ed9148d632b0272819bbc9865b52c9d8d992889e65d1"
+    },
+    "utils/environment.py": {
+      "source": "opendde/utils/environment.py",
+      "sha256": "244be330fa5e57525fcce0054a2d45fd29d1a881f39c30d530fc9d84ee4987d7"
+    },
+    "utils/file_io.py": {
+      "source": "opendde/utils/file_io.py",
+      "sha256": "03a5f0828316e39004ca4710caa0687e93260b0c1bf5e83ddada4100ea4dc40c"
+    },
+    "utils/geometry.py": {
+      "source": "opendde/utils/geometry.py",
+      "sha256": "528df2104c8384def9b7411726f2cac78b028e3c54d84401d87f393d2e3cdcef"
+    },
+    "utils/__init__.py": {
+      "source": "opendde/utils/__init__.py",
+      "sha256": "fd0722a4d5697ce585a7b1955176e2c5b51abaf7a8695335b3c1b522e377955a"
+    },
+    "utils/logger.py": {
+      "source": "opendde/utils/logger.py",
+      "sha256": "c7da0a674d675fb361468583caf25c9c7a6e4b1e1381084b0951f03292d67e6c"
+    },
+    "utils/logging_config.py": {
+      "source": "opendde/utils/logging_config.py",
+      "sha256": "248f34d7417d900f846b98b8af4ebaeda86480eae97007dde3ee6def397dccb1"
+    },
+    "utils/scatter_utils.py": {
+      "source": "opendde/utils/scatter_utils.py",
+      "sha256": "5d5d20a440eb069d81607685b865c56915b0f7cbb3424a9aa7236caa3e59974a"
+    },
+    "utils/seed.py": {
+      "source": "opendde/utils/seed.py",
+      "sha256": "bf0f7e43977b281ce727ebd4967fc0c6782f3a0733fabe6b9811dd0d451d1703"
+    },
+    "utils/torch_utils.py": {
+      "source": "opendde/utils/torch_utils.py",
+      "sha256": "e8598d860ad64d47dc2af5b133ff15ee8703b4c9f79f0951a4836646ad9e96f3"
+    },
+    "version.py": {
+      "source": "opendde/version.py",
+      "sha256": "a85558df2fed8da9368812fed47d34ae82f7de0eb40514a7842c5f2f61800612"
+    }
+  }
+}

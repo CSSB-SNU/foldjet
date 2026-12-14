@@ -84,6 +84,19 @@ opendde)
     -s "$SEED" -c 4 -p 200 -e 5 -n opendde_v1 --use_msa "$USE_MSA" -d fp32 \
     --trimul_kernel torch --triatt_kernel torch \
     --load_checkpoint_path "$FOLDJET_HOME/checkpoints/opendde/opendde.pt" ;;
+opendde-v2)
+  # OpenDDE 2.0.0 (aurekaresearch/OpenDDE bc9ebfa: v2.0.0 code + licence edits) needs
+  # Python >= 3.12 and torch >= 2.12, so it gets its own interpreter. Its root holds
+  # common/ (the CCD files of protenix-root) and checkpoint/opendde_v2.pt (HF
+  # aurekaresearch/OpenDDE e37b53cd, OpenDDE-v2 Community License).
+  S=${OPENDDE_V2_SRC:?set OPENDDE_V2_SRC to an OpenDDE 2.0.0 checkout}
+  PY=${OPENDDE_V2_PYTHON:?set OPENDDE_V2_PYTHON to a python with its requirements}
+  ODR=${OPENDDE_V2_ROOT:-$REL/opendde-v2-root}
+  cd "$S" && OPENDDE_ROOT_DIR=$ODR LAYERNORM_TYPE=torch OPENDDE_KERNEL=0 PYTHONPATH=$S \
+    "$PY" runner/batch_inference.py pred -i "$IN/protenix.json" -o "$OUT" \
+    -s "$SEED" -c 4 -p 200 -e 5 -n opendde_v2 --use_msa "$USE_MSA" -d fp32 \
+    --trimul_kernel torch --triatt_kernel torch \
+    --load_checkpoint_path "$ODR/checkpoint/opendde_v2.pt" ;;
 esmfold2)
   # The Biohub Transformers fork that carried ESMFold2/ESM-C was taken down;
   # the references use a copy of it kept beside the other release trees.

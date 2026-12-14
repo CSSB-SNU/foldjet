@@ -61,6 +61,7 @@ NATIVE_FILES = {
     "protenix1": "protenix1.miniworld.pt",
     "protenix2": "protenix2.miniworld.pt",
     "opendde": "opendde.miniworld.pt",
+    "opendde-v2": "opendde_v2.miniworld.pt",
 }
 
 #: Buffers the graph registers at load time (not in a freshly built model's

@@ -39,6 +39,7 @@ ORACLES: dict[str, tuple[str | None, str]] = {
     ),
     "protenix2": (None, "protenix/protenix2.bin.zst"),
     "opendde": ("opendde/opendde.pt", "opendde/opendde.bin.zst"),
+    "opendde_v2": (None, "opendde-v2/opendde_v2.bin.zst"),
     "openfold3": ("openfold3/release/of3-p2-155k.pt", "openfold3/openfold3.bin.zst"),
     "openbind0": (
         "openfold3/release/of3-ob-2025-06-30-174k.pt",

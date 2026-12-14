@@ -94,6 +94,19 @@ Files: `src/foldjet/guidance/{config,engine,potentials}.py`, `src/foldjet/data/i
 `src/foldjet/diffusion/augmentation.py` (headers), and the `_OPENDDE` reference-conformer table in
 `src/foldjet/data/constants/residue_geometry.py` (coordinates extracted from OpenDDE 1.1.1's precomputed RDKit conformers).
 
+OpenDDE-v2 (`opendde-v2`): the parameter layout of OpenDDE 2.0.0's `opendde_v2` model and its distance-constraint embedder,
+read from the Apache-2.0 code at revision `bc9ebfa96f775b882e401cec708200b11ecb9588` (v2.0.0 plus licence-text edits; pin:
+`src/foldjet/models/checkpoints/provenance/opendde-v2/SOURCE.json`, licence text:
+`src/foldjet/models/checkpoints/provenance/opendde-v2/UPSTREAM-LICENSE`), Copyright 2026 Aureka AI Research and 2024 ByteDance.
+Files: the `opendde_v2` path of `src/foldjet/models/checkpoints/converters/opendde.py` and the `OPENDDE_V2` row of
+`src/foldjet/modules/dense/spec.py`; the distance-constraint embedder in `src/foldjet/models/architectures/af3.py` (FoldJet's own
+code) reproduces OpenDDE's `ConstraintEmbedder` (one no-bias projection into z_init). No file of the OpenDDE package is copied.
+The **v2 weights are not Apache-2.0**: they are under the OpenDDE-v2 Community License of Aureka
+Biotechnologies, Inc. (copy: `src/foldjet/models/checkpoints/provenance/opendde-v2/LICENSE-OpenDDE-v2.md`), which among other
+terms requires prior notice to or a written agreement with Aureka before the model is run as an External Model Service for
+third parties. FoldJet carries no v2 weights; users download them from `aurekaresearch/OpenDDE` (revision
+`e37b53cd1a703bb96a51daa48981126721768369`, `checkpoints/v2/opendde_v2.pt`) under that licence.
+
 ## AlphaFold 3 code and data tables (Apache-2.0)
 
 Copyright 2024 DeepMind Technologies Limited; Apache-2.0 AlphaFold 3 code, https://github.com/google-deepmind/alphafold3.

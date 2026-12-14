@@ -73,6 +73,7 @@ MODEL_KEYS: dict[str, ModelKeys] = {
         "protenix", "protenix_v2", "protenix_v2"
     ),  # triangle map has no ``protenix_v2``
     "opendde": ModelKeys("opendde", "opendde", "opendde"),
+    "opendde-v2": ModelKeys("opendde", "opendde", "opendde"),
     "boltz2": ModelKeys("boltz2", "boltz2", "boltz2"),
     "rosettafold3": ModelKeys("rf3", "rosettafold3", "rosettafold3"),
     "chai1": ModelKeys("chai1", "chai1", "chai1", confidence="chai1_confidence"),

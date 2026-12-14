@@ -32,6 +32,7 @@ still work.
 | `openfold3`, `openfold3-preview2` | OpenFold3 v0.5.0 (OpenBind) and the superseded preview-2 |
 | `rosettafold3` | RoseTTAFold3 (RosettaCommons foundry) |
 | `opendde` | OpenDDE (folds on structural tokens) |
+| `opendde-v2` | OpenDDE-v2 (OpenDDE 2.0.0, 512 channels; weights under the OpenDDE-v2 Community License: running it as a service for third parties needs notice to / an agreement with Aureka, see [LICENSES.md](docs/guides/LICENSES.md#model-weights)) |
 | `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B; the Fast variant has 24 trunk blocks and no MSA stack |
 
 Which one to start with: every model takes the same input and flags, so switching is one word. Facts that usually decide:
@@ -224,5 +225,5 @@ FoldJet also builds on:
 `MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
 of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
 Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause); the dihedral-error gradient follows RoseTTAFold3 (BSD-3-Clause).
-No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
+No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial; OpenDDE-v2's are under the OpenDDE-v2 Community License, which requires notice to or an agreement with Aureka before the model is run as a service for third parties). Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).

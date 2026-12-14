@@ -30,6 +30,10 @@ class Batch:
     #: it, the per-pass dropout and the four-block encoder, is ordinary pair
     #: work and stays in the trunk. None for every other family.
     lm_pair: torch.Tensor | None = None
+    #: (num_tokens, num_tokens, 5) OpenDDE-v2 distance-constraint pair feature
+    #: on the residue tokens of the trunk (``DenseSpec.distance_constraint_channels``).
+    #: None: no constraint, and the embedder adds nothing.
+    distance_constraint: torch.Tensor | None = None
 
     @property
     def num_res(self) -> int:
@@ -38,7 +42,11 @@ class Batch:
 
     @classmethod
     def _groups(cls) -> list[dataclasses.Field]:
-        return [f for f in dataclasses.fields(cls) if f.name != "lm_pair"]
+        return [
+            f
+            for f in dataclasses.fields(cls)
+            if f.name not in ("lm_pair", "distance_constraint")
+        ]
 
     @classmethod
     def from_data_dict(cls, batch: fg.BatchDict) -> Self:
@@ -57,7 +65,11 @@ class Batch:
             "frames": fg.Frames,
         }
         parts = {f.name: types[f.name].from_data_dict(batch) for f in cls._groups()}
-        return cls(**parts, lm_pair=batch.get("lm_pair"))
+        return cls(
+            **parts,
+            lm_pair=batch.get("lm_pair"),
+            distance_constraint=batch.get("distance_constraint"),
+        )
 
     def as_data_dict(self) -> fg.BatchDict:
         """Merge the groups into one flat feature mapping (``lm_pair`` excluded)."""
