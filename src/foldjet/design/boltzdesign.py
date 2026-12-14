@@ -41,17 +41,24 @@ matrices. Those four are tied as **views** of upstream's fused parameters -- the
 storage, no copy, and the gradient of each half lands on the fused tensor through the
 slice -- which is why they are not in :data:`PAIRFORMER_BLOCK` but in
 :data:`PAIRFORMER_SPLIT`.
+
+The tying, the backend choice, the bucket and the ``connect`` contextmanager itself are
+:mod:`foldjet.design.connector`, the contract every design connector shares; what is
+here is BoltzDesign1's own: the leaf maps, the mask note above, and the bf16 route a
+step's backward takes.
 """
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING
 
 import torch
 
+from foldjet.design import connector
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    import contextlib
+    from collections.abc import Sequence
 
 #: One triangle multiplication's leaves that are whole tensors: Boltz-1's
 #: ``TriangleMultiplicationOutgoing`` / ``Incoming`` and the engine's
@@ -65,15 +72,13 @@ _TRIMUL = {
     "g_out.weight": "to_gate.weight",
 }
 
-#: The halves of Boltz's fused gated projections: ``ours -> (theirs, which half)``.
+#: Boltz's fused gated projections, in rows: ``theirs -> (ours left, ours right)``.
 #: ``p_in`` / ``g_in`` are ``Linear(c, 2c)`` and upstream splits the product with
 #: ``torch.chunk(x, 2, dim=-1)``, so the first ``d_hidden`` rows are the left factor
 #: (``a``, ``bikd``) and the second the right (``b``, ``bjkd``).
-_TRIMUL_SPLIT = {
-    "to_left.weight": ("p_in.weight", 0),
-    "to_right.weight": ("p_in.weight", 1),
-    "to_left_gate.weight": ("g_in.weight", 0),
-    "to_right_gate.weight": ("g_in.weight", 1),
+_TRIMUL_PACKED = {
+    "p_in.weight": ("to_left.weight", "to_right.weight"),
+    "g_in.weight": ("to_left_gate.weight", "to_right_gate.weight"),
 }
 
 #: One triangle attention's leaves: Boltz-1 keeps OpenFold's ``mha`` sub-module and the
@@ -123,44 +128,66 @@ _SINGLE_ATTENTION = {
 DROPPED = ("attention.proj_z.0.bias",)
 
 
-def _under(prefix: str, leaves: Mapping[str, str], ours: str) -> dict[str, str]:
-    return {f"{prefix}.{a}": f"{ours}.{b}" for a, b in leaves.items()}
-
-
 #: The pair track's leaves of one ``PairformerLayer`` (whole tensors).
 PAIR_TRACK = {
-    **_under("tri_mul_out", _TRIMUL, "tri_multi_outgoing"),
-    **_under("tri_mul_in", _TRIMUL, "tri_multi_incoming"),
-    **_under("tri_att_start", _TRIATTN, "tri_atten_starting"),
-    **_under("tri_att_end", _TRIATTN, "tri_atten_ending"),
-    **_under("transition_z", _TRANSITION, "transition_pair"),
+    **connector.under("tri_mul_out", _TRIMUL, "tri_multi_outgoing"),
+    **connector.under("tri_mul_in", _TRIMUL, "tri_multi_incoming"),
+    **connector.under("tri_att_start", _TRIATTN, "tri_atten_starting"),
+    **connector.under("tri_att_end", _TRIATTN, "tri_atten_ending"),
+    **connector.under("transition_z", _TRANSITION, "transition_pair"),
 }
 
 #: The single track's leaves, added when the layer has one (``no_update_s`` off).
 SINGLE_TRACK = {
-    **_under("attention", _SINGLE_ATTENTION, "single_attention"),
-    **_under("transition_s", _TRANSITION, "single_transition"),
+    **connector.under("attention", _SINGLE_ATTENTION, "single_attention"),
+    **connector.under("transition_s", _TRANSITION, "single_transition"),
 }
 
 #: Every leaf of a full ``PairformerLayer`` that is one whole tensor on both sides.
 PAIRFORMER_BLOCK = {**PAIR_TRACK, **SINGLE_TRACK}
 
-#: The halves of the fused projections, over both triangle multiplications.
-PAIRFORMER_SPLIT = {
-    f"{ours}.{leaf}": (f"{theirs}.{source}", half)
+#: The fused projections of both triangle multiplications, as the tie reads them:
+#: ``theirs -> (the engine's halves, in row order)``.
+PAIRFORMER_PACKED = {
+    f"{theirs}.{leaf}": tuple(f"{ours}.{half}" for half in halves)
     for theirs, ours in (
         ("tri_mul_out", "tri_multi_outgoing"),
         ("tri_mul_in", "tri_multi_incoming"),
     )
-    for leaf, (source, half) in _TRIMUL_SPLIT.items()
+    for leaf, halves in _TRIMUL_PACKED.items()
 }
+
+#: The same, the other way round: ``ours -> (theirs, which half)``.
+PAIRFORMER_SPLIT = {
+    ours: (theirs, half)
+    for theirs, halves in PAIRFORMER_PACKED.items()
+    for half, ours in enumerate(halves)
+}
+
+
+def _leaves(*, single_track: bool) -> connector.Leaves:
+    """One layer's leaves: its tracks' whole tensors, its fused projections as views.
+
+    A view is not a leaf, so the halves are hung as plain attributes
+    (``as_parameter`` off): a hallucination step descends this stack's gradients, an
+    optimiser over it must see no non-leaf, and autograd carries each half's gradient
+    back onto upstream's fused tensor through the slice.
+    """
+    return connector.Leaves(
+        PAIRFORMER_BLOCK if single_track else PAIR_TRACK,
+        packed=PAIRFORMER_PACKED,
+        # DROPPED is the single attention's: a pair-only layer has no such leaf either
+        absorbed=DROPPED if single_track else (),
+        as_parameter=False,
+    )
+
 
 #: Tokens are padded up to a multiple of this before the stack. A design job's lengths
 #: are short, so the design bucket is 64; the H100 kernels run whole tiles and their
 #: TriMul **backward** takes whole granules of 128 (``trimul_h100.TRAINING_GRANULE``),
 #: which a hallucination step always records, so a kernel backend buckets to 128.
-BUCKET = 64
-_BUCKETS = {"cuda": 128, "triton": 128}
+BUCKET = connector.BUCKET
+_BUCKETS = {"cuda": connector.GRANULE, "triton": connector.GRANULE}
 
 #: CUDA capability -> the engine backend of the blocks, and the dtype its kernels take.
 #: The same table :mod:`foldjet.design.pxdesign` keeps: the cards these blocks were
@@ -173,17 +200,9 @@ _DTYPES = {"cuda": torch.bfloat16, "triton": torch.bfloat16}
 
 def backend_for_this_gpu() -> str:
     """The engine backend measured for the visible card (H100)."""
-    if not torch.cuda.is_available():
-        msg = "the engine Pairformer blocks need a CUDA GPU"
-        raise ValueError(msg)
-    capability = torch.cuda.get_device_capability()
-    if capability not in _BACKENDS:
-        msg = (
-            f"no engine Pairformer backend for CUDA capability {capability} "
-            "(supported: H100)"
-        )
-        raise ValueError(msg)
-    return _BACKENDS[capability]
+    return connector.backend_for_gpu(
+        _BACKENDS, blocks="Pairformer blocks", kind="Pairformer backend"
+    )
 
 
 def _layers(module: torch.nn.Module) -> list[torch.nn.Module]:
@@ -227,82 +246,14 @@ def _uniform(layers: Sequence[torch.nn.Module]) -> None:
             raise ValueError(msg)
 
 
-def _tie(stack: torch.nn.Module, layers: Sequence[torch.nn.Module]) -> None:
-    """Make every weight of ``stack``'s blocks upstream's own tensor (no copy).
-
-    The whole leaves (:data:`PAIRFORMER_BLOCK`) become upstream's ``Parameter``
-    objects; the four halves of the fused projections (:data:`PAIRFORMER_SPLIT`)
-    become slice views of upstream's fused parameters, held as plain attributes
-    because a view is not a leaf -- autograd carries each half's gradient back onto the
-    fused tensor through the slice.
-    """
-    single_track = not layers[0].no_update_s
-    leaves = dict(PAIRFORMER_BLOCK) if single_track else dict(PAIR_TRACK)
-    # DROPPED is the single attention's: a pair-only layer has no such leaf either
-    dropped = set(DROPPED) if single_track else set()
-    for index, layer in enumerate(layers):
-        theirs = dict(layer.named_parameters())
-        ours = stack.pairformer_blocks[index]
-        named = dict(ours.named_parameters())
-        known = set(leaves) | {s for s, _ in PAIRFORMER_SPLIT.values()} | dropped
-        if set(theirs) != known:
-            unknown = sorted(set(theirs) - known)
-            missing = sorted(known - set(theirs))
-            msg = (
-                f"layer {index} is not a Boltz-1 PairformerLayer: "
-                f"unmapped {unknown}, absent {missing}"
-            )
-            raise KeyError(msg)
-        for their_name, our_name in leaves.items():
-            source, target = theirs[their_name], named[our_name]
-            if source.shape != target.shape:
-                msg = (
-                    f"layer {index} {their_name} -> {our_name}: "
-                    f"{tuple(source.shape)} against {tuple(target.shape)}"
-                )
-                raise ValueError(msg)
-            owner, _, leaf = our_name.rpartition(".")
-            ours.get_submodule(owner)._parameters[leaf] = source  # noqa: SLF001
-        for our_name, (their_name, half) in PAIRFORMER_SPLIT.items():
-            source, target = theirs[their_name], named[our_name]
-            rows = target.shape[0]
-            if source.shape != (2 * rows, target.shape[1]):
-                msg = (
-                    f"layer {index} {their_name} is not two {tuple(target.shape)} "
-                    f"blocks: {tuple(source.shape)}"
-                )
-                raise ValueError(msg)
-            owner, _, leaf = our_name.rpartition(".")
-            holder = ours.get_submodule(owner)
-            del holder._parameters[leaf]  # noqa: SLF001
-            setattr(holder, leaf, source[half * rows : (half + 1) * rows])
-
-
-def _on_meta(build: Callable[[], torch.nn.Module]) -> torch.nn.Module:
-    """Build a stack whose tensors are all meta, for :func:`_tie` to replace.
-
-    The blocks are only a place to hang upstream's parameters, and drawing the trunk's
-    170 M of them to throw away costs seconds (the engine's truncated normal is
-    scipy's). Built on the meta device there is nothing to draw.
-    """
-    with torch.device("meta"):
-        return build()
-
-
 def _left_on_meta(stack: torch.nn.Module) -> list[str]:
     """Every tensor of ``stack`` -- the split views included -- still on meta."""
-    left = [
-        name
-        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
-        if tensor.device.type == "meta"
-    ]
-    for index, block in enumerate(stack.pairformer_blocks):
-        for our_name in PAIRFORMER_SPLIT:
-            owner, _, leaf = our_name.rpartition(".")
-            held = getattr(block.get_submodule(owner), leaf, None)
-            if held is None or held.device.type == "meta":
-                left.append(f"pairformer_blocks.{index}.{our_name}")
-    return sorted(left)
+    return connector.left_on_meta(
+        stack,
+        blocks=stack.pairformer_blocks,
+        leaves=_leaves(single_track=True),
+        prefix="pairformer_blocks.",
+    )
 
 
 def engine_pairformer(
@@ -331,13 +282,25 @@ def engine_pairformer(
         model="boltz2",  # Boltz-1 keeps the layout Boltz-2 kept
         **_shape(layers),
     )
-    stack = _on_meta(lambda: Pairformer(config, master_weights=True, backend=chosen))
-    _tie(stack, layers)
-    left = _left_on_meta(stack)
-    if left:
-        msg = f"the engine Pairformer stack kept nothing for {left}"
-        raise ValueError(msg)
-    return stack
+    leaves = _leaves(single_track=not layers[0].no_update_s)
+    stack = connector.on_meta(
+        lambda: Pairformer(config, master_weights=True, backend=chosen)
+    )
+    connector.tie(
+        stack.pairformer_blocks,
+        layers,
+        leaves,
+        upstream_is="a Boltz-1 PairformerLayer",
+        engine_is="Pairformer",
+        unit="layer",
+    )
+    return connector.real(
+        stack,
+        "Pairformer",
+        blocks=stack.pairformer_blocks,
+        leaves=leaves,
+        prefix="pairformer_blocks.",
+    )
 
 
 def _engine_forward(
@@ -371,22 +334,21 @@ def _engine_forward(
             )
             raise ValueError(msg)
         length = z.shape[-2]
-        padded = -length % bucket
-        single, pair = s, z
-        if dtype is not None:
-            single, pair = single.to(dtype), pair.to(dtype)
-        if padded:
-            # the fused blocks run whole tiles: the tokens are padded up to a tile and
-            # the padding masked out, as the folding path pads its buckets
-            single = torch.nn.functional.pad(single, (0, 0, 0, padded))
-            pair = torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded))
-            token = torch.nn.functional.pad(token, (0, padded))
-        if not stack.config.d_single:
+        # the fused blocks run whole tiles: the tokens are padded up to a tile and the
+        # padding masked out, as the folding path pads its buckets
+        ready = connector.cast_and_pad(
+            z,
+            token,
             # a pair-only stack (``no_update_s``) leaves the single where it was,
             # which is what upstream's layer does when it skips its single track
-            out_pair = stack(pair, token)
+            s if stack.config.d_single else None,
+            dtype=dtype,
+            multiple=bucket,
+        )
+        if not stack.config.d_single:
+            out_pair = stack(ready.pair, ready.mask)
             return s, out_pair[:, :length, :length].to(z.dtype)
-        out_pair, out_single = stack(pair, token, single)
+        out_pair, out_single = stack(ready.pair, ready.mask, ready.single)
         out_pair = out_pair[:, :length, :length]
         out_single = out_single[:, :length]
         return out_single.to(s.dtype), out_pair.to(z.dtype)
@@ -397,23 +359,35 @@ def _engine_forward(
 #: What a token mask holds: ``(B, L)``.
 _MASK_DIMS = 2
 
-#: The stacks :func:`connect` moves: ``name -> where the module sits under the model``.
-_PARTS = {
-    "trunk": ("pairformer_module",),
-    "confidence": ("confidence_module", "pairformer_module"),
-}
+
+def _install(stack: torch.nn.Module, upstream: torch.nn.Module):  # noqa: ANN202
+    """The forward for ``stack``, in the dtype and the bucket its backend takes."""
+    del upstream
+    backend = stack.backend
+    return _engine_forward(stack, _DTYPES.get(backend), _BUCKETS.get(backend, BUCKET))
+
+
+#: The stacks :func:`connect` moves, each on :func:`engine_pairformer`.
+_PARTS = (
+    connector.Part("trunk", ("pairformer_module",), engine_pairformer, _install),
+    connector.Part(
+        "confidence",
+        ("confidence_module", "pairformer_module"),
+        engine_pairformer,
+        _install,
+    ),
+)
 
 #: The names :func:`connect` takes.
-PARTS = tuple(_PARTS)
+PARTS = connector.names(_PARTS)
 
 
-@contextlib.contextmanager
 def connect(
     model: torch.nn.Module,
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
-) -> Iterator[dict[str, int]]:
+) -> contextlib.AbstractContextManager[dict[str, int]]:
     """Run ``model``'s Pairformer stacks on the engine for the duration.
 
     ``model``: BoltzDesign1's ``Boltz1`` (``get_boltz_model``). ``parts``: which of
@@ -424,31 +398,10 @@ def connect(
     the trunk calls is the engine's, so upstream's embedder, MSA module, diffusion
     module, losses and optimiser are untouched.
     """
-    wanted = list(PARTS) if parts is None else list(parts)
-    unknown = sorted(set(wanted) - set(PARTS))
-    if unknown:
-        msg = f"BoltzDesign1 has no part {unknown}; known: {list(PARTS)}"
-        raise ValueError(msg)
-    moved: dict[str, int] = {}
-    restore: list[tuple[torch.nn.Module, object]] = []
-    try:
-        for name in wanted:
-            module: torch.nn.Module | None = model
-            for step in _PARTS[name]:
-                module = getattr(module, step, None)
-                if module is None:
-                    break
-            if module is None:
-                continue  # a release without that stack (confidence_prediction off)
-            inner = getattr(module, "_orig_mod", module)
-            stack = engine_pairformer(module, backend=backend)
-            chosen = backend_for_this_gpu() if backend == "auto" else backend
-            restore.append((inner, inner.forward))
-            inner.forward = _engine_forward(
-                stack, _DTYPES.get(chosen), _BUCKETS.get(chosen, BUCKET)
-            )
-            moved[name] = len(stack.pairformer_blocks)
-        yield moved
-    finally:
-        for module, original in restore:
-            module.forward = original
+    return connector.connected(
+        model,
+        _PARTS,
+        parts=parts,
+        backend=backend,
+        upstream="BoltzDesign1",
+    )

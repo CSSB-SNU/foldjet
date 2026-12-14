@@ -32,17 +32,23 @@ the release's storage is still what runs. :data:`ABSORBED` lists the one upstrea
 leaf the engine's block has no home for (the single attention's pair-norm bias,
 which is a per-head constant on every logit and cancels in the softmax); every other
 leaf of either side must map or :func:`engine_pairformer` raises.
+
+The tying, the backend choice, the bucket and the ``connect`` contextmanager itself
+are :mod:`foldjet.design.connector`, the contract every design connector shares; what
+is here is BoltzGen's own: the leaf maps, the pair mask reading and the graph cache.
 """
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING
 
 import torch
 
+from foldjet.design import connector
+
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    import contextlib
+    from collections.abc import Sequence
 
 #: One triangle multiplication's leaves that map one-to-one (Boltz's
 #: ``TriangleMultiplicationOutgoing`` / ``Incoming`` -> the engine's
@@ -115,17 +121,13 @@ _SINGLE = {
 ABSORBED = ("attention.proj_z.0.bias",)
 
 
-def _prefixed(prefix: str, leaves: Mapping[str, str], ours: str) -> dict[str, str]:
-    return {f"{prefix}.{k}": f"{ours}.{v}" for k, v in leaves.items()}
-
-
 #: A ``PairformerNoSeqLayer``'s leaves -> the engine ``PairformerBlock``'s.
 PAIR_BLOCK: dict[str, str] = {
-    **_prefixed("tri_mul_out", _TRIMUL, "tri_multi_outgoing"),
-    **_prefixed("tri_mul_in", _TRIMUL, "tri_multi_incoming"),
-    **_prefixed("tri_att_start", _TRIATTN, "tri_atten_starting"),
-    **_prefixed("tri_att_end", _TRIATTN, "tri_atten_ending"),
-    **_prefixed("transition_z", _TRANSITION, "transition_pair"),
+    **connector.under("tri_mul_out", _TRIMUL, "tri_multi_outgoing"),
+    **connector.under("tri_mul_in", _TRIMUL, "tri_multi_incoming"),
+    **connector.under("tri_att_start", _TRIATTN, "tri_atten_starting"),
+    **connector.under("tri_att_end", _TRIATTN, "tri_atten_ending"),
+    **connector.under("transition_z", _TRANSITION, "transition_pair"),
 }
 
 #: ``theirs -> (ours left, ours right)`` for the whole block.
@@ -143,7 +145,7 @@ PAIR_BLOCK_FUSED: dict[str, tuple[str, str]] = {
 FULL_BLOCK: dict[str, str] = {
     **PAIR_BLOCK,
     **_SINGLE,
-    **_prefixed("transition_s", _TRANSITION, "single_transition"),
+    **connector.under("transition_s", _TRANSITION, "single_transition"),
 }
 
 #: CUDA capability -> the engine backend of these blocks. The same table the PXDesign
@@ -152,117 +154,14 @@ _BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
 
 #: Tokens are padded up to a multiple of this before a kernel backend's blocks (the
 #: H100 triangle attention runs whole tiles of 16 rows; the design bucket is 64).
-BUCKET = 64
-
-#: The engine backends whose kernels compute in bfloat16; on them the whole block is
-#: bf16 and the outputs are cast back to the dtypes upstream handed in. The pair track
-#: is bf16 upstream too (its trunk is a bf16 autocast region that keeps only the
-#: residual in fp32), but the SINGLE track is not: upstream runs it under
-#: ``autocast(enabled=False)`` in fp32, and the engine's H100 block has no mixed
-#: schedule -- its triangle multiplications are bf16 by policy and its
-#: ``AttentionPairBias`` takes bf16 activations or fp32 ones with fp32 parameters, not
-#: one of each. So a kernel backend moves the single track to bf16 as well; see
-#: ``docs/guides/DESIGN.md`` for what that costs.
-_BF16_BACKENDS = ("cuda", "triton", "anthropic")
+BUCKET = connector.BUCKET
 
 
 def backend_for_this_gpu() -> str:
     """The engine backend measured for the visible card (H100, RTX 5090)."""
-    if not torch.cuda.is_available():
-        msg = "the engine pairformer blocks need a CUDA GPU"
-        raise ValueError(msg)
-    capability = torch.cuda.get_device_capability()
-    if capability not in _BACKENDS:
-        msg = (
-            f"no engine pairformer for CUDA capability {capability} "
-            "(supported: H100, RTX 5090)"
-        )
-        raise ValueError(msg)
-    return _BACKENDS[capability]
-
-
-def _put(block: torch.nn.Module, name: str, source: torch.Tensor) -> None:
-    """Hang ``source`` on ``block`` at the dotted parameter path ``name``."""
-    owner, _, leaf = name.rpartition(".")
-    target = block.get_parameter(name)
-    if source.shape != target.shape:
-        msg = (
-            f"{name}: upstream's {tuple(source.shape)} against the engine's "
-            f"{tuple(target.shape)}"
-        )
-        raise ValueError(msg)
-    block.get_submodule(owner)._parameters[leaf] = source  # noqa: SLF001
-
-
-def _tie(
-    stack: torch.nn.Module,
-    layers: Sequence[torch.nn.Module],
-    leaves: Mapping[str, str],
-    absorbed: Sequence[str],
-    what: str,
-) -> None:
-    """Make every parameter of ``stack``'s blocks upstream's own (no copy).
-
-    The stack comes from :func:`_on_meta`, so every one of its parameters is a meta
-    tensor until this replaces it. The fused ``[left | right]`` projections become two
-    contiguous views of upstream's weight, which share its storage.
-    """
-    for index, layer in enumerate(layers):
-        theirs = dict(layer.named_parameters())
-        ours = stack.pairformer_blocks[index]
-        named = set(dict(ours.named_parameters()))
-        known = set(leaves) | set(PAIR_BLOCK_FUSED) | set(absorbed)
-        if set(theirs) != known:
-            unknown = sorted(set(theirs) - known)
-            missing = sorted(known - set(theirs))
-            msg = (
-                f"block {index} is not BoltzGen's {what} block: "
-                f"unmapped {unknown}, absent {missing}"
-            )
-            raise KeyError(msg)
-        wanted = set(leaves.values()) | {
-            side for pair in PAIR_BLOCK_FUSED.values() for side in pair
-        }
-        if named != wanted:
-            msg = (
-                f"the engine {what} block has leaves the map does not name: "
-                f"{sorted(named - wanted)}"
-            )
-            raise KeyError(msg)
-        for their_name, our_name in leaves.items():
-            _put(ours, our_name, theirs[their_name])
-        for their_name, (left, right) in PAIR_BLOCK_FUSED.items():
-            weight = theirs[their_name]
-            half = weight.shape[0] // 2
-            if 2 * half != weight.shape[0]:
-                msg = f"block {index} {their_name} is not a fused [left | right]"
-                raise ValueError(msg)
-            _put(ours, left, weight[:half])
-            _put(ours, right, weight[half:])
-
-
-def _on_meta(build):  # noqa: ANN001, ANN202
-    """Build a stack whose tensors are all meta, for :func:`_tie` to replace.
-
-    The blocks are only a place to hang upstream's parameters; drawing 64 blocks of
-    them to throw away costs seconds. Built on the meta device there is nothing to
-    draw.
-    """
-    with torch.device("meta"):
-        return build()
-
-
-def _real(stack: torch.nn.Module, what: str) -> torch.nn.Module:
-    """``stack`` once :func:`_tie` has run: nothing of it may be left on meta."""
-    left = [
-        name
-        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
-        if tensor.device.type == "meta"
-    ]
-    if left:
-        msg = f"the engine {what} stack kept nothing for {left}"
-        raise ValueError(msg)
-    return stack
+    return connector.backend_for_gpu(
+        _BACKENDS, blocks="pairformer blocks", kind="pairformer"
+    )
 
 
 def _shape(layer: torch.nn.Module) -> dict[str, int]:
@@ -319,61 +218,61 @@ def engine_pairformer(
             first.transition_s.fc1.weight.shape[0]
         ) // config.d_single
     what = "pairformer" if single else "pair-only pairformer"
-    stack = _on_meta(
+    stack = connector.on_meta(
         lambda: Pairformer(
             config, backend=backend_for_this_gpu() if backend == "auto" else backend
         )
     )
-    _tie(
-        stack,
+    connector.tie(
+        stack.pairformer_blocks,
         layers,
-        FULL_BLOCK if single else PAIR_BLOCK,
-        ABSORBED if single else (),
-        what,
+        connector.Leaves(
+            FULL_BLOCK if single else PAIR_BLOCK,
+            packed=PAIR_BLOCK_FUSED,
+            absorbed=ABSORBED if single else (),
+        ),
+        upstream_is=f"BoltzGen's {what} block",
+        engine_is=what,
     )
     # upstream's mode, not nn.Module's default: a training stack applies the engine's
     # dropout and is never replayed from a graph (:func:`_capturable`)
     stack.train(module.training)
-    return _real(stack, what)
-
-
-def _mask(pair_mask: torch.Tensor) -> torch.Tensor:
-    """Upstream's ``[B, L, L]`` pair mask as the engine's ``[B, L]`` bool residue mask.
-
-    Upstream builds it as the outer product of the token pad mask, so its diagonal is
-    the residue mask; a pair mask that is not such an outer product is refused rather
-    than squeezed.
-    """
-    residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
-    outer = residue[:, :, None] & residue[:, None, :]
-    if not torch.equal(outer, pair_mask > 0):
-        msg = (
-            "the engine blocks take a [B, L] residue mask; this call's pair mask "
-            f"{tuple(pair_mask.shape)} is not the outer product of one"
-        )
-        raise ValueError(msg)
-    return residue
+    return connector.real(stack, what)
 
 
 def _prepare(
-    stack: torch.nn.Module, pair: torch.Tensor, residue: torch.Tensor
-) -> tuple[torch.Tensor, torch.Tensor, int]:
-    """The pair and the residue mask as the stack's backend wants them, and the pad.
+    stack: torch.nn.Module,
+    pair: torch.Tensor,
+    residue: torch.Tensor,
+    single: torch.Tensor | None = None,
+) -> connector.Padded:
+    """The call as the stack's backend wants it, and the rows it was padded by.
 
-    A kernel backend takes a bf16 pair and whole tiles of rows, so the pair is cast
-    and both are padded up to :data:`BUCKET`; the padding is masked out of every
-    update's keys, as the folding path masks its buckets. The ``pytorch`` backend
-    takes the call as it comes.
+    A kernel backend's kernels compute in bfloat16; on them the whole block is bf16
+    and the outputs are cast back to the dtypes upstream handed in. The pair track is
+    bf16 upstream too (its trunk is a bf16 autocast region that keeps only the
+    residual in fp32), but the SINGLE track is not: upstream runs it under
+    ``autocast(enabled=False)`` in fp32, and the engine's H100 block has no mixed
+    schedule -- its triangle multiplications are bf16 by policy and its
+    ``AttentionPairBias`` takes bf16 activations or fp32 ones with fp32 parameters,
+    not one of each. So a kernel backend moves the single track to bf16 as well; see
+    ``docs/guides/DESIGN.md`` for what that costs.
+
+    Such a backend also takes whole tiles of rows, so the pair and the mask are padded
+    up to :data:`BUCKET` and the padding masked out of every update's keys, as the
+    folding path masks its buckets. The ``pytorch`` backend takes the call as it comes,
+    with upstream's own fp32 single.
     """
-    if stack.backend == "pytorch":
-        return pair, residue, 0
-    if stack.backend in _BF16_BACKENDS:
-        pair = pair.to(torch.bfloat16)
-    pad = -pair.shape[1] % BUCKET
-    if pad:
-        pair = torch.nn.functional.pad(pair, (0, 0, 0, pad, 0, pad))
-        residue = torch.nn.functional.pad(residue, (0, pad))
-    return pair, residue, pad
+    dtype = connector.activation_dtype(stack.backend)
+    if single is not None:
+        single = single.to(torch.float32 if dtype is None else dtype)
+    return connector.cast_and_pad(
+        pair,
+        residue,
+        single,
+        dtype=dtype,
+        multiple=1 if stack.backend == "pytorch" else BUCKET,
+    )
 
 
 #: How many captured shapes a connected stack keeps (upstream keeps 2 of its own).
@@ -486,10 +385,8 @@ def _engine_pair_forward(
     def forward(z, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs  # the chunk size and the kernel flag are the torch path's
         length, dtype = z.shape[1], z.dtype
-        pair, residue, _ = _prepare(stack, z, _mask(pair_mask))
-        return run(pair.contiguous(), residue.contiguous())[
-            :, :length, :length
-        ].to(dtype)
+        ready = _prepare(stack, z, connector.residue_mask(pair_mask))
+        return run(ready.pair, ready.mask)[:, :length, :length].to(dtype)
 
     del upstream
     forward.engine_stack, forward.engine_runner = stack, run
@@ -510,19 +407,13 @@ def _engine_forward(
 
     def forward(s, z, mask, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs
-        residue = _mask(pair_mask)
+        residue = connector.residue_mask(pair_mask)
         if not torch.equal(residue, mask > 0):
             msg = "the single mask and the pair mask disagree"
             raise ValueError(msg)
         length, dtype = z.shape[1], z.dtype
-        pair, residue, pad = _prepare(stack, z, residue)
-        # upstream's single track is fp32; a kernel backend's is the pair's dtype
-        single = s.to(torch.float32 if stack.backend == "pytorch" else pair.dtype)
-        if pad:
-            single = torch.nn.functional.pad(single, (0, 0, 0, pad))
-        pair, single = run(
-            pair.contiguous(), residue.contiguous(), single.contiguous()
-        )
+        ready = _prepare(stack, z, residue, s)
+        pair, single = run(ready.pair, ready.mask, ready.single)
         return single[:, :length].float(), pair[:, :length, :length].to(dtype)
 
     del upstream
@@ -531,25 +422,28 @@ def _engine_forward(
     return forward
 
 
-#: The stacks :func:`connect` moves: ``name -> (the path under the model, the
-#: forward)``.
+#: The stacks :func:`connect` moves, each on :func:`engine_pairformer`.
 _PARTS = (
-    ("token_distance", ("token_distance_module", "pairformer"), _engine_pair_forward),
-    ("trunk", ("pairformer_module",), _engine_forward),
+    connector.Part(
+        "token_distance",
+        ("token_distance_module", "pairformer"),
+        engine_pairformer,
+        _engine_pair_forward,
+    ),
+    connector.Part("trunk", ("pairformer_module",), engine_pairformer, _engine_forward),
 )
 
 #: The names :func:`connect` takes.
-PARTS = tuple(name for name, *_ in _PARTS)
+PARTS = connector.names(_PARTS)
 
 
-@contextlib.contextmanager
 def connect(
     model: torch.nn.Module,
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     graphs: bool = True,
-) -> Iterator[dict[str, int]]:
+) -> contextlib.AbstractContextManager[dict[str, int]]:
     """Run ``model``'s Pairformer stacks on the engine for the duration.
 
     ``model``: BoltzGen's ``Boltz`` LightningModule. ``parts``: which of :data:`PARTS`
@@ -560,41 +454,24 @@ def connect(
     engine's, so upstream's embedder, MSA module, recycling and diffusion sampler are
     untouched.
     """
-    wanted = set(PARTS) if parts is None else set(parts)
-    unknown = sorted(wanted - set(PARTS))
-    if unknown:
-        msg = f"BoltzGen has no part {unknown}; known: {list(PARTS)}"
-        raise ValueError(msg)
-    moved: dict[str, int] = {}
-    restore: list[tuple[torch.nn.Module, object]] = []
-    try:
-        for name, path, wrap in _PARTS:
-            if name not in wanted:
-                continue
-            module: torch.nn.Module | None = model
-            for step in path:
-                module = getattr(module, step, None)
-                if module is None:
-                    break
-            if module is None or not list(getattr(module, "layers", ())):
-                continue  # a release that does not build this stack
-            stack = engine_pairformer(module, backend=backend)
-            restore.append((module, module.forward))
-            module.forward = wrap(stack, module, graphs=graphs)
-            moved[name] = len(stack.pairformer_blocks)
-        yield moved
-    finally:
-        for module, original in restore:
-            module.forward = original
+    return connector.connected(
+        model,
+        _PARTS,
+        parts=parts,
+        backend=backend,
+        upstream="BoltzGen",
+        # a release that does not build this stack has the attribute, empty
+        holds=lambda module: bool(list(getattr(module, "layers", ()))),
+        graphs=graphs,
+    )
 
 
-@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     graphs: bool = True,
-) -> Iterator[list[dict[str, int]]]:
+) -> contextlib.AbstractContextManager[list[dict[str, int]]]:
     """Connect (:func:`connect`) every BoltzGen model a run builds, as it is first used.
 
     Upstream's pipeline builds its ``Boltz`` modules itself (a design run loads two
@@ -604,27 +481,10 @@ def connected_models(
     """
     from boltzgen.model.models import boltz as released
 
-    inner = released.Boltz.forward
-    moves: list[dict[str, int]] = []
-    seen: set[int] = set()
-    held = contextlib.ExitStack()
-
-    def forward(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        if id(self) not in seen:
-            seen.add(id(self))
-            moves.append(
-                held.enter_context(
-                    connect(self, backend=backend, parts=parts, graphs=graphs)
-                )
-            )
-        return inner(self, *args, **kwargs)
-
-    released.Boltz.forward = forward
-    try:
-        with held:
-            yield moves
-    finally:
-        released.Boltz.forward = inner
+    return connector.on_first_use(
+        released.Boltz,
+        lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
+    )
 
 
 def design(argv: Sequence[str], *, backend: str = "auto") -> list[dict[str, int]]:

@@ -22,17 +22,24 @@ engine runs for Protenix folding, with its kernels:
 The blocks share upstream's parameters (no copy), so the release's weights are what they
 run, and :func:`connect` only replaces the modules' ``forward``: upstream's data
 pipeline, conditioning, pair construction, sampler and output files are untouched.
+
+The tying, the backend choice, the bucket and the ``connect`` contextmanager itself are
+:mod:`foldjet.design.connector`, the contract every design connector shares; what is
+here is PXDesign's own: the leaf maps, the sample axis the sampler broadcasts over, and
+the trunked atom pair.
 """
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING
 
 import torch
 
+from foldjet.design import connector
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping, Sequence
+    import contextlib
+    from collections.abc import Mapping, Sequence
 
 #: One block's parameters: PXDesign's own leaf names (Protenix's
 #: ``DiffusionTransformerBlock``) and the engine block's (``TokenDiTProtenix``). The
@@ -84,14 +91,8 @@ _TRANSITION = {
 
 def _block_map(attention: Mapping[str, str]) -> dict[str, str]:
     return {
-        **{
-            f"attention_pair_bias.{theirs}": f"attention.{ours}"
-            for theirs, ours in attention.items()
-        },
-        **{
-            f"conditioned_transition_block.{theirs}": f"transition.{ours}"
-            for theirs, ours in _TRANSITION.items()
-        },
+        **connector.under("attention_pair_bias", attention, "attention"),
+        **connector.under("conditioned_transition_block", _TRANSITION, "transition"),
     }
 
 
@@ -136,77 +137,14 @@ _BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
 
 def backend_for_this_gpu() -> str:
     """The engine backend measured for the visible card (H100, RTX 5090)."""
-    if not torch.cuda.is_available():
-        msg = "the engine diffusion transformers need a CUDA GPU"
-        raise ValueError(msg)
-    capability = torch.cuda.get_device_capability()
-    if capability not in _BACKENDS:
-        msg = (
-            f"no engine diffusion transformer for CUDA capability {capability} "
-            "(supported: H100, RTX 5090)"
-        )
-        raise ValueError(msg)
-    return _BACKENDS[capability]
+    return connector.backend_for_gpu(
+        _BACKENDS, blocks="diffusion transformers", kind="diffusion transformer"
+    )
 
 
-def _tie(
-    stack: torch.nn.Module,
-    blocks: Sequence[torch.nn.Module],
-    leaves: Mapping[str, str],
-    what: str,
-) -> None:
-    """Make every parameter of ``stack``'s blocks upstream's own object (no copy).
-
-    The stack comes from :func:`_on_meta`, so every one of its parameters is a meta
-    tensor until this replaces it; what is left on meta afterwards would be a parameter
-    the map does not name, which is why :func:`_on_meta` checks for one.
-    """
-    for index, block in enumerate(blocks):
-        theirs = dict(block.named_parameters())
-        ours = stack.blocks[index]
-        named = dict(ours.named_parameters())
-        if set(theirs) != set(leaves):
-            unknown = sorted(set(theirs) - set(leaves))
-            missing = sorted(set(leaves) - set(theirs))
-            msg = (
-                f"block {index} is not PXDesign's {what} block: "
-                f"unmapped {unknown}, absent {missing}"
-            )
-            raise KeyError(msg)
-        for their_name, our_name in leaves.items():
-            source, target = theirs[their_name], named[our_name]
-            if source.shape != target.shape:
-                msg = (
-                    f"block {index} {their_name} -> {our_name}: "
-                    f"{tuple(source.shape)} against {tuple(target.shape)}"
-                )
-                raise ValueError(msg)
-            owner, _, leaf = our_name.rpartition(".")
-            ours.get_submodule(owner)._parameters[leaf] = source  # noqa: SLF001
-
-
-def _on_meta(build: Callable[[], torch.nn.Module]) -> torch.nn.Module:
-    """Build a stack whose tensors are all meta, for :func:`_tie` to replace.
-
-    The blocks are only a place to hang upstream's parameters, and drawing 132 M of
-    them to throw away costs ~12 s (the engine's truncated normal is scipy's). Built on
-    the meta device there is nothing to draw.
-    """
-    with torch.device("meta"):
-        return build()
-
-
-def _real(stack: torch.nn.Module, what: str) -> torch.nn.Module:
-    """``stack`` once :func:`_tie` has run: nothing of it may be left on meta."""
-    left = [
-        name
-        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
-        if tensor.device.type == "meta"
-    ]
-    if left:
-        msg = f"the engine {what} stack kept nothing for {left}"
-        raise ValueError(msg)
-    return stack
+def _backend(backend: str) -> str:
+    """``backend``, with ``"auto"`` this card's (:func:`backend_for_this_gpu`)."""
+    return backend_for_this_gpu() if backend == "auto" else backend
 
 
 def engine_token_transformer(
@@ -223,7 +161,7 @@ def engine_token_transformer(
     from foldjet_engine.modules.dit_stack import TokenDiTStack
 
     n_blocks, d_single, d_cond, d_pair, n_head = _shape(module)
-    stack = _on_meta(
+    stack = connector.on_meta(
         lambda: TokenDiTStack(
             "protenix",
             n_blocks,
@@ -231,11 +169,17 @@ def engine_token_transformer(
             d_cond=d_cond,
             d_pair=d_pair,
             n_head=n_head,
-            backend=backend_for_this_gpu() if backend == "auto" else backend,
+            backend=_backend(backend),
         )
     )
-    _tie(stack, module.blocks, TOKEN_BLOCK, "token")
-    return _real(stack, "token")
+    connector.tie(
+        stack.blocks,
+        module.blocks,
+        connector.Leaves(TOKEN_BLOCK),
+        upstream_is="PXDesign's token block",
+        engine_is="token",
+    )
+    return connector.real(stack, "token")
 
 
 def engine_atom_transformer(
@@ -258,7 +202,7 @@ def engine_atom_transformer(
         raise ValueError(msg)
     inner = module.diffusion_transformer
     n_blocks, d_single, d_cond, d_pair, n_head = _shape(inner)
-    stack = _on_meta(
+    stack = connector.on_meta(
         lambda: AtomDiTStack(
             "protenix",
             n_blocks,
@@ -266,11 +210,17 @@ def engine_atom_transformer(
             d_cond=d_cond,
             d_pair=d_pair,
             n_head=n_head,
-            backend=backend_for_this_gpu() if backend == "auto" else backend,
+            backend=_backend(backend),
         )
     )
-    _tie(stack, inner.blocks, ATOM_BLOCK, "atom")
-    return _real(stack, "atom")
+    connector.tie(
+        stack.blocks,
+        inner.blocks,
+        connector.Leaves(ATOM_BLOCK),
+        upstream_is="PXDesign's atom block",
+        engine_is="atom",
+    )
+    return connector.real(stack, "atom")
 
 
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
@@ -297,7 +247,7 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         single = a.reshape(-1, 1, length, width)  # [A, B=1, L, d]
         cond = s.expand(*a.shape[:-1], s.shape[-1]).reshape(-1, 1, length, s.shape[-1])
         pair = z.unsqueeze(0)
-        padded = -length % BUCKET
+        padded = connector.pad_to(length, BUCKET)
         mask = None
         if padded:
             # the fused blocks run whole tiles: the tokens are padded up to a tile and
@@ -432,40 +382,47 @@ def _one_sample(x: torch.Tensor | None, what: str) -> torch.Tensor | None:
     return x[:1]
 
 
-#: The transformers :func:`connect` moves: ``name -> (where the module sits under the
-#: diffusion module, the stack builder, the forward)``.
+#: The transformers :func:`connect` moves, under the diffusion module. ``encoder_pair``
+#: has no stack of its own: it is upstream's own encoder, over one sample of the trunk,
+#: and only works with the two parts that read what it narrows.
 _PARTS = (
-    ("token", ("diffusion_transformer",), engine_token_transformer, _engine_forward),
-    (
+    connector.Part(
+        "token",
+        ("diffusion_transformer",),
+        engine_token_transformer,
+        _engine_forward,
+    ),
+    connector.Part(
         "encoder_atom",
         ("atom_attention_encoder", "atom_transformer"),
         engine_atom_transformer,
         _engine_atom_forward,
     ),
-    (
+    connector.Part(
         "decoder_atom",
         ("atom_attention_decoder", "atom_transformer"),
         engine_atom_transformer,
         _engine_atom_forward,
     ),
-    # no stack of its own: upstream's encoder, over one sample of the trunk
-    ("encoder_pair", ("atom_attention_encoder",), None, _one_sample_encoder),
+    connector.Part(
+        "encoder_pair",
+        ("atom_attention_encoder",),
+        None,
+        _one_sample_encoder,
+        needs=("encoder_atom", "decoder_atom"),
+    ),
 )
 
 #: The names :func:`connect` takes.
-PARTS = tuple(name for name, *_ in _PARTS)
-
-#: A part that only works with others (the two that read what it narrows).
-_NEEDS = {"encoder_pair": ("encoder_atom", "decoder_atom")}
+PARTS = connector.names(_PARTS)
 
 
-@contextlib.contextmanager
 def connect(
     model: torch.nn.Module,
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
-) -> Iterator[dict[str, int]]:
+) -> contextlib.AbstractContextManager[dict[str, int]]:
     """Run ``model``'s diffusion transformers on the engine for the duration.
 
     ``model``: PXDesign's ``ProtenixDesign``. ``parts``: which of :data:`PARTS` to move
@@ -474,38 +431,22 @@ def connect(
     their place in the model): only the ``forward`` the sampler calls is the engine's,
     so upstream's conditioning, sampler and dumper are untouched.
     """
-    wanted = set(PARTS) if parts is None else set(parts)
-    unknown = sorted(wanted - set(PARTS))
-    if unknown:
-        msg = f"PXDesign has no part {unknown}; known: {list(PARTS)}"
-        raise ValueError(msg)
-    for name, needs in _NEEDS.items():
-        if name in wanted and not wanted.issuperset(needs):
-            msg = f"the {name} part needs {list(needs)}, which this call does not move"
-            raise ValueError(msg)
-    moved: dict[str, int] = {}
-    restore: list[tuple[torch.nn.Module, object]] = []
-    try:
-        for name, path, build, wrap in _PARTS:
-            if name not in wanted:
-                continue
-            module = model.diffusion_module
-            for step in path:
-                module = getattr(module, step)
-            stack = None if build is None else build(module, backend=backend)
-            restore.append((module, module.forward))
-            module.forward = wrap(module) if stack is None else wrap(stack, module)
-            moved[name] = 0 if stack is None else len(stack.blocks)
-        yield moved
-    finally:
-        for module, original in restore:
-            module.forward = original
+    return connector.connected(
+        model,
+        _PARTS,
+        parts=parts,
+        backend=backend,
+        upstream="PXDesign",
+        root=("diffusion_module",),
+        # every release builds all three transformers: a model missing one is a
+        # release this connector has not seen, not a part to skip
+        optional=False,
+    )
 
 
-@contextlib.contextmanager
 def connected_models(
     *, backend: str = "auto", parts: Sequence[str] | None = None
-) -> Iterator[list[dict[str, int]]]:
+) -> contextlib.AbstractContextManager[list[dict[str, int]]]:
     """Connect (:func:`connect`) every PXDesign model a run builds, as it is first used.
 
     Upstream's runner builds its ``ProtenixDesign`` itself, so there is no model to hand
@@ -515,25 +456,10 @@ def connected_models(
     """
     from pxdesign.model import pxdesign as released
 
-    inner = released.ProtenixDesign.forward
-    moves: list[dict[str, int]] = []
-    seen: set[int] = set()
-    held = contextlib.ExitStack()
-
-    def forward(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        if id(self) not in seen:
-            seen.add(id(self))
-            moves.append(
-                held.enter_context(connect(self, backend=backend, parts=parts))
-            )
-        return inner(self, *args, **kwargs)
-
-    released.ProtenixDesign.forward = forward
-    try:
-        with held:
-            yield moves
-    finally:
-        released.ProtenixDesign.forward = inner
+    return connector.on_first_use(
+        released.ProtenixDesign,
+        lambda model: connect(model, backend=backend, parts=parts),
+    )
 
 
 def design(argv: Sequence[str], *, backend: str = "auto") -> list[dict[str, int]]:

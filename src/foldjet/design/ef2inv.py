@@ -32,17 +32,24 @@ row view of one where upstream packs several projections into one matrix
 what runs. :func:`connect` only replaces ``FoldingTrunk.forward`` and restores it at
 exit, so upstream's design loop, its loss, its sampler and its output files are
 untouched.
+
+The tying, the backend choice, the bucket and the ``connect`` contextmanager itself are
+:mod:`foldjet.design.connector`, the contract every design connector shares; what is
+here is ESMFold2's own: the leaf maps, the grad-route length contract and the memory
+plan (``recompute``).
 """
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING
 
 import torch
 
+from foldjet.design import connector
+
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    import contextlib
+    from collections.abc import Sequence
 
 #: One triangle multiplication's leaves that map one-to-one (ESMFold2's
 #: ``TriangleMultiplicativeBlock`` -> the engine's ``TriangleMultiplication``).
@@ -83,17 +90,13 @@ _TRANSITION = {
 _TRANSITION_HALVES = ("expand_a.weight", "expand_b.weight")
 
 
-def _prefixed(prefix: str, leaves: Mapping[str, str], ours: str) -> dict[str, str]:
-    return {f"{prefix}.{k}": f"{ours}.{v}" for k, v in leaves.items()}
-
-
 #: A ``PairUpdateBlock``'s one-to-one leaves -> the engine ``PairformerBlock``'s. The
 #: two triangle multiplications sit under the ``_engine`` attribute of upstream's thin
 #: wrapper.
 BLOCK: dict[str, str] = {
-    **_prefixed("tri_mul_out._engine", _TRIMUL, "tri_multi_outgoing"),
-    **_prefixed("tri_mul_in._engine", _TRIMUL, "tri_multi_incoming"),
-    **_prefixed("pair_transition", _TRANSITION, "transition_pair"),
+    **connector.under("tri_mul_out._engine", _TRIMUL, "tri_multi_outgoing"),
+    **connector.under("tri_mul_in._engine", _TRIMUL, "tri_multi_incoming"),
+    **connector.under("pair_transition", _TRANSITION, "transition_pair"),
 }
 
 #: ``theirs -> (ours, ...)`` for the packed projections: the four quarters of each
@@ -115,7 +118,7 @@ BLOCK_PACKED: dict[str, tuple[str, ...]] = {
 _BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
 
 #: The design bucket: tokens are padded up to a multiple of this before the blocks.
-BUCKET = 64
+BUCKET = connector.BUCKET
 
 #: What a GRAD-ENABLED call is padded to instead. The H100 TriMul training path at
 #: ``d_pair = d_hidden = 256`` is the Hopper port of the B200 algorithm, whose
@@ -124,114 +127,16 @@ BUCKET = 64
 #: quietly running something else. Inference has no such granule (any ``L >= 16`` is
 #: served), so a no-grad call keeps the design bucket. Measured, not read:
 #: ``tests/design/test_ef2inv.py::test_grad_route_needs_the_128_granule``.
-GRANULE = 128
+GRANULE = connector.GRANULE
 
 #: Tokens past which the H100 TriMul training path stops serving ``d_pair`` 256
 #: (``trimul_h100._serves_one``: D256 beyond L 1024 is inference only).
 MAX_GRAD_TOKENS = 1024
 
-#: Engine backends whose kernels compute in bfloat16. On them the WHOLE block is
-#: bf16, including the residual chain, where upstream's bf16 autocast region rounds
-#: the updates but adds them into the pair in the dtype it was handed. See
-#: ``docs/guides/DESIGN.md`` for what that costs.
-_BF16_BACKENDS = ("cuda", "triton", "anthropic")
-
 
 def backend_for_this_gpu() -> str:
     """Give the engine backend measured for the visible card (H100, RTX 5090)."""
-    if not torch.cuda.is_available():
-        msg = "the engine trunk blocks need a CUDA GPU"
-        raise ValueError(msg)
-    capability = torch.cuda.get_device_capability()
-    if capability not in _BACKENDS:
-        msg = (
-            f"no engine trunk for CUDA capability {capability} "
-            "(supported: H100, RTX 5090)"
-        )
-        raise ValueError(msg)
-    return _BACKENDS[capability]
-
-
-def _put(block: torch.nn.Module, name: str, source: torch.Tensor) -> None:
-    """Hang ``source`` on ``block`` at the dotted parameter path ``name``."""
-    owner, _, leaf = name.rpartition(".")
-    target = block.get_parameter(name)
-    if source.shape != target.shape:
-        msg = (
-            f"{name}: upstream's {tuple(source.shape)} against the engine's "
-            f"{tuple(target.shape)}"
-        )
-        raise ValueError(msg)
-    holder = block.get_submodule(owner) if owner else block
-    holder._parameters[leaf] = source  # noqa: SLF001
-
-
-def _tie(stack: torch.nn.Module, blocks: Sequence[torch.nn.Module], what: str) -> None:
-    """Make every parameter of ``stack``'s blocks upstream's own (no copy).
-
-    The stack comes from :func:`_on_meta`, so every one of its parameters is a meta
-    tensor until this replaces it. A packed projection becomes as many contiguous row
-    views of upstream's weight as the engine keeps separate matrices, which share its
-    storage.
-    """
-    known = set(BLOCK) | set(BLOCK_PACKED)
-    wanted = set(BLOCK.values()) | {n for names in BLOCK_PACKED.values() for n in names}
-    for index, block in enumerate(blocks):
-        theirs = dict(block.named_parameters())
-        ours = stack.pairformer_blocks[index]
-        if set(theirs) != known:
-            unknown = sorted(set(theirs) - known)
-            missing = sorted(known - set(theirs))
-            msg = (
-                f"block {index} is not an ESMFold2 {what} block: "
-                f"unmapped {unknown}, absent {missing}"
-            )
-            raise KeyError(msg)
-        named = set(dict(ours.named_parameters()))
-        if named != wanted:
-            msg = (
-                f"the engine {what} block has leaves the map does not name: "
-                f"{sorted(named - wanted)}"
-            )
-            raise KeyError(msg)
-        for their_name, our_name in BLOCK.items():
-            _put(ours, our_name, theirs[their_name])
-        for their_name, our_names in BLOCK_PACKED.items():
-            weight = theirs[their_name]
-            parts = len(our_names)
-            rows = weight.shape[0] // parts
-            if rows * parts != weight.shape[0]:
-                msg = (
-                    f"block {index} {their_name} {tuple(weight.shape)} does not "
-                    f"divide into {parts} equal parts"
-                )
-                raise ValueError(msg)
-            for part, our_name in enumerate(our_names):
-                _put(ours, our_name, weight[part * rows : (part + 1) * rows])
-
-
-def _on_meta(build):  # noqa: ANN001, ANN202
-    """Build a stack whose tensors are all meta, for :func:`_tie` to replace.
-
-    The blocks are only a place to hang upstream's parameters; drawing 24 blocks of
-    them to throw away costs seconds. Built on the meta device there is nothing to
-    draw.
-    """
-    with torch.device("meta"):
-        return build()
-
-
-def _real(stack: torch.nn.Module, what: str) -> torch.nn.Module:
-    """Give ``stack`` back once :func:`_tie` has run: nothing may be left on meta."""
-    left = [
-        name
-        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
-        if tensor.device.type == "meta"
-    ]
-    if left:
-        msg = f"the engine {what} stack kept nothing for {left}"
-        raise ValueError(msg)
-    return stack
+    return connector.backend_for_gpu(_BACKENDS, blocks="trunk blocks", kind="trunk")
 
 
 def _widths(block: torch.nn.Module) -> dict[str, int]:
@@ -277,14 +182,20 @@ def engine_trunk(module: torch.nn.Module, *, backend: str = "auto") -> torch.nn.
         d_single=0,  # nor a single track
         **_widths(first),
     )
-    stack = _on_meta(
+    stack = connector.on_meta(
         lambda: Pairformer(
             config, backend=backend_for_this_gpu() if backend == "auto" else backend
         )
     )
-    _tie(stack, blocks, "trunk")
+    connector.tie(
+        stack.pairformer_blocks,
+        blocks,
+        connector.Leaves(BLOCK, packed=BLOCK_PACKED),
+        upstream_is="an ESMFold2 trunk block",
+        engine_is="trunk",
+    )
     stack.train(module.training)  # upstream's mode, not nn.Module's default
-    return _real(stack, "trunk")
+    return connector.real(stack, "trunk")
 
 
 def _residue_mask(
@@ -304,20 +215,12 @@ def _residue_mask(
             f"{tuple(pair.shape)}"
         )
         raise ValueError(msg)
-    residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
-    outer = residue[:, :, None] & residue[:, None, :]
-    if not torch.equal(outer, pair_mask > 0):
-        msg = (
-            "the engine blocks take a [B, L] residue mask; this call's pair mask "
-            f"{tuple(pair_mask.shape)} is not the outer product of one"
-        )
-        raise ValueError(msg)
-    return residue
+    return connector.residue_mask(pair_mask)
 
 
 def _bucket(*, grad: bool) -> int:
     """Give the multiple this call's tokens are padded up to (bucket or granule)."""
-    return GRANULE if grad else BUCKET
+    return connector.bucket(grad=grad)
 
 
 def _prepare(
@@ -326,28 +229,23 @@ def _prepare(
     residue: torch.Tensor | None,
     *,
     grad: bool,
-) -> tuple[torch.Tensor, torch.Tensor | None, int]:
+) -> connector.Padded:
     """Cast and pad the pair and the mask as the stack's backend wants them.
 
-    A kernel backend takes a bf16 pair and whole tiles of rows, so the pair is cast
-    and both are padded up to :func:`_bucket`; the padding is masked out of every
-    update's keys, as the folding path masks its buckets. The ``pytorch`` backend
-    takes the call as it comes.
+    A kernel backend's kernels compute in bfloat16 -- on them the WHOLE block is
+    bf16, including the residual chain, where upstream's bf16 autocast region rounds
+    the updates but adds them into the pair in the dtype it was handed (see
+    ``docs/guides/DESIGN.md`` for what that costs) -- and they take whole tiles of
+    rows, so the pair and the mask are padded up to :func:`_bucket` and the padding
+    masked out of every update's keys, as the folding path masks its buckets. The
+    ``pytorch`` backend takes the call as it comes.
     """
-    if stack.backend == "pytorch":
-        return pair, residue, 0
-    if stack.backend in _BF16_BACKENDS:
-        pair = pair.to(torch.bfloat16)
-    length = pair.shape[1]
-    pad = -length % _bucket(grad=grad)
-    if pad:
-        if residue is None:
-            residue = torch.ones(
-                pair.shape[0], length, dtype=torch.bool, device=pair.device
-            )
-        pair = torch.nn.functional.pad(pair, (0, 0, 0, pad, 0, pad))
-        residue = torch.nn.functional.pad(residue, (0, pad))
-    return pair.contiguous(), residue, pad
+    return connector.cast_and_pad(
+        pair,
+        residue,
+        dtype=connector.activation_dtype(stack.backend),
+        multiple=1 if stack.backend == "pytorch" else _bucket(grad=grad),
+    )
 
 
 def _engine_forward(  # noqa: ANN202
@@ -380,13 +278,14 @@ def _engine_forward(  # noqa: ANN202
             )
             raise ValueError(msg)
         residue = _residue_mask(pair_attention_mask, pair)
-        pair, residue, pad = _prepare(stack, pair, residue, grad=grad)
+        ready = _prepare(stack, pair, residue, grad=grad)
+        pair, residue = ready.pair, ready.mask
         for block in stack.pairformer_blocks:
             if grad and recompute:
                 pair = checkpoint(block, pair, residue, use_reentrant=False)
             else:
                 pair = block(pair, residue)
-        if pad:
+        if ready.pad:
             pair = pair[:, :length, :length]
         return pair if pair.dtype == out_dtype else pair.to(out_dtype)
 
@@ -394,36 +293,31 @@ def _engine_forward(  # noqa: ANN202
     return forward
 
 
-#: The trunks :func:`connect` moves: ``name -> where the module sits under the model``.
+#: The trunks :func:`connect` moves, each on :func:`engine_trunk`.
 _PARTS = (
-    ("trunk", ("folding_trunk",)),
-    ("confidence", ("confidence_head", "folding_trunk")),
+    connector.Part("trunk", ("folding_trunk",), engine_trunk, _engine_forward),
+    connector.Part(
+        "confidence",
+        ("confidence_head", "folding_trunk"),
+        engine_trunk,
+        _engine_forward,
+    ),
     # the released (non-experimental) model's two extra pair stacks
-    ("lm_encoder", ("lm_encoder",)),
-    ("coda", ("parcae_coda",)),
+    connector.Part("lm_encoder", ("lm_encoder",), engine_trunk, _engine_forward),
+    connector.Part("coda", ("parcae_coda",), engine_trunk, _engine_forward),
 )
 
 #: The names :func:`connect` takes.
-PARTS = tuple(name for name, _ in _PARTS)
+PARTS = connector.names(_PARTS)
 
 
-def _find(model: torch.nn.Module, path: Sequence[str]) -> torch.nn.Module | None:
-    module: torch.nn.Module | None = model
-    for step in path:
-        module = getattr(module, step, None)
-        if module is None:
-            return None
-    return module if hasattr(module, "blocks") else None
-
-
-@contextlib.contextmanager
 def connect(
     model: torch.nn.Module,
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     recompute: bool = True,
-) -> Iterator[dict[str, int]]:
+) -> contextlib.AbstractContextManager[dict[str, int]]:
     """Run ``model``'s folding trunks on the engine for the duration.
 
     ``model``: an ``ESMFold2ExperimentalModel`` (what ef2inv designs with) or an
@@ -434,28 +328,15 @@ def connect(
     their place in the model): only the ``forward`` the loop calls is the engine's, so
     upstream's design loop, loss and sampler are untouched.
     """
-    wanted = set(PARTS) if parts is None else set(parts)
-    unknown = sorted(wanted - set(PARTS))
-    if unknown:
-        msg = f"ESMFold2 has no trunk {unknown}; known: {list(PARTS)}"
-        raise ValueError(msg)
-    moved: dict[str, int] = {}
-    restore: list[tuple[torch.nn.Module, object]] = []
-    try:
-        for name, path in _PARTS:
-            if name not in wanted:
-                continue
-            module = _find(model, path)
-            if module is None:
-                continue
-            stack = engine_trunk(module, backend=backend)
-            restore.append((module, module.forward))
-            module.forward = _engine_forward(stack, module, recompute=recompute)
-            moved[name] = len(stack.pairformer_blocks)
-        if not moved:
-            msg = f"this model carries none of the trunks {sorted(wanted)}"
-            raise ValueError(msg)
-        yield moved
-    finally:
-        for module, original in restore:
-            module.forward = original
+    return connector.connected(
+        model,
+        _PARTS,
+        parts=parts,
+        backend=backend,
+        upstream="ESMFold2",
+        noun="trunk",
+        # a model that has the attribute but no blocks is not one of these trunks
+        holds=lambda module: hasattr(module, "blocks"),
+        require_one="trunks",
+        recompute=recompute,
+    )

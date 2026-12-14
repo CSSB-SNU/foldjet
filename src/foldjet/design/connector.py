@@ -1,0 +1,573 @@
+"""The contract every design connector shares: upstream's weights on an engine stack.
+
+The connectors in this package (:mod:`~foldjet.design.pxdesign`,
+:mod:`~foldjet.design.boltzgen`, :mod:`~foldjet.design.boltzdesign`,
+:mod:`~foldjet.design.ef2inv`) all do the same four things, and only their
+declarations differ:
+
+* they pick the engine backend measured for the visible card
+  (:func:`backend_for_gpu`), from the table the model itself allows -- BoltzDesign1's
+  blocks are the H100 ones, the others also run the portable Triton path on a 5090,
+  so the table is a model's own data and not a constant;
+* they build the engine stack on the meta device (:func:`on_meta`) and tie every one
+  of its leaves to upstream's own ``Parameter`` (:func:`tie`), so the release's
+  weights are what runs and nothing is copied. A leaf either side has and the other
+  has not raises by name; an upstream leaf with no engine slot is taken only where
+  the model declares it :attr:`Leaves.absorbed` and says why. Where upstream packs
+  several of the engine's matrices into one (a fused ``Linear(c, 2c)`` read as
+  ``[left | right]``), the halves are tied as contiguous row **views** of upstream's
+  weight (:attr:`Leaves.packed`), which share its storage and carry a gradient back
+  onto it;
+* they pad a call's tokens up to the multiple the kernels want (:func:`bucket`,
+  :func:`cast_and_pad`) and mask the padding out of the keys;
+* they replace ``forward`` on the upstream modules they move for the duration of a
+  context, and put upstream's own back afterwards (:class:`Part`, :func:`connected`).
+
+A model file is then a declaration -- its leaf maps, its parts table -- plus the
+forward wrappers that are genuinely its own: a sample axis to narrow, a CUDA graph
+cache, a mask reading, a memory plan. Nothing here knows about any particular
+upstream.
+
+Adding a model: see ``docs/guides/DESIGN.md``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+from typing import TYPE_CHECKING, NamedTuple
+
+import torch
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping, Sequence
+
+    #: ``{part: blocks moved}``, what a connected context yields.
+    Moves = dict[str, int]
+
+    #: What :func:`on_first_use` connects one model with: a model's own ``connect``.
+    Connecting = Callable[[torch.nn.Module], contextlib.AbstractContextManager[Moves]]
+
+# --------------------------------------------------------------------- backend
+
+#: CUDA capability -> the card it is, for the message a connector raises on a card
+#: nothing was measured on. Only the cards a connector's table may name are here.
+CARDS = {
+    (8, 0): "A100",
+    (8, 6): "A5000",
+    (9, 0): "H100",
+    (10, 0): "B200",
+    (12, 0): "RTX 5090",
+}
+
+
+def backend_for_gpu(
+    table: Mapping[tuple[int, int], str], *, blocks: str, kind: str
+) -> str:
+    """The engine backend ``table`` holds for the visible card.
+
+    ``table``: the model's own ``CUDA capability -> backend`` map, which is what makes
+    the choice per model: a release whose blocks were only ever measured on an H100
+    names only ``(9, 0)``, and an unmeasured card raises here rather than falling back
+    to something slower or less accurate. ``blocks`` and ``kind`` name the model's
+    blocks in the two messages ("the engine {blocks} need a CUDA GPU", "no engine
+    {kind} for CUDA capability ...").
+    """
+    if not torch.cuda.is_available():
+        msg = f"the engine {blocks} need a CUDA GPU"
+        raise ValueError(msg)
+    capability = torch.cuda.get_device_capability()
+    if capability not in table:
+        cards = ", ".join(CARDS.get(one, str(one)) for one in table)
+        msg = f"no engine {kind} for CUDA capability {capability} (supported: {cards})"
+        raise ValueError(msg)
+    return table[capability]
+
+
+#: The engine backends whose kernels compute in bfloat16. On them the whole block is
+#: bf16 and the outputs are cast back to the dtypes upstream handed in; what that
+#: costs each model is in ``docs/guides/DESIGN.md``.
+BF16_BACKENDS = ("cuda", "triton", "anthropic")
+
+
+def activation_dtype(backend: str) -> torch.dtype | None:
+    """The activation dtype ``backend``'s kernels take; ``None`` is the caller's own."""
+    return torch.bfloat16 if backend in BF16_BACKENDS else None
+
+
+# ------------------------------------------------------------------ the tying
+
+
+@dataclasses.dataclass(frozen=True)
+class Leaves:
+    """How one upstream block's parameters sit on one engine block's.
+
+    ``whole``: ``theirs -> ours``, one whole tensor on both sides. The engine leaf
+    becomes upstream's own ``Parameter`` object, so a checkpoint written into
+    upstream's tensors is what the stack runs, without re-connecting.
+
+    ``packed``: ``theirs -> (ours, ...)``, one upstream matrix read as the engine's
+    several, **in row order**: Boltz's gated triangle projections are one
+    ``Linear(c, 2c)`` whose output is the blocks ``[left | right]``, ESMFold2's
+    ``proj_bundle`` is one ``Linear(c, 4c)``. Each part is tied as a contiguous row
+    view, which shares upstream's storage and, under grad, carries each part's
+    gradient back onto the one fused tensor.
+
+    ``absorbed``: upstream leaves the engine block has no slot for **and provably does
+    not need** -- the only exception to "a leaf either side has and the other has not
+    raises". A model lists one here with the reason it cancels; anything else raises.
+
+    ``as_parameter``: whether a packed part is hung in the engine module's
+    ``_parameters`` (it is then one of the stack's ``named_parameters``, which is what
+    a forward-only connector wants) or as a plain attribute. A view is not a leaf, so
+    a stack whose gradients are descended keeps its parts off ``named_parameters``:
+    an optimiser over the stack never sees a non-leaf, and autograd still writes
+    through the slice onto upstream's fused ``Parameter``.
+    """
+
+    whole: Mapping[str, str]
+    packed: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    absorbed: Sequence[str] = ()
+    as_parameter: bool = True
+
+    @property
+    def theirs(self) -> set[str]:
+        """Every upstream leaf this map accounts for, absorbed ones included."""
+        return set(self.whole) | set(self.packed) | set(self.absorbed)
+
+    @property
+    def ours(self) -> set[str]:
+        """Every engine leaf this map fills."""
+        packed = {name for names in self.packed.values() for name in names}
+        return set(self.whole.values()) | packed
+
+
+def under(prefix: str, leaves: Mapping[str, str], ours: str) -> dict[str, str]:
+    """``leaves`` with upstream's sub-module ``prefix`` and the engine's ``ours``."""
+    return {f"{prefix}.{theirs}": f"{ours}.{name}" for theirs, name in leaves.items()}
+
+
+def _place(
+    block: torch.nn.Module,
+    name: str,
+    source: torch.Tensor,
+    *,
+    as_parameter: bool,
+    where: str,
+) -> None:
+    """Hang ``source`` on ``block`` at the dotted parameter path ``name``."""
+    owner, _, leaf = name.rpartition(".")
+    holder = block.get_submodule(owner) if owner else block
+    target = holder._parameters[leaf]  # noqa: SLF001
+    if source.shape != target.shape:
+        msg = (
+            f"{where} -> {name}: upstream's {tuple(source.shape)} against the "
+            f"engine's {tuple(target.shape)}"
+        )
+        raise ValueError(msg)
+    if as_parameter:
+        holder._parameters[leaf] = source  # noqa: SLF001
+        return
+    del holder._parameters[leaf]  # noqa: SLF001
+    setattr(holder, leaf, source)
+
+
+def tie(
+    blocks: Sequence[torch.nn.Module],
+    upstream: Sequence[torch.nn.Module],
+    leaves: Leaves,
+    *,
+    upstream_is: str,
+    engine_is: str,
+    unit: str = "block",
+) -> None:
+    """Make every parameter of the engine ``blocks`` upstream's own (no copy).
+
+    The blocks come from :func:`on_meta`, so every one of their parameters is a meta
+    tensor until this replaces it; what is left on meta afterwards would be a leaf the
+    map does not name, which is why :func:`real` checks for one.
+
+    ``upstream_is`` names the block a model expects ("PXDesign's token block") and
+    ``engine_is`` the engine's ("token"), for the two refusals: an upstream block
+    whose leaves are not the ones the map names, and an engine block with a leaf the
+    map leaves unfilled.
+    """
+    known, wanted = leaves.theirs, leaves.ours
+    for index, (block, layer) in enumerate(zip(blocks, upstream, strict=True)):
+        theirs = dict(layer.named_parameters())
+        if set(theirs) != known:
+            unmapped = sorted(set(theirs) - known)
+            absent = sorted(known - set(theirs))
+            msg = (
+                f"{unit} {index} is not {upstream_is}: "
+                f"unmapped {unmapped}, absent {absent}"
+            )
+            raise KeyError(msg)
+        slots = set(dict(block.named_parameters()))
+        if slots != wanted:
+            extra, missing = sorted(slots - wanted), sorted(wanted - slots)
+            msg = (
+                f"the engine {engine_is} block has leaves the map does not name: "
+                f"{extra}"
+                if extra
+                else f"the engine {engine_is} block has no leaf for {missing}"
+            )
+            raise KeyError(msg)
+        for their_name, our_name in leaves.whole.items():
+            _place(
+                block,
+                our_name,
+                theirs[their_name],
+                as_parameter=True,
+                where=f"{unit} {index} {their_name}",
+            )
+        for their_name, our_names in leaves.packed.items():
+            _split(
+                block,
+                theirs[their_name],
+                our_names,
+                as_parameter=leaves.as_parameter,
+                where=f"{unit} {index} {their_name}",
+            )
+
+
+def _split(
+    block: torch.nn.Module,
+    weight: torch.Tensor,
+    names: Sequence[str],
+    *,
+    as_parameter: bool,
+    where: str,
+) -> None:
+    """Tie ``weight``'s equal row blocks to the engine leaves ``names``, as views."""
+    rows, over = divmod(weight.shape[0], len(names))
+    if over:
+        msg = (
+            f"{where} {tuple(weight.shape)} is not {len(names)} equal blocks of rows: "
+            "it is not the packed projection the map reads it as"
+        )
+        raise ValueError(msg)
+    for part, name in enumerate(names):
+        _place(
+            block,
+            name,
+            weight[part * rows : (part + 1) * rows],
+            as_parameter=as_parameter,
+            where=where,
+        )
+
+
+def on_meta(build: Callable[[], torch.nn.Module]) -> torch.nn.Module:
+    """Build a stack whose tensors are all meta, for :func:`tie` to replace.
+
+    The blocks are only a place to hang upstream's parameters, and drawing a trunk's
+    hundred million of them to throw away costs seconds (the engine's truncated normal
+    is scipy's). Built on the meta device there is nothing to draw.
+    """
+    with torch.device("meta"):
+        return build()
+
+
+def _held(
+    blocks: Sequence[torch.nn.Module], leaves: Leaves, prefix: str
+) -> list[tuple[torch.nn.Module, str, str]]:
+    """Where :func:`tie` hung a packed part that is not a parameter."""
+    if leaves.as_parameter:
+        return []
+    views = [name for group in leaves.packed.values() for name in group]
+    held = []
+    for index, block in enumerate(blocks):
+        for name in views:
+            owner, _, leaf = name.rpartition(".")
+            holder = block.get_submodule(owner) if owner else block
+            held.append((holder, leaf, f"{prefix}{index}.{name}"))
+    return held
+
+
+def left_on_meta(
+    stack: torch.nn.Module,
+    *,
+    blocks: Sequence[torch.nn.Module] = (),
+    leaves: Leaves | None = None,
+    prefix: str = "",
+) -> list[str]:
+    """Every tensor of ``stack`` still on meta, the attribute-held views included.
+
+    ``blocks`` and ``leaves`` are needed only for a map tied with
+    ``as_parameter=False``: those views are not parameters, so ``named_parameters``
+    does not reach them.
+    """
+    left = [
+        name
+        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
+        if tensor.device.type == "meta"
+    ]
+    if leaves is not None:
+        for holder, leaf, name in _held(blocks, leaves, prefix):
+            held = getattr(holder, leaf, None)
+            if held is None or held.device.type == "meta":
+                left.append(name)
+    return sorted(left)
+
+
+def real(
+    stack: torch.nn.Module,
+    what: str,
+    *,
+    blocks: Sequence[torch.nn.Module] = (),
+    leaves: Leaves | None = None,
+    prefix: str = "",
+) -> torch.nn.Module:
+    """``stack`` once :func:`tie` has run: nothing of it may be left on meta."""
+    left = left_on_meta(stack, blocks=blocks, leaves=leaves, prefix=prefix)
+    if left:
+        msg = f"the engine {what} stack kept nothing for {left}"
+        raise ValueError(msg)
+    return stack
+
+
+def blocks_of(stack: torch.nn.Module) -> Sequence[torch.nn.Module]:
+    """The engine blocks of a stack: a ``Pairformer``'s, or a DiT stack's."""
+    blocks = getattr(stack, "pairformer_blocks", None)
+    return stack.blocks if blocks is None else blocks
+
+
+# ------------------------------------------------------------ bucket and pad
+
+#: Tokens are padded up to a multiple of this before a kernel backend's blocks: the
+#: design bucket. A design job's lengths are short and its blocks run whole tiles (the
+#: H100 triangle attention's are 16 rows), so the padding is cheap and the alternative
+#: is a kernel that declines the call.
+BUCKET = 64
+
+#: What a call that records a backward is padded to instead. The H100 triangle
+#: multiplication's training path takes whole granules of 128
+#: (``trimul_h100.TRAINING_GRANULE``) and refuses the call by name at 64 or 192, where
+#: inference serves any length: a hallucination step always records, so it buckets to
+#: the granule.
+GRANULE = 128
+
+
+def bucket(*, grad: bool = False) -> int:
+    """The multiple this call's tokens are padded up to (bucket, or granule if grad)."""
+    return GRANULE if grad else BUCKET
+
+
+def pad_to(length: int, multiple: int) -> int:
+    """How many rows short of a whole ``multiple`` ``length`` is."""
+    return -length % multiple
+
+
+class Padded(NamedTuple):
+    """What :func:`cast_and_pad` gives back: the call, and the rows it grew by."""
+
+    pair: torch.Tensor
+    mask: torch.Tensor | None
+    single: torch.Tensor | None
+    pad: int
+
+
+def cast_and_pad(
+    pair: torch.Tensor,
+    mask: torch.Tensor | None = None,
+    single: torch.Tensor | None = None,
+    *,
+    dtype: torch.dtype | None = None,
+    multiple: int = 1,
+) -> Padded:
+    """The pair, the ``[B, L]`` mask and the single as the kernels want them.
+
+    ``dtype`` casts them (:func:`activation_dtype`; ``None`` leaves the caller's own),
+    and both token axes of the pair are padded up to a whole ``multiple`` -- 1 for a
+    backend that takes the call as it comes. The padding is masked out of every
+    update's keys, as the folding path masks its buckets, so a call with no mask of
+    its own is given one once it is padded.
+    """
+    pad = pad_to(pair.shape[1], multiple)
+    if dtype is not None:
+        pair = pair.to(dtype)
+    if pad:
+        if mask is None:
+            mask = torch.ones(pair.shape[:2], dtype=torch.bool, device=pair.device)
+        pair = torch.nn.functional.pad(pair, (0, 0, 0, pad, 0, pad))
+        mask = torch.nn.functional.pad(mask, (0, pad))
+    if single is not None:
+        if dtype is not None:
+            single = single.to(dtype)
+        if pad:
+            single = torch.nn.functional.pad(single, (0, 0, 0, pad))
+        single = single.contiguous()
+    return Padded(
+        pair.contiguous(),
+        None if mask is None else mask.contiguous(),
+        single,
+        pad,
+    )
+
+
+def residue_mask(pair_mask: torch.Tensor) -> torch.Tensor:
+    """Upstream's ``[B, L, L]`` pair mask as the engine's ``[B, L]`` bool mask.
+
+    Upstream builds it as the outer product of the token pad mask, so its diagonal is
+    the residue mask; a pair mask that is not such an outer product is refused rather
+    than squeezed.
+    """
+    residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
+    outer = residue[:, :, None] & residue[:, None, :]
+    if not torch.equal(outer, pair_mask > 0):
+        msg = (
+            "the engine blocks take a [B, L] residue mask; this call's pair mask "
+            f"{tuple(pair_mask.shape)} is not the outer product of one"
+        )
+        raise ValueError(msg)
+    return residue
+
+
+# ------------------------------------------------------------------ the parts
+
+
+@dataclasses.dataclass(frozen=True)
+class Part:
+    """One module a connector moves onto the engine.
+
+    ``path``: where the module sits under the model (under :func:`connected`'s
+    ``root``). ``build``: ``(module, backend=...) -> the engine stack``, or ``None``
+    for a part that moves no blocks and only wraps upstream's own forward. ``wrap``:
+    ``(stack, module, **options) -> the forward to install``, or ``(module,
+    **options)`` when there is no stack; ``options`` are :func:`connected`'s, the
+    model's own switches. ``needs``: other parts this one only works with.
+    """
+
+    name: str
+    path: tuple[str, ...]
+    build: Callable[..., torch.nn.Module] | None
+    wrap: Callable[..., Callable]
+    needs: tuple[str, ...] = ()
+
+
+def names(table: Sequence[Part]) -> tuple[str, ...]:
+    """The part names a connector's table takes."""
+    return tuple(part.name for part in table)
+
+
+def _walk(
+    model: torch.nn.Module, path: Sequence[str], *, optional: bool
+) -> torch.nn.Module | None:
+    """The module at ``path`` under ``model``; ``None`` if a release has not got it."""
+    module: torch.nn.Module | None = model
+    for step in path:
+        if not optional:
+            module = getattr(module, step)
+            continue
+        module = getattr(module, step, None)
+        if module is None:
+            return None
+    return module
+
+
+def _wanted(
+    table: Sequence[Part], parts: Sequence[str] | None, *, upstream: str, noun: str
+) -> set[str]:
+    """The names this call moves, refusing one the table has not got."""
+    known = names(table)
+    wanted = set(known) if parts is None else set(parts)
+    unknown = sorted(wanted - set(known))
+    if unknown:
+        msg = f"{upstream} has no {noun} {unknown}; known: {list(known)}"
+        raise ValueError(msg)
+    for part in table:
+        if part.name in wanted and not wanted.issuperset(part.needs):
+            msg = (
+                f"the {part.name} {noun} needs {list(part.needs)}, "
+                "which this call does not move"
+            )
+            raise ValueError(msg)
+    return wanted
+
+
+@contextlib.contextmanager
+def connected(
+    model: torch.nn.Module,
+    table: Sequence[Part],
+    *,
+    parts: Sequence[str] | None = None,
+    backend: str = "auto",
+    upstream: str,
+    noun: str = "part",
+    root: Sequence[str] = (),
+    optional: bool = True,
+    holds: Callable[[torch.nn.Module], bool] | None = None,
+    require_one: str | None = None,
+    **options: object,
+) -> Iterator[dict[str, int]]:
+    """Run ``model``'s parts on the engine for the duration, then give them back.
+
+    ``parts``: which of ``table`` to move (all of them by default); an unknown name
+    raises before anything is moved, naming ``upstream`` and ``noun`` ("BoltzGen has
+    no part [...]", "ESMFold2 has no trunk [...]"). ``root``: where the parts' paths
+    start under the model. ``optional``: skip a part this release has not got, rather
+    than raising. ``holds``: what makes a module found at a path really that stack (it
+    has layers, it has blocks); one that does not is skipped. ``require_one``: raise
+    if the model carries none of them, naming them in the plural. ``options`` go to
+    every ``wrap``.
+
+    Yields ``{part: blocks moved}``, 0 for a part that moves no blocks. The module
+    objects stay upstream's -- their parameters, their place in the model: only the
+    ``forward`` their caller reaches is the engine's, and ``finally`` puts upstream's
+    own back.
+    """
+    wanted = _wanted(table, parts, upstream=upstream, noun=noun)
+    moved: dict[str, int] = {}
+    restore: list[tuple[torch.nn.Module, object]] = []
+    try:
+        for part in table:
+            if part.name not in wanted:
+                continue
+            module = _walk(model, (*root, *part.path), optional=optional)
+            if module is None or (holds is not None and not holds(module)):
+                continue
+            stack = None if part.build is None else part.build(module, backend=backend)
+            # a torch.compile wrapper keeps the module that owns the forward inside
+            target = getattr(module, "_orig_mod", module)
+            restore.append((target, target.forward))
+            target.forward = (
+                part.wrap(module, **options)
+                if stack is None
+                else part.wrap(stack, module, **options)
+            )
+            moved[part.name] = 0 if stack is None else len(blocks_of(stack))
+        if require_one is not None and not moved:
+            msg = f"this model carries none of the {require_one} {sorted(wanted)}"
+            raise ValueError(msg)
+        yield moved
+    finally:
+        for target, original in restore:
+            target.forward = original
+
+
+@contextlib.contextmanager
+def on_first_use(cls: type, enter: Connecting) -> Iterator[list[dict[str, int]]]:
+    """Connect every model a run builds, as it is first used.
+
+    Upstream's runner builds its own models (a design run may load two checkpoints),
+    so there is no model to hand :func:`connected` before the run: this enters
+    ``enter(model)`` on each one at its first ``forward`` and leaves them all at the
+    end. Yields the list the moves are appended to, one entry per model.
+    """
+    inner = cls.forward
+    moves: list[dict[str, int]] = []
+    seen: set[int] = set()
+    held = contextlib.ExitStack()
+
+    def forward(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if id(self) not in seen:
+            seen.add(id(self))
+            moves.append(held.enter_context(enter(self)))
+        return inner(self, *args, **kwargs)
+
+    cls.forward = forward
+    try:
+        with held:
+            yield moves
+    finally:
+        cls.forward = inner
