@@ -1,0 +1,183 @@
+"""One generation program, three releases: PXDesign, BoltzGen and RFD4-Proteina.
+
+All three design by **diffusion over coordinates**, and in this repository all three
+are run the same way: hold the process's command line, put the engine's stacks under
+whatever model the upstream program builds, call that program's own entry point, and
+give the command line back. :mod:`foldjet.design.generation.driver` is that sequence
+written once; this module is the three rows it is driven by.
+
+What the user asked, and what the code answers. The table this started from had
+"binder design by diffusion" (PXDesign, BoltzGen) and "backbone generation" (RFD4) as
+two capabilities. They are not. What separates them is **what a run conditions on**
+and **what comes out** -- a target to bind against versus nothing, a motif or a
+symmetry; a complex whose designed chain already carries a sequence versus a bare
+backbone that still needs :mod:`foldjet.design.mpnn_generate` to put one on it. Both
+of those are fields (:attr:`GenerationSpec.conditioning`,
+:attr:`GenerationSpec.output`), and no statement of the driver reads either. The
+sampler itself is upstream's in all three cases, so there is not even a loop to
+reconcile: the engine is installed under it and it runs.
+
+What genuinely differs, and is therefore a field:
+
+* **the entry point** (:attr:`entry`) and **how a command line reaches it**
+  (:attr:`invoke`): PXDesign's is a ``click`` group that takes its arguments as a
+  parameter, BoltzGen's and RFD4's read ``sys.argv``. Both are set for every row;
+  neither is a flag only one release uses.
+* **how a run's options are spelled** (:attr:`arguments`). PXDesign and BoltzGen take
+  their own command line through untouched, which is deliberate -- a release's options
+  stay its own -- so their builder is the identity. RFD4's is Hydra's
+  ``key=value`` form plus the engine's padded lengths, which is why it has a real one
+  (:func:`foldjet.design.rfd4.arguments`).
+* **what installs the engine** (:attr:`connect`): PXDesign's and BoltzGen's connectors
+  hook the model class at its first forward; RFD4's trunk runner also captures CUDA
+  graphs and compiles blocks. Each is the model module's own function.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import contextlib
+    from collections.abc import Callable, Sequence
+
+__all__ = [
+    "BOLTZGEN",
+    "MODELS",
+    "PXDESIGN",
+    "RFD4",
+    "SPECS",
+    "GenerationSpec",
+    "spec_for",
+]
+
+
+def passthrough(argv: Sequence[str], **options: Any) -> list[str]:
+    """A release's own command line, neither read nor rewritten.
+
+    PXDesign's and BoltzGen's: FoldJet does not translate their flags, so a release's
+    options -- and their meanings, and their defaults -- stay the release's.
+    """
+    del options
+    return list(argv)
+
+
+@dataclass(frozen=True)
+class GenerationSpec:
+    """One upstream diffusion-design program, as the driver needs it.
+
+    The base value is PXDesign; the other two are :func:`dataclasses.replace` of it.
+    """
+
+    model: str
+    #: The upstream project's name, for a message.
+    upstream: str
+    #: ``(module, attribute)`` of the entry point, imported only when a run starts.
+    entry: tuple[str, str]
+    #: What the program expects as ``argv[0]``.
+    prog: str
+    #: How the command line reaches the entry point. ``"argv"``: the program reads
+    #: ``sys.argv`` and the entry takes no arguments. ``"click"``: the entry is a
+    #: ``click`` command and takes ``args=`` with ``standalone_mode=False``, so it
+    #: returns instead of calling ``sys.exit``.
+    invoke: str
+    #: ``(argv, **options) -> the program's command line``. :func:`passthrough` for a
+    #: release whose own flags FoldJet does not rewrite.
+    arguments: Callable[..., list[str]] = passthrough
+    #: ``(**options) -> a context that puts the engine under this program's model``.
+    #: The model module's own; set per row below, because importing it here would pull
+    #: torch into every ``--help``.
+    connect: Callable[..., contextlib.AbstractContextManager[Any]] | None = None
+    #: What a run conditions on: ``"target"`` (a target to bind against),
+    #: ``"free"`` (nothing, or a motif or a symmetry the spec file carries).
+    conditioning: str = "target"
+    #: What comes out: ``"complex"`` (a complex whose designed chain carries a
+    #: sequence) or ``"backbone"`` (coordinates that still need a sequence).
+    output: str = "complex"
+    #: Engine options this row's :attr:`connect` takes, for a CLI to refuse the rest.
+    options: tuple[str, ...] = field(default_factory=tuple)
+
+
+def _pxdesign_connect(**options: Any):  # noqa: ANN202
+    from foldjet.design import pxdesign  # noqa: PLC0415 -- torch only when a run starts
+
+    return pxdesign.connected_models(**options)
+
+
+def _boltzgen_connect(**options: Any):  # noqa: ANN202
+    from foldjet.design import boltzgen  # noqa: PLC0415
+
+    return boltzgen.connected_models(**options)
+
+
+def _rfd4_connect(**options: Any):  # noqa: ANN202
+    from foldjet.design import rfd4  # noqa: PLC0415
+
+    return rfd4.generation_context(**options)
+
+
+def _rfd4_arguments(argv: Sequence[str], **options: Any) -> list[str]:
+    from foldjet.design import rfd4  # noqa: PLC0415
+
+    return rfd4.arguments(*argv, **options)
+
+
+#: PXDesign (ByteDance, Apache-2.0): a condition embedder and a Protenix diffusion
+#: module, sampled against a target.
+PXDESIGN = GenerationSpec(
+    model="pxdesign",
+    upstream="PXDesign",
+    entry=("pxdesign.runner.cli", "cli"),
+    prog="pxdesign",
+    invoke="click",
+    connect=_pxdesign_connect,
+    conditioning="target",
+    output="complex",
+    options=("backend", "parts"),
+)
+
+#: BoltzGen (HannesStark/boltzgen, MIT): a Boltz-2 trunk over the design spec, then a
+#: CUDA-graphed diffusion module.
+BOLTZGEN = GenerationSpec(
+    model="boltzgen",
+    upstream="BoltzGen",
+    entry=("boltzgen.cli.boltzgen", "main"),
+    prog="boltzgen",
+    invoke="argv",
+    connect=_boltzgen_connect,
+    conditioning="target",
+    output="complex",
+    options=("backend", "parts", "graphs"),
+)
+
+#: RFD4-Proteina: the same diffusion, conditioned on a spec file rather than a target,
+#: and producing a backbone that still needs a sequence. Its command line is Hydra's,
+#: so it is the one row with an ``arguments`` builder that is not the identity.
+RFD4 = GenerationSpec(
+    model="rfd4",
+    upstream="RFD4-Proteina",
+    entry=("script_utils.entrypoints", "generate"),
+    prog="rfd4-generate",
+    invoke="argv",
+    arguments=_rfd4_arguments,
+    connect=_rfd4_connect,
+    conditioning="free",
+    output="backbone",
+    options=("weights", "engine", "graph", "compile", "network"),
+)
+
+#: Every generation program, by name.
+SPECS = {spec.model: spec for spec in (PXDESIGN, BOLTZGEN, RFD4)}
+
+#: The names :func:`spec_for` takes, for a CLI's ``--help``.
+MODELS = tuple(SPECS)
+
+
+def spec_for(model: str) -> GenerationSpec:
+    """The spec of ``model``, one of :data:`MODELS`."""
+    try:
+        return SPECS[model]
+    except KeyError:
+        msg = f"unknown generation model {model!r}; known: {list(MODELS)}"
+        raise KeyError(msg) from None

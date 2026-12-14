@@ -15,7 +15,11 @@ NETWORK_GRAPH_FROM = 64
 
 @click.group("design")
 def design() -> None:
-    """Design models: MPNN sequence scoring and sampling, RFD4-Proteina generation."""
+    """Design, by capability, with the model as a parameter.
+
+    ``score``/``sample``: sequence design (ProteinMPNN, LigandMPNN).
+    ``generate``: design by diffusion (pxdesign, boltzgen, rfd4).
+    """
 
 
 @design.command("score")
@@ -455,26 +459,33 @@ def train_command(
     return 0
 
 
-@design.command("generate")
-@click.argument("spec", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@design.command(
+    "generate",
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
+@click.argument("model", required=False, default="rfd4")
+@click.option(
+    "--spec",
+    "spec_file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="rfd4: an rfd4-proteina input YAML.",
+)
 @click.option(
     "--weights",
-    required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Downloaded nvidia/RFD4-Proteina directory.",
+    help="rfd4: downloaded nvidia/RFD4-Proteina directory.",
 )
 @click.option(
     "--out",
-    required=True,
     type=click.Path(file_okay=False, path_type=Path),
-    help="Output directory. Designs already there are not generated again.",
+    help="rfd4: output directory. Designs already there are not generated again.",
 )
 @click.option(
     "--num",
     default=1,
     show_default=True,
     type=click.IntRange(min=1),
-    help="Designs per entry of SPEC.",
+    help="rfd4: designs per entry of --spec.",
 )
 @click.option("--seed", default=0, show_default=True, type=int)
 @click.option(
@@ -482,7 +493,14 @@ def train_command(
     default="auto",
     show_default=True,
     type=click.Choice(["auto", "off"]),
-    help="auto: trunk on foldjet-engine (H100, RTX 5090). off: plain upstream.",
+    help="auto: the network on foldjet-engine. off: plain upstream.",
+)
+@click.option(
+    "--backend",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["auto", "cuda", "triton", "pytorch"]),
+    help="pxdesign, boltzgen: engine backend of the blocks (auto: this card's).",
 )
 @click.option(
     "--graph/--no-graph",
@@ -511,37 +529,84 @@ def train_command(
     "overrides",
     multiple=True,
     metavar="KEY=VALUE",
-    help="Further rfd4-generate override; repeatable.",
+    help="rfd4: a further rfd4-generate override; repeatable.",
 )
+@click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
-    spec: Path,
-    weights: Path,
-    out: Path,
+    model: str,
+    spec_file: Path | None,
+    weights: Path | None,
+    out: Path | None,
     num: int,
     seed: int,
     engine: str,
+    backend: str,
     graph: bool,
     network: bool | None,
     compile_: bool,
     overrides: tuple[str, ...],
+    arguments: tuple[str, ...],
 ) -> int:
-    """Generate RFD4-Proteina designs from SPEC (an rfd4-proteina input YAML)."""
+    """Design by diffusion with MODEL: pxdesign, boltzgen or rfd4 (the default).
+
+    All three sample coordinates with a diffusion module whose transformers FoldJet
+    puts on the engine; what differs is what a run conditions on and what comes out
+    (foldjet.design.generation.spec). PXDesign and BoltzGen take their OWN command
+    line, after a ``--``, which FoldJet neither reads nor rewrites:
+
+        foldjet design generate pxdesign -- infer -i target.yaml -o out --N_sample 16
+        foldjet design generate boltzgen -- run --output out --num_designs 8
+
+    RFD4-Proteina's is spelled here, because FoldJet also has to tell it which token
+    lengths the engine compiled for:
+
+        foldjet design generate rfd4 --spec in.yaml --weights W --out out --num 8
+
+    Each release and its weights must be installed; see docs/guides/DESIGN.md.
+    """
+    from foldjet.design import generation
+
+    try:
+        row = generation.spec_for(model)
+    except KeyError as error:
+        raise click.ClickException(str(error)) from error
+
+    use_engine = engine == "auto"
+    # a release FoldJet does not translate takes its own command line; one it does
+    # (rfd4) takes the typed options, and the two option sets do not mix
+    through = row.arguments is generation.passthrough
+    if through and (spec_file or weights or out or overrides):
+        message = (
+            f"{model} takes its own arguments after `--`; "
+            "--spec/--weights/--out/--set are rfd4's"
+        )
+        raise click.UsageError(message)
+    if not through and not (spec_file and weights and out):
+        message = f"{model} needs --spec, --weights and --out"
+        raise click.UsageError(message)
+
+    if through:
+        try:
+            moved = generation.generate(row, arguments, backend=backend)
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            raise click.ClickException(str(error)) from error
+        for one in moved:
+            click.echo(f"engine: {json.dumps(one)}", err=True)
+        return 0
+
     try:
         from foldjet.design import rfd4
 
-        use_engine = engine == "auto"
-        argv = rfd4.arguments(
-            spec,
-            weights,
-            out,
-            num=num,
-            seed=seed,
-            lengths=rfd4.lengths_for_this_gpu() if use_engine else None,
-            overrides=overrides,
-        )
-        runners = rfd4.generate(
-            argv,
+        runners = generation.generate(
+            row,
+            (spec_file, weights, out),
+            arguments={
+                "num": num,
+                "seed": seed,
+                "lengths": rfd4.lengths_for_this_gpu() if use_engine else None,
+                "overrides": overrides,
+            },
             weights=weights,
             engine=use_engine,
             graph=graph,
@@ -689,32 +754,40 @@ def mpnn_train_command(
     type=click.Choice(["auto", "cuda", "triton", "pytorch"]),
     help="Engine backend of the diffusion transformers (auto: this card's).",
 )
+@click.argument("model", required=False, default="pxdesign")
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
-def binder_command(*, backend: str, arguments: tuple[str, ...]) -> int:
-    """Design binders with PXDesign, its diffusion transformers on the engine.
+def binder_command(*, backend: str, model: str, arguments: tuple[str, ...]) -> int:
+    """Design binders with MODEL: pxdesign (the default) or boltzgen.
 
-    ARGUMENTS are upstream's own (``pxdesign infer ...``), passed through untouched:
+    The older name of ``foldjet design generate``, kept working. ARGUMENTS are the
+    release's own, passed through untouched:
 
         foldjet design binder -- infer -i target.yaml -o out --N_sample 16
+        foldjet design binder boltzgen -- run --output out --num_designs 8
 
-    PXDesign (ByteDance, Apache-2.0) and its release must be installed; the engine runs
-    its token transformer and the atom transformers of the atom attention encoder and
-    decoder, and upstream does the rest, including the output files.
+    The release must be installed; the engine runs the transformers inside it and
+    upstream does the rest, including the output files.
 
-    The engine saves per call of the diffusion module, so upstream's
+    The engine saves per call of the diffusion module, so PXDesign's
     ``--sample_diffusion_chunk_size`` (10 designs a call by default) is worth raising:
     at 64 designs a call the sampling of the quick-start target was 7.7 times upstream's
     instead of 3.9 (docs/guides/DESIGN.md).
     """
-    try:
-        from foldjet.design import pxdesign
+    from foldjet.design import generation
 
-        moved = pxdesign.design(arguments, backend=backend)
+    try:
+        row = generation.spec_for(model)
+    except KeyError as error:
+        raise click.ClickException(str(error)) from error
+    if row.arguments is not generation.passthrough:
+        message = f"{model} is not a passthrough release; use `foldjet design generate`"
+        raise click.UsageError(message)
+    try:
+        moved = generation.generate(row, arguments, backend=backend)
     except ImportError as error:
-        msg = f"PXDesign is not installed in this environment ({error})"
-        raise click.ClickException(msg) from error
+        raise click.ClickException(str(error)) from error
     except (OSError, ValueError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
-    for model in moved:
-        click.echo(f"engine: {json.dumps(model)}", err=True)
+    for one in moved:
+        click.echo(f"engine: {json.dumps(one)}", err=True)
     return 0

@@ -462,15 +462,6 @@ def connected_models(
     )
 
 
-def design(argv: Sequence[str], *, backend: str = "auto") -> list[dict[str, int]]:
-    """Run upstream's ``pxdesign`` CLI with ``argv``, its transformers on the engine.
-
-    ``argv``: upstream's own ``infer`` arguments (``-i``, ``-o``, ``--N_sample`` ...),
-    which this neither reads nor rewrites, so a release's options stay its own. Returns
-    what :func:`connected_models` moved.
-    """
-    from pxdesign.runner.cli import cli
-
-    with connected_models(backend=backend) as moves:
-        cli.main(args=list(argv), standalone_mode=False)
-    return moves
+# Running upstream's own CLI with these stacks connected is not PXDesign's own
+# statement -- BoltzGen and RFD4-Proteina reduce to the same six -- so it is
+# `foldjet.design.generation`, over the PXDESIGN row of its spec.

@@ -22,7 +22,8 @@ import torch
 import torch.nn.functional as F
 
 from foldjet.design import bindcraft as bc
-from foldjet.design import bindcraft_losses as bl
+from foldjet.design.hallucination import loop as hl
+from foldjet.design.hallucination import losses as bl
 
 #: One or more (``:``-separated) directories of recorded steps. The first is expected
 #: to be a full ``default_4stage_multimer`` trajectory, which is what the schedule
@@ -111,10 +112,17 @@ def load_step(path: Path, dtype=torch.float64):
     )
     # the dump says which of the optional terms that trajectory switched on
     settings = {**DEFAULT_4STAGE, "use_termini_distance_loss": "NC" in meta["losses"]}
-    spec = bl.LossSpec.from_advanced_settings(
-        settings, target_len=n - binder_len, binder_len=binder_len
+    spec = bc.spec_from_settings(settings)
+    layout = bl.Layout(
+        target_len=n - binder_len,
+        binder_len=binder_len,
+        offset=bl.offset_from_residue_index(
+            torch.as_tensor(z["residue_index"], dtype=dtype)
+        ),
+        hotspot=torch.as_tensor(z["hotspot"]) if "hotspot" in z else None,
+        seq_mask=torch.as_tensor(z["seq_mask"], dtype=dtype),
     )
-    return z, meta, out, spec
+    return z, meta, out, spec, layout
 
 
 @pytest.mark.skipif(not record_steps(), reason="no recorded BindCraft trajectory")
@@ -122,15 +130,11 @@ def test_every_loss_term_matches_the_recorded_trajectory(capsys):
     """Every term, on the AF2 outputs the JAX program saw, against its own value."""
     diffs: dict[str, list[float]] = {}
     for path in record_steps():
-        z, meta, out, spec = load_step(path)
+        z, meta, out, spec, layout = load_step(path)
         losses = bl.binder_losses(
             out,
             spec,
-            offset=bl.offset_from_residue_index(
-                torch.as_tensor(z["residue_index"], dtype=torch.float64)
-            ),
-            hotspot=torch.as_tensor(z["hotspot"]) if "hotspot" in z else None,
-            seq_mask=torch.as_tensor(z["seq_mask"], dtype=torch.float64),
+            layout,
             seq_logits=torch.as_tensor(z["seq_binder_logits"], dtype=torch.float64),
             temp=float(z["opt_temp"]),
             exp_res_logits=torch.as_tensor(z["exp_res_logits"], dtype=torch.float64),
@@ -164,7 +168,7 @@ def test_sequence_parameterisation_matches_the_recorded_trajectory():
         # a greedy step goes through ``predict``, which re-sets the sequence with no
         # bias at all; the gradient stages carry the trajectory's own
         predicting = float(z["opt_hard"]) == 1.0 and float(z["opt_soft"]) == 0.0
-        seq = bc.soft_sequence(
+        seq = hl.soft_sequence(
             params,
             None if predicting else torch.as_tensor(z["bias"], dtype=torch.float64),
             alpha=float(z["opt_alpha"]),
@@ -196,11 +200,11 @@ def test_gradient_normalisation_and_update_match_the_recorded_trajectory():
         grad = torch.as_tensor(z["grad_raw"])[0]
         theirs = torch.as_tensor(z["grad_applied"])[0]
         assert grad.dtype == torch.float32
-        ours = bc.norm_seq_grad(grad)
+        ours = hl.norm_seq_grad(grad)
         assert torch.allclose(ours, theirs, atol=1e-6), path.name
         soft, temp = float(z["opt_soft"]), float(z["opt_temp"])
         lr_scale = (1 - soft) + soft * temp
-        step = before - bc.DEFAULT_LEARNING_RATE * lr_scale * ours
+        step = before - hl.DEFAULT_LEARNING_RATE * lr_scale * ours
         assert torch.allclose(step, after, atol=1e-7), path.name
 
 
@@ -209,7 +213,7 @@ def test_schedule_matches_the_recorded_trajectory():
     """The soft/hard/temp of every one of BindCraft's 140 steps, step for step."""
     z = np.load(Path(RECORD_DIRS[0]) / "schedule.npz")
     rows = json.loads(str(z["table"]))
-    schedule = list(bc.stage_trajectory(bc.four_stage_schedule(DEFAULT_4STAGE, 100)))
+    schedule = list(hl.stage_trajectory(bc.four_stage_schedule(DEFAULT_4STAGE, 100)))
     assert len(schedule) == len(rows)
     for row, (_, values) in zip(rows, schedule, strict=True):
         if row["k"] >= 125:  # the greedy stage keeps the options of the one-hot stage
@@ -224,10 +228,10 @@ def test_initial_sequence_and_model_sampling_match_the_recorded_trajectory():
     """Seeded the way upstream seeds, the draws come out in the same order."""
     z = np.load(Path(RECORD_DIRS[0]) / "schedule.npz")
     rows = json.loads(str(z["table"]))
-    params = bc.initial_sequence(100, seed=0, dtype=torch.float64)
+    params = hl.initial_sequence(100, seed=0, dtype=torch.float64)
     first = torch.as_tensor(z["params_before"][0], dtype=torch.float64)[0]
     assert torch.allclose(params, first, atol=1e-12)
-    loop = bc.BinderHallucination.__new__(bc.BinderHallucination)
+    loop = hl.Hallucination.__new__(hl.Hallucination)
     loop.num_models, loop.model_count, loop.sample_models = 1, 5, True
     for row in rows[:125]:
         assert loop.model_numbers() == row["models"], row["k"]
@@ -318,20 +322,18 @@ def test_gradcheck_binder_losses_end_to_end():
     plddt = _leaf(torch.rand(n, generator=g, dtype=torch.float64))
     pos = _leaf(torch.randn(n, 37, 3, generator=g, dtype=torch.float64) * 8)
     iptm = torch.tensor(0.4, dtype=torch.float64, requires_grad=True)
-    spec = bl.LossSpec.from_advanced_settings(
-        {**DEFAULT_4STAGE, "use_termini_distance_loss": True},
+    spec = bc.spec_from_settings({**DEFAULT_4STAGE, "use_termini_distance_loss": True})
+    layout = bl.Layout(
         target_len=n - binder,
         binder_len=binder,
+        offset=bl.offset_from_residue_index(torch.arange(n, dtype=torch.float64)),
     )
-    offset = bl.offset_from_residue_index(torch.arange(n, dtype=torch.float64))
 
     def total(dgram, pae, plddt, pos, iptm) -> torch.Tensor:
         out = StubOutput(
             distogram_logits=dgram, pae=pae, plddt=plddt, positions=pos, iptm=iptm
         )
-        return bl.weighted_total(
-            bl.binder_losses(out, spec, offset=offset), spec.weights
-        )
+        return bl.weighted_total(bl.binder_losses(out, spec, layout), spec.weights)
 
     assert torch.autograd.gradcheck(total, (dgram, pae, plddt, pos, iptm))
 
@@ -365,9 +367,9 @@ def test_pae_loss_is_the_symmetrised_mean_over_the_block():
     mask = torch.tensor([0.0, 0, 1, 1], dtype=torch.float64)
     p = (pae + pae.T) / 2 / 31.0
     assert float(bl.pae_loss(pae, mask_1d=mask)) == pytest.approx(float(p[2:].mean()))
-    assert float(
-        bl.pae_loss(pae, mask_1d=mask, mask_1b=1 - mask)
-    ) == pytest.approx(float(p[2:, :2].mean()))
+    assert float(bl.pae_loss(pae, mask_1d=mask, mask_1b=1 - mask)) == pytest.approx(
+        float(p[2:, :2].mean())
+    )
 
 
 def test_helix_loss_is_the_third_diagonal_of_the_binder_block():
@@ -389,9 +391,7 @@ def test_radius_of_gyration_hinge():
 
 
 def test_loss_spec_from_bindcraft_settings():
-    spec = bl.LossSpec.from_advanced_settings(
-        DEFAULT_4STAGE, target_len=115, binder_len=100
-    )
+    spec = bc.spec_from_settings(DEFAULT_4STAGE)
     assert spec.weights == {
         "seq_ent": 0.0,
         "exp_res": 0.0,
@@ -413,23 +413,23 @@ def test_loss_spec_from_bindcraft_settings():
 # --------------------------------------------------------------------------------
 def test_soft_sequence_limits():
     params = torch.randn(5, 20, dtype=torch.float64)
-    bias = bc.sequence_bias(5, "C", dtype=torch.float64)
+    bias = hl.sequence_bias(5, dtype=torch.float64)  # BindCraft's spec omits C
     logits = params * 2.0 + bias
-    seq = bc.soft_sequence(params, bias, soft=0.0, hard=0.0)
+    seq = hl.soft_sequence(params, bias, soft=0.0, hard=0.0)
     assert torch.equal(seq["pseudo"], params)  # the "logits" stage sees the parameters
-    seq = bc.soft_sequence(params, bias, soft=1.0, temp=0.5)
+    seq = hl.soft_sequence(params, bias, soft=1.0, temp=0.5)
     assert torch.allclose(seq["pseudo"], F.softmax(logits / 0.5, dim=-1))
-    seq = bc.soft_sequence(params, bias, soft=1.0, hard=1.0, temp=1e-2)
+    seq = hl.soft_sequence(params, bias, soft=1.0, hard=1.0, temp=1e-2)
     assert torch.equal(seq["pseudo"], F.one_hot(logits.argmax(-1), 20).double())
     assert seq["pseudo"][:, bc.AA_ALPHABET.index("C")].sum() == 0
 
 
 def test_soft_sequence_straight_through_estimator():
     params = torch.randn(5, 20, dtype=torch.float64, requires_grad=True)
-    seq = bc.soft_sequence(params, temp=0.5, soft=1.0, hard=1.0)
+    seq = hl.soft_sequence(params, temp=0.5, soft=1.0, hard=1.0)
     (hard_grad,) = torch.autograd.grad(seq["pseudo"].square().sum(), params)
     params2 = params.detach().clone().requires_grad_(requires_grad=True)
-    seq2 = bc.soft_sequence(params2, temp=0.5, soft=1.0, hard=1.0)
+    seq2 = hl.soft_sequence(params2, temp=0.5, soft=1.0, hard=1.0)
     (soft_grad,) = torch.autograd.grad(
         (seq2["hard"].detach() * seq2["soft"]).sum() * 2, params2
     )
@@ -439,7 +439,7 @@ def test_soft_sequence_straight_through_estimator():
 def test_norm_seq_grad_rescales_to_sqrt_of_the_live_positions():
     grad = torch.randn(7, 20, dtype=torch.float64)
     grad[3] = 0
-    out = bc.norm_seq_grad(grad)
+    out = hl.norm_seq_grad(grad)
     assert float(out.norm()) == pytest.approx(math.sqrt(6), rel=1e-6)
     direction = F.normalize(out.flatten(), dim=0)
     assert torch.allclose(direction, F.normalize(grad.flatten(), dim=0))
@@ -455,7 +455,7 @@ def test_four_stage_schedule_is_bindcrafts():
         ("greedy", 15),
     ]
     assert stages[-1].tries == 1
-    steps = list(bc.stage_trajectory(stages))
+    steps = list(hl.stage_trajectory(stages))
     assert len(steps) == 140
     # the values the JAX trajectory logged at these steps
     assert steps[0][1].soft == pytest.approx(0.018, abs=5e-4)
@@ -499,9 +499,11 @@ class StubAF2:
         )
         pos = torch.zeros(self.n, 37, 3, dtype=torch.float64)
         coords = torch.stack([h[:, 0] * 10, h[:, 1] * 10, h[:, 2] * 10], dim=-1)
-        pos = pos + coords[:, None, :] + torch.arange(37, dtype=torch.float64)[
-            None, :, None
-        ]
+        pos = (
+            pos
+            + coords[:, None, :]
+            + torch.arange(37, dtype=torch.float64)[None, :, None]
+        )
         return StubOutput(
             positions=pos,
             atom_mask=torch.ones(self.n, 37, dtype=torch.float64),
@@ -518,12 +520,10 @@ class StubAF2:
 
 def make_loop(settings, *, target_len=6, binder_len=5, seed=0):
     n = target_len + binder_len
-    spec = bl.LossSpec.from_advanced_settings(
-        settings, target_len=target_len, binder_len=binder_len
-    )
+    spec = bc.spec_from_settings(settings)
     model = StubAF2(n)
     chosen: list[list[int]] = []
-    loop = bc.BinderHallucination(
+    loop = hl.Hallucination(
         model,
         {},
         target_aatype=torch.arange(target_len) % 20,
@@ -548,7 +548,7 @@ def test_the_loop_follows_the_schedule_step_for_step():
     loop, model, chosen = make_loop(settings)
     stages = bc.four_stage_schedule(settings, loop.binder_len)
     trajectory = loop.run(stages, gate=-1.0)
-    schedule = list(bc.stage_trajectory(stages))
+    schedule = list(hl.stage_trajectory(stages))
 
     assert len(trajectory.log) == len(schedule) == 50 + 4 + 4 + 2 + 3
     for row, (name, values) in zip(trajectory.log, schedule, strict=True):

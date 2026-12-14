@@ -1,0 +1,478 @@
+"""One hallucination program, many binder designers.
+
+BindCraft, BoltzDesign1 and ef2inv are the same procedure. Each holds a continuous
+per-position sequence as the only parameter, folds a target-plus-binder complex with a
+differentiable predictor, reads a loss off that prediction's distogram and confidence
+heads, and steps the parameter downhill. Read one and you have read the three: what
+differs is data, and this module is that data.
+
+Term for term, off each release's own source:
+
+* **the parameter.** All three optimise ``[L, width]`` logits, initialised small and
+  random, with cysteine pushed out by a large negative bias. BindCraft draws
+  ``0.01 * normal`` (ColabDesign's ``set_seq``), ef2inv the same
+  (``build_initial_soft_sequence_logits``), BoltzDesign1 ``0.1 * softmax(Gumbel)``
+  (``boltzdesign_utils.boltz_hallucination``). :attr:`HallucinationSpec.init` and
+  :attr:`init_scale`.
+* **what the predictor sees.** BindCraft and BoltzDesign1 both compute
+  ``pseudo = hard * onehot_STE + (1 - hard) * (soft * softmax(alpha * logits / temp)
+  + (1 - soft) * params)`` -- the second is ColabDesign's formula transcribed, with
+  the same ``alpha = 2``. ef2inv runs the ``soft = 1, hard = 0, alpha = 1`` corner of
+  it, ``F.softmax(logits / temperature)``, which is why it needs no extra statement,
+  only a one-stage schedule.
+* **the schedule.** ``soft``, ``hard`` and ``step`` ramp linearly over a stage and
+  ``temp`` decays; BindCraft and BoltzDesign1 decay it quadratically, ef2inv on a
+  cosine (:attr:`Stage.temp_ramp`). All three scale the learning rate by
+  ``step * ((1 - soft) + soft * temp)`` -- ef2inv writes it ``lr = 0.1 * temperature``,
+  which is that expression at ``soft = step = 1``.
+* **the optimiser.** Plain SGD at 0.1 in all three, with the gradient rescaled to
+  ``sqrt(number of live positions)`` first: ColabDesign's ``norm_seq_grad``,
+  BoltzDesign1's ``norm_seq_grad``, ef2inv's ``normalized_gradient_tensor``, the same
+  four lines each time.
+* **the losses.** The contact terms are the same two-level ``min_k`` over the same
+  per-pair cross-entropy against the distogram renormalised below a cutoff, at the
+  same intra cutoff of 14 A and the same ``seqsep`` of 9; the radius of gyration is
+  the same ``elu(rg - 2.38 * n ** 0.365)`` hinge in all three. What differs is which
+  terms are on, their weights and cutoffs, and -- for ``rg`` -- whether the radius is
+  measured on CA coordinates or on the distogram's expectation
+  (:attr:`HallucinationSpec.rg`).
+
+What is NOT here: a predictor's own featurisation, a release's file formats, and the
+helpers only one of them has (ef2inv's ESM-C pseudo-perplexity gradient, BindCraft's
+``settings_advanced`` JSON, BoltzDesign1's apo warm-up). Those live in the model's own
+module, as PXDesign's sample axis does.
+
+:func:`spec_for` is the only way in, as :func:`foldjet.modules.dense.spec.spec_for` is
+for the folding families.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+from foldjet.design.prediction import (
+    ALPHAFOLD_BINS,
+    BOLTZ1_BINS,
+    ESMFOLD2_BINS,
+    DistogramBins,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+__all__ = [
+    "BINDCRAFT",
+    "BOLTZDESIGN1",
+    "EF2INV",
+    "MODELS",
+    "SPECS",
+    "ContactSpec",
+    "HallucinationSpec",
+    "Stage",
+    "StepValues",
+    "spec_for",
+]
+
+#: AlphaFold's amino-acid order (``residue_constants.restypes``), which is the order of
+#: the 20 columns a binder is designed over.
+AA_ALPHABET = "ARNDCQEGHILKMFPSTWYV"
+
+#: atom37 index of CA (``residue_constants.atom_order["CA"]``).
+CA_INDEX = 1
+
+
+# --------------------------------------------------------------------------------
+# the loss blocks
+# --------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ContactSpec:
+    """One contact block: ColabDesign's ``con`` options, and the other two's.
+
+    ``num`` is how many of the closest partners a row averages, ``num_pos`` how many
+    rows the result averages over (every row, by default), ``cutoff`` the contact
+    distance in angstrom, ``binary`` picks the ``-log`` of the probability mass below
+    the cutoff rather than the categorical cross-entropy, and ``seqsep`` drops pairs
+    closer than that along the chain.
+
+    ``rows`` says which side the OUTER average runs over, which is the one thing the
+    three releases spell differently for the cross-chain block: ``"binder"`` averages
+    over the binder's rows (ColabDesign's default, BoltzDesign1's
+    ``optimize_contact_per_binder_pos``), ``"target"`` over the target's
+    (BoltzDesign1's default, ef2inv's ``inter_contact``), ``"hotspot"`` over the
+    hotspot residues only (ColabDesign's hotspot branch, ef2inv's ``epitope``). It is
+    ignored by the intramolecular block, which has only one side.
+    """
+
+    num: int
+    cutoff: float
+    binary: bool = False
+    seqsep: int | None = None
+    num_pos: float = float("inf")
+    rows: str = "binder"
+
+
+# --------------------------------------------------------------------------------
+# the schedule
+# --------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class StepValues:
+    """The options one optimisation step runs with."""
+
+    soft: float
+    temp: float
+    hard: float
+    step: float
+    lr_scale: float
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One stage of a schedule: how many steps, and what ramps over them.
+
+    ``end_*`` default to the start value, which is ColabDesign's ``e_x is None``
+    behaviour and BoltzDesign1's identical one. ``kind`` is ``"gradient"`` for a
+    descent stage and ``"semigreedy"`` for a point-mutation search.
+
+    ``temp_ramp`` is how the temperature falls across the stage. ``"quadratic"`` is
+    ColabDesign's and BoltzDesign1's ``e + (s - e) * (1 - i / n) ** 2``; ``"cosine"``
+    is ef2inv's ``e + (s - e) * (1 + cos(pi * i / n)) / 2``; ``"linear"`` is the same
+    ramp the other three options take. The same stage object therefore says what all
+    three programs do to their temperature, with no branch in the loop.
+    """
+
+    name: str
+    iters: int
+    soft: float = 0.0
+    end_soft: float | None = None
+    temp: float = 1.0
+    end_temp: float | None = None
+    hard: float = 0.0
+    end_hard: float | None = None
+    step: float = 1.0
+    end_step: float | None = None
+    dropout: bool = True
+    kind: str = "gradient"
+    tries: int = 1
+    clear_best: bool = False
+    temp_ramp: str = "quadratic"
+
+    def values(self, i: int) -> StepValues:
+        """The options of step ``i`` (0-based) of this stage.
+
+        ``soft``, ``hard`` and ``step`` ramp linearly, ``temp`` by ``temp_ramp``, and
+        the learning rate is scaled by ``step * ((1 - soft) + soft * temp)``.
+        """
+        frac = (i + 1) / self.iters
+
+        def ramp(start: float, end: float | None) -> float:
+            stop = start if end is None else end
+            return start + (stop - start) * frac
+
+        soft = ramp(self.soft, self.end_soft)
+        hard = ramp(self.hard, self.end_hard)
+        step = ramp(self.step, self.end_step)
+        end_temp = self.temp if self.end_temp is None else self.end_temp
+        temp = end_temp + (self.temp - end_temp) * _remaining(self.temp_ramp, frac)
+        return StepValues(
+            soft=soft,
+            temp=temp,
+            hard=hard,
+            step=step,
+            lr_scale=step * ((1 - soft) + soft * temp),
+        )
+
+
+def _remaining(ramp: str, frac: float) -> float:
+    """How much of a stage's temperature drop is still to come at ``frac``."""
+    if ramp == "quadratic":
+        return (1 - frac) ** 2
+    if ramp == "linear":
+        return 1 - frac
+    if ramp == "cosine":
+        import math  # noqa: PLC0415 -- one call, on a cold path
+
+        return 0.5 * (1 + math.cos(math.pi * frac))
+    msg = f"unknown temperature ramp {ramp!r}; expected quadratic, linear or cosine"
+    raise ValueError(msg)
+
+
+# --------------------------------------------------------------------------------
+# the spec
+# --------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class HallucinationSpec:
+    """Everything one binder-hallucination program is, besides its predictor's code.
+
+    The base value is BindCraft (:data:`BINDCRAFT`); every other row is a
+    :func:`dataclasses.replace` of it, so a field that is not named is a field the
+    release really did keep.
+    """
+
+    model: str = "bindcraft"
+
+    # ---- the predictor ----------------------------------------------------------
+    #: Which differentiable structure predictor the loop folds with. The adapter that
+    #: builds a :class:`foldjet.design.prediction.Prediction` from it is the model
+    #: module's; this names which one.
+    predictor: str = "af2-multimer"
+    #: The amino-acid order of the designed columns.
+    alphabet: str = AA_ALPHABET
+    #: How many columns the parameter has. 20 for a program that designs over
+    #: AlphaFold's restypes; BoltzDesign1 optimises Boltz-1's whole 33-token vocabulary
+    #: and masks the 13 it never wants.
+    width: int = 20
+    #: Amino acids no design may use, as letters of :attr:`alphabet`.
+    omit: str = "C"
+    #: Further columns a release masks that are not amino acids at all: BoltzDesign1's
+    #: ``<pad>``, ``-``, ``UNK`` and the ten nucleic tokens.
+    omit_columns: tuple[int, ...] = ()
+    #: What an omitted column's bias is, subtracted from the logits. ColabDesign and
+    #: ef2inv use 1e6, BoltzDesign1 1e10; it only has to swamp the logits.
+    omit_bias: float = 1e6
+    #: Where this predictor's distogram bins sit.
+    bins: DistogramBins = ALPHAFOLD_BINS
+    #: Which atom of a residue is CA in :attr:`Prediction.positions`, or ``None`` when
+    #: the predictor hands no coordinates the loss can differentiate (BoltzDesign1
+    #: detaches its structure module, ef2inv its diffusion sampler).
+    ca_index: int | None = CA_INDEX
+    #: The recycle count the release itself passes to its predictor -- AlphaFold's
+    #: ``num_recycles``, ESMFold2's ``num_loops``, Boltz-1's ``recycling_steps``. Each
+    #: of the three runs that many passes PLUS one, so it is the release's own number
+    #: and not a pass count.
+    num_recycles: int = 1
+    #: Whether the predictor runs with dropout during the gradient stages.
+    dropout: bool = True
+    #: Predictor options that change **only the backward**, which a hallucination is
+    #: entirely made of. They are not cosmetic: AlphaFold stops the gradient through
+    #: the structure module's backbone rotations and ColabDesign deliberately does not
+    #: (the call is commented out at ``folding_multimer.py:467``), and the two descend
+    #: different directions -- against the JAX reference gradient the port measures a
+    #: cosine of 0.248 with AlphaFold's stop-gradient on and 0.998 with ColabDesign's
+    #: off, at nearly the same norm. BindCraft's verified trajectory is the second, so
+    #: this is BindCraft's data and not a bug to be tidied towards AlphaFold.
+    #: BoltzDesign1's equivalents are ``disconnect_pairformer`` (whether the
+    #: confidence stack is in the graph) and ``disconnect_feats``; ef2inv exposes
+    #: none, its one detach (``lm_hidden_states``) being fixed upstream. The keys are
+    #: the predictor adapter's own, so a predictor that has no such option carries an
+    #: empty map rather than a field nobody reads.
+    predictor_gradient: Mapping[str, bool] = field(default_factory=dict)
+    #: How many parameter sets the release ships, and how many a step runs. BindCraft
+    #: draws 1 of AlphaFold-Multimer's 5, ef2inv 1 of its 2 ESMFold2 checkpoints,
+    #: BoltzDesign1 has one.
+    model_count: int = 5
+    num_models: int = 1
+    sample_models: bool = True
+
+    # ---- the sequence parameterisation ------------------------------------------
+    #: The logit gain in ``softmax(alpha * params / temp)``.
+    alpha: float = 2.0
+    #: How the parameter starts: ``"normal"`` is ``scale * randn``, ``"gumbel"`` is
+    #: ``scale * softmax(Gumbel(0, 1) - omitted)``.
+    init: str = "normal"
+    init_scale: float = 0.01
+
+    # ---- the schedule -----------------------------------------------------------
+    #: The release's own default schedule. A model module may build another from its
+    #: own settings file (BindCraft's ``settings_advanced`` JSON).
+    stages: tuple[Stage, ...] = ()
+    #: The binder pLDDT a stage must reach to go on, or ``None`` for a program that
+    #: never stops a trajectory early (neither BoltzDesign1 nor ef2inv does).
+    stage_gate: float | None = 0.65
+    #: ``stage name -> the failure this release counts`` when that gate is missed.
+    gate_failures: Mapping[str, str] = field(default_factory=dict)
+
+    # ---- the losses -------------------------------------------------------------
+    #: ``term -> weight``. A term is computed if and only if it has an entry here,
+    #: which is how the three switch terms on and off -- BindCraft's
+    #: ``use_rg_loss`` / ``use_i_ptm_loss`` / ``use_termini_distance_loss`` are the
+    #: presence of ``rg`` / ``i_ptm`` / ``NC``. A weight of 0 still computes the term
+    #: (ColabDesign sums ``seq_ent`` and ``exp_res`` in at 0, and so do we).
+    weights: Mapping[str, float] = field(default_factory=dict)
+    #: The intramolecular contact block.
+    con: ContactSpec = ContactSpec(num=2, cutoff=14.0, seqsep=9)
+    #: The cross-chain contact block.
+    i_con: ContactSpec = ContactSpec(num=2, cutoff=20.0)
+    #: A second cross-chain block restricted to the hotspot, where a release carries
+    #: one beside ``i_con`` (ef2inv's ``epitope``). ``None`` where it does not.
+    epitope: ContactSpec | None = None
+    #: Whether a hotspot moves ``i_con``'s outer average onto the hotspot residues.
+    #: ColabDesign does this (and so BindCraft); ef2inv gives the hotspot its own
+    #: ``epitope`` term and leaves ``i_con`` alone.
+    hotspot_rows: bool = True
+    #: Where the radius of gyration is measured: ``"ca"`` on the binder's CA
+    #: coordinates (BindCraft), ``"distogram"`` on the binder block's expected squared
+    #: distance (ef2inv, whose coordinates are detached). ``None`` where there is no
+    #: such term.
+    rg: str | None = "ca"
+    #: The helix term's diagonal and cutoff (BindCraft's ``add_helix_loss``).
+    helix_offset: int = 3
+    helix_cutoff: float = 6.0
+    #: What the predicted aligned error is divided by before averaging.
+    pae_scale: float = 31.0
+    #: The N-to-C terminus hinge's threshold, in angstrom.
+    termini_threshold: float = 7.0
+
+    # ---- the optimiser ----------------------------------------------------------
+    optimiser: str = "sgd"
+    learning_rate: float = 0.1
+    #: Rescale the sequence gradient to ``sqrt(live positions)`` before the step.
+    normalise_gradient: bool = True
+    #: Scale the learning rate by the step's ``lr_scale``.
+    scale_learning_rate: bool = True
+
+    @property
+    def terms(self) -> tuple[str, ...]:
+        """The loss terms this spec switches on, in the order the loss library sums."""
+        return tuple(self.weights)
+
+
+#: BindCraft's ``settings_advanced/default_4stage_multimer.json`` weights.
+_BINDCRAFT_WEIGHTS = MappingProxyType(
+    {
+        "seq_ent": 0.0,
+        "exp_res": 0.0,
+        "plddt": 0.1,
+        "pae": 0.4,
+        "i_pae": 0.1,
+        "con": 1.0,
+        "i_con": 1.0,
+        "helix": -0.3,
+        "rg": 0.3,
+        "i_ptm": 0.05,
+    }
+)
+
+#: BindCraft's ``default_4stage_multimer`` schedule at a 1-try greedy stage; the real
+#: ``tries`` scales with the binder length, which
+#: :func:`foldjet.design.bindcraft.schedule_from_settings` works out.
+_BINDCRAFT_STAGES = (
+    Stage("logits_test", 50, soft=0.0, end_soft=0.9),
+    Stage("logits", 25, soft=0.0, end_soft=1.0, clear_best=True),
+    Stage("soft", 45, soft=1.0, temp=1.0, end_temp=1e-2, clear_best=True),
+    Stage("hard", 5, soft=1.0, hard=1.0, temp=1e-2, dropout=False, clear_best=True),
+    Stage("greedy", 15, kind="semigreedy", dropout=False),
+)
+
+#: BindCraft (Pacesa et al.), the base value: ColabDesign's ``AfDesign`` binder
+#: trajectory over AlphaFold2-Multimer plus the four terms BindCraft adds as
+#: callbacks. Reproduced here loss for loss against a recorded JAX trajectory.
+BINDCRAFT = HallucinationSpec(
+    weights=_BINDCRAFT_WEIGHTS,
+    stages=_BINDCRAFT_STAGES,
+    predictor_gradient=MappingProxyType(
+        {"stop_rot_gradient": False, "mask_template_interchain": False}
+    ),
+    gate_failures=MappingProxyType(
+        {
+            "logits_test": "Trajectory_logits_pLDDT",
+            "soft": "Trajectory_softmax_pLDDT",
+            "hard": "Trajectory_one-hot_pLDDT",
+        }
+    ),
+)
+
+#: BoltzDesign1 (Cho et al., MIT) over Boltz-1's trunk. Its loop is upstream's Python
+#: and this row is what that loop does, read off ``boltzdesign_utils.py``: the same
+#: ``pseudo`` formula and the same ``norm_seq_grad``, over Boltz-1's 33-token
+#: vocabulary, with no gate and -- on its shipped ``distogram_only`` default -- only
+#: the three distogram terms. Its ``plddt``/``pae``/``i_pae``/``rg`` weights exist in
+#: its argparse but are never applied on that path, so they are not here; its
+#: coordinates are detached by ``get_distogram_confidence``, which is why
+#: :attr:`ca_index` is ``None``.
+BOLTZDESIGN1 = replace(
+    BINDCRAFT,
+    model="boltzdesign1",
+    predictor="boltz1",
+    # Boltz-1's token vocabulary, whose first 23 entries are the ones a protein
+    # design can land on; the ten after them are the nucleic acids, masked below.
+    alphabet="XXARNDCQEGHILKMFPSTWYV-",
+    width=33,
+    # <pad>, the gap, CYS, UNK and the ten nucleic tokens: cysteine is column 6 of
+    # THIS vocabulary, not of the 20 restypes, so it is masked here and not by `omit`
+    omit_columns=(0, 1, 6, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32),
+    omit="",
+    omit_bias=1e10,
+    bins=BOLTZ1_BINS,
+    ca_index=None,
+    num_recycles=0,
+    model_count=1,
+    num_models=1,
+    sample_models=False,
+    init="gumbel",
+    init_scale=0.1,
+    stages=(
+        Stage("warmup", 30, soft=1.0, temp=1.0),
+        Stage("logits", 75, soft=0.0, end_soft=0.8),
+        Stage("soft", 45, soft=1.0, temp=1.0, end_temp=1e-2),
+        Stage("hard", 5, soft=1.0, hard=1.0, temp=1e-2),
+        Stage("greedy", 2, kind="semigreedy", tries=10, dropout=False),
+    ),
+    stage_gate=None,
+    gate_failures=MappingProxyType({}),
+    predictor_gradient=MappingProxyType(
+        {"disconnect_pairformer": False, "disconnect_feats": True}
+    ),
+    weights=MappingProxyType({"con": 1.0, "i_con": 1.0, "helix": -0.3}),
+    con=ContactSpec(num=2, cutoff=14.0, seqsep=9),
+    i_con=ContactSpec(num=1, cutoff=20.0, rows="target"),
+    rg=None,
+)
+
+#: ef2inv (the Biohub ESM cookbook's ``binder_design.py``, MIT) over
+#: ESMFold2-Experimental. One 150-step stage on a cosine temperature, which is the
+#: ``soft = 1, hard = 0`` corner of the same parameterisation, and the same two-level
+#: contact losses. Its epitope term is a second cross-chain block on the hotspot
+#: rather than a re-pointing of ``i_con``; its radius of gyration is measured on the
+#: distogram because its coordinates come out of a no-grad diffusion sampler. The
+#: ESM-C pseudo-perplexity gradient it adds beside the structure gradient is its own
+#: and stays in :mod:`foldjet.design.ef2inv`.
+EF2INV = replace(
+    BINDCRAFT,
+    model="ef2inv",
+    predictor="esmfold2",
+    bins=ESMFOLD2_BINS,
+    ca_index=None,
+    num_recycles=1,
+    model_count=2,
+    num_models=1,
+    sample_models=True,
+    alpha=1.0,
+    init="normal",
+    init_scale=0.01,
+    stages=(
+        Stage(
+            "anneal",
+            150,
+            soft=1.0,
+            temp=1.0,
+            end_temp=1e-2,
+            temp_ramp="cosine",
+        ),
+    ),
+    stage_gate=None,
+    gate_failures=MappingProxyType({}),
+    predictor_gradient=MappingProxyType({}),
+    weights=MappingProxyType({"con": 0.5, "i_con": 0.5, "rg": 0.2, "epitope": 0.5}),
+    con=ContactSpec(num=2, cutoff=14.0, seqsep=9),
+    i_con=ContactSpec(num=1, cutoff=22.0, rows="target"),
+    epitope=ContactSpec(num=5, cutoff=12.0, binary=True, rows="hotspot"),
+    hotspot_rows=False,
+    rg="distogram",
+)
+
+#: Every hallucination program, by name.
+SPECS = {spec.model: spec for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV)}
+
+#: The names :func:`spec_for` takes, for a CLI's ``--help``.
+MODELS = tuple(SPECS)
+
+
+def spec_for(model: str) -> HallucinationSpec:
+    """The spec of ``model``, one of :data:`MODELS`."""
+    try:
+        return SPECS[model]
+    except KeyError:
+        msg = f"unknown hallucination model {model!r}; known: {list(MODELS)}"
+        raise KeyError(msg) from None

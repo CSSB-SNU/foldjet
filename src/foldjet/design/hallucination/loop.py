@@ -1,0 +1,667 @@
+"""The one hallucination loop: a spec, a predictor, and gradient descent on a sequence.
+
+This is the procedure :mod:`foldjet.design.hallucination.spec` describes, written
+once. A step draws the continuous sequence out of the parameters
+(:func:`soft_sequence`), folds the complex, sums the terms
+:mod:`foldjet.design.hallucination.losses` computes, rescales the gradient
+(:func:`norm_seq_grad`) and takes the SGD step; a stage ramps the options over its
+iterations and a schedule is a list of stages. Nothing in here names a predictor.
+
+The parameterisation is ColabDesign's ``soft_seq``, which BoltzDesign1 transcribes and
+ef2inv runs the ``soft = 1`` corner of: ``logits = alpha * params + bias``,
+``soft = softmax(logits / temp)``, ``hard`` the argmax one-hot with a straight-through
+estimator, and the sequence the predictor actually sees is
+
+    ``pseudo = hard * hard_seq + (1 - hard) * (soft * soft_seq + (1 - soft) * params)``
+
+-- note the raw **params**, not the softmax, in the ``soft = 0`` limit: in a logits
+stage the predictor is handed unnormalised logits, which is what makes it one.
+
+The update is ColabDesign's too. ``optax.sgd(1.0)`` is the identity on the gradient,
+so the whole optimiser is :func:`norm_seq_grad` -- rescale the gradient to
+``sqrt(number of live positions)`` -- followed by
+``params -= learning_rate * lr_scale * grad``.
+
+The predictor is any callable with the AF2 network's interface,
+``model(feats, soft_sequence=..., num_recycles=...)`` returning something that
+satisfies :class:`foldjet.design.prediction.Predicted`, so the loop can be exercised
+against a stub. Three things cross that interface and are handed over beside it: which
+of a release's parameter sets a step runs (``select_models``), whether the trunk runs
+with dropout (:attr:`Stage.dropout`), and whatever the predictor needs in its own
+``feats``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torch import Tensor
+
+from foldjet.design.hallucination.losses import (
+    Layout,
+    binder_losses,
+    offset_from_residue_index,
+    weighted_total,
+)
+from foldjet.design.hallucination.spec import (
+    AA_ALPHABET,
+    BINDCRAFT,
+    Stage,
+    StepValues,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping, Sequence
+
+    from foldjet.design.hallucination.spec import HallucinationSpec
+    from foldjet.design.prediction import Predicted
+
+__all__ = [
+    "AA_ALPHABET",
+    "Hallucination",
+    "Stage",
+    "StepRecord",
+    "StepValues",
+    "Trajectory",
+    "default_residue_index",
+    "initial_sequence",
+    "norm_seq_grad",
+    "sequence_bias",
+    "sequence_string",
+    "soft_sequence",
+    "stage_trajectory",
+]
+
+#: ColabDesign's defaults for a binder trajectory, which BoltzDesign1 and ef2inv keep.
+DEFAULT_LEARNING_RATE = 0.1
+DEFAULT_ALPHA = 2.0
+
+#: ``_prep_binder`` numbers the hallucinated binder from the target's last residue
+#: index plus this, which is what puts the chain break into ``offset``.
+BINDER_INDEX_GAP = 50
+
+#: What ``_mutate`` subtracts from the current amino acid so it is never redrawn.
+MUTATE_EXCLUDE = 1e8
+
+#: The pLDDT a stage must reach to go on, where a release gates at all.
+STAGE_PLDDT_GATE = 0.65
+
+
+# --------------------------------------------------------------------------------
+# the sequence parameterisation
+# --------------------------------------------------------------------------------
+def sequence_bias(
+    binder_len: int,
+    spec: HallucinationSpec = BINDCRAFT,
+    *,
+    device: torch.device | None = None,
+    dtype: torch.dtype = torch.float32,
+) -> Tensor:
+    """The ``[binder_len, spec.width]`` sequence bias, pushing the omitted columns out.
+
+    ``spec.omit`` names them as letters of ``spec.alphabet`` (ColabDesign's
+    ``omit_AAs``, "C" by default) and ``spec.omit_columns`` by index, which is how
+    BoltzDesign1 masks the thirteen entries of Boltz-1's token vocabulary that are not
+    a designable amino acid.
+    """
+    bias = torch.zeros(binder_len, spec.width, device=device, dtype=dtype)
+    columns = set(spec.omit_columns)
+    for aa in (spec.omit or "").split(","):
+        if aa:
+            columns.add(spec.alphabet.index(aa))
+    for column in sorted(columns):
+        bias[..., column] -= spec.omit_bias
+    return bias
+
+
+def initial_sequence(
+    binder_len: int,
+    spec: HallucinationSpec = BINDCRAFT,
+    *,
+    seed: int | None = None,
+    bias: Tensor | None = None,
+    device: torch.device | None = None,
+    dtype: torch.dtype = torch.float32,
+) -> Tensor:
+    """Draw the initial sequence parameters this release starts from.
+
+    ``spec.init = "normal"`` is ColabDesign's ``scale * normal`` (ef2inv's
+    ``build_initial_soft_sequence_logits`` is the same statement); ``"gumbel"`` is
+    BoltzDesign1's ``scale * softmax(Gumbel(0, 1) + bias)``, which starts from a
+    normalised draw rather than from logits.
+
+    Upstream seeds numpy's global generator in ``set_seed`` and draws the sequence as
+    the very first thing afterwards, so seeding here the same way reproduces the exact
+    starting point of a BindCraft trajectory.
+    """
+    if seed is not None:
+        np.random.seed(seed)
+    if spec.init == "normal":
+        x = spec.init_scale * np.random.normal(size=(binder_len, spec.width))
+        return torch.as_tensor(x, device=device, dtype=dtype)
+    if spec.init == "gumbel":
+        uniform = np.random.uniform(size=(binder_len, spec.width))
+        gumbel = torch.as_tensor(-np.log(-np.log(uniform)), device=device, dtype=dtype)
+        if bias is not None:
+            gumbel = gumbel + bias
+        return spec.init_scale * F.softmax(gumbel, dim=-1)
+    msg = f"unknown sequence initialisation {spec.init!r}; expected normal or gumbel"
+    raise ValueError(msg)
+
+
+def soft_sequence(
+    params: Tensor,
+    bias: Tensor | None = None,
+    *,
+    alpha: float = DEFAULT_ALPHA,
+    temp: float = 1.0,
+    soft: float = 0.0,
+    hard: float = 0.0,
+) -> dict[str, Tensor]:
+    """Compute ColabDesign's ``soft_seq``: logits -> soft -> hard -> pseudo.
+
+    The returned ``hard`` carries the straight-through estimator
+    (``(onehot - soft).detach() + soft``), and ``pseudo`` -- the sequence handed to
+    the predictor -- interpolates from the raw parameters through the softmax to the
+    one-hot.
+    """
+    logits = params * alpha
+    if bias is not None:
+        logits = logits + bias
+    soft_seq = F.softmax(logits / temp, dim=-1)
+    onehot = F.one_hot(soft_seq.argmax(-1), logits.shape[-1]).to(logits.dtype)
+    hard_seq = (onehot - soft_seq).detach() + soft_seq
+    pseudo = soft * soft_seq + (1 - soft) * params
+    pseudo = hard * hard_seq + (1 - hard) * pseudo
+    return {
+        "input": params,
+        "logits": logits,
+        "pssm": F.softmax(logits, dim=-1),
+        "soft": soft_seq,
+        "hard": hard_seq,
+        "pseudo": pseudo,
+    }
+
+
+def norm_seq_grad(grad: Tensor) -> Tensor:
+    """Rescale a sequence gradient the way ColabDesign's ``_norm_seq_grad`` does.
+
+    The gradient is renormalised to ``sqrt(number of positions with any gradient)``,
+    which makes the step size independent of the binder's length and of how large the
+    loss happens to be. BoltzDesign1's ``norm_seq_grad`` and ef2inv's
+    ``normalized_gradient_tensor`` are the same four lines. The count is taken, as
+    upstream's is, from the squared gradient in its own dtype -- in float32 a position
+    whose gradient is below about 1e-22 squares to zero and does not count, and late
+    in a trajectory that is half of them -- so this reproduces upstream only when it
+    is fed the same dtype.
+    """
+    eff_len = (grad.square().sum(-1, keepdim=True) > 0).sum(-2, keepdim=True)
+    norm = torch.linalg.vector_norm(grad, dim=(-1, -2), keepdim=True)
+    return grad * eff_len.to(grad.dtype).sqrt() / (norm + 1e-7)
+
+
+def sequence_string(seq: Tensor, alphabet: str = AA_ALPHABET) -> str:
+    """Turn a one-hot or index sequence into its amino-acid string."""
+    index = seq.argmax(-1) if seq.ndim > 1 else seq
+    return "".join(alphabet[int(i)] for i in index.flatten())
+
+
+def default_residue_index(
+    target_len: int, binder_len: int, *, gap: int = BINDER_INDEX_GAP
+) -> Tensor:
+    """ColabDesign's ``_prep_binder`` residue index: target, then a 50-gap."""
+    target = torch.arange(target_len)
+    binder = target[-1] + gap + torch.arange(binder_len)
+    return torch.cat([target, binder])
+
+
+def stage_trajectory(stages: Sequence[Stage]) -> Iterator[tuple[str, StepValues]]:
+    """Yield ``(stage name, options)`` for every step of a schedule.
+
+    The schedule is the part of a hallucination that can be checked without folding
+    anything, so it is exposed on its own.
+    """
+    for stage in stages:
+        for i in range(stage.iters):
+            yield stage.name, stage.values(i)
+
+
+# --------------------------------------------------------------------------------
+# what the loop records
+# --------------------------------------------------------------------------------
+@dataclass
+class StepRecord:
+    """One row of the trajectory log, the fields ColabDesign's ``aux["log"]`` has."""
+
+    step: int
+    stage: str
+    loss: float
+    losses: dict[str, float]
+    plddt: float
+    ptm: float
+    i_ptm: float
+    soft: float
+    temp: float
+    hard: float
+    models: list[int]
+
+
+@dataclass
+class Trajectory:
+    """What a finished trajectory leaves behind.
+
+    ``terminate`` is BindCraft's own flag -- ``""`` for a trajectory worth optimising,
+    ``"Clashing"`` or ``"LowConfidence"`` otherwise -- and ``failures`` the names it
+    would have counted in ``failure_csv.csv``. The loop fills ``failures`` from the
+    stage gates the spec declares; the structural verdict is the model's own
+    (:func:`foldjet.design.bindcraft.verdict`), because only BindCraft has one.
+    """
+
+    sequence: str
+    positions: Tensor | None
+    atom_mask: Tensor | None
+    plddt: Tensor
+    final_plddt: float
+    log: list[StepRecord]
+    terminate: str = ""
+    failures: list[str] = field(default_factory=list)
+    stage_plddt: dict[str, float] = field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------------
+# the loop
+# --------------------------------------------------------------------------------
+class Hallucination:
+    """One binder trajectory: the parameters, the schedule and the loop.
+
+    ``model`` is the differentiable predictor, ``feats`` whatever it needs besides the
+    sequence (passed through untouched), and ``target_aatype`` the target's sequence
+    as the predictor's residue indices -- the loop concatenates its one-hot in front
+    of the binder's continuous sequence, which is the ``[L, width]`` the predictor
+    differentiates. ``spec`` is the model's row of
+    :mod:`foldjet.design.hallucination.spec`; everything it carries can still be
+    overridden per run, which is what a release's own settings file does.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        feats: Mapping[str, Any],
+        *,
+        spec: HallucinationSpec,
+        target_aatype: Tensor,
+        binder_len: int,
+        hotspot: Tensor | None = None,
+        residue_index: Tensor | None = None,
+        seq_mask: Tensor | None = None,
+        learning_rate: float | None = None,
+        alpha: float | None = None,
+        num_recycles: int | None = None,
+        num_models: int | None = None,
+        model_count: int | None = None,
+        sample_models: bool | None = None,
+        select_models: Callable[[list[int]], None] | None = None,
+        seed: int | None = None,
+        device: torch.device | None = None,
+        dtype: torch.dtype = torch.float32,
+    ) -> None:
+        self.model = model
+        self.select_models = select_models
+        self.feats = feats
+        self.spec = spec
+        self.binder_len = binder_len
+        self.target_len = int(target_aatype.shape[0])
+        self.alpha = spec.alpha if alpha is None else alpha
+        self.learning_rate = (
+            spec.learning_rate if learning_rate is None else learning_rate
+        )
+        self.num_recycles = spec.num_recycles if num_recycles is None else num_recycles
+        self.num_models = spec.num_models if num_models is None else num_models
+        self.model_count = spec.model_count if model_count is None else model_count
+        self.sample_models = (
+            spec.sample_models if sample_models is None else sample_models
+        )
+        self.device = device
+        self.dtype = dtype
+
+        self.target_onehot = F.one_hot(target_aatype.to(torch.long), spec.width).to(
+            device=device, dtype=dtype
+        )
+        self.bias = sequence_bias(binder_len, spec, device=device, dtype=dtype)
+        self.params = initial_sequence(
+            binder_len, spec, seed=seed, bias=self.bias, device=device, dtype=dtype
+        )
+        if residue_index is None:
+            residue_index = default_residue_index(self.target_len, binder_len)
+        self.residue_index = residue_index.to(device=device)
+        self.layout = Layout(
+            target_len=self.target_len,
+            binder_len=binder_len,
+            offset=offset_from_residue_index(self.residue_index),
+            hotspot=None if hotspot is None else hotspot.to(device=device),
+            seq_mask=seq_mask,
+        )
+
+        self.step_index = 0
+        self.log: list[StepRecord] = []
+        self.best: dict[str, Any] = {}
+        self.last: dict[str, Any] = {}
+
+    @property
+    def offset(self) -> Tensor:
+        """The residue-index difference matrix the contact terms read."""
+        return self.layout.offset
+
+    @property
+    def hotspot(self) -> Tensor | None:
+        """The target residues a cross-chain term restricts itself to."""
+        return self.layout.hotspot
+
+    # -- the model ----------------------------------------------------------------
+    def full_sequence(self, binder_seq: Tensor) -> Tensor:
+        """Concatenate the target's one-hot in front of the binder's sequence."""
+        return torch.cat([self.target_onehot, binder_seq], dim=0)
+
+    def model_numbers(self) -> list[int]:
+        """Pick the parameter sets this step runs (ColabDesign ``_get_model_nums``)."""
+        count = min(self.num_models, self.model_count)
+        if self.sample_models and count != self.model_count:
+            return [
+                int(i)
+                for i in np.random.choice(
+                    list(range(self.model_count)), (count,), replace=False
+                )
+            ]
+        return list(range(count))
+
+    def forward(self, binder_seq: Tensor, *, models: Sequence[int]) -> Predicted:
+        """Fold the complex for one continuous binder sequence.
+
+        The predictor contract takes the sequence and the recycle count only, so which
+        of a release's parameter sets a step runs is handed to ``select_models``
+        (BindCraft's ``sample_models``: one of the five, drawn per step; ef2inv's
+        ``replicate_choice``: one of two) before the call rather than passed through it.
+        """
+        if self.select_models is not None:
+            self.select_models(list(models))
+        return self.model(
+            self.feats,
+            soft_sequence=self.full_sequence(binder_seq),
+            num_recycles=self.num_recycles,
+        )
+
+    def losses(
+        self, output: Predicted, seq: Mapping[str, Tensor], temp: float
+    ) -> dict[str, Tensor]:
+        """Compute every loss term for one forward pass."""
+        return binder_losses(
+            output, self.spec, self.layout, seq_logits=seq["logits"], temp=temp
+        )
+
+    # -- one step -----------------------------------------------------------------
+    def binder_plddt(self, output: Predicted) -> Tensor:
+        """Return the pLDDT of the binder residues only."""
+        return output.plddt[-self.binder_len :]
+
+    def record(
+        self,
+        stage: Stage,
+        values: StepValues,
+        output: Predicted,
+        losses: Mapping[str, Tensor],
+        total: Tensor,
+        models: Sequence[int],
+    ) -> StepRecord:
+        """Append one row to the log and update the best-so-far (by ``loss``)."""
+        plddt = getattr(output, "plddt", None)
+        row = StepRecord(
+            step=self.step_index,
+            stage=stage.name,
+            loss=float(total.detach()),
+            losses={k: float(v.detach()) for k, v in losses.items()},
+            plddt=1 - float(losses["plddt"].detach()) if "plddt" in losses else 0.0,
+            ptm=_scalar(output, "ptm"),
+            i_ptm=_scalar(output, "iptm"),
+            soft=values.soft,
+            temp=values.temp,
+            hard=values.hard,
+            models=list(models),
+        )
+        self.log.append(row)
+        aux = {
+            "loss": row.loss,
+            "plddt": None if plddt is None else plddt.detach(),
+            "positions": _detached(output, "positions"),
+            "atom_mask": _detached(output, "atom_mask"),
+            "params": self.params.detach().clone(),
+            "step": self.step_index,
+        }
+        self.last = aux
+        if not self.best or row.loss < self.best["loss"]:
+            self.best = aux
+        return row
+
+    def clear_best(self) -> None:
+        """Forget the best-so-far, as BindCraft does between stages."""
+        self.best = {}
+
+    def best_plddt(self) -> float:
+        """Return the binder pLDDT of the best step, rounded as BindCraft rounds it."""
+        best = self.best or self.last
+        if not best or best.get("plddt") is None:
+            return 0.0
+        return round(float(best["plddt"][-self.binder_len :].mean()), 2)
+
+    def gradient_step(self, stage: Stage, values: StepValues) -> StepRecord:
+        """Run one forward, one backward and one update.
+
+        Upstream draws the parameters with numpy (float64) and updates them outside
+        the jitted program, where jax's promotion makes them float32 from the first
+        step on; we keep them in ``dtype`` throughout, which is the same thing from
+        step 1.
+        """
+        params = self.params.detach().requires_grad_(requires_grad=True)
+        seq = soft_sequence(
+            params,
+            self.bias,
+            alpha=self.alpha,
+            temp=values.temp,
+            soft=values.soft,
+            hard=values.hard,
+        )
+        models = self.model_numbers()
+        output = self.forward(seq["pseudo"], models=models)
+        losses = self.losses(output, seq, values.temp)
+        total = weighted_total(losses, self.spec.weights)
+        (grad,) = torch.autograd.grad(total, params)
+        row = self.record(stage, values, output, losses, total, models)
+        update = norm_seq_grad(grad) if self.spec.normalise_gradient else grad
+        scale = values.lr_scale if self.spec.scale_learning_rate else 1.0
+        self.params = params.detach() - self.learning_rate * scale * update
+        self.step_index += 1
+        return row
+
+    # -- the stages ---------------------------------------------------------------
+    def run_stage(self, stage: Stage) -> None:
+        """Run one stage of the schedule to its end."""
+        if stage.clear_best:
+            self.clear_best()
+        if stage.kind == "semigreedy":
+            self.run_semigreedy(stage)
+            return
+        for i in range(stage.iters):
+            self.gradient_step(stage, stage.values(i))
+
+    def predict(self, index: Tensor, *, models: Sequence[int]) -> dict[str, Any]:
+        """Fold one discrete sequence the way ColabDesign's ``predict`` does.
+
+        ``predict`` sets ``hard=1, soft=0, temp=1`` and no dropout, so the model sees
+        the one-hot of ``index`` exactly. It also re-sets the sequence *without* a
+        bias -- upstream's ``predict`` passes ``bias=None`` into ``set_seq``, which
+        zeroes it for the duration of the call -- so the logits of a greedy step carry
+        no ``-1e6`` on the omitted amino acids. Nothing downstream of ``pseudo``
+        depends on it (the parameters are already one-hot), and the mutation step
+        reads the trajectory's own bias, which is restored.
+        """
+        params = F.one_hot(index.to(torch.long), self.spec.width).to(
+            device=self.device, dtype=self.dtype
+        )
+        with torch.no_grad():
+            seq = soft_sequence(
+                params,
+                None,
+                alpha=self.alpha,
+                temp=1.0,
+                soft=0.0,
+                hard=1.0,
+            )
+            output = self.forward(seq["pseudo"], models=models)
+            losses = self.losses(output, seq, 1.0)
+            total = weighted_total(losses, self.spec.weights)
+        return {
+            "params": params,
+            "index": index,
+            "output": output,
+            "losses": losses,
+            "total": total,
+            "seq": seq,
+        }
+
+    def mutate(
+        self, index: np.ndarray, plddt: np.ndarray, mutation_rate: int = 1
+    ) -> np.ndarray:
+        """Draw one point mutation, ColabDesign's ``_mutate``.
+
+        The position is drawn with probability ``max(1 - pLDDT, 0)`` and the new amino
+        acid from the softmax of the bias with the current one excluded, which is what
+        keeps the omitted amino acids out of the greedy stage too. BoltzDesign1's
+        ``_mutate`` is the same draw with ``torch.multinomial``.
+        """
+        out = np.array(index)
+        i_prob = np.maximum(1 - plddt, 0)
+        i_prob[np.isnan(i_prob)] = 0
+        bias = self.bias.detach().cpu().numpy()
+        width = self.spec.width
+        for _ in range(mutation_rate):
+            i = np.random.choice(np.arange(out.shape[-1]), p=i_prob / i_prob.sum())
+            a_logits = bias[i] - np.eye(width)[out[i]] * MUTATE_EXCLUDE
+            p = np.exp(a_logits - a_logits.max())
+            p = p / p.sum()
+            out[i] = int((p.cumsum(-1) >= np.random.uniform()).argmax(-1))
+        return out
+
+    def run_semigreedy(self, stage: Stage) -> None:
+        """Run the point-mutation stage: ``tries`` mutations a step, keep the best.
+
+        ColabDesign's ``design_pssm_semigreedy`` can bias the mutations with the PSSM
+        the gradient stages ended on, but BindCraft calls it with ``soft_iters=0``,
+        which is the branch that never sets ``seq_logits`` -- so the mutations here
+        are drawn from the bias alone, as upstream's are.
+        """
+        values = stage.values(0)
+        index = self.current_index()
+        state = self.predict(index, models=self.model_numbers())
+        plddt = self.binder_plddt(state["output"]).cpu().numpy()
+        for _ in range(stage.iters):
+            models = self.model_numbers()
+            tries = [
+                self.predict(
+                    torch.as_tensor(self.mutate(index.cpu().numpy(), plddt)),
+                    models=models,
+                )
+                for _ in range(stage.tries)
+            ]
+            state = min(tries, key=lambda t: float(t["total"]))
+            index = state["index"].to(self.params.device)
+            self.params = state["params"]
+            self.record(
+                stage,
+                values,
+                state["output"],
+                state["losses"],
+                state["total"],
+                models,
+            )
+            plddt = self.binder_plddt(state["output"]).cpu().numpy()
+            self.step_index += 1
+
+    def current_index(self) -> Tensor:
+        """Return the current sequence as indices, ``aux["seq"]["logits"].argmax``."""
+        logits = self.params * self.alpha + self.bias
+        return logits.argmax(-1)
+
+    # -- the whole trajectory -----------------------------------------------------
+    def run(
+        self,
+        stages: Sequence[Stage] | None = None,
+        *,
+        gate: float | None = None,
+        on_stage: Callable[[str, float], None] | None = None,
+    ) -> Trajectory:
+        """Run the schedule, stopping early when a stage misses the pLDDT gate.
+
+        ``stages`` defaults to the spec's own schedule. BindCraft gates after the
+        logit stages, after the softmax stage and after the one-hot stage, each on the
+        binder pLDDT of the best step so far, and records which gate a trajectory died
+        at (``spec.gate_failures``); BoltzDesign1 and ef2inv declare no gate and run
+        every stage.
+        """
+        if stages is None:
+            stages = self.spec.stages
+        if gate is None:
+            gate = self.spec.stage_gate
+        stage_plddt: dict[str, float] = {}
+        failures: list[str] = []
+        for stage in stages:
+            self.run_stage(stage)
+            plddt = self.best_plddt()
+            stage_plddt[stage.name] = plddt
+            if on_stage is not None:
+                on_stage(stage.name, plddt)
+            failure = self.spec.gate_failures.get(stage.name)
+            if gate is not None and failure is not None and plddt <= gate:
+                failures.append(failure)
+                break
+        return self.finish(stage_plddt, failures)
+
+    def finish(
+        self, stage_plddt: Mapping[str, float], failures: Sequence[str]
+    ) -> Trajectory:
+        """Build the trajectory record of the best step this run saw."""
+        best = self.best or self.last
+        if not best:
+            msg = "no step was run, so there is no trajectory to finish"
+            raise RuntimeError(msg)
+        return Trajectory(
+            sequence=sequence_string(
+                (best["params"] * self.alpha + self.bias).argmax(-1),
+                self.spec.alphabet,
+            ),
+            positions=best["positions"],
+            atom_mask=best["atom_mask"],
+            plddt=best["plddt"],
+            final_plddt=self.best_plddt(),
+            log=self.log,
+            failures=list(failures),
+            stage_plddt=dict(stage_plddt),
+        )
+
+
+def _scalar(output: Predicted, name: str) -> float:
+    """A scalar head of a prediction, 0 where the predictor has no such head."""
+    value = getattr(output, name, None)
+    return 0.0 if value is None else float(value.detach())
+
+
+def _detached(output: Predicted, name: str) -> Tensor | None:
+    """A field of a prediction off the autograd graph, ``None`` where it has none."""
+    value = getattr(output, name, None)
+    return None if value is None else value.detach()
+
+
+#: The name the loop had while BindCraft was the only one of these in the repository.
+BinderHallucination = Hallucination

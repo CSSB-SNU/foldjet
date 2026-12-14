@@ -3,6 +3,11 @@
 The modules are foldjet-engine's. The score of a sequence given a backbone is the
 original's: teacher-forced log-probabilities under a random decoding order, in which
 the residues of the chains that are not scored come first. No sequence is generated.
+
+Scoring and sampling (:mod:`foldjet.design.mpnn_generate`) are one capability: the
+mask, the ligand inputs, the encoder pass and the teacher-forced score they both run
+are :mod:`foldjet.design.sequence.core`, and what is here is scoring's own -- the
+average over several decoding orders, and the :class:`Score` it packs.
 """
 
 from __future__ import annotations
@@ -10,13 +15,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-import numpy as np
 import torch
 
-from foldjet.design.structure import ALPHABET, nearest_ligand_atoms
+from foldjet.design.sequence.core import (
+    counted_positions,
+    decoding_orders,
+    encode,
+    encode_sequence,
+    log_probabilities,
+    negative_log_likelihood,
+    on_device,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    import numpy as np
 
     from foldjet.design.structure import Structure
 
@@ -79,21 +93,6 @@ def load_model(
     return model.to(device).eval()
 
 
-def decoding_orders(scored: torch.Tensor, orders: int, seed: int) -> torch.Tensor:
-    """Draw ``[orders, L]`` random orders, unscored residues ahead of scored ones."""
-    generator = torch.Generator().manual_seed(seed)
-    noise = torch.randn(orders, scored.numel(), generator=generator).abs()
-    return torch.argsort((scored.float().cpu() + 0.0001) * noise).to(scored.device)
-
-
-def encode_sequence(sequence: str, length: int) -> torch.Tensor:
-    """Residue indices of ``sequence``, which must have ``length`` letters."""
-    if len(sequence) != length:
-        message = f"the sequence has {len(sequence)} residues, the structure {length}"
-        raise ValueError(message)
-    return torch.tensor([ALPHABET.index(a) if a in ALPHABET else 20 for a in sequence])
-
-
 @torch.no_grad()
 def score(
     model: torch.nn.Module,
@@ -111,65 +110,31 @@ def score(
     """
     device = next(model.parameters()).device
     length = len(structure.sequence)
-    unknown = set(scored_chains) - set(structure.chain_id)
-    if unknown:
-        message = f"no such chain: {', '.join(sorted(unknown))}"
-        raise ValueError(message)
-
-    def tensor(array: np.ndarray, dtype: torch.dtype | None = None) -> torch.Tensor:
-        return torch.as_tensor(array, dtype=dtype, device=device)[None]
-
-    mask = tensor(structure.residue_mask, torch.float32)
-    chain = (
-        np.isin(structure.chain_id, scored_chains)
-        if scored_chains
-        else np.ones(length, bool)
-    )
-    scored = tensor(chain & structure.residue_mask)
+    scored = on_device(counted_positions(structure, scored_chains), device)
     order = decoding_orders(scored[0], orders, seed)
     patch = torch.arange(length, device=device)[None]
-
-    inputs = {}
-    if isinstance(model, LigandMPNN):
-        coordinates, types, atom_mask = nearest_ligand_atoms(
-            structure, model.config.atom_context_num
-        )
-        inputs = {
-            "ligand_coordinates": tensor(coordinates),
-            "ligand_types": tensor(types),
-            "ligand_mask": tensor(atom_mask),
-        }
 
     results = []
     with torch.autocast(
         device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     ):
-        encoded = model.encode_backbone(
-            tensor(structure.backbone),
-            mask,
-            tensor(structure.residue_index),
-            tensor(structure.chain_index),
-            **inputs,
-        )
+        encoded = encode(model, structure, device)
         for sequence in sequences or [structure.sequence]:
             tokens = encode_sequence(sequence, length).to(device)[None]
             total = 0.0
             for k in range(orders):
-                total = (
-                    total
-                    + model.score_sequence(
-                        encoded, tokens, order[k : k + 1], patch, return_log_prob=True
-                    ).float()
+                # one decoding order at a time, as the original averages them
+                total = total + log_probabilities(
+                    model, encoded, tokens, order[k : k + 1], patch
                 )
-            log_probabilities = total[0] / orders
-            picked = log_probabilities.gather(-1, tokens[0, :, None])[:, 0]
-            nll = -(picked * scored[0]).sum() / scored[0].sum().clamp(min=1)
+            scores = total / orders
+            _, nll = negative_log_likelihood(scores, tokens, scored)
             results.append(
                 Score(
                     sequence,
-                    log_probabilities.cpu().numpy(),
+                    scores[0].cpu().numpy(),
                     scored[0].cpu().numpy(),
-                    float(nll),
+                    float(nll[0]),
                 )
             )
     return results

@@ -1,0 +1,74 @@
+"""Binder design by hallucination: one loop, one loss library, three programs.
+
+BindCraft, BoltzDesign1 and ef2inv all descend a loss built from a predictor's
+distogram and confidence heads into a continuous sequence. The procedure is
+:mod:`~foldjet.design.hallucination.loop`, the terms are
+:mod:`~foldjet.design.hallucination.losses`, and what separates the three is
+:mod:`~foldjet.design.hallucination.spec` -- a row each, reached by
+:func:`spec_for`, exactly as the folding families are rows of
+:class:`foldjet.modules.dense.spec.DenseSpec`.
+
+    from foldjet.design.hallucination import Hallucination, spec_for
+
+    loop = Hallucination(model, feats, spec=spec_for("bindcraft"), ...)
+    trajectory = loop.run()
+
+Each model's own module holds what is genuinely its own: BindCraft's
+``settings_advanced`` reader and trajectory verdict (:mod:`foldjet.design.bindcraft`),
+BoltzDesign1's and ef2inv's engine connectors
+(:mod:`foldjet.design.boltzdesign`, :mod:`foldjet.design.ef2inv`).
+"""
+
+from foldjet.design.hallucination.loop import (
+    Hallucination,
+    StepRecord,
+    Trajectory,
+    initial_sequence,
+    norm_seq_grad,
+    sequence_bias,
+    soft_sequence,
+    stage_trajectory,
+)
+from foldjet.design.hallucination.losses import (
+    Layout,
+    binder_losses,
+    offset_from_residue_index,
+    weighted_total,
+)
+from foldjet.design.hallucination.spec import (
+    BINDCRAFT,
+    BOLTZDESIGN1,
+    EF2INV,
+    MODELS,
+    SPECS,
+    ContactSpec,
+    HallucinationSpec,
+    Stage,
+    StepValues,
+    spec_for,
+)
+
+__all__ = [
+    "BINDCRAFT",
+    "BOLTZDESIGN1",
+    "EF2INV",
+    "MODELS",
+    "SPECS",
+    "ContactSpec",
+    "Hallucination",
+    "HallucinationSpec",
+    "Layout",
+    "Stage",
+    "StepRecord",
+    "StepValues",
+    "Trajectory",
+    "binder_losses",
+    "initial_sequence",
+    "norm_seq_grad",
+    "offset_from_residue_index",
+    "sequence_bias",
+    "soft_sequence",
+    "spec_for",
+    "stage_trajectory",
+    "weighted_total",
+]

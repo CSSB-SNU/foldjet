@@ -18,7 +18,9 @@ def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
         lengths=rfd4.LENGTHS,
         overrides=["batch_size=2"],
     )
-    assert argv[0] == "rfd4-generate"
+    # the program's own name is not here: it is GenerationSpec.prog, which the one
+    # generation driver puts in front of these when it sets sys.argv
+    assert argv[0] == f"inputs='{spec.resolve()}'"
     assert f"inputs='{spec.resolve()}'" in argv
     assert {"num_replicates=3", "seed=7", "~metrics"} <= set(argv)
     lengths = "compile_lengths=[128,192,256,320,384,448,512]"

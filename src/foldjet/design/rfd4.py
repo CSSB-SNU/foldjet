@@ -11,7 +11,6 @@ import contextlib
 import gc
 import importlib
 import os
-import sys
 import types
 import warnings
 from typing import TYPE_CHECKING, Any
@@ -1249,12 +1248,14 @@ def arguments(
     lengths: Sequence[int] | None,
     overrides: Sequence[str] = (),
 ) -> list[str]:
-    """Build the ``rfd4-generate`` command line. Later ``overrides`` win.
+    """Build the arguments of ``rfd4-generate``. Later ``overrides`` win.
 
+    The program's own name is not here: it is
+    :attr:`foldjet.design.generation.spec.GenerationSpec.prog`, which the one
+    generation driver puts in front of these when it sets ``sys.argv``.
     ``lengths``: the engine's padded token counts, or None for plain upstream.
     """
     argv = [
-        "rfd4-generate",
         f"inputs={_quoted(spec)}",
         f"hf_ckpt_path={_quoted(weights)}",
         f"out_dir={_quoted(out)}",
@@ -1267,37 +1268,28 @@ def arguments(
     return [*argv, *overrides]
 
 
-def generate(
-    argv: list[str],
+@contextlib.contextmanager
+def generation_context(
     *,
     weights: Path,
-    engine: bool,
-    graph: bool,
+    engine: bool = True,
+    graph: bool = True,
     compile: bool = True,  # noqa: A002
     network: bool = True,
-) -> list[TrunkRunner | NetworkRunner]:
-    """Run upstream generation with ``argv``; returns the engine runners it used."""
-    try:
-        from script_utils.entrypoints import generate as upstream
-    except ImportError as error:
-        msg = (
-            "RFD4 generation needs the upstream rfd4-proteina package in this "
-            "environment (docs/guides/DESIGN.md)"
-        )
-        raise ImportError(msg) from error
+) -> Iterator[list[TrunkRunner | NetworkRunner]]:
+    """What :mod:`foldjet.design.generation` enters around an upstream RFD4 run.
 
+    The engine part is :func:`engine_trunk`; what is RFD4's own, and so is here, is
+    the two environment variables upstream's Hydra configuration interpolates even
+    when the weights are given on the command line. ``engine=False`` runs plain
+    upstream and yields no runners.
+    """
     # upstream's configuration interpolates it even when the weights are given
     os.environ.setdefault("DATA_PATH", str(weights.resolve()))
     os.environ.setdefault("WANDB_MODE", "disabled")
-    previous = sys.argv
-    sys.argv = argv
-    try:
-        with (
-            engine_trunk(graph=graph, compile=compile, network=network)
-            if engine
-            else contextlib.nullcontext([])
-        ) as runners:
-            upstream()
-    finally:
-        sys.argv = previous
-    return runners
+    with (
+        engine_trunk(graph=graph, compile=compile, network=network)
+        if engine
+        else contextlib.nullcontext([])
+    ) as runners:
+        yield runners

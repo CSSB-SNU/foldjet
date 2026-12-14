@@ -118,6 +118,7 @@ def test_generate_is_the_scoring_path(structure, ligand):
     """The step's conditional log-probabilities are the teacher-forced ones."""
     torch = pytest.importorskip("torch")
     from foldjet.design import mpnn, mpnn_generate
+    from foldjet.design.sequence import core  # the ligand inputs both paths build
 
     model = _model(ligand=ligand)
     design = mpnn_generate.generate(model, structure, sequences=1, graph=False)[0]
@@ -130,7 +131,7 @@ def test_generate_is_the_scoring_path(structure, ligand):
             torch.as_tensor(structure.residue_mask, dtype=torch.float32)[None],
             torch.as_tensor(structure.residue_index)[None],
             torch.as_tensor(structure.chain_index)[None],
-            **mpnn_generate._ligand_inputs(model, structure, torch.device("cpu")),
+            **core.ligand_inputs(model, structure, torch.device("cpu")),
         )
         forced = model.score_sequence(
             encoded, tokens, order, torch.arange(length)[None], return_log_prob=True

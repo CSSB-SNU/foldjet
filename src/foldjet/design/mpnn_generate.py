@@ -28,8 +28,15 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from foldjet.design.mpnn import LigandMPNN, decoding_orders, encode_sequence
-from foldjet.design.structure import ALPHABET, nearest_ligand_atoms
+from foldjet.design.sequence.core import (
+    counted_positions,
+    decoding_orders,
+    encode,
+    encode_sequence,
+    log_probabilities,
+    negative_log_likelihood,
+)
+from foldjet.design.structure import ALPHABET
 
 if TYPE_CHECKING:
     from foldjet_engine.modules.mpnn import EncodedMPNN
@@ -425,45 +432,19 @@ class _Decode:
                 self.graph.replay()
 
 
-def _ligand_inputs(
-    model: torch.nn.Module, structure: Structure, device: torch.device
-) -> dict:
-    if not isinstance(model, LigandMPNN):
-        return {}
-    coordinates, types, atom_mask = nearest_ligand_atoms(
-        structure, model.config.atom_context_num
-    )
-
-    def tensor(array: np.ndarray) -> torch.Tensor:
-        return torch.as_tensor(array, device=device)[None]
-
-    return {
-        "ligand_coordinates": tensor(coordinates),
-        "ligand_types": tensor(types),
-        "ligand_mask": tensor(atom_mask),
-    }
-
-
 def _designable_positions(
     structure: Structure, designed_chains: tuple[str, ...], fixed: np.ndarray | None
 ) -> np.ndarray:
-    """``[L]`` mask of the positions a run decides, the original's ``chain_mask``."""
-    length = len(structure.sequence)
-    unknown = set(designed_chains) - set(structure.chain_id)
-    if unknown:
-        message = f"no such chain: {', '.join(sorted(unknown))}"
-        raise ValueError(message)
-    chosen = (
-        np.isin(structure.chain_id, designed_chains)
-        if designed_chains
-        else np.ones(length, bool)
+    """``[L]`` mask of the positions a run decides, the original's ``chain_mask``.
+
+    The same mask scoring builds (``sequence.core.counted_positions``); a run
+    that designs nothing is refused here even when no position was held fixed,
+    because a sample with nothing to sample is a mistake where a score of nothing is
+    merely empty.
+    """
+    designable = counted_positions(
+        structure, designed_chains, fixed=fixed, what="designed"
     )
-    designable = chosen & structure.residue_mask
-    if fixed is not None:
-        if fixed.shape != (length,):
-            message = f"the fixed-position mask is {fixed.shape}, not ({length},)"
-            raise ValueError(message)
-        designable = designable & ~fixed.astype(bool)
     if not designable.any():
         message = "no position is designed: every chain is fixed or masked"
         raise ValueError(message)
@@ -475,13 +456,12 @@ def _collect(
 ) -> list[Design]:
     """Score a finished batch the way the original scores its samples, and pack it."""
     sampled = decode.sampled
-    scores = model.score_sequence(
-        decode.encoded, sampled, decode.order, decode.patch, return_log_prob=True
-    ).float()
-    picked = scores.gather(-1, sampled[:, :, None])[:, :, 0]
+    scores = log_probabilities(
+        model, decode.encoded, sampled, decode.order, decode.patch
+    )
     counted = decode.designable
     total = counted.sum(-1).clamp(min=1)
-    nll = -(picked * counted).sum(-1) / total
+    _, nll = negative_log_likelihood(scores, sampled, counted)
     matched = ((sampled == decode.native) * counted).sum(-1) / total
     letters = sampled.cpu().numpy()
     probabilities = decode.probabilities.float().cpu().numpy()
@@ -556,20 +536,11 @@ def generate(
     )
     omit_t = torch.as_tensor(omission(omit), device=device)
 
-    def tensor(array: np.ndarray, dtype: torch.dtype | None = None) -> torch.Tensor:
-        return torch.as_tensor(array, dtype=dtype, device=device)[None]
-
     autocast = device.type == "cuda" and precision == "bf16"
     triton = model.backend == "triton" and device.type == "cuda"
     designs: list[Design] = []
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast):
-        encoded = model.encode_backbone(
-            tensor(structure.backbone),
-            tensor(structure.residue_mask, torch.float32),
-            tensor(structure.residue_index),
-            tensor(structure.chain_index),
-            **_ligand_inputs(model, structure, device),
-        )
+        encoded = encode(model, structure, device)
         decode: _Decode | None = None
         width = 0
         drawn = 0
