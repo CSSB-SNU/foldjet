@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from foldjet.design import ef2inv
+from foldjet.design import connector, ef2inv
 
 upstream = pytest.importorskip(
     "transformers.models.esmfold2.modeling_esmfold2_common",
@@ -279,10 +279,17 @@ def test_the_design_bucket_is_64_and_a_grad_call_takes_128():
     torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0),
     reason="the granule is the H100 TriMul training contract",
 )
-def test_grad_route_needs_the_128_granule():
-    """Measured, not read: at d_pair 256 the engine's cuda triangle multiplication takes
-    a grad-enabled call at 128 and 256 tokens and refuses it at 64 and 192, while every
-    one of those lengths is served without grad."""
+def test_grad_route_takes_any_length_by_padding_to_the_granule():
+    """Measured, not read: at d_pair 256 the engine's cuda triangle multiplication now
+    takes a grad-enabled call at every token count, 64 and 192 included.
+
+    It refused those two until the engine grew a ``train_padded`` route, which pads the
+    pair to the next multiple of 128 inside the kernel instead of turning the call away:
+    the granule is still 128 (no training kernel can tile across a pair row), it is just
+    no longer the caller's problem. The connector keeps padding grad calls to 128 itself
+    -- at the lengths a design runs, 210 and 215, both roads land on 256, so the padding
+    costs the same either way and doing it here keeps the shape the measurements were
+    taken at."""
     stack = ef2inv.engine_trunk(_trunk(D_RELEASE, 1), backend="cuda")
     block = stack.pairformer_blocks[0]
     served = {}
@@ -296,10 +303,9 @@ def test_grad_route_needs_the_128_granule():
                 served[tokens, grad] = block.unsupported(pair, mask) is None
         del pair, mask
     assert all(served[tokens, False] for tokens in (64, 128, 192, 256))
-    assert served[128, True]
-    assert served[256, True]
-    assert not served[64, True]
-    assert not served[192, True]
+    assert all(served[tokens, True] for tokens in (64, 128, 192, 256))
+    assert ef2inv._bucket(grad=True) == ef2inv.GRANULE == 128
+    assert 210 + connector.pad_to(210, 128) == 210 + connector.pad_to(210, 64) == 256
 
 
 @pytest.mark.skipif(
