@@ -488,8 +488,9 @@ class RecyclingEmbedder(nn.Module):
             requires_grad=False,
         )
         squared_bins = bins ** 2
+        # FoldJet modification: new_tensor copies from the host (see utils/feats.py)
         upper = torch.cat(
-            [squared_bins[1:], squared_bins.new_tensor([self.inf])], dim=-1
+            [squared_bins[1:], squared_bins.new_full((1,), self.inf)], dim=-1
         )
         d = torch.sum(
             (x[..., None, :] - x[..., None, :, :]) ** 2, dim=-1, keepdims=True
@@ -675,7 +676,8 @@ class TemplateEmbedder(nn.Module):
             )
 
         for i in range(n_templ):
-            idx = batch["template_aatype"].new_tensor(i)
+            # FoldJet modification: new_tensor copies from the host (see utils/feats.py)
+            idx = batch["template_aatype"].new_full((), i)
             single_template_feats = tensor_tree_map(
                 lambda t: torch.index_select(t, templ_dim, idx).squeeze(templ_dim),
                 batch,
@@ -902,7 +904,8 @@ class TemplateEmbedderMultimer(nn.Module):
         template_embeds = []
         n_templ = batch["template_aatype"].shape[templ_dim]
         for i in range(n_templ):
-            idx = batch["template_aatype"].new_tensor(i)
+            # FoldJet modification: new_tensor copies from the host (see utils/feats.py)
+            idx = batch["template_aatype"].new_full((), i)
             single_template_feats = tensor_tree_map(
                 lambda t: torch.index_select(t, templ_dim, idx),
                 batch,

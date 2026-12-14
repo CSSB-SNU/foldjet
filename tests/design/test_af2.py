@@ -27,9 +27,14 @@ from foldjet.design.af2.connect import (
     PAIR_BLOCK,
     PAIR_BLOCK_PACKED,
     _engine_pair_blocks,
+    _Masks,
+    _run,
+    _takes_residual_flag,
+    _update,
     pair_backends,
 )
-from foldjet.design.af2.features import straight_through_onehot
+from foldjet.design.af2._openfold.data.data_transforms import make_atom14_masks
+from foldjet.design.af2.features import restype_atom_tables, straight_through_onehot
 from foldjet.design.af2.msa_ops import (
     MSA_KERNEL_MIN_ROWS,
     MSA_OPS,
@@ -581,3 +586,71 @@ def test_a_parameter_swap_inside_the_context_is_what_the_engine_runs(feats):
         with torch.no_grad():
             after = model(feats, soft_sequence=soft).pair
         assert not torch.allclose(before, after)
+
+
+def test_the_cached_restype_tables_are_openfolds_own():
+    # make_atom14_masks rebuilds these per call -- three torch.tensor(list, device=...)
+    # and a [21, 37] mask filled one scalar at a time -- which on CUDA is ~165
+    # host-to-device copies a forward and refuses a CUDA-graph capture.  Cached, they
+    # must still be exactly what OpenFold builds.
+    aatype = torch.arange(21, dtype=torch.long).repeat_interleave(3)
+    theirs = make_atom14_masks({"aatype": aatype.clone()})
+    seq_mask = torch.ones(aatype.shape[0])
+    ours = aatype_features(aatype, seq_mask)
+    for key in (
+        "atom14_atom_exists",
+        "atom37_atom_exists",
+        "residx_atom14_to_atom37",
+        "residx_atom37_to_atom14",
+    ):
+        assert torch.equal(ours[key], theirs[key]), key
+    # and the cache hands back the same objects, not a rebuild
+    first = restype_atom_tables(aatype.device)
+    assert restype_atom_tables(aatype.device) is first
+
+
+def test_the_residual_mode_is_a_switch_and_the_update_only_seam_is_wired(live_model):
+    # "fp32" keeps the pair residual chain in float32 and adds each operation's update
+    # into it; on the reference (no dtype cast) the two modes are the same arithmetic,
+    # so the switch itself is checked here and what it costs in bf16 is in DESIGN.md
+    with (
+        pytest.raises(ValueError, match="residual must be one of"),
+        connect(live_model, backend="pytorch", residual="nope"),
+    ):
+        pass
+
+    feats_mask = torch.ones(1, 4, 4)
+    owners = [o for k, _, o in iter_pair_owners(live_model) if k == "evoformer"]
+    blocks = _engine_pair_blocks(owners, "evoformer", "pytorch")
+    ops = blocks[0]
+    ops.set_dropout(enabled=False)
+    pair = torch.randn(1, 4, 4, 128)
+
+    def run(mode, dtype) -> torch.Tensor:
+        ops.compute_dtype = dtype
+        return _run(
+            ops,
+            pair,
+            feats_mask,
+            order=PAIR_OPS,
+            drops=[],
+            masks=_Masks(),
+            mask_trans=True,
+            residual=mode,
+        )
+
+    # on the reference the block has no compute dtype, so the two modes are the same
+    # statements and must agree exactly
+    assert torch.equal(run("engine", None), run("fp32", None))
+    # The bf16 half of the switch is a GPU path and cannot be exercised here: the
+    # engine's fp32 master weights meet a bf16 activation under `master_autocast`,
+    # which only engages on CUDA, so on the CPU `F.linear` refuses the pair outright
+    # ("mat1 and mat2 must have the same dtype"). What the fp32 stream is worth is an
+    # end-to-end measurement against the JAX oracle; it is in docs/guides/DESIGN.md.
+    #
+    # What is checkable here is the seam the engine's opt-in lands in: a module that
+    # takes `residual=` is asked for its update instead of having it subtracted back.
+    assert _takes_residual_flag(ops.pair_transition)
+    plain = ops.pair_transition(pair)
+    update = _update(ops.pair_transition, pair, None, takes_mask=False)
+    assert torch.allclose(plain, pair + update, atol=1e-5)

@@ -80,7 +80,10 @@ def one_hot(x, v_bins):
 def batched_gather(data, inds, dim=0, no_batch_dims=0):
     ranges = []
     for i, s in enumerate(data.shape[:no_batch_dims]):
-        r = torch.arange(s)
+        # FoldJet modification: build the batch index ON data's device. Without this it
+        # is a CPU tensor used to index a CUDA one, which copies host-to-device on every
+        # call and is what refuses a CUDA-graph capture of a design step.
+        r = torch.arange(s, device=data.device)
         r = r.view(*(*((1,) * i), -1, *((1,) * (len(inds.shape) - i - 1))))
         ranges.append(r)
 
@@ -89,7 +92,9 @@ def batched_gather(data, inds, dim=0, no_batch_dims=0):
     ]
     remaining_dims[dim - no_batch_dims if dim >= 0 else dim] = inds
     ranges.extend(remaining_dims)
-    return data[ranges]
+    # FoldJet modification: index with a tuple. A list is the same thing today but is
+    # deprecated and changes meaning in torch 2.9.
+    return data[tuple(ranges)]
 
 
 # With tree_map, a poor man's JAX tree_map

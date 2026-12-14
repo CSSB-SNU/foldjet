@@ -685,7 +685,10 @@ def compute_tm(
     )
 
     bin_centers = _calculate_bin_centers(boundaries)
-    clipped_n = max(torch.sum(residue_weights), 19)
+    # FoldJet modification: Python max() on a CUDA tensor calls __bool__, which syncs
+    # with the device and is illegal inside a CUDA-graph capture. clamp is the same
+    # number and stays on the device.
+    clipped_n = torch.clamp(torch.sum(residue_weights), min=19)
 
     d0 = 1.24 * (clipped_n - 15) ** (1.0 / 3) - 1.8
 
@@ -714,8 +717,12 @@ def compute_tm(
 
     weighted = per_alignment * residue_weights
 
-    argmax = (weighted == torch.max(weighted)).nonzero()[0]
-    return per_alignment[tuple(argmax)]
+    # FoldJet modification: nonzero() has a data-dependent output shape, so it syncs
+    # with the device and can never be captured in a CUDA graph. argmax returns the
+    # FIRST maximal index, which is exactly what nonzero()[0] selected, and
+    # per_alignment has weighted's shape.
+    best = weighted.reshape(-1).argmax()
+    return torch.take(per_alignment, best)
 
 
 def tm_loss(

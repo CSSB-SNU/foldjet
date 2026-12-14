@@ -61,6 +61,8 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
+import inspect
 from typing import TYPE_CHECKING
 
 import torch
@@ -103,6 +105,23 @@ PAIR_KERNEL_WIDTHS: dict[str, tuple[int, ...]] = {
     "tri_att_end": (64, 128),
     "pair_transition": (64, 128),
 }
+
+#: How a connected pair block adds AlphaFold's residual between its five operations.
+#:
+#: ``"engine"`` (the default): each engine module adds its own residual, so the whole
+#: block -- the residual chain included -- runs in the kernels' dtype. That is what
+#: costs the design gradient: the pair is a residual stream and every block rounds it
+#: at the magnitude of ``|z|`` rather than of the update, which over 48 blocks is about
+#: ``sqrt(48) * 2^-9`` (``docs/guides/DESIGN.md``).
+#:
+#: ``"fp32"``: keep the chain in float32 and add each operation's **update** into it,
+#: which is the fix. :func:`_update` asks any module that takes ``residual=False`` for
+#: its update directly -- rounded once, to the update's own magnitude -- and falls back
+#: to ``engine(x) - x`` for one that does not yet, which recovers only what the kernel
+#: already rounded. So this mode is worth exactly as much as the modules that have
+#: grown the keyword: :class:`TransitionAF2` today, the two triangle modules to come.
+#: Per-module numbers are in ``docs/guides/DESIGN.md``.
+RESIDUAL_MODES = ("engine", "fp32")
 
 #: The parts :func:`connect` moves.
 PARTS = ("evoformer", "extra_msa", "template", "msa", "ipa")
@@ -453,6 +472,58 @@ def _drops(block: nn.Module) -> list[nn.Module]:
     return [m for m in block.modules() if isinstance(m, nn.Dropout) and m.p > 0.0]
 
 
+@functools.lru_cache(maxsize=None)
+def _class_takes_residual_flag(cls: type) -> bool:
+    """Whether an engine class's forward takes ``residual=``, read off its reference.
+
+    Every backend of a class takes the keyword or none of them does, and
+    ``BackendModule.forward`` is ``(*args, **kwargs)``, so the class's own
+    ``_forward_pytorch`` is what carries the signature.
+    """
+    reference = getattr(cls, "_forward_pytorch", None)
+    if reference is None:
+        return False
+    return "residual" in inspect.signature(reference).parameters
+
+
+def _takes_residual_flag(module: nn.Module) -> bool:
+    """Whether ``module`` can be asked for its update instead of ``pair + update``."""
+    return _class_takes_residual_flag(type(module))
+
+
+def _update(
+    module: nn.Module,
+    pair: torch.Tensor,
+    residue: torch.Tensor | None,
+    *,
+    takes_mask: bool,
+) -> torch.Tensor:
+    """One operation's update, without AlphaFold's residual.
+
+    **This is the single function the engine's opt-in update-only call lands in.** A
+    module that takes ``residual=False`` is asked for its update directly, on every
+    backend; one that does not yet (:func:`_takes_residual_flag`) has it recovered by
+    subtraction.
+
+    The two are not the same number, and the difference is the whole point. Asking
+    rounds the update **once, to the update's own magnitude**. Subtracting cannot: the
+    kernel has already written ``pair + update`` rounded to ``ulp(|pair|)``, and
+    ``y - pair`` is exact (Sterbenz) only at recovering that already-rounded value. On
+    a residual stream whose ``|pair|`` is ten to thirty times the update, that is the
+    difference between a relative error on the update and one on the pair.
+
+    Either way the caller owns the residual: the update comes back in the activation
+    dtype and must be added into a float32 stream (:data:`RESIDUAL_MODES`). Adding it
+    in bfloat16 puts the defect straight back.
+    """
+    if _takes_residual_flag(module):
+        if takes_mask:
+            return module(pair, residue, residual=False)
+        return module(pair, residual=False)
+    out = module(pair, residue) if takes_mask else module(pair)
+    return out - pair
+
+
 def _run(
     ops: _PairOps,
     pair: torch.Tensor,
@@ -462,16 +533,45 @@ def _run(
     drops: list[nn.Module],
     masks: _Masks,
     mask_trans: bool,
+    residual: str = "engine",
 ) -> torch.Tensor:
     """Run one block's five operations on the engine, with AlphaFold's residual chain.
 
     ``pair`` ``[B, L, L, c_z]`` and ``pair_mask`` ``[B, L, L]`` (or ``None``), in
-    upstream's own dtype; returns the block's output in that dtype.
+    upstream's own dtype; returns the block's output in that dtype. ``residual`` is
+    :data:`RESIDUAL_MODES`.
     """
     out_dtype = pair.dtype
     residue, keep = masks.read(pair_mask)
     ops.set_dropout(enabled=any(m.training for m in drops))
     dtype = ops.compute_dtype
+    if residual == "fp32" and dtype is not None:
+        chain = pair.float()
+        for name in order:
+            transition = name == "pair_transition"
+            block = getattr(ops, name)
+            if not _takes_residual_flag(block):
+                # No update-only call, so this operation keeps the engine's residual.
+                # It must NOT be recovered by subtraction here: `y - x` is exact in the
+                # forward, but in the backward the gradient reaching `x` is
+                # `J_out^T g - g`, two bfloat16 terms of the size of `g` differencing
+                # to the much smaller `J_update^T g`. That cancellation injects about
+                # 2^-8 of |g| per operation, and over 5 x 48 of them it destroys the
+                # descent direction (measured: cosine 0.384 against the JAX reference,
+                # where keeping the engine's residual gives 0.837).
+                y = block(chain.to(dtype)) if transition else block(chain.to(dtype), residue)
+                if transition and mask_trans and keep is not None:
+                    chain = torch.where(keep, y.float(), chain)
+                else:
+                    chain = y.float()
+                continue
+            step = _update(
+                block, chain.to(dtype), residue, takes_mask=not transition
+            ).float()
+            if transition and mask_trans and keep is not None:
+                step = torch.where(keep, step, torch.zeros_like(step))
+            chain = chain + step
+        return chain if chain.dtype == out_dtype else chain.to(out_dtype)
     x = pair if dtype is None else pair.to(dtype)
     for name in order:
         if name == "pair_transition":
@@ -486,7 +586,7 @@ def _run(
 
 
 def _pair_stack_forward(  # noqa: ANN202
-    ops: _PairOps, block: nn.Module, masks: _Masks
+    ops: _PairOps, block: nn.Module, masks: _Masks, residual: str = "engine"
 ):
     """``PairStack.forward`` on the engine (the Evoformer and extra-MSA blocks).
 
@@ -516,13 +616,14 @@ def _pair_stack_forward(  # noqa: ANN202
             drops=drops,
             masks=masks,
             mask_trans=_mask_trans,
+            residual=residual,
         )
 
     return forward
 
 
 def _template_block_forward(  # noqa: ANN202
-    ops: _PairOps, block: nn.Module, masks: _Masks
+    ops: _PairOps, block: nn.Module, masks: _Masks, residual: str = "engine"
 ):
     """``TemplatePairStackBlock.forward`` on the engine.
 
@@ -556,6 +657,7 @@ def _template_block_forward(  # noqa: ANN202
             drops=drops,
             masks=masks,
             mask_trans=_mask_trans,
+            residual=residual,
         )
         return out.reshape(shape)
 
@@ -796,7 +898,7 @@ class _Move:
 
 
 def _move_pair(
-    af: nn.Module, kind: str, backend: str, move: _Move
+    af: nn.Module, kind: str, backend: str, move: _Move, residual: str = "engine"
 ) -> dict[str, int]:
     """Move one pair stack's blocks onto the engine."""
     owners = [owner for k, _, owner in iter_pair_owners(af) if k == kind]
@@ -807,7 +909,7 @@ def _move_pair(
     wrap = _template_block_forward if kind == "template" else _pair_stack_forward
     masks = _Masks()  # one stack, one mask: read once per call, not once per block
     for index, (owner, ops) in enumerate(zip(owners, blocks, strict=True)):
-        move.take(owner, wrap(ops, owner, masks))
+        move.take(owner, wrap(ops, owner, masks, residual))
         for name, taken in ops.taken.items():
             move.note(f"{kind}.{index}.{name}", taken)
     return {kind: len(owners)}
@@ -844,6 +946,7 @@ def connect(
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     msa_rows: int | None = None,
+    residual: str = "engine",
     report: MutableMapping[str, str] | None = None,
 ) -> Iterator[dict[str, int]]:
     """Run AlphaFold2-Multimer's blocks on the engine for the duration.
@@ -859,6 +962,10 @@ def connect(
         msa_rows: how deep the MSA of the coming calls is, for
             :func:`~foldjet.design.af2.msa_ops.msa_backend_for`. The default, ``None``,
             is a design run's own depth, which that rule answers ``"pytorch"`` for.
+        residual: how a pair block adds AlphaFold's residual between its five
+            operations, one of :data:`RESIDUAL_MODES`. The default, ``"engine"``, lets
+            each engine module add its own, so the block runs end to end in the
+            kernels' dtype.
         report: an optional mapping filled with ``{"<part>.<block>.<op>": backend}``,
             one entry per module moved -- what each one actually took, to print.
 
@@ -875,6 +982,9 @@ def connect(
     if unknown:
         msg = f"AlphaFold 2 has no part {unknown}; known: {list(PARTS)}"
         raise ValueError(msg)
+    if residual not in RESIDUAL_MODES:
+        msg = f"residual must be one of {list(RESIDUAL_MODES)}, got {residual!r}"
+        raise ValueError(msg)
     chosen = _resolve(backend)
     if msa_rows is not None:
         for _, _, _, block in iter_msa_ops(af):
@@ -885,7 +995,7 @@ def connect(
     try:
         for kind in PAIR_PARTS:
             if kind in wanted:
-                moved.update(_move_pair(af, kind, chosen, move))
+                moved.update(_move_pair(af, kind, chosen, move, residual))
         if "msa" in wanted:
             moved.update(_move_msa(af, chosen, move))
         if "ipa" in wanted:

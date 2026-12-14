@@ -13,7 +13,7 @@
 # limitations under the License.
 """Ops for all atom representations."""
 
-from functools import partial
+from functools import lru_cache, partial
 from typing import Dict, Text, Tuple
 
 import torch
@@ -340,6 +340,10 @@ def extreme_ca_ca_distance_violations(
     return tensor_utils.masked_mean(mask=mask, value=violations, dim=-1)
 
 
+# FoldJet modification: cached per device.  It builds a constant table from Python
+# lists, so without the cache every call is a host-to-device copy inside forward, which
+# a CUDA-graph capture refuses (the same fix rigid_utils._get_quat already carries).
+@lru_cache(maxsize=None)
 def get_chi_atom_indices(device: torch.device):
     """Returns atom indices needed to compute chi angles for all residue types.
 
@@ -364,6 +368,14 @@ def get_chi_atom_indices(device: torch.device):
 
     chi_atom_indices.append([[0, 0, 0, 0]] * 4)    # For UNKNOWN residue.
     return torch.tensor(chi_atom_indices, device=device)
+
+
+@lru_cache(maxsize=None)
+def _get_chi_angles_mask(device: torch.device):
+    """FoldJet modification: the chi-angle mask table, built once per device."""
+    mask = list(rc.chi_angles_mask)
+    mask.append([0.0, 0.0, 0.0, 0.0])    # For UNKNOWN residue.
+    return torch.tensor(mask, device=device)
 
 
 def compute_chi_angles(
@@ -424,9 +436,8 @@ def compute_chi_angles(
     chi_angles = geometry.dihedral_angle(a, b, c, d)
 
     # Copy the chi angle mask, add the UNKNOWN residue. Shape: [restypes, 4].
-    chi_angles_mask = list(rc.chi_angles_mask)
-    chi_angles_mask.append([0.0, 0.0, 0.0, 0.0])
-    chi_angles_mask = torch.tensor(chi_angles_mask, device=aatype.device)
+    # FoldJet modification: cached per device, as get_chi_atom_indices is.
+    chi_angles_mask = _get_chi_angles_mask(aatype.device)
     # Compute the chi angle mask. Shape [num_res, chis=4].
     chi_mask = chi_angles_mask[aatype_gapless]
 

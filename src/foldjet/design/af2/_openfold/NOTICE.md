@@ -30,7 +30,7 @@ code, TorchScript helpers, and OpenFold's CUDA/Triton extensions.
 
 ## What was changed
 
-Eight edits, each marked in the source with a `FoldJet modification:` comment, plus the
+Eleven edits, each marked in the source with a `FoldJet modification:` comment, plus the
 mechanical import rewrite. Only one of them changes a number, and it is a gradient, not
 a forward value: edit 6.
 
@@ -60,6 +60,28 @@ a forward value: edit 6.
    gradient that comes through. The forward is unchanged either way.
 7. `utils/checkpointing.py` and `model/evoformer.py`: the activation-checkpoint calls
    pass `use_reentrant=False`, required since torch 2.4.
+8. `model/model.py`, `model/embedders.py`, `model/template.py`, `utils/feats.py`: four
+   constructions that built a tensor from a Python value on the HOST and copied it to
+   the device on every forward -- `torch.tensor(num_recycles, device=...)`, two
+   `new_tensor([inf])` bin edges and the `new_tensor(i)` template index -- are the same
+   values filled on the device (`torch.full`, `new_full`). Identical numbers; a
+   host-to-device copy inside `forward` is what makes a CUDA-graph capture of a design
+   step refuse (`Cannot copy between CPU and CUDA tensors during CUDA graph capture`).
+   `foldjet.design.af2.features.restype_atom_tables` is the same fix for the atom14/37
+   tables, which `make_atom14_masks` rebuilt per call.
+9. `utils/loss.py`: two device syncs in `compute_tm`, both on the ptm / iptm path that
+   a design step reads every iteration. Python `max(torch.sum(...), 19)` calls
+   `__bool__` on a CUDA tensor; `torch.clamp(..., min=19)` is the same number on the
+   device. `(weighted == weighted.max()).nonzero()[0]` has a data-dependent output
+   shape, so it can never be captured; `weighted.argmax()` selects the same (first)
+   maximal index.
+10. `utils/tensor_utils.py`, `utils/all_atom_multimer.py`: the last two host-to-device
+   copies in a forward. `batched_gather` built its batch index with `torch.arange(s)`
+   -- no device, so a CPU tensor used to index a CUDA one -- and now builds it on
+   `data.device`; it also indexes with a tuple rather than a list, which is the same
+   thing today and is deprecated in torch 2.9. `get_chi_atom_indices` and the
+   chi-angle mask are cached per device with `lru_cache`, as `rigid_utils._get_quat`
+   already was. Identical numbers.
 
 `.ruff.toml` in this directory turns the repository's linting off for the vendored
 files, so they stay as upstream wrote them and the next upstream diff stays readable.

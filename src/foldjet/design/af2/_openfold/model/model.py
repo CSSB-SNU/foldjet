@@ -585,7 +585,11 @@ class AlphaFold(nn.Module):
                 else:
                     break
 
-        outputs["num_recycles"] = torch.tensor(num_recycles, device=feats["aatype"].device)
+        # FoldJet modification: torch.tensor(<python int>, device=cuda) is a host-to-device
+        # copy, which refuses a CUDA-graph capture of the step; a fill does not.
+        outputs["num_recycles"] = torch.full(
+            (), num_recycles, dtype=torch.long, device=feats["aatype"].device
+        )
 
         if "asym_id" in batch:
             outputs["asym_id"] = feats["asym_id"]

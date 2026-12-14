@@ -506,7 +506,8 @@ def embed_templates_offload(
     n = z.shape[-2]
     n_templ = batch["template_aatype"].shape[templ_dim]
     for i in range(n_templ):
-        idx = batch["template_aatype"].new_tensor(i)
+        # FoldJet modification: new_tensor copies from the host (see utils/feats.py)
+        idx = batch["template_aatype"].new_full((), i)
         single_template_feats = tensor_tree_map(
             lambda t: torch.index_select(t, templ_dim, idx).squeeze(templ_dim),
             batch,

@@ -15,11 +15,12 @@ Two entry points:
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 import torch
 
-from ._openfold.data.data_transforms import make_atom14_masks
+from ._openfold.np import residue_constants as rc
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -121,15 +122,65 @@ def sequence_features(
     return {"target_feat": target_feat, "msa_feat": msa_feat}
 
 
+@functools.lru_cache(maxsize=None)
+def restype_atom_tables(device: torch.device) -> dict[str, torch.Tensor]:
+    """AlphaFold's four residue-type atom tables, built **once** per device.
+
+    These are the constants ``make_atom14_masks`` rebuilds on every call: three
+    ``torch.tensor(<python list>, device=...)`` and a ``[21, 37]`` mask filled by a
+    Python double loop that writes about 160 scalars into a CUDA tensor one at a time.
+    On the design path that ran once per ``forward``, which is 165-odd host-to-device
+    copies a step -- and it is what refused a CUDA-graph capture of the whole step
+    (``Cannot copy between CPU and CUDA tensors during CUDA graph capture``). Built
+    here on the host and moved once, the gather that uses them is pure device work and
+    the step captures.
+
+    Args:
+        device: where the tables are wanted. One entry is cached per device.
+
+    Returns:
+        ``atom14_to_atom37`` / ``atom37_to_atom14`` ``[21, 14]`` / ``[21, 37]`` int32
+        and ``atom14_mask`` / ``atom37_mask`` of the same shapes, float32 -- row 20 is
+        AlphaFold's ``UNK``, all zero.
+
+    """
+    atom14_to_atom37, atom37_to_atom14, atom14_mask = [], [], []
+    for letter in rc.restypes:
+        names = rc.restype_name_to_atom14_names[rc.restype_1to3[letter]]
+        atom14_to_atom37.append([rc.atom_order[n] if n else 0 for n in names])
+        index14 = {name: i for i, name in enumerate(names)}
+        atom37_to_atom14.append([index14.get(n, 0) for n in rc.atom_types])
+        atom14_mask.append([1.0 if n else 0.0 for n in names])
+    # AlphaFold's dummy row for UNK
+    atom14_to_atom37.append([0] * 14)
+    atom37_to_atom14.append([0] * 37)
+    atom14_mask.append([0.0] * 14)
+
+    atom37_mask = torch.zeros(len(rc.restypes) + 1, 37)
+    for restype, letter in enumerate(rc.restypes):
+        for name in rc.residue_atoms[rc.restype_1to3[letter]]:
+            atom37_mask[restype, rc.atom_order[name]] = 1
+
+    return {
+        "atom14_to_atom37": torch.tensor(atom14_to_atom37, dtype=torch.int32).to(device),
+        "atom37_to_atom14": torch.tensor(atom37_to_atom14, dtype=torch.int32).to(device),
+        "atom14_mask": torch.tensor(atom14_mask, dtype=torch.float32).to(device),
+        "atom37_mask": atom37_mask.to(device),
+    }
+
+
 def aatype_features(
     aatype: torch.Tensor,
     seq_mask: torch.Tensor,
 ) -> dict[str, torch.Tensor]:
     """Return ``aatype`` and the four atom14/atom37 tables that hang off it.
 
-    OpenFold's ``make_atom14_masks`` builds exactly the tables ColabDesign's
-    ``update_aatype`` writes; the only addition here is ColabDesign's masking of padded
-    residues.
+    These are the tables ColabDesign's ``update_aatype`` writes, which OpenFold's
+    ``make_atom14_masks`` also builds -- one gather each out of
+    :func:`restype_atom_tables`, which holds the constants on the device instead of
+    rebuilding them per call. The only addition is ColabDesign's masking of padded
+    residues. ``tests/design/test_af2.py`` checks the four against
+    ``make_atom14_masks`` itself.
 
     Args:
         aatype: ``[L]`` AlphaFold restype indices.
@@ -141,8 +192,13 @@ def aatype_features(
 
     """
     aatype = aatype.to(torch.long)
-    # make_atom14_masks returns the dict it was handed, with the four tables added.
-    tables = make_atom14_masks({"aatype": aatype})
+    by_restype = restype_atom_tables(aatype.device)
+    tables = {
+        "atom14_atom_exists": by_restype["atom14_mask"][aatype],
+        "atom37_atom_exists": by_restype["atom37_mask"][aatype],
+        "residx_atom14_to_atom37": by_restype["atom14_to_atom37"][aatype].long(),
+        "residx_atom37_to_atom14": by_restype["atom37_to_atom14"][aatype].long(),
+    }
     mask = (seq_mask[:, None] > 0).to(aatype.device)
     out = {
         key: torch.where(mask, tables[key], torch.zeros_like(tables[key]))
