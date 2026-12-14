@@ -21,7 +21,17 @@ engine runs for Protenix folding, with its kernels:
 
 The blocks share upstream's parameters (no copy), so the release's weights are what they
 run, and :func:`connect` only replaces the modules' ``forward``: upstream's data
-pipeline, conditioning, pair construction, sampler and output files are untouched.
+pipeline, pair construction, sampler and output files are untouched.
+
+Two things that are not blocks and are measured in ``docs/guides/DESIGN.md``:
+
+* :func:`_hoisted_conditioning` (the ``conditioning`` part): upstream's own
+  ``DiffusionConditioning``, with the branch the noise level cannot reach computed once
+  a sampler call instead of once a step. Bit-equal to upstream, 3.25 -> 1.87 ms a call;
+* :func:`drawn_by_torch`: upstream draws all 137.8 M weights through OpenFold's
+  ``trunc_normal_init_``, which asks SciPy for ``truncnorm.rvs`` -- 21.4 s, and the
+  largest single item in a PXDesign command once the transformers are on the engine,
+  for values ``load_checkpoint`` overwrites. The same draw from torch takes seconds.
 
 The tying, the backend choice, the bucket and the ``connect`` contextmanager itself are
 :mod:`foldjet.design.connector`, the contract every design connector shares; what is
@@ -31,6 +41,8 @@ the trunked atom pair.
 
 from __future__ import annotations
 
+import contextlib
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -38,8 +50,7 @@ import torch
 from foldjet.design import connector
 
 if TYPE_CHECKING:
-    import contextlib
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
 #: One block's parameters: PXDesign's own leaf names (Protenix's
 #: ``DiffusionTransformerBlock``) and the engine block's (``TokenDiTProtenix``). The
@@ -382,9 +393,115 @@ def _one_sample(x: torch.Tensor | None, what: str) -> torch.Tensor | None:
     return x[:1]
 
 
+def _same_call(held: tuple, inputs: tuple) -> bool:
+    """Whether ``inputs`` are the very tensors ``held`` was built from, unwritten.
+
+    Identity, not equality: the sampler hands the same objects to every step of one
+    call, so ``is`` answers the question without reading a byte, and the tensors are
+    held (not their ``id``) so that a freed address cannot be mistaken for a hit. The
+    version counter catches an in-place write into one of them between steps.
+    """
+    return len(held) == len(inputs) and all(
+        was is now
+        and (not isinstance(now, torch.Tensor) or was_version == now._version)  # noqa: SLF001
+        for (was, was_version), now in zip(held, inputs, strict=True)
+    )
+
+
+def _held(inputs: tuple) -> tuple:
+    """Pair each of ``inputs`` with the version it has, for :func:`_same_call`."""
+    return tuple(
+        (x, x._version if isinstance(x, torch.Tensor) else None)  # noqa: SLF001
+        for x in inputs
+    )
+
+
+def _hoisted_conditioning(
+    module: torch.nn.Module,
+) -> Callable[..., tuple[torch.Tensor, torch.Tensor]]:
+    """Upstream's ``DiffusionConditioning``, computed once a call where it can be.
+
+    Protenix's conditioning (AF3 Algorithm 21) runs inside ``f_forward``, so the
+    sampler pays it once a **step**. Most of it does not depend on the step: the whole
+    pair branch is the trunk pair and the relative position encoding, and the single
+    branch's first projection is the trunk single and the input single. Only the noise
+    embedding and what follows it see ``t_hat_noise_level``. Measured on an H100 at
+    the quick-start target, 64 designs in one call, the conditioning was 3.0 ms of a
+    34 ms connected step; what that splits into is in ``docs/guides/DESIGN.md``.
+
+    So this keeps the one result of the branch the noise level cannot reach for as
+    long as the sampler hands in the same trunk, and recomputes only the rest. Nothing
+    is approximated: the kept tensors are the ones upstream's own modules produced, in
+    upstream's order, and a new call -- or an in-place write into any input
+    (:func:`_same_call`) -- builds them again. ``use_conditioning=False`` is left to
+    upstream, which zeroes the trunk there and may do it in place.
+    """
+    inner = module.forward
+    kept: dict[str, tuple] = {}
+
+    def forward(  # noqa: ANN202, PLR0917 -- upstream's own signature, in its order
+        t_hat_noise_level,  # noqa: ANN001
+        input_feature_dict,  # noqa: ANN001
+        s_inputs,  # noqa: ANN001
+        s_trunk,  # noqa: ANN001
+        z_trunk,  # noqa: ANN001
+        inplace_safe=False,  # noqa: ANN001, FBT002
+        use_conditioning=True,  # noqa: ANN001, FBT002
+    ):
+        if not use_conditioning:
+            kept.clear()
+            return inner(
+                t_hat_noise_level=t_hat_noise_level,
+                input_feature_dict=input_feature_dict,
+                s_inputs=s_inputs,
+                s_trunk=s_trunk,
+                z_trunk=z_trunk,
+                inplace_safe=inplace_safe,
+                use_conditioning=use_conditioning,
+            )
+        inputs = (input_feature_dict, s_inputs, s_trunk, z_trunk)
+        if "from" not in kept or not _same_call(kept["from"], inputs):
+            # drop the last call's before building this one's: a trunk pair is
+            # [N_token, N_token, c_z] and two of them at once is a peak upstream
+            # does not have
+            kept.clear()
+            pair = torch.cat([z_trunk, module.relpe(input_feature_dict)], dim=-1)
+            pair = module.linear_no_bias_z(module.layernorm_z(pair))
+            pair = pair + module.transition_z1(pair)
+            pair = pair + module.transition_z2(pair)
+            single = module.linear_no_bias_s(
+                module.layernorm_s(torch.cat([s_trunk, s_inputs], dim=-1))
+            )
+            kept["from"], kept["pair"], kept["single"] = _held(inputs), pair, single
+        pair, single = kept["pair"], kept["single"]
+        noise = module.fourier_embedding(
+            t_hat_noise_level=torch.log(input=t_hat_noise_level / module.sigma_data) / 4
+        ).to(single.dtype)
+        single = single.unsqueeze(dim=-3) + module.linear_no_bias_n(
+            module.layernorm_n(noise)
+        ).unsqueeze(dim=-2)
+        # the add above already made a tensor of this step's own, so upstream's
+        # in-place branch writes into that one and never into what is kept
+        if inplace_safe:
+            single += module.transition_s1(single)
+            single += module.transition_s2(single)
+        else:
+            single = single + module.transition_s1(single)
+            single = single + module.transition_s2(single)
+        if not module.training and pair.shape[-2] > _EMPTY_CACHE_TOKENS:
+            torch.cuda.empty_cache()  # upstream's own, at upstream's threshold
+        return single, pair
+
+    return forward
+
+
+#: Upstream frees its cache inside the conditioning past this many tokens.
+_EMPTY_CACHE_TOKENS = 2000
+
 #: The transformers :func:`connect` moves, under the diffusion module. ``encoder_pair``
-#: has no stack of its own: it is upstream's own encoder, over one sample of the trunk,
-#: and only works with the two parts that read what it narrows.
+#: and ``conditioning`` have no stack of their own: the first is upstream's own encoder
+#: over one sample of the trunk, the second upstream's own conditioning with the branch
+#: the noise level cannot reach kept between the steps of a call.
 _PARTS = (
     connector.Part(
         "token",
@@ -411,6 +528,12 @@ _PARTS = (
         _one_sample_encoder,
         needs=("encoder_atom", "decoder_atom"),
     ),
+    connector.Part(
+        "conditioning",
+        ("diffusion_conditioning",),
+        None,
+        _hoisted_conditioning,
+    ),
 )
 
 #: The names :func:`connect` takes.
@@ -427,9 +550,9 @@ def connect(
 
     ``model``: PXDesign's ``ProtenixDesign``. ``parts``: which of :data:`PARTS` to move
     (all of them by default). Yields ``{part: blocks moved}``, 0 for a part that moves
-    no blocks (``encoder_pair``). The module objects stay upstream's (their parameters,
-    their place in the model): only the ``forward`` the sampler calls is the engine's,
-    so upstream's conditioning, sampler and dumper are untouched.
+    no blocks (``encoder_pair``, ``conditioning``). The module objects stay upstream's
+    (their parameters, their place in the model): only the ``forward`` the sampler
+    calls is the engine's, so upstream's sampler and dumper are untouched.
     """
     return connector.connected(
         model,
@@ -444,22 +567,108 @@ def connect(
     )
 
 
+#: The standard deviation of a standard normal truncated to [-2, 2], which is what
+#: ``trunc_normal_init_`` divides by (SciPy's ``truncnorm.std(a=-2, b=2)``). Written
+#: out so that nothing here needs SciPy to say what SciPy's number is:
+#: ``Var = 1 - 2 b phi(b) / (Phi(b) - Phi(-b))``.
+_TRUNCATED_STD = math.sqrt(
+    1.0
+    - 2.0
+    * 2.0
+    * (math.exp(-2.0) / math.sqrt(2.0 * math.pi))
+    / math.erf(2.0 / math.sqrt(2.0))
+)
+
+#: Where Protenix keeps ``trunc_normal_init_``: its own module, and the one that
+#: imported the name (``Linear._init_params`` calls it through that second binding).
+_INIT_HOMES = (
+    "protenix.openfold_local.model.primitives",
+    "protenix.model.modules.primitives",
+)
+
+
+def _torch_trunc_normal(weights: torch.Tensor, scale: float = 1.0, fan: str = "fan_in"):  # noqa: ANN202
+    """Protenix's ``trunc_normal_init_``, drawn by torch rather than by SciPy.
+
+    Same distribution, same bounds, same fan rule; a different generator (torch's,
+    not NumPy's) and a different number of seconds.
+    """
+    fan_out, fan_in = weights.shape
+    divisor = {"fan_in": fan_in, "fan_out": fan_out, "fan_avg": (fan_in + fan_out) / 2}[
+        fan
+    ]
+    std = math.sqrt(scale / max(1, divisor)) / _TRUNCATED_STD
+    with torch.no_grad():
+        torch.nn.init.trunc_normal_(
+            weights, mean=0.0, std=std, a=-2.0 * std, b=2.0 * std
+        )
+
+
+@contextlib.contextmanager
+def drawn_by_torch() -> Iterator[None]:
+    """Protenix's truncated-normal draw, for as long as a model is being built.
+
+    ``ProtenixDesign.__init__`` draws every one of its 137.8 M weights from
+    ``trunc_normal_init_``, which is OpenFold's: it asks SciPy for
+    ``truncnorm.rvs`` and copies the result in, one ``Linear`` at a time. On an H100
+    box that is **21.4 s**, and it is the largest single thing in a PXDesign command
+    once the transformers are on the engine -- 56 % of it -- for values that
+    ``load_checkpoint`` overwrites a moment later.
+
+    This is the same draw from ``torch.nn.init.trunc_normal_``: the same truncated
+    normal, the same standard deviation and the same bounds, so a weight the
+    checkpoint happens not to carry still gets the initialisation Protenix asked for
+    -- nothing is left undrawn and nothing is left uninitialised. What changes is
+    which generator is consumed (torch's rather than NumPy's) and how long it takes.
+
+    It does not change what a run draws afterwards: upstream seeds **after** it has
+    built the runner (``seed_everything`` is called per seed in
+    ``pxdesign.runner.inference.main``, after ``InferenceRunner(configs)``), so the
+    sampler starts from the same state either way and the designs of a seed are the
+    same designs.
+    """
+    import importlib  # noqa: PLC0415
+
+    held = []
+    try:
+        for name in _INIT_HOMES:
+            module = importlib.import_module(name)
+            held.append((module, module.trunc_normal_init_))
+            module.trunc_normal_init_ = _torch_trunc_normal
+        yield
+    finally:
+        for module, original in held:
+            module.trunc_normal_init_ = original
+
+
+@contextlib.contextmanager
 def connected_models(
-    *, backend: str = "auto", parts: Sequence[str] | None = None
-) -> contextlib.AbstractContextManager[list[dict[str, int]]]:
+    *,
+    backend: str = "auto",
+    parts: Sequence[str] | None = None,
+    draw: bool = True,
+) -> Iterator[list[dict[str, int]]]:
     """Connect (:func:`connect`) every PXDesign model a run builds, as it is first used.
 
     Upstream's runner builds its ``ProtenixDesign`` itself, so there is no model to hand
     :func:`connect` before the run: this puts the engine's stacks on each one at its
     first call and takes them off again at the end. Yields the list the moves are
     appended to, one entry per model.
+
+    ``draw``: build that model with :func:`drawn_by_torch` (default), which is the
+    same initialisation from torch instead of SciPy; ``False`` leaves upstream's.
     """
     from pxdesign.model import pxdesign as released
 
-    return connector.on_first_use(
-        released.ProtenixDesign,
-        lambda model: connect(model, backend=backend, parts=parts),
-    )
+    with contextlib.ExitStack() as held:
+        if draw:
+            held.enter_context(drawn_by_torch())
+        yield held.enter_context(
+            connector.on_first_use(
+                released.ProtenixDesign,
+                lambda model: connect(model, backend=backend, parts=parts),
+            )
+        )
 
 
 # Running upstream's own CLI with these stacks connected is not PXDesign's own

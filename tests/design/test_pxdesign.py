@@ -19,6 +19,9 @@ BLOCKS, D_SINGLE, D_COND, D_PAIR, HEADS, TOKENS, SAMPLES = 2, 768, 384, 128, 16,
 #: The atom blocks' widths, and an atom count that is not a whole query window.
 D_ATOM, D_ATOMPAIR, ATOM_HEADS, ATOMS = 128, 16, 4, 100
 
+#: The conditioning's input single width (``InputFeatureEmbedder``'s).
+D_INPUTS = 449
+
 
 def _module() -> torch.nn.Module:
     module = upstream.DiffusionTransformer(
@@ -37,6 +40,34 @@ def _atom_module(keys: int = pxdesign.KEYS) -> torch.nn.Module:
         n_keys=keys,
     )
     return module.cuda().eval()
+
+
+def _conditioning() -> torch.nn.Module:
+    from protenix.model.modules.diffusion import DiffusionConditioning
+
+    module = DiffusionConditioning(c_z=D_PAIR, c_s=D_COND, c_s_inputs=D_INPUTS)
+    return module.cuda().eval()
+
+
+def _conditioning_inputs(
+    generator: torch.Generator,
+) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor]:
+    """What upstream's sampler hands the conditioning, once for all its steps."""
+    kw = {"device": "cuda", "generator": generator}
+    index = torch.arange(TOKENS, device="cuda")
+    features = {
+        "asym_id": index // 100,
+        "entity_id": index // 100,
+        "sym_id": torch.zeros_like(index),
+        "residue_index": index,
+        "token_index": index,
+    }
+    return (
+        {k: v[None] for k, v in features.items()},
+        torch.randn(1, TOKENS, D_INPUTS, **kw),
+        torch.randn(1, TOKENS, D_COND, **kw),
+        torch.randn(1, TOKENS, TOKENS, D_PAIR, **kw),
+    )
 
 
 def _inputs(generator: torch.Generator) -> tuple[torch.Tensor, ...]:
@@ -200,6 +231,7 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
             super().__init__()
             self.diffusion_module = torch.nn.Module()
             self.diffusion_module.diffusion_transformer = _module()
+            self.diffusion_module.diffusion_conditioning = _conditioning()
             for side in ("encoder", "decoder"):
                 part = torch.nn.Module()
                 part.atom_transformer = _atom_module()
@@ -218,11 +250,111 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
                 "encoder_atom": BLOCKS,
                 "decoder_atom": BLOCKS,
                 "encoder_pair": 0,  # upstream's own encoder, over one sample
+                "conditioning": 0,  # upstream's own conditioning, kept between steps
             }
             assert _relative(module(a, s, z), theirs) < 1e-5
             assert _relative(atom(q, c, p), their_atoms) < 1e-5
         assert _relative(module(a, s, z), theirs) == 0.0
         assert _relative(atom(q, c, p), their_atoms) == 0.0
+
+
+def test_the_hoisted_conditioning_is_upstreams_at_every_noise_level():
+    """Keeping the branch the noise level cannot reach changes no value.
+
+    The sampler calls the conditioning once a step with one noise level each time and
+    the same trunk throughout, so the pair branch and the single's first projection
+    are the same tensors every step. Keeping them has to give, step by step, exactly
+    what upstream's own forward gives -- the same modules in the same order on the
+    same inputs, so bit-equal, not close -- and it has to build them once.
+    """
+    module = _conditioning()
+    features, s_inputs, s_trunk, z_trunk = _conditioning_inputs(
+        torch.Generator("cuda").manual_seed(53)
+    )
+    levels = [16.0, 4.21, 0.73, 0.004]
+    with torch.no_grad():
+        theirs = [
+            module(
+                t_hat_noise_level=torch.full((1, SAMPLES), t, device="cuda"),
+                input_feature_dict=features,
+                s_inputs=s_inputs,
+                s_trunk=s_trunk,
+                z_trunk=z_trunk,
+            )
+            for t in levels
+        ]
+
+    built = 0
+    inner_relpe = module.relpe.forward
+
+    def relpe(*args: object, **kwargs: object) -> torch.Tensor:
+        nonlocal built
+        built += 1
+        return inner_relpe(*args, **kwargs)
+
+    module.relpe.forward = relpe
+    hoisted = pxdesign._hoisted_conditioning(module)
+    with torch.no_grad():
+        for (their_single, their_pair), t in zip(theirs, levels, strict=True):
+            single, pair = hoisted(
+                t_hat_noise_level=torch.full((1, SAMPLES), t, device="cuda"),
+                input_feature_dict=features,
+                s_inputs=s_inputs,
+                s_trunk=s_trunk,
+                z_trunk=z_trunk,
+            )
+            assert torch.equal(single, their_single)
+            assert torch.equal(pair, their_pair)
+    assert built == 1, "the pair branch is built once for the whole call, not per step"
+
+    # a new call -- another trunk -- builds it again rather than reusing the old one
+    _, other_inputs, other_trunk, other_pair = _conditioning_inputs(
+        torch.Generator("cuda").manual_seed(59)
+    )
+    with torch.no_grad():
+        single, pair = hoisted(
+            t_hat_noise_level=torch.full((1, SAMPLES), 1.0, device="cuda"),
+            input_feature_dict=features,
+            s_inputs=other_inputs,
+            s_trunk=other_trunk,
+            z_trunk=other_pair,
+        )
+        their_single, their_pair = module(
+            t_hat_noise_level=torch.full((1, SAMPLES), 1.0, device="cuda"),
+            input_feature_dict=features,
+            s_inputs=other_inputs,
+            s_trunk=other_trunk,
+            z_trunk=other_pair,
+        )
+    assert built == 3, "a different trunk is a different call"
+    assert torch.equal(single, their_single)
+    assert torch.equal(pair, their_pair)
+
+
+def test_the_torch_draw_is_protenixs_draw():
+    """``drawn_by_torch`` swaps the generator, not the distribution: the same
+    truncated normal, the same standard deviation, the same bounds."""
+    from protenix.openfold_local.model import primitives as openfold
+
+    original = openfold.trunc_normal_init_
+    with pxdesign.drawn_by_torch():
+        assert openfold.trunc_normal_init_ is not original
+        weights = torch.empty(512, 256, device="cuda")
+        openfold.trunc_normal_init_(weights, scale=1.0)
+    assert openfold.trunc_normal_init_ is original
+
+    # Protenix divides by the standard deviation of a standard normal truncated to
+    # [-2, 2] exactly so that what comes OUT has standard deviation sqrt(scale/fan):
+    # the parameter it hands the draw is larger than that by the same factor, and the
+    # support is +-2 of the parameter. Both halves of that are checked here, because
+    # getting the division the wrong way round is the one way this could be wrong.
+    spread = (1.0 / 256) ** 0.5
+    parameter = spread / pxdesign._TRUNCATED_STD
+    assert weights.abs().max().item() <= 2.0 * parameter + 1e-6
+    assert abs(weights.std().item() - spread) < 0.05 * spread
+    assert abs(weights.mean().item()) < 0.02 * spread
+    # the number SciPy would have given for truncnorm.std(a=-2, b=2)
+    assert abs(pxdesign._TRUNCATED_STD - 0.879626) < 1e-5
 
 
 def test_only_the_parts_asked_for_are_moved():
