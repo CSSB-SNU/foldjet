@@ -157,10 +157,10 @@ class DenseSpec:
     #: differ from ``pair_heads`` (Protenix's ``hidden_scale_up`` ties heads to
     #: width / 32, so a narrower trunk has fewer). None: ``pair_heads``.
     trunk_pair_heads: int | None = None
-    #: The trunk's single-track transitions run on the engine `pytorch` backend whatever the plan says
-    #: (`modules/engine/install.py`): Mol-1's trunk single reaches an rms of ~5e4, and the H100 `cuda`
-    #: `Transition` there cost 1UBQ 13 pLDDT against the release's own bf16 (an engine request).
-    reference_trunk_single_transition: bool = False
+    #: The trunk's single-track transitions run on fp32 activations (on the planned backend,
+    #: `modules/engine/install.py`): Mol-1's block 35 has one outlier channel whose bf16-rounded
+    #: LayerNorm output alone moves 1UBQ between pLDDT 74 and 88; fp32 gives 92.4 (release fp32 92.3).
+    fp32_trunk_single_transition: bool = False
     #: Whether the pairformer blocks carry the two pair-axis ATTENTIONS. A
     #: family that folds from a language model keeps only the triangle
     #: multiplications and the transition.
@@ -916,7 +916,7 @@ MOL1 = replace(
     pairmixer_layers=8,
     trunk_pair_channel=320,
     trunk_pair_heads=10,
-    reference_trunk_single_transition=True,
+    fp32_trunk_single_transition=True,
 )
 
 #: ESMFold2 folds from ESM-C, not from an MSA: its trunk is PAIR-ONLY at 256

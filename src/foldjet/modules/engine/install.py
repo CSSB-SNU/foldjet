@@ -10,13 +10,14 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING, Any
 
+import torch
+
 from foldjet.modules.engine.backends import BackendPlan
 from foldjet.modules.engine.policy import apply_plan
 
 if TYPE_CHECKING:
     from collections.abc import Collection
 
-    import torch
     from torch import nn
 
 
@@ -59,7 +60,7 @@ def install_engine(
     if not modules or "engine_modules" in set(skip):
         plan = BackendPlan.make("pytorch", None, plan.unsupported)
     choices = apply_plan(model, plan, _torch.device(device))
-    _pin_reference_single_transitions(model, choices)
+    _fp32_trunk_single_transitions(model, choices)
     # the same plan for engine modules loaded later beside the model (the ESMFold2 language-model tower: models/io/language.py)
     model.foldjet_backend_plan = plan  # pyright: ignore[reportArgumentType]  # plain attribute
     # atom-encoder pooling (PoolAtoms, differentiable since engine 2.5.3)
@@ -72,17 +73,19 @@ def install_engine(
     return model
 
 
-def _pin_reference_single_transitions(
+def _fp32_trunk_single_transitions(
     model: nn.Module, choices: dict[str, dict[str, str | None]]
 ) -> None:
-    """Run the trunk's single-track ``Transition`` modules on ``pytorch`` where the family says so.
+    """Run the trunk's single-track ``Transition`` modules on fp32 activations where the family says so (backend as planned).
 
-    Mol-1's trunk single grows to an rms of ~5e4; on H100 (engine 1.0.3) the ``cuda`` ``Transition`` of the trunk pairformer's single
-    track took 1UBQ's pLDDT from the release's own bf16 87.7 to 74.3, while the engine ``pytorch`` backend at bf16 reads 87.4
-    (``DenseSpec.reference_trunk_single_transition``; an engine request in docs/ENGINE-UNSUPPORTED.md).
+    Mol-1's trunk block 35 single transition has one outlier channel whose LayerNorm output (~149, gamma 7.6) drives the whole
+    expansion: rounding that one value to bf16 (ulp 1) moves 1UBQ between pLDDT 74 and 88 on every bf16 path (engine ``cuda`` 74.3,
+    engine ``pytorch`` 87.6, the release's own bf16 87.7), while fp32 gives 92.4 (the release at fp32: 92.3). No kernel defect: the
+    ``cuda`` module is within the ``pytorch`` error on those inputs. So these modules take fp32 in and return the caller's dtype, on
+    the planned backend (``DenseSpec.fp32_trunk_single_transition``; H100 ``cuda`` at 1024 rows: 17 us bf16, 106 us fp32 IEEE, 26 us TF32).
     """
     spec = getattr(model, "spec", None)
-    if not getattr(spec, "reference_trunk_single_transition", False):
+    if not getattr(spec, "fp32_trunk_single_transition", False):
         return
     evoformer = getattr(model, "evoformer", None)
     if evoformer is None:
@@ -92,8 +95,17 @@ def _pin_reference_single_transitions(
             transition = getattr(block, "single_transition", None)
             if transition is None:
                 continue
-            transition.set_backend("pytorch")
+            transition.forward = _fp32_forward(transition.forward)
             entry = choices.get(f"evoformer.{stack_name}.{i}.single_transition")
             if entry is not None:
-                entry["backend"] = "pytorch"
-                entry["reason"] = "reference_trunk_single_transition"
+                entry["reason"] = "fp32_trunk_single_transition"
+
+
+def _fp32_forward(forward):
+    """``forward`` on fp32 activations with autocast off, the result back in the input's dtype."""
+
+    def run(x: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+        with torch.autocast(x.device.type, enabled=False):
+            return forward(x.float(), *args, **kwargs).to(x.dtype)
+
+    return run

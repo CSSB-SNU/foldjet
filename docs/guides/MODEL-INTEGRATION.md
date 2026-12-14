@@ -1044,12 +1044,13 @@ MSA; wall time of the whole command including model load and kernel warm-up, `el
 | 1UBQ (76 residues) | 87.6 | 0.923 (pTM) | 18 s / 9.7 s |
 | 3PTB (trypsin + Ca + benzamidine) | 70.1 | 0.146 | 19 s / 10.3 s |
 
-The release itself on 1UBQ (no MSA, 10 passes, seeds 0-2): 87.7 at bf16, 92.3 at fp32. **Kernel finding:** before
-`reference_trunk_single_transition` FoldJet read 74.3 here. Bisected by op and then by module: the H100 `cuda` `Transition` of the
-40 trunk pairformer blocks' SINGLE track (d 384, a trunk single of rms ~5e4) alone takes 1UBQ from 87.4 (engine `pytorch` at bf16)
-to 74.3; every other op on `cuda` changes it by under 1.5. Out of the fold, with random weights and inputs, that Transition matches
-the `pytorch` backend, so the trigger is the real activations. Until the engine fixes it, Mol-1 runs those 48 modules on `pytorch`
-(`modules/engine/install.py`); A100 `cuda` read 84.6 before the fix.
+The release itself on 1UBQ (no MSA, 10 passes, seeds 0-2): 87.7 at bf16, 92.3 at fp32. **Precision finding:** with the engine `cuda` modules at bf16 FoldJet read 74.3 here. Bisected to ONE module: the single-track
+`Transition` of trunk block 35. One input channel (|x| ~44 against ~0.8, LayerNorm gamma 7.6 against ~0.03) gives a LayerNorm output
+of ~149 that carries 99.98 % of the expansion, and rounding that one value to bf16 (ulp 1) moves the fold: every bf16 path lands
+between 74 and 88 (engine `cuda` 74.3, engine `pytorch` 87.6, the release 87.7), fp32 gives 92.4 (release fp32 92.3). The `cuda`
+module is within the `pytorch` error on those inputs (no kernel defect; engine regression test
+`tests/gpu/test_transition_outlier_channel_sm90.py`). So Mol-1 runs its 48 trunk single transitions on fp32 activations on the
+planned backend (`DenseSpec.fp32_trunk_single_transition`, `modules/engine/install.py`). The table above predates this change.
 
 Per module on H100 (engine 1.0.3): `cuda` for `TriangleAttention`, `OuterProductMean`, `Transition`, `LayerNorm`, the template
 stack's 64-wide `TriangleMultiplication` and the atom blocks; the guard sends `TriangleMultiplication` 448 / 320,
