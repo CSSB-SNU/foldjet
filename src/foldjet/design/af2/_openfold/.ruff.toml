@@ -1,0 +1,7 @@
+# Vendored OpenFold (Apache-2.0), kept as upstream wrote it apart from the five edits
+# listed in NOTICE.md. Linting it would mean rewriting someone else's code, and every
+# rewrite makes the next upstream diff harder to read, so nothing is checked here.
+line-length = 200
+
+[lint]
+select = []
