@@ -1,0 +1,288 @@
+"""BoltzGen's Pairformer stacks on the engine's pairformer blocks."""
+
+import pytest
+import torch
+
+from foldjet.design import boltzgen
+
+upstream = pytest.importorskip(
+    "boltzgen.model.layers.pairformer",
+    reason="BoltzGen's Pairformer is upstream's (docs/guides/DESIGN.md)",
+)
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="the engine blocks need a CUDA GPU"
+)
+
+#: Two blocks at the release's widths, and a token count that is not a whole tile.
+BLOCKS, D_SINGLE, D_PAIR, HEADS, TOKENS = 2, 384, 128, 16, 37
+
+#: The pair-only stack's widths (``token_distance_module``: d_pair 64).
+D_SMALL = 64
+
+#: The triangle attention's per-head width and head count.
+TRI_WIDTH, TRI_HEADS = 32, 4
+
+
+def _trunk() -> torch.nn.Module:
+    module = upstream.PairformerModule(
+        token_s=D_SINGLE,
+        token_z=D_PAIR,
+        num_blocks=BLOCKS,
+        num_heads=HEADS,
+        pairwise_head_width=TRI_WIDTH,
+        pairwise_num_heads=TRI_HEADS,
+    )
+    return module.cuda().eval()
+
+
+def _pair_only(token_z: int = D_SMALL) -> torch.nn.Module:
+    module = upstream.PairformerNoSeqModule(
+        token_z,
+        num_blocks=BLOCKS,
+        pairwise_head_width=TRI_WIDTH,
+        pairwise_num_heads=TRI_HEADS,
+    )
+    return module.cuda().eval()
+
+
+def _inputs(
+    generator: torch.Generator, token_z: int = D_PAIR, tokens: int = TOKENS
+) -> tuple[torch.Tensor, ...]:
+    kw = {"device": "cuda", "generator": generator}
+    single = torch.randn(1, tokens, D_SINGLE, **kw)
+    pair = torch.randn(1, tokens, tokens, token_z, **kw)
+    mask = torch.ones(1, tokens, device="cuda")
+    mask[:, -3:] = 0  # the run's pad tokens: a mask the blocks must honour
+    return single, pair, mask, mask[:, :, None] * mask[:, None, :]
+
+
+def _relative(ours: torch.Tensor, theirs: torch.Tensor) -> float:
+    ours, theirs = ours.float(), theirs.float()
+    return float(((ours - theirs) ** 2).mean().sqrt() / (theirs**2).mean().sqrt())
+
+
+def _on_meta(stack: torch.nn.Module) -> list[str]:
+    """What the stack is still missing: it is built on the meta device and then tied."""
+    return [
+        name
+        for name, tensor in (*stack.named_parameters(), *stack.named_buffers())
+        if tensor.device.type == "meta"
+    ]
+
+
+def test_the_pair_only_blocks_are_upstreams():
+    """The engine stack on upstream's own weights computes upstream's no-seq block."""
+    module = _pair_only()
+    _, pair, _, pair_mask = _inputs(torch.Generator("cuda").manual_seed(7), D_SMALL)
+    with torch.no_grad():
+        theirs = module(pair, pair_mask)
+        stack = boltzgen.engine_pairformer(module, backend="pytorch")
+        ours = boltzgen._engine_pair_forward(stack, module)(pair, pair_mask)
+    assert ours.shape == theirs.shape
+    assert _relative(ours, theirs) < 1e-6
+
+
+def test_the_trunk_blocks_are_upstreams():
+    """The engine stack computes upstream's full block, pair track and single."""
+    module = _trunk()
+    single, pair, mask, pair_mask = _inputs(torch.Generator("cuda").manual_seed(17))
+    with torch.no_grad():
+        their_single, their_pair = module(single, pair, mask, pair_mask)
+        stack = boltzgen.engine_pairformer(module, backend="pytorch")
+        our_single, our_pair = boltzgen._engine_forward(stack, module)(
+            single, pair, mask, pair_mask
+        )
+    assert (our_single.shape, our_pair.shape) == (their_single.shape, their_pair.shape)
+    assert _relative(our_pair, their_pair) < 1e-6
+    assert _relative(our_single, their_single) < 1e-6
+
+
+def test_the_parameters_are_upstreams_own():
+    """Nothing is copied: every engine leaf lives in upstream's own storage."""
+    module = _trunk()
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    theirs = {p.untyped_storage().data_ptr() for p in module.parameters()}
+    ours = [p.untyped_storage().data_ptr() for p in stack.parameters()]
+    assert _on_meta(stack) == []  # built on meta, every tensor tied to upstream's
+    assert set(ours) <= theirs
+    # one leaf per mapped name, plus the four halves of the two fused projections
+    leaves = len(boltzgen.FULL_BLOCK) + 2 * len(boltzgen.PAIR_BLOCK_FUSED)
+    assert len(ours) == leaves * BLOCKS, (leaves, BLOCKS)
+
+
+def test_the_fused_projections_are_halves_of_upstreams_weight():
+    """``p_in`` / ``g_in`` are read as ``[left | right]``, as views, not copies."""
+    module = _pair_only()
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    theirs = module.layers[0].tri_mul_out.p_in.weight
+    ours = stack.pairformer_blocks[0].tri_multi_outgoing
+    half = theirs.shape[0] // 2
+    assert ours.to_left.weight.data_ptr() == theirs.data_ptr()
+    assert torch.equal(ours.to_left.weight, theirs[:half])
+    assert torch.equal(ours.to_right.weight, theirs[half:])
+    assert ours.to_left.weight.is_contiguous()
+    assert ours.to_right.weight.is_contiguous()
+
+
+def test_the_absorbed_pair_norm_bias_does_not_change_the_answer():
+    """The single attention's pair-norm offset cancels in the softmax, so the engine's
+    block, which has no parameter for it, still computes upstream's block."""
+    module = _trunk()
+    assert boltzgen.ABSORBED == ("attention.proj_z.0.bias",)
+    with torch.no_grad():
+        for layer in module.layers:
+            layer.attention.proj_z[0].bias.normal_(mean=3.0, std=2.0)
+    single, pair, mask, pair_mask = _inputs(torch.Generator("cuda").manual_seed(23))
+    with torch.no_grad():
+        their_single, _ = module(single, pair, mask, pair_mask)
+        stack = boltzgen.engine_pairformer(module, backend="pytorch")
+        our_single, _ = boltzgen._engine_forward(stack, module)(
+            single, pair, mask, pair_mask
+        )
+    assert _relative(our_single, their_single) < 1e-6
+
+
+def test_a_block_it_does_not_know_is_refused():
+    """A module that is not BoltzGen's block raises rather than tying part of it."""
+    module = _pair_only()
+    del module.layers[0].tri_mul_out.g_out
+    with pytest.raises(KeyError, match="not BoltzGen's"):
+        boltzgen.engine_pairformer(module, backend="pytorch")
+
+
+def test_a_post_layer_norm_block_is_refused():
+    """``post_layer_norm`` adds a norm the engine's single track does not have."""
+    module = upstream.PairformerModule(
+        token_s=D_SINGLE,
+        token_z=D_PAIR,
+        num_blocks=1,
+        num_heads=HEADS,
+        pairwise_head_width=TRI_WIDTH,
+        pairwise_num_heads=TRI_HEADS,
+        post_layer_norm=True,
+    ).cuda()
+    with pytest.raises(ValueError, match="post-layer-norm"):
+        boltzgen.engine_pairformer(module, backend="pytorch")
+
+
+def test_a_pair_mask_that_is_not_an_outer_product_is_refused():
+    """The engine's blocks take a ``[B, L]`` residue mask; another pair mask raises."""
+    module = _pair_only()
+    _, pair, _, pair_mask = _inputs(torch.Generator("cuda").manual_seed(29), D_SMALL)
+    pair_mask = pair_mask.clone()
+    pair_mask[0, 0, 1] = 0
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    call = boltzgen._engine_pair_forward(stack, module)
+    with pytest.raises(ValueError, match="not the outer product"):
+        call(pair, pair_mask)
+
+
+def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
+    """``connect`` replaces only the forwards, and puts upstream's back afterwards."""
+
+    class Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pairformer_module = _trunk()
+            self.token_distance_module = torch.nn.Module()
+            self.token_distance_module.pairformer = _pair_only()
+
+    model = Model()
+    trunk = model.pairformer_module
+    small = model.token_distance_module.pairformer
+    single, pair, mask, pair_mask = _inputs(torch.Generator("cuda").manual_seed(13))
+    _, small_pair, _, small_mask = _inputs(
+        torch.Generator("cuda").manual_seed(31), D_SMALL
+    )
+    with torch.no_grad():
+        theirs = trunk(single, pair, mask, pair_mask)
+        their_small = small(small_pair, small_mask)
+        with boltzgen.connect(model, backend="pytorch") as moved:
+            assert moved == dict.fromkeys(boltzgen.PARTS, BLOCKS)
+            ours = trunk(single, pair, mask, pair_mask)
+            assert _relative(ours[0], theirs[0]) < 1e-6
+            assert _relative(ours[1], theirs[1]) < 1e-6
+            assert _relative(small(small_pair, small_mask), their_small) < 1e-6
+        assert _relative(trunk(single, pair, mask, pair_mask)[0], theirs[0]) == 0.0
+        assert _relative(small(small_pair, small_mask), their_small) == 0.0
+
+
+def test_only_the_parts_asked_for_are_moved():
+    """``parts`` moves a subset; an unknown name raises before anything is moved."""
+
+    class Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.pairformer_module = _trunk()
+
+    model = Model()
+    with boltzgen.connect(model, backend="pytorch", parts=["trunk"]) as moved:
+        assert moved == {"trunk": BLOCKS}
+    with pytest.raises(ValueError, match="no part"), boltzgen.connect(
+        model, backend="pytorch", parts=["diffusion"]
+    ):
+        pass
+
+
+def test_a_replayed_stack_computes_what_the_eager_one_does():
+    """``_Graphed`` captures the stack once a shape repeats and replays it."""
+    module = _pair_only()
+    _, pair, _, pair_mask = _inputs(torch.Generator("cuda").manual_seed(41), D_SMALL)
+    residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    run = boltzgen._Graphed(stack)
+    with torch.no_grad():
+        eager = stack(pair, residue)
+        # CAPTURE_AFTER calls of the same shape, then the replay
+        for _ in range(boltzgen.CAPTURE_AFTER):
+            run(pair.contiguous(), residue.contiguous())
+        replayed = run(pair.contiguous(), residue.contiguous())
+    if run.off:
+        pytest.skip(f"this card declined the capture ({run.off})")
+    assert run.graphs, "a repeated shape should have been captured"
+    assert _relative(replayed, eager) < 1e-6
+    # a second shape evicts nothing until MAX_GRAPHS is full, and never grows past it
+    other = pair[:, :-8, :-8].contiguous()
+    with torch.no_grad():
+        for _ in range(boltzgen.CAPTURE_AFTER + 1):
+            run(other, residue[:, :-8].contiguous())
+    assert len(run.graphs) <= boltzgen.MAX_GRAPHS
+
+
+def test_a_checkpoint_swap_carries_into_the_connected_stack():
+    """A design run swaps checkpoints mid-run with ``load_state_dict``, which writes
+    into upstream's own parameters: the tied stack follows without re-connecting."""
+    module = _pair_only()
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    other = _pair_only()
+    module.load_state_dict(other.state_dict())
+    _, pair, _, pair_mask = _inputs(torch.Generator("cuda").manual_seed(43), D_SMALL)
+    with torch.no_grad():
+        theirs = module(pair, pair_mask)
+        ours = boltzgen._engine_pair_forward(stack, module)(pair, pair_mask)
+    assert _relative(ours, theirs) < 1e-6
+
+
+def test_the_stack_takes_upstreams_train_eval_mode():
+    """nn.Module's default is train; upstream's stack is in eval, and so is ours."""
+    module = _pair_only()
+    assert not module.training
+    assert not boltzgen.engine_pairformer(module, backend="pytorch").training
+    module.train()
+    assert boltzgen.engine_pairformer(module, backend="pytorch").training
+
+
+def test_the_graphs_are_off_on_the_pytorch_backend_by_default():
+    """``_runner`` only wraps a kernel backend: the reference path stays plain."""
+    module = _pair_only()
+    stack = boltzgen.engine_pairformer(module, backend="pytorch")
+    assert boltzgen._runner(stack, graphs=True) is stack
+    assert boltzgen._runner(stack, graphs=False) is stack
+
+
+def test_the_backend_table_is_the_measured_cards():
+    """``auto`` never silently falls back: an unmeasured card raises."""
+    assert boltzgen._BACKENDS == {(9, 0): "cuda", (12, 0): "triton"}
+    assert boltzgen.backend_for_this_gpu() == boltzgen._BACKENDS[
+        torch.cuda.get_device_capability()
+    ]

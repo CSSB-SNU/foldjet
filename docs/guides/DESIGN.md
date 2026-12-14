@@ -350,3 +350,129 @@ path, as two bf16 implementations of a diffusion sampler do, and the designs of 
 
 Not checked yet: the designs' quality against upstream's (the filtering pipeline needs AF2 and JAX), other targets and
 lengths, other cards, and training.
+
+## Design binders (BoltzGen)
+
+BoltzGen ([HannesStark/boltzgen](https://github.com/HannesStark/boltzgen), MIT) designs a binder by running a Boltz-2 trunk
+over the design spec (`recycling_steps` times, 4 by default) and then sampling coordinates with a fully fused, CUDA-graphed
+diffusion module. Its layers *are* Boltz-2's, which the engine already has, so `foldjet.design.boltzgen.connect` puts the
+trunk's two Pairformer stacks on `foldjet_engine.modules.pairformer` (`Pairformer`, `model="boltz2"`):
+
+| part | upstream's module | blocks | the engine's stack |
+|---|---|---|---|
+| `trunk` | `pairformer_module` (`PairformerModule`) | 64 | `Pairformer`, `d_pair` 128, single track `d_single` 384, 16 heads |
+| `token_distance` | `token_distance_module.pairformer` (`PairformerNoSeqModule`) | 2 | the same, pair only (`d_single = 0`), `d_pair` 64 |
+
+```python
+from foldjet.design import boltzgen
+
+with boltzgen.connect(model) as moved:   # model: upstream's Boltz LightningModule
+    ...                                  # upstream's trunk, now on the engine
+```
+
+or, for a whole run of upstream's CLI (it builds the models itself):
+
+```python
+boltzgen.design(["run", "target.yaml", "--output", "out", "--steps", "design"])
+```
+
+The blocks share upstream's parameter objects, so the release's weights are what run and nothing is copied, and only the
+modules' `forward` is replaced: upstream's featuriser, input embedder, MSA module, recycling, diffusion sampler, inverse
+folding and output files are its own. A design run swaps checkpoints half way through with `load_state_dict`, which writes
+into those same parameters, so the connected stack follows the swap without re-connecting.
+
+Two places where upstream's layout is not the engine's module tree:
+
+* the triangle multiplication fuses each gated projection as one `Linear(c, 2c)` read as the blocks `[left | right]`, where
+  the engine keeps two `Linear(c, c)`. Those two are **views** of upstream's weight (`weight[:c]`, `weight[c:]`, both
+  contiguous rows), so it is still the release's storage that runs -- this is the one thing that is not literally upstream's
+  own `Parameter` object;
+* the single attention's pair bias is `Linear(LayerNorm(z))`, and the engine's `AttentionPairBias` builds that LayerNorm
+  without a bias, because the bias adds the same constant to every logit of a head and cancels in the softmax. It is the
+  only upstream leaf the connector does not map, and it is named in `boltzgen.ABSORBED` rather than skipped silently; every
+  other leaf of either side must map or `engine_pairformer` raises.
+
+Tokens are padded up to a multiple of 64 (`boltzgen.BUCKET`) before a kernel backend's blocks and the padding masked out of
+every update's keys, as the folding path pads its buckets; a padded call is bit-equal to the unpadded one on the `pytorch`
+backend. On a kernel backend the whole block is bf16. Upstream's pair track is bf16 too (its trunk is a bf16 autocast region
+that keeps only the residual in fp32), but its **single** track is deliberately fp32 (`autocast(enabled=False)`), and the
+engine's H100 block has no mixed schedule -- its triangle multiplications are bf16 by policy and its `AttentionPairBias`
+takes bf16 activations or fp32 ones with fp32 parameters, not one of each. So the connector moves the single track to bf16
+as well, which is the largest part of the drift measured below.
+
+Upstream's own Pairformer is already CUDA-graphed (`pairformer_graphs=2`), and those graphs buy it 2 %: it is not
+launch-bound. The engine's blocks are fast enough per launch that the same 64-block call *is*, so `connect` replays each
+stack from a CUDA graph of its own once a shape repeats (`boltzgen.MAX_GRAPHS`, `CAPTURE_AFTER`; `graphs=False` turns it
+off). That is where most of the saving is.
+
+### Checked
+
+H100, released weights (`boltzgen-1`, `boltzgen1_diverse` + `boltzgen1_adherence`), upstream's quick-start target
+`example/vanilla_protein/1g13prot.yaml`, `--steps design --diffusion_batch_size 4 --devices 1 --no_subprocess`, upstream's
+own defaults otherwise (`triton=on, diffusion_graph=on, pairformer_graphs=2`, cuEq kernels).
+
+Where a design run's trunk time goes (16 designs; the first call of each module carries that module's kernel JIT, which is
+why it is given separately):
+
+| module | share of `Boltz.forward` | first call | steady per call |
+|---|---|---|---|
+| `structure_module.sample` (diffusion) | 32.2 % | 1,624 ms | 1,269-2,500 ms |
+| `token_distance_module` | 38.3 % | 7,963 ms | 4-5 ms |
+| `pairformer_module` | 13.7 % | 194 ms | 176-185 ms |
+| `msa_module` | 12.5 % | 994 ms | 12-16 ms |
+| `input_embedder` | 2.6 % | 531 ms | 7-15 ms |
+
+So `pairformer_module` is the trunk's one steady cost, and the only module whose share does not collapse once the kernels
+are warm. The diffusion module is a third of the time and is left alone: it is already a fused Triton + CUDA-graph rollout.
+
+One call of each stack, released weights, a real call's inputs, B = 1 (`L` is the design's own length, padded to the bucket):
+
+| stack | shape | upstream (bf16, triton + cuEq, its graphs) | engine `cuda`, eager | engine `cuda`, replayed |
+|---|---|---|---|---|
+| `pairformer_module` | 64 blocks, L 267 -> 320 | 189.8 ms | 134.2 ms (1.41x) | **63.4 ms (2.99x)** |
+| `pairformer_module` | 64 blocks, L 259 -> 320 | 182.4 ms | 134.2 ms (1.36x) | **63.3 ms (2.88x)** |
+| `token_distance.pairformer` | 2 blocks, L 242 -> 256 | 4.53 ms | 3.04 ms (1.49x) | -- |
+
+Upstream's own graphs are worth 2 % to it (182.4 ms with them, 178.6 ms without), which is why the engine's are worth 2.1x.
+The `triton` backend is 0.96x on the small stack and 0.54x on the trunk: on an H100 the `cuda` backend is the one to use,
+and `backend="auto"` picks it (sm_90 -> `cuda`, sm_120 -> `triton`, anything else raises).
+
+Capturing a shape costs about 0.67 s once (three warm-up passes plus the capture). With the 64-token bucket a target's
+designs fall into very few padded shapes, so in a 16-design run the trunk's 16 calls were 1 first call, 2 captures and 13
+replays -- a mean of 144 ms against upstream's 184 ms -- and a production run (thousands of designs) amortises the captures
+away entirely. In that run `Boltz.forward` went from 2,818 ms to 2,368 ms a call (1.19x).
+
+End to end the design step did **not** move (26.6 s against 26.5 s for 16 designs): the trunk is ~45 % of
+`Boltz.forward`, `Boltz.forward` is about half the step, and the rest is the diffusion sampler, featurisation and writing,
+none of which this touches. The honest summary is that the connector is a 2.9x on the trunk's Pairformer and a 1.19x on the
+trunk, and that a design run is not trunk-bound enough for that to show up at the step level.
+
+Accuracy. Against upstream's own reference composition (`use_kernels=False`, fp32, TF32 off) on released weights and a real
+call's inputs, the engine's `pytorch` backend is upstream's block:
+
+| stack | one block | the whole stack | padded |
+|---|---|---|---|
+| `token_distance.pairformer` (2 blocks) | rms 4.4e-08 | rms 1.19e-07 | rms 1.19e-07 (bit-equal) |
+| `pairformer_module` (64 blocks), pair | rms 1.6e-08 | rms 3.99e-07 | rms 3.99e-07 (bit-equal) |
+| `pairformer_module` (64 blocks), single | rms 2.1e-07 | rms 8.23e-07 | rms 8.23e-07 (bit-equal) |
+
+With TF32 left on, which is BoltzGen's own default, the same comparison is rms 2.0e-07 (one block, pair) and 3.2e-04 (64
+blocks, pair): that is the TF32 GEMM's own rounding at a different tiling, not the mapping, which is why the table above
+turns it off.
+
+The H100 kernels (`cuda`, the default on that card) compute the whole block in bf16, against upstream's default (bf16 pair,
+fp32 single, cuEq + triton kernels):
+
+| stack | pair | single |
+|---|---|---|
+| `token_distance.pairformer` (2 blocks) | rms 3.1e-03, max 1.0e-02 | -- |
+| `pairformer_module` (64 blocks) | rms 2.6e-02, max 6.8e-02 | rms 3.5e-02, max 7.1e-02 |
+
+Two bf16 implementations of a 64-block stack, one of which also moves the single track to bf16; a run from a given seed
+therefore follows a different path and its designs are not upstream's designs.
+
+Needed, none of it installed by FoldJet: the upstream `boltzgen` package (checked with `0.3.2`, commit 2841956) and the
+release checkpoints and molecule cache that upstream's own first run downloads.
+
+Not checked yet: the designs' quality against upstream's, other targets and lengths, other cards, the MSA module and the
+inverse-folding module (neither is connected), the diffusion module (left to upstream's fused rollout), and training.
