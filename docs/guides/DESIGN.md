@@ -1,8 +1,7 @@
 # Design models
 
 Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training** and
-**PXDesign's token diffusion transformer** (below). Not connected: MPNN sequence generation (autoregressive sampling),
-PXDesign's atom attention, BoltzGen, BindCraft.
+**PXDesign binder design** (below). Not connected: MPNN sequence generation (autoregressive sampling), BoltzGen, BindCraft.
 
 ## Engine
 
@@ -265,20 +264,37 @@ Not checked yet: more than one GPU, other cards, long runs, and the quality of a
 
 PXDesign ([bytedance/PXDesign](https://github.com/bytedance/PXDesign), Apache-2.0) designs a binder by diffusion alone: its
 release holds no trunk, only a condition embedder (1.2 M parameters, run once a design) and a Protenix diffusion module
-(137.8 M) that the sampler runs `N_step` times for every batch of samples. `foldjet.design.pxdesign.connect` puts that
-module's token transformer — 16 blocks, the 48 % of a step — on the engine's `TokenDiTStack("protenix", ...)`, the same blocks
-the engine runs for Protenix folding:
+(137.8 M) that the sampler runs `N_step` times for every batch of samples. `foldjet.design.pxdesign.connect` puts all three
+of that module's transformers on the engine's stacks, the same blocks the engine runs for Protenix folding:
+
+| part | blocks | the engine's stack |
+|---|---|---|
+| `token` | 16 | `TokenDiTStack("protenix", ...)`, the pair the sampler broadcasts over the samples taken once |
+| `encoder_atom` | 4 | `AtomDiTStack("protenix", ...)` over the trunked atom pair, 32 queries x 128 keys |
+| `decoder_atom` | 4 | the same |
 
 ```python
 from foldjet.design import pxdesign
 
-with pxdesign.connect(model):            # model: upstream's ProtenixDesign
+with pxdesign.connect(model) as moved:   # model: upstream's ProtenixDesign
     ...                                  # upstream's sampler, now on the engine
 ```
 
+or, for a whole run of upstream's CLI (it builds the model itself):
+
+```
+foldjet design binder -- infer -i target.yaml -o out --N_sample 16 --dtype bf16
+```
+
 The blocks share upstream's parameter objects, so the release's weights are what run and nothing is copied, and only the
-module's `forward` is replaced: upstream's data pipeline, conditioning, atom attention, sampler and output files are its own.
-Tokens are padded up to a whole tile of 128 and the padding masked out of the keys, as the folding path pads its buckets.
+modules' `forward` is replaced: upstream's data pipeline, conditioning, atom pair construction, sampler and output files are
+its own. Tokens are padded up to a whole tile of 128 and the padding masked out of the keys, as the folding path pads its
+buckets; the atoms need no padding (the atom blocks window them themselves).
+
+The atom blocks hoist one pair bias for all the samples of a call. Upstream builds the trunked atom pair from the reference
+features, the trunk single and the trunk pair, all of which the sampler expands over the samples, so the pair it writes
+repeats over them -- but as a written tensor, not as a broadcast view, so the connector checks the repetition on every call
+and refuses a pair that differs between samples rather than assuming it.
 
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
@@ -286,20 +302,22 @@ Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` 
 ### Checked
 
 H100, released weights (`pxdesign_v0.1.0`), upstream's quick-start target (PD-L1, 196 tokens, 1,250 atoms, an 80-residue
-binder), `--dtype bf16`, the whole diffusion loop timed on the GPU:
+binder), `--dtype bf16`, 200 steps, one seed, the whole diffusion loop timed on the GPU:
 
-| samples x steps | upstream | with the engine's token blocks |
-|---|---|---|
-| 16 x 200 | 23.31 s | **13.88 s** |
-| 64 x 200 | 91.35 s | **53.75 s** |
+| samples x steps | upstream | token blocks | token + atom blocks |
+|---|---|---|---|
+| 16 x 200 | 23.28 s | 13.81 s | **6.79 s** (3.43x) |
+| 64 x 200 | 91.72 s | 53.84 s | **23.08 s** (3.97x) |
 
-Where a step goes, upstream (16 samples, one call of the diffusion module, 57.8 ms): token transformer 27.9 ms (48 %), atom
-attention encoder 14.9 ms (26 %), decoder 12.8 ms (22 %), conditioning 1.9 ms (3 %). The atom attention is still upstream's.
+Where a step went before (16 samples, one call of the diffusion module, 58.1 ms): token transformer 28.0 ms (48 %), atom
+attention encoder 15.1 ms (26 %, of which its atom transformer 12.8), decoder 12.8 ms (22 %, of which 12.8), conditioning
+1.9 ms (3 %). What is left upstream's is the pair construction of the encoder (2.3 ms) and the conditioning.
 
-On one call of the token transformer with the released weights, the engine stack on its `pytorch` backend is upstream's own
-block to a relative rms of 1e-6 (fp32 and bf16 alike). The H100 kernels (`cuda`, the default on that card) compute in bf16
-whatever the input dtype, at a relative rms of 1.2e-3 against upstream — so a sampling trajectory from a given seed follows a
-different path, as two bf16 implementations of a diffusion sampler do, and the designs of a seed are not upstream's designs.
+On one call of each transformer with the released weights and a real step's inputs, the engine stack on its `pytorch` backend
+is upstream's own block to a relative rms of 1e-6 (token), 2e-6 (encoder atom) and 1e-6 (decoder atom). The H100 kernels
+(`cuda`, the default on that card) compute in bf16 whatever the input dtype, at a relative rms against upstream of 1.2e-3
+(token), 1.6e-4 (encoder atom) and 1.0e-4 (decoder atom) -- so a sampling trajectory from a given seed follows a different
+path, as two bf16 implementations of a diffusion sampler do, and the designs of a seed are not upstream's designs.
 
 Not checked yet: the designs' quality against upstream's (the filtering pipeline needs AF2 and JAX), other targets and
-lengths, other cards, and PXDesign's atom attention.
+lengths, other cards, and training.

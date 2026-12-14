@@ -487,3 +487,40 @@ def mpnn_train_command(
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
     return 0
+
+
+@design.command(
+    "binder",
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
+@click.option(
+    "--backend",
+    default="auto",
+    show_default=True,
+    type=click.Choice(["auto", "cuda", "triton", "pytorch"]),
+    help="Engine backend of the diffusion transformers (auto: this card's).",
+)
+@click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
+def binder_command(*, backend: str, arguments: tuple[str, ...]) -> int:
+    """Design binders with PXDesign, its diffusion transformers on the engine.
+
+    ARGUMENTS are upstream's own (``pxdesign infer ...``), passed through untouched:
+
+        foldjet design binder -- infer -i target.yaml -o out --N_sample 16
+
+    PXDesign (ByteDance, Apache-2.0) and its release must be installed; the engine runs
+    its token transformer and the atom transformers of the atom attention encoder and
+    decoder, and upstream does the rest, including the output files.
+    """
+    try:
+        from foldjet.design import pxdesign
+
+        moved = pxdesign.design(arguments, backend=backend)
+    except ImportError as error:
+        msg = f"PXDesign is not installed in this environment ({error})"
+        raise click.ClickException(msg) from error
+    except (OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    for model in moved:
+        click.echo(f"engine: {json.dumps(model)}", err=True)
+    return 0

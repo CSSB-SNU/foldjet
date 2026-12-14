@@ -1,4 +1,4 @@
-"""PXDesign's token diffusion transformer on the engine's blocks."""
+"""PXDesign's token and atom diffusion transformers on the engine's blocks."""
 
 import pytest
 import torch
@@ -7,7 +7,7 @@ from foldjet.design import pxdesign
 
 upstream = pytest.importorskip(
     "protenix.model.modules.transformer",
-    reason="PXDesign's token transformer is upstream's (docs/guides/DESIGN.md)",
+    reason="PXDesign's transformers are upstream's (docs/guides/DESIGN.md)",
 )
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="the engine blocks need a CUDA GPU"
@@ -16,10 +16,25 @@ pytestmark = pytest.mark.skipif(
 #: Two blocks at the release's widths, and a token count that is not a whole tile.
 BLOCKS, D_SINGLE, D_COND, D_PAIR, HEADS, TOKENS, SAMPLES = 2, 768, 384, 128, 16, 196, 3
 
+#: The atom blocks' widths, and an atom count that is not a whole query window.
+D_ATOM, D_ATOMPAIR, ATOM_HEADS, ATOMS = 128, 16, 4, 100
+
 
 def _module() -> torch.nn.Module:
     module = upstream.DiffusionTransformer(
         c_a=D_SINGLE, c_s=D_COND, c_z=D_PAIR, n_blocks=BLOCKS, n_heads=HEADS
+    )
+    return module.cuda().eval()
+
+
+def _atom_module(keys: int = pxdesign.KEYS) -> torch.nn.Module:
+    module = upstream.AtomTransformer(
+        c_atom=D_ATOM,
+        c_atompair=D_ATOMPAIR,
+        n_blocks=BLOCKS,
+        n_heads=ATOM_HEADS,
+        n_queries=pxdesign.QUERIES,
+        n_keys=keys,
     )
     return module.cuda().eval()
 
@@ -30,6 +45,16 @@ def _inputs(generator: torch.Generator) -> tuple[torch.Tensor, ...]:
     s = torch.randn(SAMPLES, TOKENS, D_COND, **kw)
     pair = torch.randn(TOKENS, TOKENS, D_PAIR, **kw)
     return a, s, pair.expand(SAMPLES, TOKENS, TOKENS, D_PAIR)
+
+
+def _atom_inputs(generator: torch.Generator) -> tuple[torch.Tensor, ...]:
+    kw = {"device": "cuda", "generator": generator}
+    windows = -(-ATOMS // pxdesign.QUERIES)
+    q = torch.randn(SAMPLES, ATOMS, D_ATOM, **kw)
+    c = torch.randn(SAMPLES, ATOMS, D_ATOM, **kw)
+    shape = (windows, pxdesign.QUERIES, pxdesign.KEYS, D_ATOMPAIR)
+    # upstream writes the same pair for every sample, as the encoder builds it
+    return q, c, torch.randn(*shape, **kw).expand(SAMPLES, *shape).contiguous()
 
 
 def _relative(ours: torch.Tensor, theirs: torch.Tensor) -> float:
@@ -48,6 +73,18 @@ def test_the_engine_blocks_are_upstreams():
     assert _relative(ours, theirs) < 1e-5
 
 
+def test_the_engine_atom_blocks_are_upstreams():
+    """The engine atom stack computes upstream's windowed atom block."""
+    module = _atom_module()
+    q, c, p = _atom_inputs(torch.Generator("cuda").manual_seed(17))
+    with torch.no_grad():
+        theirs = module(q, c, p)
+        stack = pxdesign.engine_atom_transformer(module, backend="pytorch")
+        ours = pxdesign._engine_atom_forward(stack, module)(q, c, p)
+    assert ours.shape == theirs.shape
+    assert _relative(ours, theirs) < 1e-5
+
+
 def test_the_parameters_are_upstreams_own():
     """Nothing is copied: the stack trains and runs on upstream's parameter objects."""
     module = _module()
@@ -59,12 +96,31 @@ def test_the_parameters_are_upstreams_own():
     assert set(ours) <= theirs
 
 
+def test_the_atom_parameters_are_upstreams_own():
+    """The atom stack, with its K / V AdaLN, also runs upstream's own parameters."""
+    module = _atom_module()
+    stack = pxdesign.engine_atom_transformer(module, backend="pytorch")
+    theirs = {p.data_ptr() for p in module.parameters()}
+    ours = [p.data_ptr() for p in stack.parameters()]
+    leaves = len(pxdesign.ATOM_BLOCK)
+    assert leaves == len(pxdesign.TOKEN_BLOCK) + 4  # the K / V AdaLN
+    assert len(ours) == leaves * BLOCKS, (leaves, BLOCKS)
+    assert set(ours) <= theirs
+
+
 def test_a_block_it_does_not_know_is_refused():
     """A module that is not PXDesign's block raises rather than tying part of it."""
     module = _module()
     del module.blocks[0].attention_pair_bias.attention.linear_g
-    with pytest.raises(KeyError, match="not PXDesign's diffusion block"):
+    with pytest.raises(KeyError, match="not PXDesign's token block"):
         pxdesign.engine_token_transformer(module, backend="pytorch")
+
+
+def test_an_atom_window_it_does_not_know_is_refused():
+    """The engine's atom blocks are the 32 x 128 window; another one raises."""
+    module = _atom_module(keys=64)
+    with pytest.raises(ValueError, match="32 x 128 window"):
+        pxdesign.engine_atom_transformer(module, backend="pytorch")
 
 
 def test_a_pair_that_differs_per_sample_is_refused():
@@ -77,8 +133,58 @@ def test_a_pair_that_differs_per_sample_is_refused():
         call(a, s, z.contiguous())
 
 
+def test_an_atom_pair_that_differs_per_sample_is_refused():
+    """The atom blocks hoist one bias over the samples; a per-sample pair raises."""
+    module = _atom_module()
+    q, c, p = _atom_inputs(torch.Generator("cuda").manual_seed(29))
+    p = p.clone()
+    p[-1] += 1.0
+    stack = pxdesign.engine_atom_transformer(module, backend="pytorch")
+    call = pxdesign._engine_atom_forward(stack, module)
+    with pytest.raises(ValueError, match="differs between them"):
+        call(q, c, p)
+
+
+def test_an_atom_pair_of_the_wrong_trunk_is_refused():
+    """A trunked atom pair whose windows do not go with the atoms raises."""
+    module = _atom_module()
+    q, c, p = _atom_inputs(torch.Generator("cuda").manual_seed(19))
+    stack = pxdesign.engine_atom_transformer(module, backend="pytorch")
+    call = pxdesign._engine_atom_forward(stack, module)
+    with pytest.raises(ValueError, match="must be"):
+        call(q, c, p[:, :-1])
+
+
 def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
-    """``connect`` replaces only the forward, and puts upstream's back afterwards."""
+    """``connect`` replaces only the forwards, and puts upstream's back afterwards."""
+
+    class Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.diffusion_module = torch.nn.Module()
+            self.diffusion_module.diffusion_transformer = _module()
+            for side in ("encoder", "decoder"):
+                part = torch.nn.Module()
+                part.atom_transformer = _atom_module()
+                setattr(self.diffusion_module, f"atom_attention_{side}", part)
+
+    model = Model()
+    module = model.diffusion_module.diffusion_transformer
+    atom = model.diffusion_module.atom_attention_encoder.atom_transformer
+    a, s, z = _inputs(torch.Generator("cuda").manual_seed(13))
+    q, c, p = _atom_inputs(torch.Generator("cuda").manual_seed(23))
+    with torch.no_grad():
+        theirs, their_atoms = module(a, s, z), atom(q, c, p)
+        with pxdesign.connect(model, backend="pytorch") as moved:
+            assert moved == dict.fromkeys(pxdesign.PARTS, BLOCKS)
+            assert _relative(module(a, s, z), theirs) < 1e-5
+            assert _relative(atom(q, c, p), their_atoms) < 1e-5
+        assert _relative(module(a, s, z), theirs) == 0.0
+        assert _relative(atom(q, c, p), their_atoms) == 0.0
+
+
+def test_only_the_parts_asked_for_are_moved():
+    """``parts`` moves a subset; an unknown name raises before anything is moved."""
 
     class Model(torch.nn.Module):
         def __init__(self) -> None:
@@ -87,11 +193,9 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
             self.diffusion_module.diffusion_transformer = _module()
 
     model = Model()
-    module = model.diffusion_module.diffusion_transformer
-    a, s, z = _inputs(torch.Generator("cuda").manual_seed(13))
-    with torch.no_grad():
-        theirs = module(a, s, z)
-        with pxdesign.connect(model, backend="pytorch") as blocks:
-            assert blocks == BLOCKS
-            assert _relative(module(a, s, z), theirs) < 1e-5
-        assert _relative(module(a, s, z), theirs) == 0.0
+    with pxdesign.connect(model, backend="pytorch", parts=["token"]) as moved:
+        assert moved == {"token": BLOCKS}
+    with pytest.raises(ValueError, match="no part"), pxdesign.connect(
+        model, backend="pytorch", parts=["trunk"]
+    ):
+        pass

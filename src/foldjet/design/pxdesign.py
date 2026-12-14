@@ -1,23 +1,27 @@
-"""PXDesign (ByteDance, Apache-2.0) with its token diffusion transformer on the engine.
+"""PXDesign (ByteDance, Apache-2.0) with its diffusion transformers on the engine.
 
 PXDesign designs a binder by diffusion alone: its release holds no trunk, only the
 condition embedder (1.2 M parameters, once a design) and a Protenix diffusion module
-(137.8 M), which the sampler runs ``N_step`` times for every batch of samples.
-Measured
+(137.8 M), which the sampler runs ``N_step`` times for every batch of samples. Measured
 on an H100 at the quick-start target (196 tokens, 1,250 atoms, 16 samples), one call of
-that module takes 57.8 ms, of which the token transformer is 27.9 ms (48 %), the atom
-attention encoder and decoder 14.9 and 12.8 ms, and the conditioning 1.9 ms.
+that module takes 58.1 ms: the token transformer 28.0 ms (48 %), the atom attention
+encoder 15.1 and the decoder 12.8 (of which their atom transformers are 12.8 and 12.8),
+the conditioning 1.9.
 
-:func:`engine_token_transformer` puts the token transformer's 16 blocks on the engine's
-``TokenDiTStack("protenix", ...)``: the same blocks the engine runs for Protenix
-folding,
-with its kernels and its hoisted pair bias. The blocks share upstream's parameters (no
-copy), so the release's weights are what they run, and :func:`connect` only replaces the
-module's ``forward``: upstream's data pipeline, conditioning, atom attention,
-sampler and
-output files are untouched.
+The connector puts all three transformers on the engine's stacks -- the same blocks the
+engine runs for Protenix folding, with its kernels:
 
-The atom attention encoder and decoder (the other 48 %) are still upstream's.
+* :func:`engine_token_transformer`: the 16 token blocks on
+  ``TokenDiTStack("protenix", ...)``, the pair the sampler broadcasts over the samples
+  taken once and its bias hoisted over them;
+* :func:`engine_atom_transformer`: the 3 + 3 atom blocks of the encoder and the decoder
+  on ``AtomDiTStack("protenix", ...)``, over the trunked atom pair the encoder builds
+  (``[n_window, 32, 128, 16]``, the clipped 128-key window: ``AtomDiTProtenix``'s own),
+  the one pair of the samples hoisted over them (:func:`_one_trunked_pair`).
+
+The blocks share upstream's parameters (no copy), so the release's weights are what they
+run, and :func:`connect` only replaces the modules' ``forward``: upstream's data
+pipeline, conditioning, pair construction, sampler and output files are untouched.
 """
 
 from __future__ import annotations
@@ -28,7 +32,7 @@ from typing import TYPE_CHECKING
 import torch
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping, Sequence
 
 #: One block's parameters: PXDesign's own leaf names (Protenix's
 #: ``DiffusionTransformerBlock``) and the engine block's (``TokenDiTProtenix``). The
@@ -55,6 +59,16 @@ _ATTENTION = {
     "linear_a_last.bias": "to_scale.bias",
 }
 
+#: An atom block's second adaptive LayerNorm, on the keys and values. Protenix chains it
+#: after the query's (``kv = layernorm_kv(a=layernorm_a(a, s), s)``), which is what
+#: ``AtomDiTProtenix`` does (``kv_norm = "chained"``).
+_ATTENTION_KV = {
+    "layernorm_kv.layernorm_s.weight": "ada_ln_kv.ln_cond.weight",
+    "layernorm_kv.linear_s.weight": "ada_ln_kv.to_scale.weight",
+    "layernorm_kv.linear_s.bias": "ada_ln_kv.to_scale.bias",
+    "layernorm_kv.linear_nobias_s.weight": "ada_ln_kv.to_bias.weight",
+}
+
 _TRANSITION = {
     "adaln.layernorm_s.weight": "ada_ln_in.ln_cond.weight",
     "adaln.linear_s.weight": "ada_ln_in.to_scale.weight",
@@ -67,24 +81,41 @@ _TRANSITION = {
     "linear_s.bias": "to_scale.bias",
 }
 
-TOKEN_BLOCK = {
-    **{
-        f"attention_pair_bias.{theirs}": f"attention.{ours}"
-        for theirs, ours in _ATTENTION.items()
-    },
-    **{
-        f"conditioned_transition_block.{theirs}": f"transition.{ours}"
-        for theirs, ours in _TRANSITION.items()
-    },
-}
+
+def _block_map(attention: Mapping[str, str]) -> dict[str, str]:
+    return {
+        **{
+            f"attention_pair_bias.{theirs}": f"attention.{ours}"
+            for theirs, ours in attention.items()
+        },
+        **{
+            f"conditioned_transition_block.{theirs}": f"transition.{ours}"
+            for theirs, ours in _TRANSITION.items()
+        },
+    }
 
 
-#: Tokens are padded up to a multiple of this before the blocks: the H100 inference
-#: kernels run whole tiles of 128 queries.
+#: The token block's leaves (``DiffusionTransformerBlock``, self attention).
+TOKEN_BLOCK = _block_map(_ATTENTION)
+
+#: The atom block's leaves: the token block's, and the K / V AdaLN that
+#: ``cross_attention_mode`` adds.
+ATOM_BLOCK = _block_map({**_ATTENTION, **_ATTENTION_KV})
+
+
+#: Tokens are padded up to a multiple of this before the token blocks: the H100
+#: inference kernels run whole tiles of 128 queries.
 BUCKET = 128
 
 #: What a pair holds without a leading sample axis: ``(L, L, d_pair)``.
 _PAIR_DIMS = 3
+
+#: What the trunked atom pair holds without a leading sample axis:
+#: ``(n_window, 32, 128, d_pair)``.
+_ATOM_PAIR_DIMS = 4
+
+#: The atom blocks' window: 32 queries attending to 128 keys.
+QUERIES, KEYS = 32, 128
 
 
 def _shape(module: torch.nn.Module) -> tuple[int, int, int, int, int]:
@@ -97,25 +128,56 @@ def _shape(module: torch.nn.Module) -> tuple[int, int, int, int, int]:
     return len(blocks), query.shape[0], cond.shape[1], bias.shape[1], bias.shape[0]
 
 
-#: CUDA capability -> the engine backend of the token blocks. The same table the RFD4
-#: trunk keeps (:data:`foldjet.design.rfd4._BACKENDS`): the cards these blocks were
-#: measured on.
+#: CUDA capability -> the engine backend of the blocks. The same table the RFD4 trunk
+#: keeps (:data:`foldjet.design.rfd4._BACKENDS`): the cards these blocks were measured
+#: on.
 _BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
 
 
 def backend_for_this_gpu() -> str:
     """The engine backend measured for the visible card (H100, RTX 5090)."""
     if not torch.cuda.is_available():
-        msg = "the engine token transformer needs a CUDA GPU"
+        msg = "the engine diffusion transformers need a CUDA GPU"
         raise ValueError(msg)
     capability = torch.cuda.get_device_capability()
     if capability not in _BACKENDS:
         msg = (
-            f"no engine token transformer for CUDA capability {capability} "
+            f"no engine diffusion transformer for CUDA capability {capability} "
             "(supported: H100, RTX 5090)"
         )
         raise ValueError(msg)
     return _BACKENDS[capability]
+
+
+def _tie(
+    stack: torch.nn.Module,
+    blocks: Sequence[torch.nn.Module],
+    leaves: Mapping[str, str],
+    what: str,
+) -> None:
+    """Make every parameter of ``stack``'s blocks upstream's own object (no copy)."""
+    for index, block in enumerate(blocks):
+        theirs = dict(block.named_parameters())
+        ours = stack.blocks[index]
+        named = dict(ours.named_parameters())
+        if set(theirs) != set(leaves):
+            unknown = sorted(set(theirs) - set(leaves))
+            missing = sorted(set(leaves) - set(theirs))
+            msg = (
+                f"block {index} is not PXDesign's {what} block: "
+                f"unmapped {unknown}, absent {missing}"
+            )
+            raise KeyError(msg)
+        for their_name, our_name in leaves.items():
+            source, target = theirs[their_name], named[our_name]
+            if source.shape != target.shape:
+                msg = (
+                    f"block {index} {their_name} -> {our_name}: "
+                    f"{tuple(source.shape)} against {tuple(target.shape)}"
+                )
+                raise ValueError(msg)
+            owner, _, leaf = our_name.rpartition(".")
+            ours.get_submodule(owner)._parameters[leaf] = source  # noqa: SLF001
 
 
 def engine_token_transformer(
@@ -123,12 +185,11 @@ def engine_token_transformer(
 ) -> torch.nn.Module:
     """The engine stack for upstream's ``DiffusionTransformer``, sharing its parameters.
 
-    ``module``: PXDesign's ``diffusion_module.diffusion_transformer``. Every
-    parameter of
-    the returned stack IS upstream's parameter object, so the release's weights are what
-    runs and nothing is copied; a leaf either module has and the other does not
-    raises.
-    ``backend``: ``"auto"`` is :func:`backend_for_this_gpu`, else an engine backend.
+    ``module``: PXDesign's ``diffusion_module.diffusion_transformer``. Every parameter
+    of the returned stack IS upstream's parameter object, so the release's weights are
+    what runs and nothing is copied; a leaf either module has and the other does not
+    raises. ``backend``: ``"auto"`` is :func:`backend_for_this_gpu`, else an engine
+    backend.
     """
     from foldjet_engine.modules.dit_stack import TokenDiTStack
 
@@ -142,28 +203,40 @@ def engine_token_transformer(
         n_head=n_head,
         backend=backend_for_this_gpu() if backend == "auto" else backend,
     )
-    for index, block in enumerate(module.blocks):
-        theirs = dict(block.named_parameters())
-        ours = stack.blocks[index]
-        named = dict(ours.named_parameters())
-        if set(theirs) != set(TOKEN_BLOCK):
-            unknown = sorted(set(theirs) - set(TOKEN_BLOCK))
-            missing = sorted(set(TOKEN_BLOCK) - set(theirs))
-            msg = (
-                f"block {index} is not PXDesign's diffusion block: "
-                f"unmapped {unknown}, absent {missing}"
-            )
-            raise KeyError(msg)
-        for their_name, our_name in TOKEN_BLOCK.items():
-            source, target = theirs[their_name], named[our_name]
-            if source.shape != target.shape:
-                msg = (
-                    f"block {index} {their_name} -> {our_name}: "
-                    f"{tuple(source.shape)} against {tuple(target.shape)}"
-                )
-                raise ValueError(msg)
-            owner, _, leaf = our_name.rpartition(".")
-            ours.get_submodule(owner)._parameters[leaf] = source  # noqa: SLF001
+    _tie(stack, module.blocks, TOKEN_BLOCK, "token")
+    return stack
+
+
+def engine_atom_transformer(
+    module: torch.nn.Module, *, backend: str = "auto"
+) -> torch.nn.Module:
+    """The engine stack for upstream's ``AtomTransformer``, sharing its parameters.
+
+    ``module``: the ``atom_transformer`` of PXDesign's atom attention encoder or
+    decoder. Its window must be Protenix's 32 x 128, which is what the engine's
+    ``AtomDiTProtenix`` block has (with its clipped key window, ``key_window="pad"``).
+    As in :func:`engine_token_transformer`, the stack runs upstream's own parameters.
+    """
+    from foldjet_engine.modules.dit_stack import AtomDiTStack
+
+    if (module.n_queries, module.n_keys) != (QUERIES, KEYS):
+        msg = (
+            f"the engine atom blocks take a {QUERIES} x {KEYS} window, upstream's is "
+            f"{module.n_queries} x {module.n_keys}"
+        )
+        raise ValueError(msg)
+    inner = module.diffusion_transformer
+    n_blocks, d_single, d_cond, d_pair, n_head = _shape(inner)
+    stack = AtomDiTStack(
+        "protenix",
+        n_blocks,
+        d_single=d_single,
+        d_cond=d_cond,
+        d_pair=d_pair,
+        n_head=n_head,
+        backend=backend_for_this_gpu() if backend == "auto" else backend,
+    )
+    _tie(stack, inner.blocks, ATOM_BLOCK, "atom")
     return stack
 
 
@@ -209,20 +282,166 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     return forward
 
 
-@contextlib.contextmanager
-def connect(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[int]:
-    """Run ``model``'s token diffusion transformer on the engine for the duration.
+def _one_trunked_pair(pair: torch.Tensor) -> torch.Tensor:
+    """The one ``[1, n_window, 32, 128, d_pair]`` the samples of a call share.
 
-    ``model``: PXDesign's ``ProtenixDesign``. Yields the number of blocks moved. The
-    module object stays upstream's (its parameters, its place in the model): only the
-    ``forward`` that the sampler calls is the engine's, so upstream's conditioning, atom
-    attention, sampler and dumper are untouched.
+    Upstream builds the trunked atom pair from the reference features, the trunk single
+    and the trunk pair, all of which the sampler expands over the samples: the pair that
+    comes out repeats over them, but as a written tensor, not as a broadcast view. The
+    engine's blocks hoist one pair's bias for all the samples, so the repetition is
+    checked here, on every call, rather than assumed.
     """
-    module = model.diffusion_module.diffusion_transformer
-    stack = engine_token_transformer(module, backend=backend)
-    original = module.forward
-    module.forward = _engine_forward(stack, module)
+    if pair.shape[0] == 1 or pair.stride(0) == 0:
+        return pair[:1]
+    if not torch.equal(pair[:1].expand_as(pair), pair):
+        msg = (
+            "the engine atom blocks hoist one pair bias for all the samples, and this "
+            f"call's trunked pair {tuple(pair.shape)} differs between them"
+        )
+        raise ValueError(msg)
+    return pair[:1]
+
+
+def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
+    """Upstream's ``AtomTransformer.forward(q, c, p)`` on the engine's atom stack.
+
+    The samples are the engine's augmentation axis ``A`` over one fold, whose trunked
+    pair is :func:`_one_trunked_pair`. The atoms need no padding (the blocks window
+    them themselves, ``n_window = ceil(N / 32)``), and the keys a window's clip leaves
+    out are off without a mask, as upstream's local bias has them.
+    """
+
+    def forward(q, c, p, *args, **kwargs):  # noqa: ANN001, ANN202
+        del args, kwargs  # chunking and in-place flags are the torch path's own
+        if p.dim() != q.dim() + _PAIR_DIMS - 1:
+            msg = (
+                f"the trunked atom pair {tuple(p.shape)} does not go with the atoms "
+                f"{tuple(q.shape)}"
+            )
+            raise ValueError(msg)
+        lead, atoms, width = q.shape[:-2], q.shape[-2], q.shape[-1]
+        windows = -(-atoms // QUERIES)
+        if tuple(p.shape[-_ATOM_PAIR_DIMS:-1]) != (windows, QUERIES, KEYS):
+            msg = (
+                f"the trunked atom pair must be [..., {windows}, {QUERIES}, {KEYS}, "
+                f"d_pair] for {atoms} atoms, got {tuple(p.shape)}"
+            )
+            raise ValueError(msg)
+        pair = _one_trunked_pair(p.reshape(-1, *p.shape[-_ATOM_PAIR_DIMS:]))
+        single = q.reshape(-1, 1, atoms, width)  # [A=sample, B=1, N, d]
+        cond = c.expand(*q.shape[:-1], c.shape[-1])
+        cond = cond.reshape(-1, 1, atoms, cond.shape[-1])
+        out = stack(single, cond, pair)
+        return out[:, 0].reshape(*lead, atoms, width)
+
+    del upstream
+    return forward
+
+
+#: The transformers :func:`connect` moves: ``name -> (where the module sits under the
+#: diffusion module, the stack builder, the forward)``.
+_PARTS = (
+    ("token", ("diffusion_transformer",), engine_token_transformer, _engine_forward),
+    (
+        "encoder_atom",
+        ("atom_attention_encoder", "atom_transformer"),
+        engine_atom_transformer,
+        _engine_atom_forward,
+    ),
+    (
+        "decoder_atom",
+        ("atom_attention_decoder", "atom_transformer"),
+        engine_atom_transformer,
+        _engine_atom_forward,
+    ),
+)
+
+#: The names :func:`connect` takes.
+PARTS = tuple(name for name, *_ in _PARTS)
+
+
+@contextlib.contextmanager
+def connect(
+    model: torch.nn.Module,
+    *,
+    backend: str = "auto",
+    parts: Sequence[str] | None = None,
+) -> Iterator[dict[str, int]]:
+    """Run ``model``'s diffusion transformers on the engine for the duration.
+
+    ``model``: PXDesign's ``ProtenixDesign``. ``parts``: which of :data:`PARTS` to move
+    (all of them by default). Yields ``{part: blocks moved}``. The module objects stay
+    upstream's (their parameters, their place in the model): only the ``forward`` the
+    sampler calls is the engine's, so upstream's conditioning, pair construction,
+    sampler and dumper are untouched.
+    """
+    wanted = set(PARTS) if parts is None else set(parts)
+    unknown = sorted(wanted - set(PARTS))
+    if unknown:
+        msg = f"PXDesign has no part {unknown}; known: {list(PARTS)}"
+        raise ValueError(msg)
+    moved: dict[str, int] = {}
+    restore: list[tuple[torch.nn.Module, object]] = []
     try:
-        yield len(stack.blocks)
+        for name, path, build, wrap in _PARTS:
+            if name not in wanted:
+                continue
+            module = model.diffusion_module
+            for step in path:
+                module = getattr(module, step)
+            stack = build(module, backend=backend)
+            restore.append((module, module.forward))
+            module.forward = wrap(stack, module)
+            moved[name] = len(stack.blocks)
+        yield moved
     finally:
-        module.forward = original
+        for module, original in restore:
+            module.forward = original
+
+
+@contextlib.contextmanager
+def connected_models(
+    *, backend: str = "auto", parts: Sequence[str] | None = None
+) -> Iterator[list[dict[str, int]]]:
+    """Connect (:func:`connect`) every PXDesign model a run builds, as it is first used.
+
+    Upstream's runner builds its ``ProtenixDesign`` itself, so there is no model to hand
+    :func:`connect` before the run: this puts the engine's stacks on each one at its
+    first call and takes them off again at the end. Yields the list the moves are
+    appended to, one entry per model.
+    """
+    from pxdesign.model import pxdesign as released
+
+    inner = released.ProtenixDesign.forward
+    moves: list[dict[str, int]] = []
+    seen: set[int] = set()
+    held = contextlib.ExitStack()
+
+    def forward(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if id(self) not in seen:
+            seen.add(id(self))
+            moves.append(
+                held.enter_context(connect(self, backend=backend, parts=parts))
+            )
+        return inner(self, *args, **kwargs)
+
+    released.ProtenixDesign.forward = forward
+    try:
+        with held:
+            yield moves
+    finally:
+        released.ProtenixDesign.forward = inner
+
+
+def design(argv: Sequence[str], *, backend: str = "auto") -> list[dict[str, int]]:
+    """Run upstream's ``pxdesign`` CLI with ``argv``, its transformers on the engine.
+
+    ``argv``: upstream's own ``infer`` arguments (``-i``, ``-o``, ``--N_sample`` ...),
+    which this neither reads nor rewrites, so a release's options stay its own. Returns
+    what :func:`connected_models` moved.
+    """
+    from pxdesign.runner.cli import cli
+
+    with connected_models(backend=backend) as moves:
+        cli.main(args=list(argv), standalone_mode=False)
+    return moves
