@@ -1,9 +1,8 @@
 # Design models
 
-Connected today: **ProteinMPNN and LigandMPNN sequence scoring**, **RFD4-Proteina generation**, **RFD4-Proteina training**,
-**PXDesign binder design**, **BoltzDesign1 hallucination**, **BoltzGen binder design** and **ef2inv gradient descent** (all
-below). Not connected: MPNN
-sequence generation (autoregressive sampling), and Caliby and BindCraft, each measured first and left
+Connected today: **ProteinMPNN and LigandMPNN sequence scoring and sampling**, **RFD4-Proteina generation**, **RFD4-Proteina
+training**, **PXDesign binder design**, **BoltzDesign1 hallucination**, **BoltzGen binder design** and **ef2inv gradient
+descent** (all below). Not connected: Caliby and BindCraft, each measured first and left
 upstream's for the reasons under "Looked at and not connected".
 
 ## Engine
@@ -47,6 +46,132 @@ and 2GFB (3464), one shared decoding order: the parsed inputs equal the original
 against the original in fp32 is, in rms, 0.91 to 1.06 times that of the original under bf16 autocast (`--backend triton`).
 Speed was not measured through this command; some of its shapes have no entry in the engine's 5090 launch tables and run on
 default kernel configurations.
+
+## Sample (ProteinMPNN / LigandMPNN)
+
+```bash
+foldjet design sample backbone.pdb --checkpoint v_48_020.pt --num 32 --temperature 0.1 --out seqs.fa
+foldjet design sample complex.cif --checkpoint ligandmpnn_v_32_010_25.pt --num 8 --chain A \
+    --fix A:1-12,40 --omit XC --bias W=-1.5 --probs probs.npz
+```
+
+The original's autoregressive sampling, on the engine's modules. One encoder pass per backbone, then one decoding step per
+residue: each step decides one position of every sequence of the batch from `softmax((logits + bias) / temperature)`, writes
+its choice into the sequence embedding and goes on. The decoding order is random per sequence, drawn as the original draws
+it (`argsort((designable + 0.0001) * |randn|)`), so the positions that are not designed come first and keep the structure's
+own residue. Each finished sequence is then scored by one teacher-forced pass under its own decoding order — the original's
+own `score` of a sample — and that is the `negative_log_likelihood` printed and written into the FASTA header.
+
+| option | meaning |
+|---|---|
+| `--num`, `--batch` | sequences; how many are decoded at once (0: all of them, one CUDA graph) |
+| `--temperature` | the original's `--sampling_temp` |
+| `--chain` | design only these chains; the others are context at their own sequence. Repeatable |
+| `--fix` | keep these residues: `A:1-12,40`, the file's own numbering. Repeatable |
+| `--omit` | amino acids no sample may use (default `X`, as the original) |
+| `--bias` | add a value to one amino acid's logits: `W=-1.5`. Repeatable |
+| `--argmax` | take the most probable amino acid at every step instead of a draw |
+| `--graph/--no-graph` | replay the decoding step from one CUDA graph (default on) |
+| `--precision bf16\|fp32` | `fp32` is the original's arithmetic; the Triton kernels have no fp32 range, so it needs `--backend pytorch` |
+| `--out`, `--probs` | the sequences as FASTA (chains split by `/`); the per-position probabilities as `.npz` |
+
+The step runs on `[B, 1, K]` tensors: the engine's decoder preactivation kernel (`kernels/mpnn_decoder_preact`), its message
+reduction (`kernels/mpnn_message`, ProteinMPNN's 48 neighbours only — LigandMPNN's 32 take the reference reduction), the
+residual transition and the output head. The neighbour tables the preactivation gathers from span every position, while the
+query row is the decoded one; they are updated one row per step, so a step costs `O(B·K)` and not `O(B·L)`. The whole step,
+including the draw and the state writes, is captured once in a CUDA graph and replayed `L` times, with the step counter on
+the device — after the capture a decode issues no host work at all.
+
+As with `design score`, the RNG stream is not the original's: the decoding orders come from `--seed` and the amino acids from
+torch's own generator, so a run never reproduces an original run sequence by sequence. Not supported: tied positions and
+symmetry, membrane labels, side-chain context, PSSM biases, per-position bias tables through the CLI (the `generate` API takes
+one), and `--omit` per position.
+
+### Checked
+
+Released weights. Upstream is dauparas/ProteinMPNN's own `sample` and dauparas/LigandMPNN's own `sample`, imported
+unmodified; for the deterministic comparison `torch.multinomial` is replaced by an argmax on both sides, and upstream is
+given the decoding orders our run uses. The arithmetic comparisons run on CPU in fp32 (`--backend pytorch --precision
+fp32`), where the original's arithmetic is the one to match; the speed table is the RTX 5090 and the A5000 on the default
+`--backend triton`, under bf16 autocast as `design score` runs.
+
+**The same logits give the same sequence.** `--precision fp32 --backend pytorch` (the original's arithmetic) with upstream's
+own decoding order and an argmax instead of the draw: the sequence is upstream's, position for position, in every case run —
+ProteinMPNN `v_48_020` on 6MRR (68 residues, every one designed) and LigandMPNN `ligandmpnn_v_32_010_25` on 1BC8 (93
+residues, 406 ligand atoms), at T=0.1 over 2 decoding orders and at T=0.3 over 16, so 1088 and 1488 positions with nothing
+to spare. The sampling probabilities differ from upstream's by rms 4.8e-5 / max 9.1e-4 (ProteinMPNN, T=0.1); LigandMPNN's
+conditional log-probabilities by rms 2.9e-4 / max 4.1e-3.
+
+Against a float64 run of upstream (6MRR, T=0.1), that difference is the engine's existing one and not the sampler's:
+
+| per-position quantity, rms / max against upstream in fp64 | ours | the engine's `design score` | upstream in fp32 |
+|---|---|---|---|
+| sampling probabilities of the step | 4.8e-5 / 9.1e-4 | — | 2.0e-6 / 3.2e-5 |
+| teacher-forced log-probabilities of the sampled sequence | 1.9e-4 / 2.7e-3 | 1.9e-4 / 2.6e-3 | 5.3e-6 / 3.1e-5 |
+
+Both pick upstream's fp64 argmax at every position. The last row is the point: the decode is exactly as close to fp64 as the
+scoring path the guide already documents, so the distance to upstream is the engine module's arithmetic, not the sampler's.
+Directly: the step's own conditional log-probabilities against one teacher-forced `score_sequence` pass over the finished
+sequence under the same decoding order agree to rms 5.5e-5 / max 1.2e-3 — the decode *is* the scoring path, run one position
+at a time. (The test suite checks that identity on CPU with random weights, for both models.)
+
+**The draws have the right distribution.** Many sampled sequences, upstream's decoding orders, per-position amino-acid
+frequencies against upstream's, cell by cell with a pooled two-proportion z:
+
+| | draws | cells | max abs. difference | max \|z\| | cells over 3σ (expected) | mean per-position total variation (null band) |
+|---|---|---|---|---|---|---|
+| ProteinMPNN, 6MRR, T=0.3 | 1024 | 546 | 0.052 | 2.94 | 0 (1.5) | 0.0243 (0.0234 ± 0.0013) |
+| LigandMPNN, 1BC8, T=0.3 | 512 | 445 | 0.080 | 2.71 | 0 (1.2) | 0.0209 (0.0201 ± 0.0012) |
+
+The null band is the mean total variation between two independent samples of that size drawn from upstream's own measured
+frequencies (200 resamples): our runs sit 0.7 standard deviations from it, so the two samplers are not distinguishable at
+this many draws. The sequences themselves are not upstream's — the RNG stream is not the original's.
+
+**Under bf16 on the 5090** (`--backend triton`, the default, with the CUDA graph) the frequencies hold and the argmax does
+not quite: over 16 argmax sequences with 16 different decoding orders, 98.3 % of ProteinMPNN's positions and 98.5 % of
+LigandMPNN's are upstream's, the first sequence of each exactly so. That is a cascade, not a per-step error: an argmax that
+flips on a near tie changes the context of every later position. Given the same context the step is as close to upstream as
+the scoring path is — teacher-forced log-probabilities of the sampled sequence against upstream in fp64, rms 1.26e-2 for the
+decode and 1.24e-2 for `design score`, against 2.3e-6 for upstream in fp32. The sampled frequencies are unaffected:
+
+| bf16, RTX 5090 | draws | cells | max \|z\| | cells over 3σ (expected) | total variation (null band) |
+|---|---|---|---|---|---|
+| ProteinMPNN, 6MRR, T=0.3 | 512 | 497 | 3.16 | 2 (1.3) | 0.0319 (0.0319 ± 0.0018) |
+| LigandMPNN, 1BC8, T=0.3 | 256 | 407 | 2.26 | 0 (1.1) | 0.0242 (0.0286 ± 0.0018) |
+
+### Speed
+
+RTX 5090, `v_48_020`, `--backend triton` under bf16 autocast against upstream's own `sample` on the same featurised inputs.
+"Decode" is the loop without the encoder; "per step" divides it by the residue count.
+
+| input | sequences at once | upstream `sample` | ours, decode | upstream per step | ours per step | ours per step, no graph |
+|---|---|---|---|---|---|---|
+| 6MRR, 68 residues | 8 | 54.0 ms | 15.9 ms | 759 µs | 234 µs (3.2x) | 1432 µs (0.53x) |
+| 6MRR, 68 residues | 32 | 59.7 ms | 17.3 ms | 763 µs | 254 µs (3.0x) | 1460 µs (0.52x) |
+| 4GYT, 354 residues | 8 | 273.9 ms | 82.8 ms | 743 µs | 234 µs (3.2x) | 1426 µs (0.52x) |
+
+Upstream's step costs the same at every length and batch width because it is driven by the host: one 68-residue, 8-sequence
+`sample` issues 24 800 kernel launches for 41 ms of GPU time and 80 ms of CPU time — about 365 launches a step, the largest
+items being `addmm` (1114 calls, 6.1 ms), `gather` (1396, 4.0 ms), the scatter/gather element kernels (1258, 3.7 ms) and
+`cat` (1648 calls, 1.1 ms on the GPU but 2.9 ms on the host). Ours is the same shape of problem — a step is far too small to
+fill the card — so the whole win is the graph: without it the engine's kernels are *slower* than upstream (0.52x), with it
+they are 3.2x.
+
+Inside one replayed step (4GYT, 8 sequences) there are 103 kernels for 235 µs of GPU time. The three engine kernel families
+are 41 % of it — the decoder preactivation 37 µs, the residual transition 32 µs, the message reduction 27 µs, three calls
+each — the per-step gathers and scatters another 21 % (22 `index_elementwise` launches, 50 µs), and the rest is the
+node-side GEMMs (6 calls, 13 µs), the output head, the draw and small element-wise work. So what is left is the step's own
+plumbing, not its arithmetic: fewer, larger index operations would be the next thing to try. Several of the decode-step
+shapes also have no entry in the engine's 5090 launch tables (`mpnn_decoder_preact_fwd_gemm_gather`, `mpnn_output_fwd`, the
+LigandMPNN context kernels) and run on the kernels' default configurations; pre-tuning them is untried.
+
+End to end, the whole command against upstream's whole `protein_mpnn_run.py` (RTX 5090, warm caches, 6MRR, 32 sequences at
+batch 8, T=0.1): upstream 1.54 s, of which 0.29 s is its sampling; this command 2.58 s with the graph and 2.90 s without.
+**The decode win does not reach the command here.** Upstream spends four fifths of its wall time importing torch, loading
+weights and parsing; FoldJet's import and the engine's are heavier again, and the graph capture is paid once per batch
+width. On a 68-residue monomer there is simply not enough decoding to cover that.
+
+PLACEHOLDER_E2E2
 
 ## Generate (RFD4-Proteina)
 
@@ -520,19 +645,31 @@ H100, released weights (`boltzgen-1`, `boltzgen1_diverse` + `boltzgen1_adherence
 `example/vanilla_protein/1g13prot.yaml`, `--steps design --diffusion_batch_size 4 --devices 1 --no_subprocess`, upstream's
 own defaults otherwise (`triton=on, diffusion_graph=on, pairformer_graphs=2`, cuEq kernels).
 
-Where a design run's trunk time goes (16 designs; the first call of each module carries that module's kernel JIT, which is
-why it is given separately):
+Where a whole `design` step goes, as upstream's own `✓ Step design completed successfully in N s` timer measures it. 16
+designs at `--diffusion_batch_size 4` is **4 batches**, so `Boltz.forward` is called 4 times, once a batch:
 
-| module | share of `Boltz.forward` | first call | steady per call |
-|---|---|---|---|
-| `structure_module.sample` (diffusion) | 32.2 % | 1,624 ms | 1,269-2,500 ms |
-| `token_distance_module` | 38.3 % | 7,963 ms | 4-5 ms |
-| `pairformer_module` | 13.7 % | 194 ms | 176-185 ms |
-| `msa_module` | 12.5 % | 994 ms | 12-16 ms |
-| `input_embedder` | 2.6 % | 531 ms | 7-15 ms |
+| section of the step | wall | share |
+|---|---|---|
+| `Boltz.forward` (4 calls, 2.59 s each) | 10.35 s | 57 % |
+| waiting on the dataloader (featurisation, `num_workers 2`) | 3.50 s | 19 % |
+| `DesignWriter.write_on_batch_end` (4 calls, 0.62 s each) | 2.50 s | 14 % |
+| the rest of `predict_step` around `Boltz.forward` | 0.83 s | 5 % |
+| trainer setup, barriers, epoch end | 1.00 s | 5 % |
+| **the step** | **18.18 s** | |
 
-So `pairformer_module` is the trunk's one steady cost, and the only module whose share does not collapse once the kernels
-are warm. The diffusion module is a third of the time and is left alone: it is already a fused Triton + CUDA-graph rollout.
+and inside `Boltz.forward`, by GPU time (CUDA events; they overlap the writer's wall, because the launches are asynchronous
+and the writer is where the stream is waited on):
+
+| module | of `Boltz.forward` | of the step | first call | steady per call |
+|---|---|---|---|---|
+| `structure_module.sample` (diffusion) | 50.1 % | 32.0 % | 1,610 ms | 1,405 ms |
+| `pairformer_module` | 25.4 % | **16.2 %** | 188 ms | 184 ms |
+| `token_distance_module.pairformer` | 11.9 % | 7.6 % | 1,293 ms | 5.7 ms |
+| `msa_module` | 6.3 % | 4.0 % | 33 ms | 46.5 ms |
+
+So the step is not trunk-bound and never was: the diffusion rollout alone is twice the Pairformer, and a third of the step
+is featurisation and writing that no kernel touches. `pairformer_module` is 16 % of it -- the one module whose cost does
+not collapse once the kernels are warm, which is why it is the one worth connecting, but 16 % is the whole budget.
 
 One call of each stack, released weights, a real call's inputs, B = 1 (`L` is the design's own length, padded to the bucket):
 
@@ -546,15 +683,70 @@ Upstream's own graphs are worth 2 % to it (182.4 ms with them, 178.6 ms without)
 The `triton` backend is 0.96x on the small stack and 0.54x on the trunk: on an H100 the `cuda` backend is the one to use,
 and `backend="auto"` picks it (sm_90 -> `cuda`, sm_120 -> `triton`, anything else raises).
 
-Capturing a shape costs about 0.67 s once (three warm-up passes plus the capture). With the 64-token bucket a target's
-designs fall into very few padded shapes, so in a 16-design run the trunk's 16 calls were 1 first call, 2 captures and 13
-replays -- a mean of 144 ms against upstream's 184 ms -- and a production run (thousands of designs) amortises the captures
-away entirely. In that run `Boltz.forward` went from 2,818 ms to 2,368 ms a call (1.19x).
+Capturing a shape is not free, and at small design counts it is the whole story. Three warm-up passes plus the capture cost
+**0.76 s** a shape; with the 64-token bucket a target's designs fall into very few padded shapes, so a 16-design run's 16
+Pairformer calls were 1 first call (420 ms), 2 captures (0.76 s each) and 13 replays (63 ms). Accounting it out against
+upstream's flat 184 ms a call:
 
-End to end the design step did **not** move (26.6 s against 26.5 s for 16 designs): the trunk is ~45 % of
-`Boltz.forward`, `Boltz.forward` is about half the step, and the rest is the diffusion sampler, featurisation and writing,
-none of which this touches. The honest summary is that the connector is a 2.9x on the trunk's Pairformer and a 1.19x on the
-trunk, and that a design run is not trunk-bound enough for that to show up at the step level.
+| | engine | upstream | |
+|---|---|---|---|
+| the 13 replayed calls | 0.82 s | 2.39 s | **-1.57 s** |
+| the first call + the 2 captures | 1.94 s | 0.55 s | **+1.39 s** |
+| all 16 calls | 2.76 s | 2.95 s | -0.19 s |
+
+So the connector only starts paying for itself at about **15 Pairformer calls** -- one a design -- and a 16-design run is
+right at the break-even. Past it the captures are a fixed 1.4 s and every further design saves 121 ms of Pairformer.
+
+End to end, at 16 designs, the step got **slower**: 18.18 s upstream against 19.46 s connected (upstream's own timer:
+18.6 s against 20.1 s). That is the break-even table above playing out -- the 1.57 s the replays save is spent again on the
+first call and the two captures -- plus one shift the connector causes elsewhere: with `pairformer_module` off upstream's
+kernels, the cuEq / Triton JIT for `d_pair` 128 is no longer paid there, and `msa_module` becomes the first module to pay
+it instead (its first call goes 33 ms -> 1,225 ms, its total 0.73 s -> 2.09 s). The JIT does not grow, it moves; but the
+engine's own first call and captures are new work, and at 4 batches there is nothing to amortise them over.
+
+The ceiling, from the step split above, is the thing to hold on to. At 16 designs `pairformer_module` is 16.2 % of the
+step, so even an **infinitely fast** Pairformer caps the step at 1.19x, and the measured 2.99x caps it at 1.12x -- there
+was never a step-level result to be had at that count. For the step to move further, what has to get faster is the
+diffusion rollout (32 %), the dataloader wait (19 %) and the writer (14 %): 65 % of the step that no Pairformer kernel
+touches.
+
+Design count changes that budget, and not in the direction the 16-design run suggests. At **48 designs** (12 batches) a
+longer design pushes `token_distance_module.pairformer` off its cheap path -- 5.7 ms steady at 16 designs, **181.4 ms** at
+48, as large as the 64-block trunk -- so the two connected stacks go from 17 % of the step to 31 % of it, and the captures
+become a fixed 1.4 s instead of most of the budget:
+
+| | 16 designs | | 48 designs | |
+|---|---|---|---|---|
+| | upstream | engine | upstream | engine |
+| **the step** | **18.18 s** | **19.46 s (0.93x)** | **61.48 s** | **54.70 s (1.12x)** |
+| upstream's own timer | 18.6 s | 20.1 s | 61.9 s | 55.2 s |
+| `Boltz.forward`, wall | 10.35 s | 11.46 s | 38.81 s | 23.78 s (1.63x) |
+| `Boltz.forward`, GPU | 11.62 s | 12.73 s | 42.39 s | 27.54 s |
+| `structure_module.sample`, GPU | 5.82 s | 6.24 s | 17.24 s | 17.73 s |
+| `pairformer_module`, GPU | 2.95 s | 2.76 s | 8.82 s | **4.17 s** |
+| `token_distance…pairformer`, GPU | 1.38 s | 0.90 s | 10.15 s | **1.08 s** |
+| `msa_module`, GPU | 0.73 s | 2.09 s | 5.02 s | 3.60 s |
+| dataloader wait, wall | 3.50 s | 3.44 s | 12.27 s | 12.49 s |
+| writer, wall | 2.50 s | 2.43 s | 7.57 s | 7.34 s |
+
+Per call, steady: `pairformer_module` 181.9 -> 79.5 ms and `token_distance…pairformer` 181.4 -> 3.2 ms at 48 designs. (The
+79.5 ms mean is above the 63 ms a replay costs because this run's designs span more than one padded bucket; the 3.2 ms is
+the small stack's own 1.49x plus the fact that the engine's blocks never take upstream's chunked triangle-attention path,
+which is what makes that stack expensive at length.)
+
+Note what does **not** convert. The two stacks give up 15.1 s of GPU time between them, and the step only gains 6.8 s. The
+diffusion rollout is unchanged (17.24 -> 17.73 s), and the dataloader wait (12.3 s) and the writer (7.3 s) are wall-clock
+sections that the GPU was partly hiding under: once the GPU work shrinks, saving more of it stops buying wall time at 1:1.
+That is the real ceiling, and it is below the 1.45x the share arithmetic alone would predict.
+
+The `msa_module` row moves in both directions and is a side effect, not a result: with `pairformer_module` off upstream's
+kernels, the cuEq / Triton JIT for `d_pair` 128 is no longer paid there, so `msa_module` becomes the first module to pay
+it (first call 33 -> 1,225 ms at 16 designs, 204 -> 1,592 ms at 48). At 16 designs that one-time move is most of why the
+step goes backwards; at 48 it is amortised and the module is in fact faster (5.02 -> 3.60 s).
+
+The summary that is supported: 2.99x on the 64-block Pairformer call, 1.49x on the small pair-only one, **1.12x on the
+whole design step at 48 designs**, and a step that goes *backwards* (0.93x) at 16 because the captures and the moved JIT
+have nothing to amortise over.
 
 Accuracy. Against upstream's own reference composition (`use_kernels=False`, fp32, TF32 off) on released weights and a real
 call's inputs, the engine's `pytorch` backend is upstream's block:
@@ -583,8 +775,11 @@ therefore follows a different path and its designs are not upstream's designs.
 Needed, none of it installed by FoldJet: the upstream `boltzgen` package (checked with `0.3.2`, commit 2841956) and the
 release checkpoints and molecule cache that upstream's own first run downloads.
 
-Not checked yet: the designs' quality against upstream's, other targets and lengths, other cards, the MSA module and the
-inverse-folding module (neither is connected), the diffusion module (left to upstream's fused rollout), and training.
+Not checked yet: the designs' quality against upstream's, other targets and cards, the MSA module (6-12 % of
+`Boltz.forward` and not connected), the inverse-folding module (not connected; the `design` step does not run it, it is its
+own step), the diffusion module (left to upstream's fused rollout), and training. The step was measured at 16 and 48
+designs on one target; where exactly `token_distance_module.pairformer` crosses from 5.7 ms to 181 ms, and therefore which
+targets get the 1.12x and which get nothing, has not been mapped.
 
 One thing the stacks do not reproduce, on purpose: upstream masks a triangle attention's keys with the **pair** mask, so at
 a *masked* query row every key is masked and the softmax comes out uniform, where the engine's blocks mask the keys with the
@@ -744,3 +939,58 @@ multiplication's forward and backward from 1.80 ms to 52.03 ms. A step crosses i
 measured, 32x slower. The ceiling: even at zero boundary cost, 1.27x on an Evoformer iteration is 1.08x on the trajectory.
 On top of that AF2's weights cannot be tied, only copied and reshaped, and its six bias leaves have no slot in the engine's
 bias-free linears. The paying change here is a compilation cache, which has nothing to do with the engine.
+
+## Design binders by hallucination (BindCraft, reimplemented)
+
+BindCraft's design step is the one the section above measured and left upstream's: 95.6 % of a trajectory is
+AlphaFold2 under JAX inside a single `jit(value_and_grad(...))` program, with no way to call an engine kernel from
+inside it. The answer to that is not a connector but a reimplementation -- AlphaFold2-Multimer in PyTorch over the
+released v3 parameters, with BindCraft's protocol on top of `torch.autograd`. `foldjet.design.bindcraft` and
+`foldjet.design.bindcraft_losses` are that protocol; the network itself is `foldjet.design.af2`.
+
+The protocol is ColabDesign's `AfDesign` binder trajectory plus the four losses BindCraft adds as callbacks. The
+parameter is `[binder_len, 20]` of logits, initialised `0.01 * normal` from numpy's generator; the sequence AF2 sees is
+`pseudo = hard * onehot + (1 - hard) * (soft * softmax(logits / temp) + (1 - soft) * params)` -- the raw parameters, not
+a softmax, in the `soft = 0` limit, which is what makes the first stage a "logits" stage -- with a straight-through
+estimator on the one-hot. `default_4stage_multimer.json` is 50 logit steps (`soft` 0 -> 0.9), 25 more that restart
+`soft` at 0 and ramp it to 1, 45 softmax steps (`temp` 1 -> 0.01, quadratically), 5 one-hot steps and 15 semigreedy
+point-mutation steps: 140 steps, with a strict pLDDT > 0.65 gate after the first, third and fourth of those. The whole
+optimiser is `norm_seq_grad` (rescale the gradient to `sqrt(live positions)`) followed by
+`params -= 0.1 * lr_scale * grad`, `lr_scale = (1 - soft) + soft * temp`; `optax.sgd(1.0)` is the identity in between.
+
+Each loss is one function of the AF2 outputs: `plddt`, `pae` and `i_pae`, the two `min_k` contact terms `con` and
+`i_con` (with a hotspot, `i_con` swaps the roles -- the inner `min_k` runs over the binder and the outer over the
+hotspot residues), BindCraft's own `helix` over the `i - j == 3` diagonal of the binder block, `rg`, `NC`, `i_ptm`,
+and the two ColabDesign always sums in at weight 0, `exp_res` and `seq_ent`.
+
+### Checked
+
+Against a recorded JAX trajectory, not against a second implementation: the vendored BindCraft was instrumented (a
+post-model callback that copies the AF2 head outputs into `aux`, nothing else) and run on PD-L1 chain A with a
+100-residue binder, hotspot 56, seed 0, `num_recycles_design=1` -- it terminated clean at pLDDT 0.92 -- dumping, at 11
+of its 140 steps, every head output it saw and every loss value it computed. A second short run with no hotspot and
+the termini loss switched on covers the two paths the defaults never take. Feeding those same outputs to the PyTorch
+losses, over 16 recorded steps:
+
+| term | rms | max | | term | rms | max |
+|---|---|---|---|---|---|---|
+| `plddt` | 3.1e-08 | 5.3e-08 | | `helix` | 1.6e-07 | 4.1e-07 |
+| `pae` | 1.9e-08 | 3.8e-08 | | `rg` | 1.0e-06 | 2.0e-06 |
+| `i_pae` | 3.7e-08 | 7.8e-08 | | `NC` | 1.5e-06 | 3.1e-06 |
+| `con` | 2.1e-07 | 4.2e-07 | | `i_ptm` | 1.9e-08 | 3.0e-08 |
+| `i_con` | 2.1e-07 | 4.9e-07 | | `exp_res` | 2.8e-08 | 6.2e-08 |
+| `seq_ent` | 1.7e-07 | 2.8e-07 | | **total** | **6.4e-07** | **1.7e-06** |
+
+which is float32 round-off: every term is reproduced, none is approximate. The sequence parameterisation reproduces
+the `logits`, `soft`, `hard` and `pseudo` AF2 was actually handed at every dumped step, and `norm_seq_grad` plus the
+step reproduce the next step's parameters from the recorded gradient to 1e-7 -- in float32, which matters: upstream
+counts the live positions from a *squared* gradient, and the entries that underflow to zero in float32 do not. Late in
+the trajectory that is half the positions. The schedule is checked step for step against the `soft`/`hard`/`temp` the
+JAX run logged at all 140 steps, the initial sequence against its first parameters, and the model-sampling draws
+against the parameter sets it chose at all 125 gradient steps. Every loss has a `torch.autograd.gradcheck` in float64,
+individually and as one weighted total.
+
+Not reproduced: `optimise_beta` (it needs DSSP), and three things that cross the AF2 interface rather than this
+module -- dropout, which of the five parameter sets a step runs, and multimer's `pssm_hard`, which puts the *hard*
+sequence in the profile channels of `msa_feat` while `pseudo` goes in the one-hot ones. A single `soft_sequence`
+cannot say both.
