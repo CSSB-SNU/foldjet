@@ -978,11 +978,18 @@ MSA; wall time of the whole command including model load and kernel warm-up, `el
 
 | input | mean pLDDT | ranking score (best) | wall / prediction |
 |---|---|---|---|
-| 1UBQ (76 residues) | 74.3 | 0.923 (pTM) | 32 s / 22.8 s |
-| 3PTB (trypsin + Ca + benzamidine) | 67.7 | 0.153 (ipTM 0.156) | 20 s / 10.3 s |
+| 1UBQ (76 residues) | 87.6 | 0.923 (pTM) | 18 s / 9.7 s |
+| 3PTB (trypsin + Ca + benzamidine) | 70.1 | 0.146 | 19 s / 10.3 s |
+
+The release itself on 1UBQ (no MSA, 10 passes, seeds 0-2): 87.7 at bf16, 92.3 at fp32. **Kernel finding:** before
+`reference_trunk_single_transition` FoldJet read 74.3 here. Bisected by op and then by module: the H100 `cuda` `Transition` of the
+40 trunk pairformer blocks' SINGLE track (d 384, a trunk single of rms ~5e4) alone takes 1UBQ from 87.4 (engine `pytorch` at bf16)
+to 74.3; every other op on `cuda` changes it by under 1.5. Out of the fold, with random weights and inputs, that Transition matches
+the `pytorch` backend, so the trigger is the real activations. Until the engine fixes it, Mol-1 runs those 48 modules on `pytorch`
+(`modules/engine/install.py`); A100 `cuda` read 84.6 before the fix.
 
 Per module on H100 (engine 1.0.3): `cuda` for `TriangleAttention`, `OuterProductMean`, `Transition`, `LayerNorm`, the template
 stack's 64-wide `TriangleMultiplication` and the atom blocks; the guard sends `TriangleMultiplication` 448 / 320,
 `AttentionPairBias` 448 / 320 and `TokenDiTProtenix` (pair 448) to `triton` and `MSAPairWeightedAveraging` (192, 448) to `pytorch`
 ([ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md)). With `engine.ops: {trimul: pytorch, single_attention: pytorch, dit_blocks:
-pytorch}` nothing runs on Triton (1UBQ 73.8, 3PTB 67.8 pLDDT; prediction 8.6 s / 10.3 s once warm).
+pytorch}` nothing runs on Triton (measured before the single-transition fix: prediction 8.6 s / 10.3 s once warm).

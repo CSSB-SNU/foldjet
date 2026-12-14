@@ -59,6 +59,7 @@ def install_engine(
     if not modules or "engine_modules" in set(skip):
         plan = BackendPlan.make("pytorch", None, plan.unsupported)
     choices = apply_plan(model, plan, _torch.device(device))
+    _pin_reference_single_transitions(model, choices)
     # the same plan for engine modules loaded later beside the model (the ESMFold2 language-model tower: models/io/language.py)
     model.foldjet_backend_plan = plan  # pyright: ignore[reportArgumentType]  # plain attribute
     # atom-encoder pooling (PoolAtoms, differentiable since engine 2.5.3)
@@ -69,3 +70,30 @@ def install_engine(
     report["engine_backends"] = {"plan": plan.report(), "modules": choices}
     model.foldjet_load_report = report  # pyright: ignore[reportArgumentType]  # plain attribute
     return model
+
+
+def _pin_reference_single_transitions(
+    model: nn.Module, choices: dict[str, dict[str, str | None]]
+) -> None:
+    """Run the trunk's single-track ``Transition`` modules on ``pytorch`` where the family says so.
+
+    Mol-1's trunk single grows to an rms of ~5e4; on H100 (engine 1.0.3) the ``cuda`` ``Transition`` of the trunk pairformer's single
+    track took 1UBQ's pLDDT from the release's own bf16 87.7 to 74.3, while the engine ``pytorch`` backend at bf16 reads 87.4
+    (``DenseSpec.reference_trunk_single_transition``; an engine request in docs/ENGINE-UNSUPPORTED.md).
+    """
+    spec = getattr(model, "spec", None)
+    if not getattr(spec, "reference_trunk_single_transition", False):
+        return
+    evoformer = getattr(model, "evoformer", None)
+    if evoformer is None:
+        return
+    for stack_name in ("trunk_pairmixer", "trunk_pairformer"):
+        for i, block in enumerate(getattr(evoformer, stack_name, None) or ()):
+            transition = getattr(block, "single_transition", None)
+            if transition is None:
+                continue
+            transition.set_backend("pytorch")
+            entry = choices.get(f"evoformer.{stack_name}.{i}.single_transition")
+            if entry is not None:
+                entry["backend"] = "pytorch"
+                entry["reason"] = "reference_trunk_single_transition"
