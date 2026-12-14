@@ -177,7 +177,7 @@ class _Tiles(torch.nn.Module):
     def backend(self) -> str:
         return self._backend
 
-    def forward(  # noqa: ANN201
+    def forward(  # noqa: ANN202
         self,
         single: torch.Tensor,
         cond: torch.Tensor,
@@ -415,7 +415,12 @@ def test_a_replayed_step_is_the_eager_step():
         ) -> torch.Tensor:
             del input_feature_dict, inplace_safe, chunk_size, use_conditioning
             self.calls += 1
-            scaled = self.project(x_noisy) * t_hat_noise_level[..., None, None]
+            level = (
+                t_hat_noise_level[..., None, None]
+                if isinstance(t_hat_noise_level, torch.Tensor)
+                else t_hat_noise_level  # a release that hands over a plain float
+            )
+            scaled = self.project(x_noisy) * level
             return scaled + s_trunk.sum() + z_trunk.sum() + s_inputs.sum()
 
     module = Step().cuda().eval()
@@ -451,6 +456,13 @@ def test_a_replayed_step_is_the_eager_step():
         again = graphed(coords[4], levels[2], **other)
         assert torch.equal(again, module(coords[4], levels[2], **other))
 
+    # a noise level that is a plain float has nothing to copy into a static buffer:
+    # that call goes to upstream's forward eagerly and captures nothing
+    with torch.no_grad():
+        plain = graphed(coords[5], 2.0, **other)
+        assert graphed.engine_runner.captured == 2
+        assert torch.equal(plain, module(coords[5], 2.0, **other))
+
 
 def test_a_pair_check_that_reads_the_host_is_answered_once_a_shape():
     """The trunked-pair check ends in a ``float``, which is a host read; on the
@@ -471,6 +483,42 @@ def test_a_pair_check_that_reads_the_host_is_answered_once_a_shape():
     # a shape that has not been answered for still refuses
     with pytest.raises(ValueError, match="differs between them"):
         pxdesign._one_trunked_pair(bad[:, :1].contiguous(), seen)
+
+
+def test_the_worker_count_comes_from_the_number_of_targets(monkeypatch):
+    """The inference dataset holds one item a target, and upstream asks for 16 workers
+    whatever the run is: a one-target run forks sixteen to read one JSON entry."""
+    assert pxdesign.UPSTREAM_WORKERS == 16
+    assert pxdesign.workers_for(0) == 0
+    assert pxdesign.workers_for(1) == 0
+    assert pxdesign.workers_for(pxdesign.WORKERS_FROM - 1) == 0
+    assert pxdesign.workers_for(pxdesign.WORKERS_FROM) == pxdesign.WORKERS
+    assert pxdesign.workers_for(10_000) == pxdesign.WORKERS
+
+    from pxdesign.runner import inference
+
+    class Loader:
+        def __init__(self, items: int) -> None:
+            self.num_workers = pxdesign.UPSTREAM_WORKERS
+            self.dataset = list(range(items))
+
+    for items, count in ((1, 0), (pxdesign.WORKERS_FROM, pxdesign.WORKERS)):
+        loader = Loader(items)
+        monkeypatch.setattr(
+            inference,
+            "get_inference_dataloader",
+            lambda configs=None, loader=loader: loader,
+        )
+        with pxdesign.chosen_workers():
+            assert inference.get_inference_dataloader(configs=None) is loader
+        assert loader.num_workers == count
+        # upstream's own count, asked for by name
+        with pxdesign.chosen_workers("upstream"):
+            inference.get_inference_dataloader(configs=None)
+        assert loader.num_workers == count  # unchanged: upstream's flag is its own
+        with pxdesign.chosen_workers(3):
+            inference.get_inference_dataloader(configs=None)
+        assert loader.num_workers == 3
 
 
 def test_the_torch_draw_is_protenixs_draw():

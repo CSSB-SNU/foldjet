@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import contextlib
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -250,7 +250,7 @@ def engine_atom_transformer(
 
 
 def token_tile(stack: torch.nn.Module) -> int:
-    """The multiple ``stack``'s own kernels need, never below :data:`BUCKET`.
+    """Return the multiple ``stack``'s own kernels need, never below :data:`BUCKET`.
 
     :data:`BUCKET` for a backend that tiles nothing, its tile for one that does
     (:data:`_TOKEN_TILES`). Read once, when :func:`connect` installs the forward: a
@@ -598,6 +598,9 @@ class _GraphedStep:
             not self.off
             and not self.module.training
             and not torch.is_grad_enabled()
+            # a step whose noise level is a plain float has nothing to copy into a
+            # static buffer: that call goes to upstream's own forward, eagerly
+            and all(isinstance(held, torch.Tensor) for held in varying)
             and varying[0].is_cuda
             and not torch.cuda.is_current_stream_capturing()
             and not torch.compiler.is_compiling()
@@ -842,12 +845,78 @@ def drawn_by_torch() -> Iterator[None]:
             module.trunc_normal_init_ = original
 
 
+#: Items of the inference dataset from which a loader worker pays for itself. Upstream
+#: asks for :data:`UPSTREAM_WORKERS` whatever the run is, and a design run's dataset is
+#: its *targets*, not its designs: the quick-start run is one item, which 16 forked
+#: workers read in turn after a start-up and a shutdown that the main process waits for.
+WORKERS_FROM = 4
+
+#: How many workers a run above :data:`WORKERS_FROM` items gets.
+WORKERS = 2
+
+#: What upstream's own configuration asks for (``configs_infer.num_workers``).
+UPSTREAM_WORKERS = 16
+
+
+def workers_for(items: int) -> int:
+    """How many inference-dataloader workers ``items`` items are worth."""
+    return WORKERS if items >= WORKERS_FROM else 0
+
+
+@contextlib.contextmanager
+def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
+    """Pick the inference loader's worker count from the size of the run.
+
+    ``pxdesign.configs.configs_infer`` asks for 16 workers, and the inference dataset
+    holds one item per *target*: a run of one target and 64 designs forks 16 worker
+    processes out of a CUDA-initialised interpreter to read a single JSON entry, and
+    the main process then waits on their pipes to shut them down.
+
+    So for the duration this reads the dataset's length and sets the count from
+    :func:`workers_for`, which is **upstream's own flag being overridden**: pass
+    ``workers="upstream"`` to leave ``--num_workers`` alone, or an integer to fix it.
+    The dataset, the sampler, the batching and the featurisation are upstream's; only
+    how many processes read them changes, and the designs do not.
+    """
+    from pxdesign.runner import inference as upstream
+
+    if workers == "upstream":
+        yield
+        return
+    inner = upstream.get_inference_dataloader
+
+    def get_inference_dataloader(*args: Any, **options: Any):  # noqa: ANN202
+        loader = inner(*args, **options)
+        if workers != "auto":
+            loader.num_workers = int(workers)
+        else:
+            # a release whose loader holds no dataset of its own is left alone
+            items = getattr(loader, "dataset", None)
+            if items is not None:
+                loader.num_workers = workers_for(len(items))
+        return loader
+
+    upstream.get_inference_dataloader = get_inference_dataloader
+    try:
+        yield
+    finally:
+        upstream.get_inference_dataloader = inner
+
+
+# A writer thread was built for the audit's `cif.py:write` frames and dropped again:
+# on the `infer` path these commands run, `DataDumper.dump` is never called and the
+# designs come out as one `.pkl.gz`, so a thread had nothing to overlap -- 36.57 /
+# 36.77 s against 36.66 / 36.80 s at 48 designs and five seeds, and no `7. dumper.dump`
+# section in either breakdown (docs/guides/DESIGN.md).
+
+
 @contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     draw: bool = True,
+    workers: int | str = "auto",
 ) -> Iterator[list[dict[str, int]]]:
     """Connect (:func:`connect`) every PXDesign model a run builds, as it is first used.
 
@@ -858,10 +927,13 @@ def connected_models(
 
     ``draw``: build that model with :func:`drawn_by_torch` (default), which is the
     same initialisation from torch instead of SciPy; ``False`` leaves upstream's.
+    ``workers``: :func:`chosen_workers` for the inference dataloader (default
+    ``"auto"``), ``"upstream"`` to leave ``--num_workers`` alone.
     """
     from pxdesign.model import pxdesign as released
 
     with contextlib.ExitStack() as held:
+        held.enter_context(chosen_workers(workers))
         if draw:
             held.enter_context(drawn_by_torch())
         yield held.enter_context(

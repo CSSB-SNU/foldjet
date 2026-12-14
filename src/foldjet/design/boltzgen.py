@@ -576,6 +576,52 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         upstream.FromYamlDataModule.predict_dataloader = inner
 
 
+#: What the first design step imports from inside itself, in the order it needs them.
+#: ``cuequivariance_torch.primitives.triangle`` is upstream's own lazy import, inside
+#: the triangle multiplication it calls with ``use_kernels=True``
+#: (``boltzgen.model.layers.triangular``), and it is **1.28 s** the first time;
+#: ``foldjet_engine.kernels._launch_config`` is the engine's, and importing it installs
+#: the memo that keeps Triton from re-hashing its own installation. A module that is
+#: not installed is not an error: the step would have raised on it either way, and this
+#: is a warm-up.
+WARM_IMPORTS = (
+    "cuequivariance_torch.primitives.triangle",
+    "foldjet_engine.kernels._launch_config",
+)
+
+
+@contextlib.contextmanager
+def warmed_imports(modules: Sequence[str] = WARM_IMPORTS) -> Iterator[None]:
+    """Import what the first step imports, while upstream is still building its model.
+
+    A design command builds its two ``Boltz`` models and loads their checkpoints before
+    it runs a step -- 18.8 s of construction and a checkpoint read, measured -- and the
+    first step then pays 0.95 s of one-off work that is mostly module imports
+    (:data:`WARM_IMPORTS`). The imports do not need the GPU, the model or the engine's
+    stacks, so a daemon thread runs them for the duration of the build; Python's import
+    lock makes the duplicate import the step would do a no-op once this has finished.
+
+    Only imports: nothing here touches CUDA, so there is no stream, no context and no
+    capture to collide with, and an import that fails is left for the step to raise.
+    """
+    import importlib  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+
+    def warm() -> None:
+        for name in modules:
+            try:
+                importlib.import_module(name)
+            except ImportError:
+                continue  # not installed: the step would raise on it either way
+
+    thread = threading.Thread(target=warm, name="foldjet-import", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        thread.join(timeout=60.0)
+
+
 @contextlib.contextmanager
 def cached_artifacts() -> Iterator[None]:
     """Resolve the release's Hugging Face artifacts from the local cache first.
@@ -633,6 +679,7 @@ def connected_models(
 
     with (
         cached_artifacts(),
+        warmed_imports(),
         chosen_workers(workers),
         connector.on_first_use(
             released.Boltz,

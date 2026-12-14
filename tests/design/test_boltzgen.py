@@ -312,6 +312,17 @@ def test_the_worker_count_comes_from_the_size_of_the_run():
     assert boltzgen.WORKERS == 1
 
 
+def test_the_warm_up_imports_what_the_first_step_imports():
+    """The thread imports what it can and leaves what it cannot to the step."""
+    import sys
+
+    assert "cuequivariance_torch.primitives.triangle" in boltzgen.WARM_IMPORTS
+    sys.modules.pop("wave", None)  # a stdlib module nothing here has imported
+    with boltzgen.warmed_imports(("not.a.module.at.all", "wave")):
+        pass
+    assert "wave" in sys.modules  # the missing one did not stop the rest
+
+
 def test_the_artifacts_are_asked_of_the_cache_before_the_hub(monkeypatch):
     """A checkpoint the cache already holds is not an ETag request over the network."""
     hub = pytest.importorskip("huggingface_hub")

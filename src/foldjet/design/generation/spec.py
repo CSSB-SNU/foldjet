@@ -135,7 +135,7 @@ PXDESIGN = GenerationSpec(
     connect=_pxdesign_connect,
     conditioning="target",
     output="complex",
-    options=("backend", "parts", "draw"),
+    options=("backend", "parts", "draw", "workers"),
 )
 
 #: BoltzGen (HannesStark/boltzgen, MIT): a Boltz-2 trunk over the design spec, then a
