@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from importlib import import_module
 from typing import Any
 
@@ -139,6 +141,37 @@ def main(argv: list[str] | None = None) -> int:
     except click.Abort:
         click.echo("Aborted.", err=True)
         return 130
+
+
+#: The commands whose process may be ended without finalising the interpreter. A
+#: command belongs here only if it writes and closes everything it produces before it
+#: returns and leaves no thread, subprocess or ``atexit`` handler to run:
+#: ``design sample`` prints its JSON through click, writes the FASTA with
+#: ``write_text`` and the probabilities with ``np.savez``, and starts nothing.
+#: ``fold`` must NOT be here -- its MSA server and ``fold-batch``'s workers are shut
+#: down by exactly the handlers this skips.
+_EXIT_WITHOUT_FINALISING = (("design", "sample"),)
+
+
+def console() -> int:
+    """Run :func:`main`, then end the process the cheapest correct way.
+
+    For the commands of ``_EXIT_WITHOUT_FINALISING`` the streams are flushed and the
+    process is ended with ``os._exit``, which skips interpreter finalisation and the
+    CUDA context teardown -- measured on an RTX 5090 at 2.59 -> 2.15 s for
+    ``design sample`` on 68 residues and 32 sequences, and 3.97 -> 3.55 s at 3576
+    residues, which is a fifth of the short command. Every other command returns
+    normally.
+
+    This is the console entry point and nothing else: :func:`main` returns an int and
+    the test suite calls it in process, so the exit cannot live there.
+    """
+    code = main()
+    if tuple(sys.argv[1:3]) not in _EXIT_WITHOUT_FINALISING:
+        return code
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code if isinstance(code, int) else 0)
 
 
 if __name__ == "__main__":

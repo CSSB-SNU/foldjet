@@ -45,8 +45,8 @@ language = ["transformers==4.57.6"]
 flash2 = ["flash-attn==2.8.3.post1"]
 
 [project.scripts]
-foldjet = "foldjet.cli:main"
-foldforge = "foldjet.cli:main"  # the name before the rename
+foldjet = "foldjet.cli:console"
+foldforge = "foldjet.cli:console"  # the name before the rename
 
 [build-system]
 requires = ["hatchling>=1.27"]  # >=1.27 for PEP 639 (SPDX `license` + `license-files`)
