@@ -142,7 +142,9 @@ def _resolve(backend: str) -> str:
     return backend_for_this_gpu() if backend == "auto" else backend
 
 
-def pair_backends(c_z: int, backend: str) -> dict[str, str]:
+def pair_backends(
+    c_z: int, backend: str, reference: Sequence[str] = ()
+) -> dict[str, str]:
     """Which backend each of the five pair operations takes at pair width ``c_z``.
 
     Args:
@@ -150,6 +152,10 @@ def pair_backends(c_z: int, backend: str) -> dict[str, str]:
             in the template pair stack).
         backend: the engine backend a kernel would run on (:func:`_resolve`'s answer);
             ``"pytorch"`` leaves every operation on the reference.
+        reference: operation names held on the ``pytorch`` reference even where a kernel
+            serves them. For bisecting an accuracy result one family at a time: the
+            port without kernels agrees with JAX to cosine 0.998, so holding one
+            operation back says what that operation costs.
 
     Returns:
         ``{operation: backend}``, one entry per
@@ -159,7 +165,9 @@ def pair_backends(c_z: int, backend: str) -> dict[str, str]:
     if backend == "pytorch":
         return dict.fromkeys(PAIR_OPS, "pytorch")
     return {
-        name: backend if c_z in PAIR_KERNEL_WIDTHS[name] else "pytorch"
+        name: backend
+        if c_z in PAIR_KERNEL_WIDTHS[name] and name not in reference
+        else "pytorch"
         for name in PAIR_OPS
     }
 
@@ -390,6 +398,12 @@ class _PairOps(nn.Module):
         self.compute_dtype = connector.activation_dtype(
             "cuda" if any(b != "pytorch" for b in self.taken.values()) else "pytorch"
         )
+        #: Which of the five can be asked for their update instead of pair + update
+        #: (:func:`_takes_residual_flag`), so a report can say which form each ran in
+        #: and a silent miss cannot look like an accuracy ceiling.
+        self.update_only = {
+            name: _takes_residual_flag(getattr(self, name)) for name in PAIR_OPS
+        }
         #: Whether the five are drawing AlphaFold's dropout (:meth:`set_dropout`). The
         #: engine's modules are built in ``nn.Module``'s default training mode, which
         #: the first call corrects.
@@ -666,11 +680,11 @@ def _template_block_forward(  # noqa: ANN202
 
 
 def _engine_pair_blocks(
-    owners: Sequence[nn.Module], kind: str, backend: str
+    owners: Sequence[nn.Module], kind: str, backend: str, reference: Sequence[str] = ()
 ) -> nn.ModuleList:
     """Build and tie one :class:`_PairOps` per upstream pair block of ``kind``."""
     shapes = _shapes_of(owners[0])
-    backends = pair_backends(shapes["c_z"], backend)
+    backends = pair_backends(shapes["c_z"], backend, reference)
     p_drop = _pair_dropout(owners[0])
     leaves = connector.Leaves(
         PAIR_BLOCK,
@@ -898,21 +912,28 @@ class _Move:
             self.report[key] = backend
 
 
-def _move_pair(
-    af: nn.Module, kind: str, backend: str, move: _Move, residual: str = "engine"
+def _move_pair(  # noqa: PLR0917
+    af: nn.Module,
+    kind: str,
+    backend: str,
+    move: _Move,
+    residual: str = "engine",
+    reference: Sequence[str] = (),
 ) -> dict[str, int]:
     """Move one pair stack's blocks onto the engine."""
     owners = [owner for k, _, owner in iter_pair_owners(af) if k == kind]
     if not owners:
         return {}
-    blocks = _engine_pair_blocks(owners, kind, backend)
+    blocks = _engine_pair_blocks(owners, kind, backend, reference)
     move.held.append(blocks)
     wrap = _template_block_forward if kind == "template" else _pair_stack_forward
     masks = _Masks()  # one stack, one mask: read once per call, not once per block
     for index, (owner, ops) in enumerate(zip(owners, blocks, strict=True)):
         move.take(owner, wrap(ops, owner, masks, residual))
         for name, taken in ops.taken.items():
-            move.note(f"{kind}.{index}.{name}", taken)
+            asked = ops.update_only[name] and residual == "fp32"
+            form = "update" if asked else "residual"
+            move.note(f"{kind}.{index}.{name}", f"{taken}/{form}")
     return {kind: len(owners)}
 
 
@@ -948,6 +969,7 @@ def connect(
     parts: Sequence[str] | None = None,
     msa_rows: int | None = None,
     residual: str = "engine",
+    reference: Sequence[str] = (),
     report: MutableMapping[str, str] | None = None,
 ) -> Iterator[dict[str, int]]:
     """Run AlphaFold2-Multimer's blocks on the engine for the duration.
@@ -967,6 +989,9 @@ def connect(
             operations, one of :data:`RESIDUAL_MODES`. The default, ``"engine"``, lets
             each engine module add its own, so the block runs end to end in the
             kernels' dtype.
+        reference: pair operation names held on the ``pytorch`` reference even where a
+            kernel serves them (:func:`pair_backends`), for bisecting an accuracy
+            result one family at a time.
         report: an optional mapping filled with ``{"<part>.<block>.<op>": backend}``,
             one entry per module moved -- what each one actually took, to print.
 
@@ -996,7 +1021,9 @@ def connect(
     try:
         for kind in PAIR_PARTS:
             if kind in wanted:
-                moved.update(_move_pair(af, kind, chosen, move, residual))
+                moved.update(
+                    _move_pair(af, kind, chosen, move, residual, reference)
+                )
         if "msa" in wanted:
             moved.update(_move_msa(af, chosen, move))
         if "ipa" in wanted:

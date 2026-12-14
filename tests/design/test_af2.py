@@ -501,8 +501,12 @@ def test_connect_moves_every_block_and_gives_the_forward_back(small_model, feats
             "msa": 2 * (EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS),
             "ipa": 1,
         }
-        assert set(report.values()) == {"pytorch"}
+        # a pair op reports "<backend>/<residual form>", so a silent failure to ask a
+        # module for its update cannot be mistaken for an accuracy ceiling; the MSA
+        # attentions and the IPA report the backend alone
+        assert set(report.values()) == {"pytorch/residual", "pytorch"}
         assert report["ipa"] == "pytorch"
+        assert report["evoformer.0.pair_transition"] == "pytorch/residual"
         with torch.no_grad():
             during = small_model(feats, soft_sequence=soft)
 
