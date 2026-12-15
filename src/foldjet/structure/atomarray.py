@@ -42,8 +42,8 @@ class BondType(IntEnum):
     AROMATIC_SINGLE = 5
     AROMATIC_DOUBLE = 6
     AROMATIC_TRIPLE = 7
-    AROMATIC = 8
-    COORDINATION = 9
+    AROMATIC = 9
+    COORDINATION = 8
 
 
 class BondList:

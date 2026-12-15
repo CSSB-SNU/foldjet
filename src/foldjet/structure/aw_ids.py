@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-COORDINATION = 9  # BondType.COORDINATION
+COORDINATION = 8  # BondType.COORDINATION (biotite 1.6 numbering)
 
 
 def _components(n: int, edges: np.ndarray) -> list[list[int]]:

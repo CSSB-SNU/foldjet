@@ -21,7 +21,7 @@ from foldjet.structure import _aw_constants as K
 from foldjet.structure.atomarray import AtomArray, BondList, BondType
 
 _T = json.loads((Path(__file__).parent / "aw_link_tables.json").read_text())
-_ORDER_OF_TYPE = np.array([1, 1, 2, 3, 4, 1, 2, 3, 1, 0], np.int64)  # by BondType value (AROMATIC counts one, COORDINATION none)
+_ORDER_OF_TYPE = np.array([1, 1, 2, 3, 4, 1, 2, 3, 0, 1], np.int64)  # by BondType value (COORDINATION counts none, AROMATIC one)
 _HYD = tuple(K.HYDROGEN_LIKE_SYMBOLS)
 _HYD_FIRST = frozenset(s[0] for s in _HYD)
 _COORD = int(BondType.COORDINATION)

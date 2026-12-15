@@ -26,7 +26,7 @@ from foldjet.structure.aw_ids import _components, add_id_and_entity_annotations
 
 _H = frozenset(K.HYDROGEN_LIKE_SYMBOLS)
 _ORDER = K.BIOTITE_BOND_TYPE_TO_BOND_ORDER
-_BOND_ORDER_NUM = [_ORDER[n] for n in ("ANY", "SINGLE", "DOUBLE", "TRIPLE", "QUADRUPLE", "AROMATIC_SINGLE", "AROMATIC_DOUBLE", "AROMATIC_TRIPLE", "SINGLE", "COORDINATION")]
+_BOND_ORDER_NUM = [_ORDER[n] for n in ("ANY", "SINGLE", "DOUBLE", "TRIPLE", "QUADRUPLE", "AROMATIC_SINGLE", "AROMATIC_DOUBLE", "AROMATIC_TRIPLE", "COORDINATION", "SINGLE")]
 LINK_PRODUCT_CHARGES = {("B", 0, 4): -1, ("C", 1, 4): 0, ("N", 0, 4): 1, ("O", -1, 2): 0, ("O", 0, 1): -1, ("P", 0, 4): 1,
                         ("S", 0, 3): 1, ("SE", 0, 1): -1, ("SE", 0, 3): 1}  # formal-charge changes of a link product (ported table)
 
