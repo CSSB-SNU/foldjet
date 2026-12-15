@@ -659,6 +659,36 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
         print(f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}", flush=True)
 
 
+#: Atom-count bucket of a training batch (0: off). Upstream pads each sample's atoms to ``max_atoms`` (or, past it, to a
+#: multiple of 32) with zeros and ``atom_pad_mask`` 0; the structure graph is captured per shape, so the batches are padded
+#: the same way a little further, to a multiple of this, which leaves a handful of shapes.
+BUCKET_ATOMS = int(__import__("os").environ.get("BGBUCKET", "512"))
+
+
+def bucket_atoms(batch: dict, multiple: int) -> int:
+    """Pad every tensor of ``batch`` along its atom axis (size ``atom_pad_mask.shape[-1]``) with zeros up to a multiple of ``multiple``.
+
+    The padding is upstream's own (``featurizer`` pads atoms with zeros and ``atom_pad_mask`` 0), so everything that masks
+    padded atoms for ``max_atoms`` masks these. Returns the new atom count.
+    """
+    import torch
+
+    n = batch["atom_pad_mask"].shape[-1]
+    target = -(-n // multiple) * multiple
+    if target == n:
+        return n
+    for key, value in list(batch.items()):
+        if not torch.is_tensor(value) or value.dim() < 2 or any(s in key for s in ("msa", "deletion", "paired", "profile")):
+            continue
+        for dim in range(1, value.dim()):
+            if value.shape[dim] == n:
+                shape = list(value.shape)
+                shape[dim] = target - n
+                value = torch.cat([value, value.new_zeros(shape)], dim=dim)
+        batch[key] = value
+    return target
+
+
 def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, state: dict, fast: bool = False) -> Any:  # noqa: ANN401, PLR0913
     """A callback that connects the engine / the graph once Lightning has put the model on the device."""
     import torch
@@ -705,6 +735,10 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                         state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
+
+        def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
+            if graph and BUCKET_ATOMS:
+                bucket_atoms(batch, BUCKET_ATOMS)
 
         def on_train_start(self, trainer, module) -> None:  # noqa: ANN001
             if engine and fast:
