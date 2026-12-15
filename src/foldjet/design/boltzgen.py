@@ -1473,6 +1473,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         if getattr(loader, "num_workers", 0):
             loader.multiprocessing_context = FORK
             loader.pin_memory = False  # see UNPINNED
+        _seed_workers(loader)
         return loader
 
     upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
@@ -1492,6 +1493,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         if getattr(loader, "num_workers", 0):
             loader.multiprocessing_context = FORK
             loader.pin_memory = False  # see UNPINNED
+        _seed_workers(loader)
         return loader
 
     generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader_generated
@@ -1816,6 +1818,16 @@ _CHECK = bool(__import__("os").environ.get("FOLDJET_IF_CHECK"))
 #: the fixed seed the IFCHECK comparisons draw under (inside :func:`seed_context`, which puts the run's streams back)
 _IFCHECK_SEED = 77
 
+#: The run seed as the driver set it (``seed_all(derive(seed, "process"))``), read once -- a later
+#: ``seed_context`` moves ``torch.initial_seed``.
+_RUN: dict[str, int] = {}
+#: Position of the next design in the inverse-folding step (its draws are a function of it).
+_if_next = [0]
+
+
+def _run_seed() -> int:
+    return _RUN.setdefault("seed", torch.initial_seed())
+
 
 def _pad_to(value: torch.Tensor, length: int, fill: float) -> torch.Tensor:
     """``value`` ([1, L, ...]) zero-extended along dim 1 to ``length``."""
@@ -1867,6 +1879,7 @@ def _decode_state(model: Any, f: dict[str, Any]) -> dict[str, Any]:
         "S": 20 * torch.ones((B, L), dtype=torch.int64, device=S_true.device),
         "h_V_stack": [h_V] + [torch.zeros_like(h_V) for _ in model.decoder_layers],
         "h_EXV_encoder_fw": mask_fw * cat_neighbors_nodes(h_V, h_EX_encoder, E_idx),
+        "gumbel": f["gumbel"],
     }
 
 
@@ -1897,7 +1910,8 @@ def _decode_step(model: Any, st: dict[str, Any], t: torch.Tensor) -> None:
     sampling_logits -= sampling_logits.amax(dim=-1, keepdim=True)
     probs = torch.nn.functional.softmax(sampling_logits / st["temperature"], dim=-1).float()
     probs_sample = probs[:, :20] / torch.sum(probs[:, :20], dim=-1, keepdim=True)
-    S_t = torch.multinomial(probs_sample, 1)[:, 0]
+    # a draw from probs_sample with the randomness handed in (per design, :func:`seeding.sample_gumbel`)
+    S_t = torch.argmax(torch.log(probs_sample) + st["gumbel"][rows, t], dim=-1)
     S_true_t = st["S_true"][rows, t]
     S_t = (S_t * chain_mask_t + S_true_t * (1.0 - chain_mask_t)).long()
     h_S[rows, t] = model.W_s(S_t)
@@ -1974,7 +1988,9 @@ class _DecodeGraphs:
 _GRAPHS = _DecodeGraphs()
 
 
-def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> list[torch.Tensor]:
+def _grouped_sample(
+    model: Any, calls: list[dict[str, Any]], originals: Any, indices: list[int],
+) -> list[torch.Tensor]:
     """Decode every call's backbone in one ``sample``, padded to the longest.
 
     Pad positions have ``mask = 0`` (so no real position attends to them: the
@@ -2001,7 +2017,11 @@ def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> 
         graphed = not switched_off("ifgraph")
         if graphed:
             length = -(-length // IF_BUCKET) * IF_BUCKET
+            rows = [indices[i] for i in batched]
+            rows += [rows[0]] * (IF_GROUP - len(rows))
             fs = fs + [fs[0]] * (IF_GROUP - len(fs))  # a short last group: dummy rows, dropped below
+        if not graphed:
+            rows = [indices[i] for i in batched]
         merged = {
             "X": torch.cat([_pad_to(f["X"], length, 0.0) for f in fs]),
             "S": torch.cat([_pad_to(f["S"], length, 20) for f in fs]),
@@ -2011,6 +2031,10 @@ def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> 
             "R_idx": torch.cat([_pad_to(f["R_idx"], length, 0) for f in fs]),
             "bias": torch.cat([_pad_to(f["bias"], length, 0.0) for f in fs]),
             "randn": torch.cat([_pad_to(f["randn"], length, 0.0) for f in fs]),
+            "gumbel": seeding.sample_gumbel(
+                seeding.derive(_run_seed(), "inverse_folding"), rows, (length, 20),
+                device=fs[0]["S"].device, stream="decode",
+            ),
             "batch_size": 1,
             "temperature": fs[0]["temperature"],
             "symmetry_residues": [[]],
@@ -2087,11 +2111,13 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
     and the writer is called per design, as upstream does. ``group`` of 1, or
     ``FOLDJET_OFF=ifbatch``, leaves upstream's.
 
-    The random stream differs from upstream's: one ``multinomial`` over the group in
-    place of one per position per design, so **sequences are not the ones upstream's
-    serial step draws for the same seed** -- they are draws from the same distribution
-    (same logits, same temperature, same bias), and the run is reproducible under a
-    seed. A design is padded only with masked positions (see :func:`_grouped_sample`).
+    The random stream differs from upstream's: each design's positions draw from its own
+    Gumbel noise (:func:`foldjet.utils.seed.sample_gumbel` of the run seed and the design's
+    position in the step), so **sequences are not the ones upstream's serial step draws for the
+    same seed** -- they are draws from the same distribution (same logits, same temperature,
+    same bias), a design's draws do not depend on the group it was decoded in or on the
+    number of designs, and the run is reproducible under a seed (a backbone shorter than
+    ``top_k`` or with symmetry takes upstream's own call and its global stream). A design is padded only with masked positions (see :func:`_grouped_sample`).
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
@@ -2128,6 +2154,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                 yield {"_group": held}
 
     def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
+        _if_next[0] = 0
         active["on"] = True
         try:
             return run(self, *args, **kwargs)
@@ -2165,19 +2192,15 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                 lane = _Lane(one, item)
                 lane.start()
                 lanes.append(lane)
+            base = _if_next[0]
+            _if_next[0] += len(lanes)
             self.model.sample = decode
             parked = [lane for lane in lanes if not lane.done.is_set()]
             if parked:
-                if _CHECK and not checked:
-                    checked.append(1)
-                    equal = 0
-                    for lane in parked:
-                        with seed_context(_IFCHECK_SEED):
-                            expected = decode(lane.features)["S"]
-                        with seed_context(_IFCHECK_SEED):
-                            equal += int(torch.equal(expected, _decode(self.model, lane.features)))
-                    print(f"IFCHECK decode == upstream sample on {equal}/{len(parked)} backbones", flush=True)
-                sampled = _grouped_sample(self.model, [lane.features for lane in parked], decode)
+                sampled = _grouped_sample(
+                    self.model, [lane.features for lane in parked], decode,
+                    [base + k for k, lane in enumerate(lanes) if not lane.done.is_set()],
+                )
                 for lane, result in zip(parked, sampled, strict=True):
                     lane.resume(result)
         finally:
@@ -2374,7 +2397,7 @@ _sampler_position = {"step": -1, "call": 0}
 class _SamplerNoise:
     """One sampler call's noise: row ``j`` of sample ``call * multiplicity + j`` has its own generator.
 
-    :func:`foldjet.design.seeding.sample_generator` of ``(derive(torch.initial_seed(), "boltzgen", step), index)``:
+    :func:`foldjet.utils.seed.sample_generator` of ``(derive(run seed, "boltzgen", step), index)``:
     a row is a function of the run's ``--seed``, the pipeline step and the sample's index in
     it, so design ``i`` draws the same noise whatever the design count. A chunk is one ``randn``
     per row (quaternion, translation and atom noise side by side), not three per step.
@@ -2382,7 +2405,7 @@ class _SamplerNoise:
 
     def __init__(self, multiplicity: int, shape: tuple[int, ...], device: Any) -> None:
         position = _sampler_position
-        seed = seeding.derive(torch.initial_seed(), "boltzgen", position["step"])
+        seed = seeding.derive(_run_seed(), "boltzgen", position["step"])
         first = position["call"] * multiplicity
         position["call"] += 1
         self.shape, self.multiplicity, self.device = shape, multiplicity, device
@@ -2483,6 +2506,7 @@ def connected_models(
     from boltzgen.model.models import boltz as released  # noqa: PLC0415
 
     start = len(_PACKED)
+    _RUN.clear()
     with (
         cached_artifacts(),
         warmed_imports(),
