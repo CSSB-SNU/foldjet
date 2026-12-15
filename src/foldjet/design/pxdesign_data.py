@@ -97,24 +97,26 @@ def example(
     workdir: Path,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """One ``(input_feature_dict, label)`` from a complex entry (upstream's featurizer on the task)."""
-    from foldjet.design import pxdesign
 
     keys, _ = binder_atoms(cif, binder_chain)
     length = keys[-1][0] + 1
     task = task_dict(f"{cif.stem}_{target_chain}{binder_chain}", cif, target_chain, length, crop=crop, hotspots=hotspots)
-    with pxdesign._px_compat_installed():  # noqa: SLF001
-        import yaml
-        from pxdesign.data.infer_data_pipeline import InferenceDataset
-        from pxdesign.utils.inputs import parse_yaml_to_json
+    import yaml
+    from pxdesign.data.infer_data_pipeline import InferenceDataset
+    from pxdesign.utils.infer import convert_to_bioassembly_dict
+    from pxdesign.utils.inputs import parse_yaml_to_json
 
-        workdir.mkdir(parents=True, exist_ok=True)
-        yml = workdir / f"{task['name']}.yaml"
-        yml.write_text(yaml.safe_dump({k: v for k, v in task.items() if k != "name"}))
-        parsed = parse_yaml_to_json(str(yml), str(workdir / f"{task['name']}.json"))
-        data, atom_array, error = InferenceDataset(str(workdir / f"{task['name']}.json"))[0]
-        del parsed
-        if error:
-            raise ValueError(error)
+    workdir.mkdir(parents=True, exist_ok=True)
+    yml = workdir / f"{task['name']}.yaml"
+    yml.write_text(yaml.safe_dump({k: v for k, v in task.items() if k != "name"}))
+    json_path = workdir / f"{task['name']}.json"
+    parsed = parse_yaml_to_json(str(yml), str(json_path))
+    entry = parsed[0] if isinstance(parsed, list) else json.loads(json_path.read_text())[0]
+    convert_to_bioassembly_dict(entry, str(workdir))  # writes <stem>.pkl.gz, points structure_file at it
+    json_path.write_text(json.dumps([entry]))
+    data, atom_array, error = InferenceDataset(str(json_path))[0]
+    if error:
+        raise ValueError(error)
     design_chain = str(atom_array.chain_id[-1])
     label = label_for(atom_array, design_chain, cif, binder_chain)
     return data["input_feature_dict"], label

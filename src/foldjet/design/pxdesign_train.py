@@ -9,8 +9,8 @@ fully specified by the Protenix package it is built on:
   step is the embedder + one diffusion module;
 * the step is Protenix's ``sample_diffusion_training`` (AF3 appendix: centre + random augmentation, one log-normal
   noise level per sample, EDM preconditioning inside the module) with ``MSELoss`` (weighted rigid alignment of the
-  label, per-sample noise scale) and ``SmoothLDDTLoss`` (+ ``BondLoss`` when bonds are fed), weighted as
-  ``ProtenixLoss`` weights them (``alpha_diffusion``, ``smooth_lddt``, ``alpha_bond``);
+  label, per-sample noise scale) and ``SmoothLDDTLoss`` and a distogram on the token embeddings, weighted as
+  ``ProtenixLoss`` weights them (``alpha_diffusion``, ``smooth_lddt``, ``alpha_distogram``);
 * the optimiser is Protenix's: Adam(0.9, 0.95), the AF3 warm-up / step-decay schedule, EMA 0.999.
 
 The values below that the tech report would pin (crop sizes, batch sizes, step counts, loss weights) are
@@ -49,24 +49,35 @@ TRAIN_PARTS = ("token", "encoder_atom", "decoder_atom", "encoder_pair")
 
 @dataclasses.dataclass
 class TrainConfig:
-    """One training run. Defaults are Protenix's (``protenix.config`` / ``ProtenixLoss``), NOT verified PXDesign numbers."""
+    """One training run.
+
+    VERIFIED from the PXDesign report (bioRxiv 10.1101/2025.08.15.670450, Appendix C, read 2026-12-15): Adam, lr 5e-4,
+    crop 640, batch 64, diffusion batch (``samples``) 8, MSE + smooth LDDT + distogram on projected token embeddings,
+    samples with noise scale < 4 A masked out of the smooth LDDT and distogram terms, two stages (monomer distillation
+    first, then PDB complexes / target-conditioned tasks), PDB cutoff 2021-05-01 + AFDB + MGnify, hotspots embedded in
+    the single-token condition. NOT STATED in the report (Protenix defaults here): loss weights, warm-up / decay,
+    grad clip, EMA, Adam betas, noise distribution, the form of the token-embedding distogram head.
+    """
 
     steps: int = 20
-    #: examples per optimizer step (each one micro-batch of one structure here)
+    #: examples per optimizer step (paper: 64; each one micro-batch of one structure here)
     batch_size: int = 1
-    #: noisy copies of every structure per micro-step (``diffusion_batch_size``; 48 in Protenix pre-training)
-    samples: int = 16
-    lr: float = 1.8e-3
+    #: noisy copies of every structure per micro-step (paper: diffusion batch 8)
+    samples: int = 8
+    lr: float = 5e-4
     betas: tuple[float, float] = (0.9, 0.95)
     warmup_steps: int = 1000
     decay_every: int = 50000
     decay_factor: float = 0.95
     grad_clip: float = 10.0
     ema_decay: float = 0.999
-    #: Protenix: ``alpha_diffusion`` 4.0, ``smooth_lddt`` 1.0, ``alpha_bond`` 0.0 (1.0 in the fine-tuning stages)
+    #: Protenix: ``alpha_diffusion`` 4.0, ``smooth_lddt`` 1.0, ``alpha_distogram`` 0.03
     alpha_diffusion: float = 4.0
     weight_smooth_lddt: float = 1.0
-    alpha_bond: float = 0.0
+    alpha_distogram: float = 0.03
+    #: paper: samples with sigma below this (A) are masked out of the smooth LDDT and distogram losses
+    mask_sigma: float = 4.0
+    crop: int = 640
     #: ``TrainingNoiseSampler``: sigma = exp(p_mean + p_std z) * sigma_data
     p_mean: float = -1.2
     p_std: float = 1.5
@@ -117,18 +128,40 @@ class Noise:
 
 
 class Losses:
-    """MSE + smooth LDDT (+ bond) on one denoised batch, as ``ProtenixLoss.calculate_losses`` computes the diffusion part."""
+    """The PXDesign-d diffusion-step losses (paper, Appendix C): MSE + smooth LDDT + distogram on projected token embeddings.
+
+    Samples whose noise scale is below ``cfg.mask_sigma`` (4 A) are masked out of the smooth LDDT and distogram terms
+    (stated in the paper). The weights are NOT stated in the paper: Protenix's ``alpha_diffusion`` / ``alpha_distogram``.
+    """
 
     def __init__(self, cfg: TrainConfig) -> None:
-        from protenix.model.loss import BondLoss, MSELoss, SmoothLDDTLoss
+        from protenix.model.loss import DistogramLoss, MSELoss, SmoothLDDTLoss
 
         self.cfg = cfg
         self.mse = MSELoss()
         self.lddt = SmoothLDDTLoss()
-        self.bond = BondLoss()
+        self.disto = DistogramLoss()
+
+    def _distogram(self, logits: torch.Tensor, feats: dict[str, Any], label: dict[str, torch.Tensor], keep: torch.Tensor | None) -> torch.Tensor:
+        from protenix.model.loss import softmax_cross_entropy
+
+        bins, pair = self.disto.calculate_label(
+            label["coordinate"], label["coordinate_mask"], feats["distogram_rep_atom_mask"]
+        )
+        err = softmax_cross_entropy(logits=logits, labels=bins)  # [..., N, N]
+        per = (err * pair).sum((-1, -2)) / (pair.sum() + 1e-6)
+        if keep is None:
+            return per.mean()
+        return (per * keep).sum() / keep.sum().clamp(min=1.0)
 
     def __call__(
-        self, x_denoised: torch.Tensor, sigma: torch.Tensor, feats: dict[str, Any], label: dict[str, torch.Tensor]
+        self,
+        x_denoised: torch.Tensor,
+        sigma: torch.Tensor,
+        feats: dict[str, Any],
+        label: dict[str, torch.Tensor],
+        z_logits: torch.Tensor | None = None,
+        token_logits: torch.Tensor | None = None,
     ) -> dict[str, torch.Tensor]:
         cfg = self.cfg
         scale = (sigma**2 + cfg.sigma_data**2) / (cfg.sigma_data * sigma) ** 2
@@ -143,23 +176,43 @@ class Losses:
             is_ligand=feats.get("is_ligand", zeros).to(mask.dtype),
             per_sample_scale=scale,
         )
+        keep = (sigma >= cfg.mask_sigma).to(x_denoised.dtype)
         pred_d = torch.cdist(x_denoised, x_denoised)
         true_d = torch.cdist(label["coordinate"], label["coordinate"])
         pair_mask = mask[:, None] * mask[None, :]
         eye = torch.eye(mask.shape[0], device=mask.device, dtype=mask.dtype)
         lddt_mask = (true_d < cfg.lddt_radius).to(mask.dtype) * pair_mask * (1 - eye)
-        lddt = self.lddt(pred_distance=pred_d, true_distance=true_d, distance_mask=pair_mask, lddt_mask=lddt_mask)
+        per_sample = self.lddt._chunk_forward(pred_d, true_d, lddt_mask.bool().unsqueeze(-3))  # noqa: SLF001
+        lddt = 1 - (per_sample * keep).sum() / keep.sum().clamp(min=1.0)
         out = {"mse": mse, "smooth_lddt": lddt}
         total = cfg.alpha_diffusion * (mse + cfg.weight_smooth_lddt * lddt)
-        if cfg.alpha_bond and "bond_mask" in label:
-            bond = self.bond(
-                pred_distance=pred_d, true_distance=true_d, distance_mask=pair_mask, bond_mask=label["bond_mask"],
-                per_sample_scale=scale,
-            )
-            out["bond"] = bond
-            total = total + cfg.alpha_diffusion * cfg.alpha_bond * bond
+        if z_logits is not None:
+            out["distogram_z"] = self._distogram(z_logits, feats, label, None)
+            total = total + cfg.alpha_distogram * out["distogram_z"]
+        if token_logits is not None:
+            out["distogram_token"] = self._distogram(token_logits, feats, label, keep)
+            total = total + cfg.alpha_distogram * out["distogram_token"]
         out["loss"] = total
         return out
+
+
+class TokenDistogram(torch.nn.Module):
+    """Distogram head on the diffusion module's token embeddings (paper: "distogram loss on projected token embeddings").
+
+    The report gives no form; this is z_ij = W_i a_i + W_j a_j (c_token -> c_token) into Protenix's ``DistogramHead``
+    with ``c_z = 768`` (the ``design_diffusion_distogram`` config upstream carries but its release model leaves out).
+    """
+
+    def __init__(self, c_z: int, no_bins: int) -> None:
+        from protenix.model.modules.head import DistogramHead
+
+        super().__init__()
+        self.left = torch.nn.Linear(c_z, c_z, bias=False)
+        self.right = torch.nn.Linear(c_z, c_z, bias=False)
+        self.head = DistogramHead(c_z=c_z, no_bins=no_bins)
+
+    def forward(self, a: torch.Tensor) -> torch.Tensor:
+        return self.head(self.left(a)[..., :, None, :] + self.right(a)[..., None, :, :])
 
 
 def diffusion_loss(
@@ -181,20 +234,30 @@ def diffusion_loss(
     ).to(label["coordinate"].dtype)
     sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
     x_noisy = x_gt + torch.randn_like(x_gt) * sigma[:, None, None]
-    x_denoised = model.diffusion_module(
-        x_noisy=x_noisy,
-        t_hat_noise_level=sigma,
-        input_feature_dict=feats,
-        s_inputs=s_inputs,
-        s_trunk=s,
-        z_trunk=z,
-        use_conditioning=use_conditioning,
+    tokens: list[torch.Tensor] = []
+    hook = model.diffusion_module.diffusion_transformer.register_forward_hook(lambda _m, _i, out: tokens.append(out))
+    try:
+        x_denoised = model.diffusion_module(
+            x_noisy=x_noisy,
+            t_hat_noise_level=sigma,
+            input_feature_dict=feats,
+            s_inputs=s_inputs,
+            s_trunk=s,
+            z_trunk=z,
+            use_conditioning=use_conditioning,
+        )
+    finally:
+        hook.remove()
+    return losses(
+        x_denoised, sigma, feats, label,
+        z_logits=model.design_distogram_head(z),
+        token_logits=model.design_diffusion_distogram(tokens[-1]),
     )
-    return losses(x_denoised, sigma, feats, label)
 
 
 def build_model(device: str = "cuda", seed: int = 0) -> tuple[torch.nn.Module, Any]:
-    """Random-initialised ``ProtenixDesign`` in training mode (torch's draw of upstream's initialisation)."""
+    """Random-initialised ``ProtenixDesign`` + the two distogram heads the release leaves out, in training mode."""
+    from protenix.model.modules.head import DistogramHead
     from pxdesign.model.pxdesign import ProtenixDesign
     from pxdesign.utils.infer import get_configs
 
@@ -202,6 +265,8 @@ def build_model(device: str = "cuda", seed: int = 0) -> tuple[torch.nn.Module, A
     configs = get_configs([])
     with pxdesign.drawn_by_torch():
         model = ProtenixDesign(configs)
+    model.design_distogram_head = DistogramHead(**configs.model.design_distogram_head)
+    model.design_diffusion_distogram = TokenDistogram(**configs.model.design_diffusion_distogram)
     return model.to(device).train(), configs
 
 
