@@ -456,7 +456,7 @@ def _rows(columns: list[tuple], n: int, memo: dict | None = None) -> bytes:
             keep.append(tab)
             cols[k] = _FJCol(3, 0, None, ptr(tab.offsets), ptr(tab.blob))
             width += tab.longest + 1
-    cap = n * width + 64
+    cap = n * width + 128 + 48 * len(columns)
     out = np.empty(cap, np.uint8)
     written = lib().fj_write_rows(cols, len(columns), n, ptr(out), cap)
     if written == 2**64 - 1:

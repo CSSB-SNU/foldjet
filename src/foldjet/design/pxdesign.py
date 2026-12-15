@@ -1032,81 +1032,93 @@ def _keep(path: Path, write: Callable[[Path], None]) -> None:
         part.unlink(missing_ok=True)
 
 
-def _block_starts(path: str) -> tuple[list[int], list[str]]:
-    """Byte offsets of every ``data_<code>`` line of a CIF (and the file's size last), and the codes."""
-    import mmap  # noqa: PLC0415
+class _Item:
+    """What ``biotite``'s ``CIFColumn.as_item()`` returns for a one-row item."""
 
-    with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        starts = [0] if data[:5] == b"data_" else []
-        at = data.find(b"\ndata_")
-        while at >= 0:
-            starts.append(at + 1)
-            at = data.find(b"\ndata_", at + 1)
-        names = [data[s + 5 : data.find(b"\n", s)].strip().decode() for s in starts]
-        return [*starts, len(data)], names
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def as_item(self) -> str:
+        return self._value
+
+
+class _NativeBlock:
+    """One CCD block. ``chem_comp`` items come from the native reader (no biotite); any other
+    category is answered by biotite's own parse of the block, made, and imported, on first use."""
+
+    def __init__(self, components: _Components, code: str) -> None:
+        self._components = components
+        self._code = code
+
+    def __getitem__(self, category: str):  # noqa: ANN204
+        if category == "chem_comp":
+            return _NativeChemComp(self._components, self._code)
+        return self._components._biotite_block(self._code)[category]  # noqa: SLF001
+
+    def __contains__(self, category: object) -> bool:
+        return category in self._components._biotite_block(self._code)  # noqa: SLF001
+
+
+class _NativeChemComp:
+    def __init__(self, components: _Components, code: str) -> None:
+        self._components = components
+        self._code = code
+
+    def __getitem__(self, item: str) -> _Item:
+        return _Item(self._components._index.chem_comp(self._code, item))  # noqa: SLF001
 
 
 class _Components:
     """The CCD components file as upstream's ``biotite_load_ccd_cif()`` returns it, block by block.
 
     Upstream parses all 428 MB in Python (``CIFFile.read``: 2.5 s, 8 M calls of
-    ``cif._is_empty``) and then looks a few blocks up. This reads where each ``data_<code>``
-    block starts once (kept on disk) and, for the codes asked for, parses just that block's text
-    with the same ``CIFFile`` -- so ``components[code]`` is the block the full parse has, and
+    ``cif._is_empty``) and then looks a few blocks up. This scans where each ``data_<code>``
+    block starts once (natively, 0.12 s, kept on disk and read back in 10 ms) and answers the
+    ``chem_comp`` items upstream asks for (``type``, ``one_letter_code``) from the native
+    reader: no biotite. Other categories fall back to biotite's parse of that one block.
     ``in``, ``keys`` and ``items`` answer as the full file does.
     """
 
     def __init__(self, path: str) -> None:
-        import numpy as np  # noqa: PLC0415
+        from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
 
         self._path = path
-        index = _ccd_cache(path, "components_index", "npz")
-        if not index.exists():
-
-            def write(part: Path) -> None:
-                starts, names = _block_starts(path)
-                with open(part, "wb") as out:
-                    np.savez(out, starts=np.array(starts), names=np.array(names))
-
-            _keep(index, write)
-        if index.exists():
-            with np.load(index) as table:
-                starts, names = table["starts"].tolist(), [str(n) for n in table["names"]]
-        else:  # nowhere to keep it
-            starts, names = _block_starts(path)
-        self._where = {name: (int(starts[i]), int(starts[i + 1])) for i, name in enumerate(names)}
+        self._index = CcdIndex(path)
         self._blocks: dict[str, Any] = {}
 
     def __contains__(self, code: object) -> bool:
-        return code in self._where
+        return code in self._index
 
     def __iter__(self):  # noqa: ANN204
-        return iter(self._where)
+        return iter(self._index.keys())
 
     def __len__(self) -> int:
-        return len(self._where)
+        return len(self._index)
 
     def keys(self):  # noqa: ANN201
-        return self._where.keys()
+        return self._index.keys()
 
-    def __getitem__(self, code: str):  # noqa: ANN204
+    def _biotite_block(self, code: str):  # noqa: ANN202
         import io  # noqa: PLC0415
 
         from biotite.structure.io.pdbx import CIFFile  # noqa: PLC0415
 
         if code not in self._blocks:
-            start, end = self._where[code]
-            with open(self._path, "rb") as handle:
-                handle.seek(start)
-                text = handle.read(end - start).decode()
-            self._blocks[code] = CIFFile.read(io.StringIO(text))[code]
+            i = self._index._where[code]  # noqa: SLF001
+            raw = bytes(self._index._array[self._index._starts[i] : self._index._ends[i]])  # noqa: SLF001
+            self._blocks[code] = CIFFile.read(io.StringIO(raw.decode()))[code]
         return self._blocks[code]
 
+    def __getitem__(self, code: str):  # noqa: ANN204
+        if code not in self._index:
+            raise KeyError(code)
+        return _NativeBlock(self, code)
+
     def items(self):  # noqa: ANN201
-        return ((code, self[code]) for code in self._where)
+        return ((code, self[code]) for code in self._index.keys())
 
     def values(self):  # noqa: ANN201
-        return (self[code] for code in self._where)
+        return (self[code] for code in self._index.keys())
 
 
 class _MolStore:
