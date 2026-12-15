@@ -1639,6 +1639,7 @@ def connected_models(
     """
     from boltzgen.model.models import boltz as released  # noqa: PLC0415
 
+    start = len(_PACKED)
     with (
         cached_artifacts(),
         warmed_imports(),
