@@ -147,10 +147,11 @@ def main(argv: list[str] | None = None) -> int:
 #: command belongs here only if it writes and closes everything it produces before it
 #: returns and leaves no thread, subprocess or ``atexit`` handler to run:
 #: ``design sample`` prints its JSON through click, writes the FASTA with
-#: ``write_text`` and the probabilities with ``np.savez``, and starts nothing.
+#: ``write_text`` and the probabilities with ``np.savez``, and starts nothing; ``design score`` prints its JSON
+#: through click, writes its ``--out`` with ``np.savez`` and starts nothing either.
 #: ``fold`` must NOT be here -- its MSA server and ``fold-batch``'s workers are shut
 #: down by exactly the handlers this skips.
-_EXIT_WITHOUT_FINALISING = (("design", "sample"),)
+_EXIT_WITHOUT_FINALISING = (("design", "sample"), ("design", "score"))
 
 
 def console() -> int:

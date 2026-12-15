@@ -155,10 +155,12 @@ def score_command(
         import numpy as np
 
         from foldjet.design import mpnn
-        from foldjet.design.structure import ALPHABET, read_structure
+        from foldjet.design._prefetch import start
+        from foldjet.design.structure import ALPHABET
 
+        reading = start(structure)
         model = mpnn.load_model(checkpoint, backend=backend, device=device)
-        parsed = read_structure(structure)
+        parsed = reading()
         results = mpnn.score(
             model,
             parsed,
@@ -324,11 +326,13 @@ def sample_command(
         import numpy as np
 
         from foldjet.design import mpnn, mpnn_generate
-        from foldjet.design.structure import ALPHABET, read_structure
+        from foldjet.design._prefetch import start
+        from foldjet.design.structure import ALPHABET
 
+        reading = start(structure)  # before any thread or CUDA context: it forks
         warming = _warm_the_card(device)
         model = mpnn.load_model(checkpoint, backend=backend, device=device)
-        parsed = read_structure(structure)
+        parsed = reading()
         keep = mpnn_generate.fixed_positions(parsed, fixed) if fixed else None
         if warming is not None:
             warming.join(timeout=60)

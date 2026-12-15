@@ -14,11 +14,11 @@ import pytest
 PYTHON = sys.executable
 
 
-def test_only_design_sample_skips_finalisation():
+def test_only_design_sample_and_score_skip_finalisation():
     """The fence: ``fold`` and ``fold-batch`` shut a server and workers down at exit."""
     from foldjet import cli
 
-    assert cli._EXIT_WITHOUT_FINALISING == (("design", "sample"),)
+    assert cli._EXIT_WITHOUT_FINALISING == (("design", "sample"), ("design", "score"))
 
 
 def test_console_returns_normally_for_every_other_command(monkeypatch):
