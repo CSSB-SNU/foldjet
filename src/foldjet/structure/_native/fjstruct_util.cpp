@@ -236,3 +236,157 @@ size_t fj_cif_loop_rows(const uint32_t* const* cols, const int64_t* width, int n
   return static_cast<size_t>(o - out);
 }
 }  // extern "C"
+
+// ---------------------------------------------------------------------------------------
+// Flat CIF dictionary parse: the same tokens and state machine as foldjet.data.featurise.cif.parse
+// ({"data_": [name], "_cat.item": [values]}).  Only ' ' and '\t' separate tokens ('\r' stays in a
+// token), '#' opens a comment only at a token start, quotes open only at a token start and close
+// before a blank or the line end, a line starting with ';' opens a text field whose lines are
+// right-stripped and joined by '\n' up to the next line starting with ';'.  Non-ASCII input,
+// an open quote at a line end, a missing data_ header and an over-long loop row report an error
+// (the caller then lets the Python parser raise its own exception).
+#include <deque>
+#include <string_view>
+#include <unordered_map>
+
+namespace {
+struct DictResult {
+  std::vector<std::string> keys;
+  std::vector<std::vector<std::string_view>> vals;
+  std::deque<std::string> owned;
+  std::string pool;
+  std::string kpool;
+  std::vector<int64_t> counts;
+};
+inline bool sp(char c) { return c == ' ' || c == '\t'; }
+inline bool rs(char c) { return c == ' ' || (c >= 9 && c <= 13) || (c >= 0x1c && c <= 0x1f); }
+}  // namespace
+
+extern "C" {
+void* fj_cifdict_parse(const char* buf, size_t n, int* status) {
+  auto* r = new DictResult();
+  *status = 0;
+  for (size_t i = 0; i < n; ++i)
+    if (static_cast<unsigned char>(buf[i]) > 127) { *status = 1; return r; }
+  std::vector<std::string_view> tokens;
+  size_t p = 0;
+  while (p <= n) {
+    size_t e = p;
+    while (e < n && buf[e] != '\n') ++e;
+    std::string_view line(buf + p, e - p);
+    p = e + 1;
+    if (line.empty() || line[0] == '#') { if (e >= n) break; continue; }
+    if (line[0] == ';') {
+      std::string field(line.substr(1));
+      while (!field.empty() && rs(field.back())) field.pop_back();
+      while (p <= n && p < n + 1) {
+        size_t e2 = p;
+        while (e2 < n && buf[e2] != '\n') ++e2;
+        bool atend = p >= n;
+        std::string_view more(buf + p, e2 - p);
+        p = e2 + 1;
+        size_t m = more.size();
+        while (m && rs(more[m - 1])) --m;
+        if (m && more[0] == ';') break;
+        field.push_back('\n');
+        field.append(more.data(), m);
+        if (atend || e2 >= n) { if (e2 >= n) { p = n + 1; break; } }
+      }
+      r->owned.push_back(std::move(field));
+      tokens.emplace_back(r->owned.back());
+      if (p > n) break;
+      continue;
+    }
+    size_t i = 0, L = line.size();
+    while (i < L) {
+      while (i < L && sp(line[i])) ++i;
+      if (i == L || line[i] == '#') break;
+      if (line[i] == '"' || line[i] == '\'') {
+        char q = line[i++];
+        size_t st = i;
+        for (;;) {
+          while (i < L && line[i] != q) ++i;
+          if (i == L) { *status = 2; return r; }
+          if (i + 1 == L || sp(line[i + 1])) break;
+          ++i;
+        }
+        tokens.push_back(line.substr(st, i - st));
+        ++i;
+      } else {
+        size_t st = i++;
+        while (i < L && !sp(line[i])) ++i;
+        tokens.push_back(line.substr(st, i - st));
+      }
+    }
+    if (e >= n) break;
+  }
+  if (tokens.empty() || tokens[0].substr(0, 5) != "data_") { *status = 3; return r; }
+  std::unordered_map<std::string, size_t> index;
+  auto get = [&](std::string_view k, bool reset) -> size_t {
+    auto it = index.find(std::string(k));
+    if (it == index.end()) {
+      r->keys.emplace_back(k);
+      r->vals.emplace_back();
+      index.emplace(std::string(k), r->keys.size() - 1);
+      return r->keys.size() - 1;
+    }
+    if (reset) r->vals[it->second].clear();
+    return it->second;
+  };
+  size_t d = get("data_", false);
+  r->vals[d].push_back(tokens[0].substr(5));
+  bool in_loop = false;
+  std::vector<size_t> columns;
+  size_t loop_index = 0;
+  std::string key;
+  bool have_key = false;
+  for (size_t t = 1; t < tokens.size(); ++t) {
+    std::string_view tok = tokens[t];
+    if (tok.size() == 5) {
+      char b[5];
+      for (int i = 0; i < 5; ++i) b[i] = (tok[i] >= 'A' && tok[i] <= 'Z') ? tok[i] + 32 : tok[i];
+      if (memcmp(b, "loop_", 5) == 0) { in_loop = true; columns.clear(); loop_index = 0; continue; }
+    }
+    if (in_loop) {
+      size_t column = columns.empty() ? 0 : loop_index % columns.size();
+      if (column == 0 && !tok.empty() && tok[0] == '_') {
+        if (loop_index > 0) in_loop = false;
+        else { columns.push_back(get(tok, true)); continue; }
+      } else {
+        if (column >= columns.size()) { *status = 4; return r; }
+        r->vals[columns[column]].push_back(tok);
+        ++loop_index;
+        continue;
+      }
+    }
+    if (!have_key || key.empty()) { key.assign(tok); have_key = !key.empty(); if (key.empty()) { /* empty token as key: Python's `not key` stays true */ } }
+    else { r->vals[get(key, false)].push_back(tok); key.clear(); have_key = false; }
+  }
+  for (size_t k = 0; k < r->keys.size(); ++k) {
+    if (k) r->kpool.push_back('\0');
+    r->kpool += r->keys[k];
+    r->counts.push_back(static_cast<int64_t>(r->vals[k].size()));
+  }
+  bool first = true;
+  for (auto& col : r->vals)
+    for (auto& v : col) {
+      if (!first) r->pool.push_back('\0');
+      first = false;
+      r->pool.append(v.data(), v.size());
+    }
+  return r;
+}
+void fj_cifdict_free(void* h) { delete static_cast<DictResult*>(h); }
+const char* fj_cifdict_keys(void* h, size_t* len, size_t* nkeys) {
+  auto* r = static_cast<DictResult*>(h);
+  *len = r->kpool.size();
+  *nkeys = r->keys.size();
+  return r->kpool.data();
+}
+const int64_t* fj_cifdict_counts(void* h) { return static_cast<DictResult*>(h)->counts.data(); }
+const char* fj_cifdict_values(void* h, size_t* len) {
+  auto* r = static_cast<DictResult*>(h);
+  *len = r->pool.size();
+  return r->pool.data();
+}
+}  // extern "C"

@@ -102,6 +102,11 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_factorize_u64": (sz, [vp, sz, vp, vp]),
         "fj_serialize_looped": (sz, [vp, vp, ci, sz, vp, sz]),
         "fj_cif_loop_rows": (sz, [vp, vp, ci, sz, vp, sz]),
+        "fj_cifdict_parse": (vp, [cp, sz, C.POINTER(ci)]),
+        "fj_cifdict_free": (None, [vp]),
+        "fj_cifdict_keys": (vp, [vp, C.POINTER(sz), C.POINTER(sz)]),
+        "fj_cifdict_counts": (vp, [vp]),
+        "fj_cifdict_values": (vp, [vp, C.POINTER(sz)]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)

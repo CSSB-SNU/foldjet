@@ -60,3 +60,38 @@ def write(cif: Mapping[str, Sequence[str]]) -> str:
             continue
         out.append("loop_\n" + "".join(f"{k}\n" for k in keys) + body + "#\n")
     return "".join(out)
+
+
+def parse(text: str) -> dict[str, list[str]]:
+    """One data block as ``{"data_": [name], "_cat.item": [values], ...}``.
+
+    The dictionary :func:`foldjet.data.featurise.cif.parse` returns, tokenised and assembled
+    natively. A text that parser would reject, or one with a non-ASCII character, is handed to it
+    so the result, or the exception, is its own.
+    """
+    import ctypes as C  # noqa: PLC0415
+
+    from foldjet.data.featurise import cif as reference  # noqa: PLC0415
+
+    raw = text.encode("utf-8")
+    status = C.c_int(0)
+    d = lib()
+    handle = d.fj_cifdict_parse(raw, len(raw), C.byref(status))
+    try:
+        if status.value:
+            return reference.parse(text)
+        klen, nkeys = C.c_size_t(), C.c_size_t()
+        kaddr = d.fj_cifdict_keys(handle, C.byref(klen), C.byref(nkeys))
+        keys = C.string_at(kaddr, klen.value).decode().split("\0")
+        counts = np.ctypeslib.as_array((C.c_int64 * nkeys.value).from_address(d.fj_cifdict_counts(handle))).copy()
+        vlen = C.c_size_t()
+        vaddr = d.fj_cifdict_values(handle, C.byref(vlen))
+        values = C.string_at(vaddr, vlen.value).decode().split("\0") if counts.sum() else []
+    finally:
+        d.fj_cifdict_free(handle)
+    out: dict[str, list[str]] = {}
+    at = 0
+    for key, count in zip(keys, counts.tolist(), strict=True):
+        out[key] = values[at : at + count]
+        at += count
+    return out
