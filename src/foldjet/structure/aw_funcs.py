@@ -124,3 +124,79 @@ def get_polymerization_atoms(res_name: str, chain_type: Any = None) -> tuple[str
     if str(res_name) in K.STANDARD_POLYMER_RESIDUES or override is None:
         return tuple(canonical)
     return tuple(override)
+
+
+def _guess_element(name: str) -> str:
+    elem = "".join(c for c in name if not c.isdigit()).upper()
+    if not elem:
+        return ""
+    if elem[0] in "CNOSH":
+        return elem[0]
+    if elem[:2] in K.ELEMENT_NAME_TO_ATOMIC_NUMBER:
+        return elem[:2]
+    if elem[0] in K.ELEMENT_NAME_TO_ATOMIC_NUMBER:
+        return elem[0]
+    return ""
+
+
+def infer_elements(atom_names: Any) -> np.ndarray:  # noqa: ANN401
+    """Element symbol guessed from each atom name (biotite's rule)."""
+    names = atom_names if isinstance(atom_names, np.ndarray) else atom_names.atom_name
+    return np.array([_guess_element(n) for n in names])
+
+
+def atom_array_from_encoding(  # noqa: PLR0913
+    encoded_coord: Any,  # noqa: ANN401
+    encoded_seq: Any,  # noqa: ANN401
+    encoding: Any,  # noqa: ANN401
+    chain_id: Any = "A",  # noqa: ANN401
+    *,
+    encoded_mask: Any = None,  # noqa: ANN401
+    token_is_atom: Any = None,  # noqa: ANN401
+    **other_annotations: Any,  # noqa: ANN401
+) -> Any:  # noqa: ANN401
+    """The atoms of an encoded (n_tokens, n_slots, 3) structure as an :class:`AtomArray`."""
+    from foldjet.structure.atomarray import AtomArray  # noqa: PLC0415
+
+    def arr(x: Any) -> Any:  # noqa: ANN401
+        return x.cpu().numpy() if hasattr(x, "cpu") else x
+
+    coord, seq, token_is_atom = arr(encoded_coord), arr(encoded_seq), arr(token_is_atom)
+    other = {k: arr(v) for k, v in other_annotations.items()}
+    mask = ~np.isnan(coord[..., 0]) if encoded_mask is None else arr(encoded_mask)
+    tokens = encoding.idx_to_token[seq]
+    element = encoding.idx_to_element[seq]
+    atom_name = encoding.idx_to_atom[seq]
+    exists = atom_name != ""
+    per_res = np.sum(exists, axis=1)
+    n_res, n_atom = len(tokens), int(np.sum(per_res))
+    out = AtomArray(n_atom)
+    out.set_annotation("occupancy", np.asarray(mask[exists], dtype=np.float32))
+    if np.sum(mask) != np.sum(out.occupancy):
+        raise AssertionError
+    if token_is_atom is not None:
+        if token_is_atom.ndim == 1:
+            token_is_atom = np.repeat(token_is_atom[:, np.newaxis], encoding.n_atoms_per_token, axis=1)
+        out.set_annotation("atomize", np.asarray(token_is_atom[exists], dtype=np.bool_))
+    out.coord = coord[exists]
+    out.atom_name = np.vectorize(lambda x: x.strip())(atom_name[exists])
+    out.element = element[exists]
+    out.atomic_number = np.vectorize(K.ELEMENT_NAME_TO_ATOMIC_NUMBER.get)(out.element)
+    out.res_name = np.repeat(tokens, per_res)
+    out.res_id = np.repeat(np.arange(1, n_res + 1), per_res)
+    out.atom_id = np.arange(n_atom)
+    out.chain_id = np.repeat(np.array(chain_id), n_atom) if np.isscalar(chain_id) else np.repeat(chain_id, per_res)
+    chains, per_chain = np.unique(out.chain_id, return_counts=True)
+    for name, value in other.items():
+        if np.isscalar(value):
+            continue  # upstream computes a repeated array here but never stores it
+        if value.shape[0] == n_atom:
+            out.set_annotation(name, value)
+        elif value.shape[0] == n_res:
+            out.set_annotation(name, np.repeat(value, per_res))
+        elif value.shape[0] == len(chains):
+            out.set_annotation(name, np.repeat(value, per_chain))
+        else:
+            message = f"Annotation `{name}` has incorrect shape: {value.shape}. Expected [n_atom] ({n_atom}) or [n_res] ({n_res})."
+            raise ValueError(message)
+    return out

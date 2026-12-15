@@ -113,7 +113,7 @@ def get_segments(array: Any) -> np.ndarray:  # noqa: ANN401
 @provide("atomworks.io.utils.selection")
 def _selection() -> dict[str, Any]:
     return {"get_residue_starts": get_residue_starts, "get_segments": get_segments,
-            "get_annotation_categories": lambda a: a.get_annotation_categories()}
+            "get_annotation_categories": lambda a, n_body=1: a.get_annotation_categories(n_body) if n_body != 1 else a.get_annotation_categories()}
 
 
 @provide("atomworks.io.utils.scatter")
@@ -124,7 +124,11 @@ def _scatter() -> dict[str, Any]:
 def _structure_ns() -> dict[str, Any]:
     from foldjet.structure import atomarray as A  # noqa: PLC0415
 
+    from foldjet.structure.aw_geom import AffineTransformation, superimpose  # noqa: PLC0415
+
     return {
+        "superimpose": superimpose,
+        "AffineTransformation": AffineTransformation,
         "AtomArray": A.AtomArray,
         "BondList": A.BondList,
         "BondType": A.BondType,
@@ -234,4 +238,4 @@ provide("atomworks.ml.transforms.atom_array")(_funcs("add_global_token_id_annota
 provide("atomworks.io.transforms.atom_array")(_funcs("add_iid_annotations"))
 provide("atomworks.ml.transforms.af3_reference_molecule")(_funcs("_encode_atom_names_like_af3"))
 provide("atomworks.ml.transforms.filters")(_funcs("polymer_terminal_oxygen_mask"))
-provide("atomworks.ml.transforms.encoding")(_funcs("atom_array_to_encoded_resnames"))
+provide("atomworks.ml.transforms.encoding")(_funcs("atom_array_to_encoded_resnames", "atom_array_from_encoding"))

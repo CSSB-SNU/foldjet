@@ -223,6 +223,9 @@ class AtomArray:
         if arr.ndim == 0 or len(arr) != self._n:
             message = f"annotation {name!r}: {arr.shape} values for {self._n} atoms"
             raise IndexError(message)
+        old = self._annot.get(name)
+        if old is not None:
+            arr = arr.astype(np.promote_types(old.dtype, arr.dtype), copy=False)  # biotite: keep the wider dtype
         self._annot[name] = arr
 
     def add_annotation(self, name: str, dtype: object) -> None:

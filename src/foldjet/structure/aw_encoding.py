@@ -102,5 +102,17 @@ class TokenEncoding:
 
     @cached_property
     def idx_to_element(self) -> np.ndarray:
-        message = "TokenEncoding.idx_to_element has no native implementation yet"
-        raise NotImplementedError(message)
+        from foldjet.structure.aw_funcs import infer_elements  # noqa: PLC0415
+
+        by_number: dict[Any, str] = {}
+        for elt, number in K.ELEMENT_NAME_TO_ATOMIC_NUMBER.items():
+            by_number[str(number)] = elt.upper()
+            by_number[number] = elt.upper()
+        out = np.full((self.n_tokens, self.n_atoms_per_token), "", dtype="<U3")
+        for idx, names in enumerate(self.token_atoms.values()):
+            inferred = infer_elements(np.where(names == K.UNKNOWN_ELEMENT, "", names))
+            if np.all(inferred == ""):
+                inferred = np.array([by_number.get(e, e) for e in names], dtype="<U3")
+            inferred[names == K.UNKNOWN_ELEMENT] = K.UNKNOWN_ELEMENT
+            out[idx] = inferred
+        return out
