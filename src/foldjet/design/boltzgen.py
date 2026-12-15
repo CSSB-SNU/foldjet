@@ -1637,6 +1637,10 @@ def connected_models(
     ``workers``: :func:`chosen_workers` for the prediction dataloader (default
     ``"auto"``), ``"upstream"`` to leave upstream's ``--num_workers`` alone.
     """
+    from foldjet.structure import bg_compat  # noqa: PLC0415
+
+    if bg_compat.native_io_wanted():  # gemmi / biotite on the native structure core (FOLDJET_NATIVE_IO=0: upstream's own)
+        bg_compat.enable()
     from boltzgen.model.models import boltz as released  # noqa: PLC0415
 
     start = len(_PACKED)
