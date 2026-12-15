@@ -29,6 +29,7 @@ carries the error of a backbone that could not be run instead of stopping the ot
 
 from __future__ import annotations
 
+import os
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
@@ -39,6 +40,7 @@ import torch
 
 from foldjet.design import mpnn_generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
+from foldjet.design.mpnn_fast import FastRef, Shape, gather
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -289,6 +291,7 @@ class _Item:
     num: int = 1  # sequences (sample) or decoding orders (score)
     atoms: tuple | None = None  # (coordinates, types, mask) of the nearest ligand atoms (LigandMPNN)
     staged: tuple | None = None  # (tokens [P], counted [P] float32) built by a reader helper (score)
+    fast: FastRef | None = None  # a backbone waiting in a shared slot (see mpnn_fast)
 
 
 @dataclass
@@ -324,10 +327,12 @@ class _Pipeline:
         failed: Callable[[Failure], None],
         timing: Timing,
         prepare: Callable[[list[_Item], tuple], object] | None = None,
+        pools: tuple[int, int] | None = None,
     ) -> None:
         self.stream, self.seed, self.size = stream, seed, size
         self.admit, self.launch, self.finish = admit, launch, finish
         self.failed, self.timing, self.prepare = failed, timing, prepare
+        self.pools = pools  # (helpers, slots per helper) of a shared-slot reader, else None
 
     def _groups(self) -> Iterator[tuple[str, object, object, object]]:
         """Read, admit and group the backbones: ``("fail", Failure, None, None)`` or ``("group", items, key, payload)``.
@@ -341,7 +346,12 @@ class _Pipeline:
         timing = self.timing
         pending: dict[tuple, list[_Item]] = {}
 
+        occupied = [0] * (self.pools[0] if self.pools else 0)
+
         def ready(items: list[_Item], key: tuple) -> tuple[str, object, object, object]:
+            for i in items:
+                if i.fast is not None and self.pools is not None:
+                    occupied[i.fast.slot % self.pools[0]] -= 1
             started = time.perf_counter()
             payload = None if self.prepare is None else self.prepare(items, key)
             timing.preparing += time.perf_counter() - started
@@ -362,20 +372,42 @@ class _Pipeline:
                 continue
             started = time.perf_counter()
             try:
-                item = self.admit(index, name, backbone_seed(self.seed, name), structure)
+                item = self.admit(
+                    index,
+                    name,
+                    structure.seed if isinstance(structure, FastRef) else backbone_seed(self.seed, name),
+                    structure,
+                )
             except (ValueError, RuntimeError) as error:
                 timing.admitting += time.perf_counter() - started
                 timing.failed += 1
                 yield ("fail", Failure(index, name, str(error)), None, None)
                 continue
             timing.admitting += time.perf_counter() - started
+            if self.pools is not None and item.fast is not None:
+                occupied[item.fast.slot % self.pools[0]] += 1
             group = pending.setdefault(item.key, [])
             group.append(item)
             if len(group) >= self.size(item.key):
                 pending.pop(item.key)
                 yield ready(group, item.key)
+            if self.pools is not None and item.fast is not None:
+                crowded = self._crowded(occupied)
+                while crowded is not None and pending:
+                    # a helper's slots are nearly all held by groups that are not full: run the one holding most
+                    key = max(
+                        pending,
+                        key=lambda k: sum(1 for i in pending[k] if i.fast is not None and i.fast.slot % self.pools[0] == crowded),
+                    )
+                    yield ready(pending.pop(key), key)
+                    crowded = self._crowded(occupied)
         for key in sorted(pending, key=repr):
             yield ready(pending[key], key)
+
+    def _crowded(self, occupied: list[int]) -> int | None:
+        helpers, pool = self.pools
+        worst = max(range(helpers), key=lambda w: occupied[w])
+        return worst if occupied[worst] >= pool - 2 else None
 
     def _threaded(self) -> Iterator[tuple[str, object, object, object]]:
         """:meth:`_groups` produced by a thread, a few groups ahead of the consumer."""
@@ -386,6 +418,12 @@ class _Pipeline:
         stop = threading.Event()
 
         def produce() -> None:
+            profile = None
+            if os.environ.get("FJ_PROFILE_PRODUCER"):
+                import cProfile  # noqa: PLC0415
+
+                profile = cProfile.Profile()
+                profile.enable()
             try:
                 for message in self._groups():
                     while not stop.is_set():
@@ -397,6 +435,9 @@ class _Pipeline:
                     if stop.is_set():
                         return
                 buffer.put(("end", None, None, None))
+                if profile is not None:
+                    profile.disable()
+                    profile.dump_stats(os.environ["FJ_PROFILE_PRODUCER"])
             except BaseException as error:  # noqa: BLE001  (re-raised in the consumer)
                 buffer.put(("error", error, None, None))
 
@@ -818,9 +859,17 @@ def _score_inputs(
     return fields
 
 
+_UPLOAD_AS = {
+    "residue_mask": torch.float32,
+    "counted": torch.float32,
+    "ligand_types": torch.int64,
+    "ligand_mask": torch.float32,
+}
+
+
 def _upload(fields: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
-    """Staged (pinned) tensors on ``device``, asynchronously."""
-    return {k: v.to(device, non_blocking=True) for k, v in fields.items()}
+    """Staged (pinned) tensors on ``device``, asynchronously; compact stored types widened there."""
+    return {k: v.to(device, non_blocking=device.type == "cuda").to(_UPLOAD_AS.get(k, v.dtype)) for k, v in fields.items()}
 
 
 def _score_forward(
@@ -886,6 +935,7 @@ def score_many(  # noqa: PLR0913
     probabilities: bool = False,
     graph: bool = True,
     options: Mapping[str, Options] | None = None,
+    reader: object | None = None,
 ) -> Timing:
     """Score every backbone's own sequence (what ``design score STRUCTURE`` prints by default).
 
@@ -904,6 +954,11 @@ def score_many(  # noqa: PLR0913
         return max(1, min(items or 32, ROW_BUDGET // key[0]))
 
     def admit(index: int, name: str, item_seed: int, structure: Structure) -> _Item:
+        if isinstance(structure, FastRef):  # drawn and padded by a reader helper, waiting in a slot
+            return _Item(
+                index, name, item_seed, Shape(structure.length, structure.ligand_atoms), None,
+                structure.scored, None, None, key=(structure.padded, orders), num=orders, fast=structure,
+            )  # fmt: skip
         given = (options or {}).get(name, Options())
         structure = _without_ligand(structure, given)
         count = given.orders or orders
@@ -941,6 +996,12 @@ def score_many(  # noqa: PLR0913
         )  # fmt: skip
 
     def prepare(group: list[_Item], key: tuple) -> dict[str, torch.Tensor]:
+        if group[0].fast is not None:  # rows copied out of the shared slots, which are then free
+            wide = _width(size(key), len(group), False)
+            full = group + [group[0]] * (wide - len(group))
+            fields = gather(reader.arena, [i.fast.slot for i in full], key[0])
+            reader.release([i.fast.slot for i in group])
+            return fields
         # runs in the preparing thread: the group's host tensors, pinned
         wide = _width(size(key), len(group), False)
         full = group + [group[0]] * (wide - len(group))
@@ -950,7 +1011,7 @@ def score_many(  # noqa: PLR0913
         started = time.perf_counter()
         orders = key[1]
         wide = len(staged["tokens"])
-        fields = _upload(staged, device) if cuda else staged
+        fields = _upload(staged, device)
         begin, end = _events(device)
         if begin is not None:
             begin.record()
@@ -1009,5 +1070,6 @@ def score_many(  # noqa: PLR0913
         failed=emit,
         timing=timing,
         prepare=prepare,
+        pools=None if reader is None else (reader.workers, reader.arena.slots // reader.workers),
     ).run()
     return timing

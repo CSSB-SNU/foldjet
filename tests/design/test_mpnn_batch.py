@@ -251,6 +251,34 @@ def test_scores_match_the_single_structure_score(folder):
         )
 
 
+@pytest.mark.parametrize("ligand", [False, True])
+@pytest.mark.parametrize("workers", [1, 3])
+def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, workers):
+    """Helpers that fill shared slots (no unpickling in the parent) give the same scores bit for bit."""
+    pytest.importorskip("torch")
+    from foldjet.design import mpnn_batch
+    from foldjet.design.mpnn_fast import Arena, FastReader
+
+    paths = inputs.expand([str(folder)])
+    names = [p.stem for p in paths]
+    model = _model(ligand=ligand)
+    count = model.config.atom_context_num if ligand else None
+
+    def run(stream, reader=None):
+        got = {}
+        mpnn_batch.score_many(
+            model, stream, lambda r: got.__setitem__(r.name, r), seed=3, orders=2, items=2,
+            reader=reader,
+        )  # fmt: skip
+        return {n: (r.negative_log_likelihood, r.seed, r.structure.sequence.__len__()) for n, r in got.items()}
+
+    ordinary = run(_stream(paths))
+    reader = FastReader(paths, names, Arena(16, 2, count), workers=workers, seed=3, chains=())
+    shared = run(((i, names[i], s) for i, s in reader), reader)
+    assert shared == ordinary
+    assert not reader.arena.fields["flag"].any()  # every slot was given back
+
+
 # ---- the command -----------------------------------------------------------------------------
 
 

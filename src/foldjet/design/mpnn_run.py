@@ -71,25 +71,30 @@ def _bucket(structure: object) -> int:
     return -(-length // BUCKET) * BUCKET
 
 
-def _workers(asked: int) -> int:
-    """``--read-workers``: 0 means half the cores this process may use, at least 2 and at most 8."""
+def _workers(asked: int, *, most: int = 8) -> int:
+    """``--read-workers``: 0 means half the cores this process may use, at least 2 and at most ``most``."""
     import os  # noqa: PLC0415
 
     if asked:
         return asked
     usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4)
-    return min(8, max(2, usable // 2))
+    return min(most, max(2, usable // 2))
+
+
+def _ligand_count(checkpoint: Path) -> int | None:
+    """The atom context size of a LigandMPNN checkpoint, None for ProteinMPNN."""
+    import torch  # noqa: PLC0415
+
+    count = torch.load(checkpoint, map_location="cpu", weights_only=True).get("atom_context_num")
+    return None if count is None else int(count)
 
 
 def _ligand_hook(checkpoint: Path):  # noqa: ANN202
     """For a LigandMPNN checkpoint, the reader-helper hook that picks each backbone's nearest ligand atoms."""
-    import torch  # noqa: PLC0415
-
     from foldjet.design import mpnn_batch  # noqa: PLC0415
 
-    released = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    count = released.get("atom_context_num")
-    return None if count is None else mpnn_batch.prepare_ligand_atoms(int(count))
+    count = _ligand_count(checkpoint)
+    return None if count is None else mpnn_batch.prepare_ligand_atoms(count)
 
 
 def run_sample(  # noqa: PLR0913, PLR0915
@@ -298,7 +303,18 @@ def run_score(  # noqa: PLR0913
             ligand(index, structure)
         draws(index, structure)
 
-    reading = Readahead(paths, workers=_workers(read_workers), prepare=prepare)
+    fast = tables_dir is None and all(b.options == Options() for b in backbones)
+    if fast:  # helpers fill shared slots; the parent never unpickles a backbone
+        from foldjet.design.mpnn_fast import Arena, FastReader  # noqa: PLC0415
+
+        count = _ligand_count(checkpoint)
+        arena = Arena(768 if count else 2048, orders, count)
+        reading = FastReader(
+            paths, [b.name for b in backbones], arena,
+            workers=_workers(read_workers, most=12 if count else 8), seed=seed, chains=chains,
+        )  # fmt: skip
+    else:
+        reading = Readahead(paths, workers=_workers(read_workers), prepare=prepare)
     loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
     loaded = time.perf_counter() - loading
@@ -338,7 +354,7 @@ def run_score(  # noqa: PLR0913
                 "status": "ok",
                 "residues": len(structure.sequence),
                 "bucket": _bucket(structure),
-                "scored_residues": int(result.scored.sum()),
+                "scored_residues": int(np.sum(result.scored)),
                 "ligand_atoms": len(structure.ligand_types),
                 "seed": result.seed,
                 "nll": f"{result.negative_log_likelihood:.6f}",
@@ -358,6 +374,7 @@ def run_score(  # noqa: PLR0913
             items=items,
             probabilities=tables_dir is not None,
             options=opts,
+            reader=reading if fast else None,
         )
         for future in futures:
             future.result()
