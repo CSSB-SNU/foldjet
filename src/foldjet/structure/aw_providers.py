@@ -238,9 +238,8 @@ def _funcs(*names: str):  # noqa: ANN202
     return ns
 
 
-provide("atomworks.ml.transforms.atom_array")(_funcs("add_global_token_id_annotation", "add_global_atom_id_annotation"))
 provide("atomworks.ml.transforms.af3_reference_molecule")(_funcs("_encode_atom_names_like_af3"))
-provide("atomworks.ml.transforms.filters")(_funcs("polymer_terminal_oxygen_mask", "remove_protein_terminal_oxygen", "remove_nucleic_acid_terminal_oxygen"))
+provide("atomworks.ml.transforms.filters")(lambda: {**_funcs("polymer_terminal_oxygen_mask", "remove_protein_terminal_oxygen", "remove_nucleic_acid_terminal_oxygen")(), **_transform_ns("RemoveHydrogens", "RemoveTerminalOxygen", "RemoveNucleicAcidTerminalOxygen")()})
 provide("atomworks.ml.utils.condition")(_funcs("default_annotations_and_conditions_from_registry"))
 provide("atomworks.ml.transforms.encoding")(_funcs("atom_array_to_encoded_resnames", "atom_array_from_encoding"))
 
@@ -296,7 +295,7 @@ ChainTypeInfo.ATOMS_AT_POLYMER_BOND = {
 def _expseg() -> dict[str, Any]:
     from foldjet.structure import aw_expseg as M  # noqa: PLC0415
 
-    return {"insert_expandable_segment": M.insert_expandable_segment}
+    return {"insert_expandable_segment": M.insert_expandable_segment, "realize_expandable_segments": M.realize_expandable_segments}
 
 
 def _ids_ns() -> dict[str, Any]:
@@ -325,8 +324,42 @@ def _transform_ns(*names: str):  # noqa: ANN202
     return ns
 
 
-provide("atomworks.ml.transforms.base")(_transform_ns("Transform", "Compose", "TransformedDict", "TransformPipelineError", "convert_to_torch"))
+provide("atomworks.ml.transforms.base")(_transform_ns("Transform", "Compose", "TransformedDict", "TransformPipelineError", "convert_to_torch", "ListBuilder", "AddData", "RemoveKeys", "SubsetToKeys", "Identity", "RaiseError", "RaiseOnCondition", "ApplyFunction", "ConditionalRoute", "RandomRoute", "ConvertToTorch"))
+provide("atomworks.ml.transforms.atom_array")(lambda: {**_funcs("add_global_token_id_annotation", "add_global_atom_id_annotation")(), **_transform_ns("AddGlobalAtomIdAnnotation", "AddGlobalTokenIdAnnotation", "AddWithinPolyResIdxAnnotation", "CopyAnnotation", "ApplyFunctionToAtomArray")()})
+provide("atomworks.ml.transforms.atomize")(_transform_ns("AtomizeByCCDName"))
+provide("atomworks.ml.transforms.covalent_modifications")(_transform_ns("AnnotateCovalentModifications"))
 provide("atomworks.ml.transforms._checks")(_transform_ns("check_atom_array_annotation", "check_contains_keys", "check_is_instance",
                                                          "check_nonzero_length", "check_atom_array_has_bonds"))
 provide("atomworks.ml.utils.geometry")(_transform_ns("random_rigid_augmentation", "get_random_rots"))
 provide("atomworks.ml.transforms.dssp")(_transform_ns("SSEnum"))
+
+
+@provide("atomworks.ml.transforms.realize_expandable_segments")
+def _realize() -> dict[str, Any]:
+    from foldjet.structure import aw_transforms as M  # noqa: PLC0415
+
+    return {"RealizeExpandableSegments": M.RealizeExpandableSegments}
+
+
+@provide("atomworks.ml.datasets")
+def _datasets() -> dict[str, Any]:
+    import torch  # noqa: PLC0415
+
+    class MolecularDataset(torch.utils.data.Dataset):
+        """Base of the datasets that yield one structure example per index (subclasses define ``__len__`` / ``__getitem__``)."""
+
+    MolecularDataset.__module__ = "atomworks.ml.datasets"
+    return {"MolecularDataset": MolecularDataset}
+
+
+def _query_ns(*names: str):  # noqa: ANN202
+    def ns() -> dict[str, Any]:
+        from foldjet.structure import aw_query as M  # noqa: PLC0415
+
+        return {n: getattr(M, n) for n in names}
+
+    return ns
+
+
+provide("atomworks.io.utils.query")(_query_ns("QueryExpression", "AtomSelection", "AtomSelectionStack", "query", "mask", "idxs"))
+provide("atomworks.io.utils.chain")(_query_ns("create_chain_id_generator"))

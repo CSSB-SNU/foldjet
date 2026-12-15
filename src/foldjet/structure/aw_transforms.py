@@ -284,3 +284,349 @@ class SSEnum(IntEnum):
     @classmethod
     def to_string(cls, value: int) -> str:
         return cls.names()[int(value)]
+
+
+class RealizeExpandableSegments(Transform):
+    """Draw the length of each expandable segment and replace the sentinel by that many masked residues."""
+
+    incompatible_previous_transforms: ClassVar[list] = [
+        "UnindexFlaggedTokens", "RemoveUnresolvedPNUnits", "CropContiguousLikeAF3", "CropSpatialLikeAF3", "LoadPolymerMSAs",
+        "PairAndMergePolymerMSAs", "SampleDesignTask", "FeaturizeMSALikeAF3",
+    ]
+
+    def __init__(self, rng: np.random.Generator | None = None) -> None:
+        self._rng = rng
+
+    def check_input(self, data: dict) -> None:
+        if "atom_array" not in data:
+            message = "RealizeExpandableSegments requires 'atom_array' key in data dict."
+            raise ValueError(message)
+
+    def forward(self, data: dict) -> dict:
+        from foldjet.structure.aw_expseg import realize_expandable_segments  # noqa: PLC0415
+
+        data["atom_array"] = realize_expandable_segments(data["atom_array"], rng=self._rng)
+        return data
+
+
+class ListBuilder:
+    """Builds a list with ``+=``."""
+
+    def __init__(self) -> None:
+        self.list: list = []
+
+    def __add__(self, other: Any) -> ListBuilder:  # noqa: ANN401
+        if isinstance(other, list):
+            self.list.extend(other)
+        elif isinstance(other, ListBuilder):
+            self.list.extend(other.list)
+        else:
+            self.list.append(other)
+        return self
+
+    def tolist(self) -> list:
+        return self.list
+
+
+# --- generic transforms
+class AddData(Transform):
+    def __init__(self, data: dict, allow_overwrite: bool = False) -> None:  # noqa: FBT001, FBT002
+        self.data = data
+        self.validate_input = not allow_overwrite
+
+    def check_input(self, data: dict) -> None:
+        clash = [k for k in self.data if k in data]
+        if clash:
+            message = f"Keys already in data: {clash}"
+            raise KeyError(message)
+
+    def forward(self, data: dict) -> dict:
+        data.update(self.data)
+        return data
+
+
+class RemoveKeys(Transform):
+    def __init__(self, keys: list[str], require_keys_exist: bool = True) -> None:  # noqa: FBT001, FBT002
+        self.keys = keys
+        self.validate_input = require_keys_exist
+
+    def check_input(self, data: dict) -> None:
+        check_contains_keys(data, self.keys)
+
+    def forward(self, data: dict) -> dict:
+        for key in self.keys:
+            data.pop(key, None)
+        return data
+
+
+class SubsetToKeys(Transform):
+    def __init__(self, keys: list[str], require_keys_exist: bool = True) -> None:  # noqa: FBT001, FBT002
+        self.keys = keys
+        self.validate_input = require_keys_exist
+
+    def forward(self, data: dict) -> dict:
+        return {k: data[k] for k in self.keys if k in data}
+
+
+class Identity(Transform):
+    def forward(self, data: dict) -> dict:
+        return data
+
+
+class RaiseError(Transform):
+    def __init__(self, error_type: Any = ValueError, error_message: str = "User requested raising an error.") -> None:  # noqa: ANN401
+        self.error_type, self.error_message = error_type, error_message
+
+    def forward(self, data: dict) -> dict:
+        raise self.error_type(self.error_message)
+
+
+class RaiseOnCondition(Transform):
+    def __init__(self, condition: Any, error_message: str, exception_to_raise: type = ValueError) -> None:  # noqa: ANN401
+        self.condition, self.error_message, self.exception_class = condition, error_message, exception_to_raise
+
+    def forward(self, data: dict) -> dict:
+        if self.condition(data):
+            raise self.exception_class(self.error_message)
+        return data
+
+
+class ApplyFunction(Transform):
+    def __init__(self, func: Any) -> None:  # noqa: ANN401
+        self.func = func
+
+    def forward(self, data: dict) -> dict:
+        return self.func(data)
+
+
+class ConditionalRoute(Transform):
+    def __init__(self, condition_func: Any, transform_map: dict) -> None:  # noqa: ANN401
+        self.condition_func, self.transform_map = condition_func, transform_map
+
+    def forward(self, data: dict) -> dict:
+        return self.transform_map.get(self.condition_func(data), Identity())(data)
+
+
+class RandomRoute(Transform):
+    validate_input = False
+    raise_if_invalid_input = False
+
+    def __init__(self, transforms: list[Transform], probs: list[float]) -> None:
+        if len(transforms) != len(probs):
+            message = f"Number of transforms must match number of probabilities. Got {len(transforms)} and {len(probs)}."
+            raise AssertionError(message)
+        total = float(np.sum(probs))
+        if not (np.isclose(total, 1) or np.isclose(total, 0)):
+            message = f"Probabilities must sum to 1 or 0. Got {total}"
+            raise AssertionError(message)
+        self.transforms, self.probs = transforms, probs
+
+    @classmethod
+    def from_dict(cls, d: dict) -> RandomRoute:
+        return cls(list(d.keys()), list(d.values()))
+
+    @classmethod
+    def from_list(cls, pairs: list) -> RandomRoute:
+        probs, transforms = zip(*pairs, strict=False)
+        return cls(list(transforms), list(probs))
+
+    def forward(self, data: dict) -> dict:
+        if np.isclose(np.sum(self.probs), 0):
+            return data
+        return self.transforms[np.random.choice(len(self.transforms), p=self.probs)](data)
+
+
+class ConvertToTorch(Transform):
+    def __init__(self, keys: list[str], device: str = "cpu") -> None:
+        self.keys, self.device = keys, device
+
+    def check_input(self, data: dict) -> None:
+        check_contains_keys(data, self.keys)
+
+    def forward(self, data: dict) -> dict:
+        return convert_to_torch(data, self.keys, self.device)
+
+
+# --- atom-array transforms
+class AddGlobalAtomIdAnnotation(Transform):
+    def __init__(self, allow_overwrite: bool = False) -> None:  # noqa: FBT001, FBT002
+        self.allow_overwrite = allow_overwrite
+
+    def check_input(self, data: dict) -> None:
+        if "atom_id" in data["atom_array"].get_annotation_categories() and not self.allow_overwrite:
+            message = "AtomArray already contains 'atom_id' annotation! It would be overwritten."
+            raise ValueError(message)
+
+    def forward(self, data: dict) -> dict:
+        from foldjet.structure.aw_funcs import add_global_atom_id_annotation  # noqa: PLC0415
+
+        data["atom_array"] = add_global_atom_id_annotation(data["atom_array"])
+        return data
+
+
+class AddGlobalTokenIdAnnotation(Transform):
+    def __init__(self, allow_overwrite: bool = False) -> None:  # noqa: FBT001, FBT002
+        self.allow_overwrite = allow_overwrite
+
+    def check_input(self, data: dict) -> None:
+        if "token_id" in data["atom_array"].get_annotation_categories() and not self.allow_overwrite:
+            message = "AtomArray already contains 'token_id' annotation! It would be overwritten."
+            raise ValueError(message)
+
+    def forward(self, data: dict) -> dict:
+        from foldjet.structure.aw_funcs import add_global_token_id_annotation  # noqa: PLC0415
+
+        data["atom_array"] = add_global_token_id_annotation(data["atom_array"])
+        return data
+
+
+class AddWithinPolyResIdxAnnotation(Transform):
+    incompatible_previous_transforms: ClassVar[list] = ["CropContiguousLikeAF3", "CropSpatialLikeAF3"]
+
+    def check_input(self, data: dict) -> None:
+        check_atom_array_annotation(data, ["chain_iid", "is_polymer"])
+
+    def forward(self, data: dict) -> dict:
+        from foldjet.structure.aw_expseg import _within_poly_res_idx  # noqa: PLC0415
+
+        data["atom_array"].set_annotation("within_poly_res_idx", _within_poly_res_idx(data["atom_array"]))
+        return data
+
+
+class CopyAnnotation(Transform):
+    def __init__(self, annotation_to_copy: str, new_annotation: str) -> None:
+        self.annotation_to_copy, self.new_annotation = annotation_to_copy, new_annotation
+
+    def check_input(self, data: dict) -> None:
+        from foldjet.structure.plus import has_annotation  # noqa: PLC0415
+
+        if self.annotation_to_copy != "coord" and not has_annotation(data["atom_array"], self.annotation_to_copy):
+            message = f"Annotation {self.annotation_to_copy} does not exist in the AtomArray."
+            raise AssertionError(message)
+        if has_annotation(data["atom_array"], self.new_annotation):
+            message = f"Annotation {self.new_annotation} already exists in the AtomArray."
+            raise AssertionError(message)
+
+    def forward(self, data: dict) -> dict:
+        a = data["atom_array"]
+        a.set_annotation(self.new_annotation, a.coord.copy() if self.annotation_to_copy == "coord" else a.get_annotation(self.annotation_to_copy).copy())
+        return data
+
+
+class ApplyFunctionToAtomArray(Transform):
+    def __init__(self, func: Any) -> None:  # noqa: ANN401
+        self.func = func
+
+    def check_input(self, data: dict) -> None:
+        from foldjet.structure.atomarray import AtomArray  # noqa: PLC0415
+
+        check_contains_keys(data, ["atom_array"])
+        check_is_instance(data, "atom_array", AtomArray)
+
+    def forward(self, data: dict) -> dict:
+        data["atom_array"] = self.func(data["atom_array"])
+        return data
+
+
+class RemoveHydrogens(Transform):
+    def __init__(self, hydrogen_names: tuple | list = ("1", "H", "D", "T")) -> None:
+        self.hydrogen_names = hydrogen_names
+
+    def check_input(self, data: dict) -> None:
+        check_contains_keys(data, ["atom_array"])
+
+    def forward(self, data: dict) -> dict:
+        a = data["atom_array"]
+        data["atom_array"] = a[~np.isin(a.element, list(self.hydrogen_names))]
+        return data
+
+
+class RemoveTerminalOxygen(Transform):
+    def check_input(self, data: dict) -> None:
+        check_atom_array_annotation(data, ["atom_name", "chain_type"])
+
+    def forward(self, data: dict) -> dict:
+        from foldjet.structure.aw_funcs import remove_protein_terminal_oxygen  # noqa: PLC0415
+
+        data["atom_array"] = remove_protein_terminal_oxygen(data["atom_array"])
+        return data
+
+
+class RemoveNucleicAcidTerminalOxygen(Transform):
+    def check_input(self, data: dict) -> None:
+        check_atom_array_annotation(data, ["atom_name", "chain_type"])
+
+    def forward(self, data: dict) -> dict:
+        from foldjet.structure.aw_funcs import remove_nucleic_acid_terminal_oxygen  # noqa: PLC0415
+
+        data["atom_array"] = remove_nucleic_acid_terminal_oxygen(data["atom_array"])
+        return data
+
+
+class AtomizeByCCDName(Transform):
+    incompatible_previous_transforms: ClassVar[list] = ["AddTokenBondAdjacency", "AddRF2AAChiralFeatures", "AddGlobalTokenIdAnnotation",
+                                                        "AtomizeByCCDName", "EncodeAtomArray"]
+
+    def __init__(self, atomize_by_default: bool, res_names_to_atomize: list[str] | None = None, res_names_to_ignore: list[str] | None = None,  # noqa: FBT001, PLR0913
+                 move_atomized_part_to_end: bool = False, validate_atomize: bool = False) -> None:  # noqa: FBT001, FBT002
+        self.res_names_to_atomize = np.asarray(res_names_to_atomize) if res_names_to_atomize is not None else np.array([])
+        self.res_names_to_ignore = np.asarray(res_names_to_ignore) if res_names_to_ignore is not None else np.array([])
+        if np.any(np.isin(self.res_names_to_ignore, self.res_names_to_atomize)):
+            message = "Cannot atomize and ignore the same residue name at the same time."
+            raise ValueError(message)
+        if validate_atomize or move_atomized_part_to_end:
+            from foldjet.structure.aw_compat import StubError  # noqa: PLC0415
+
+            message = "AtomizeByCCDName: validate_atomize / move_atomized_part_to_end have no native implementation"
+            raise StubError(message)
+        self.atomize_by_default = atomize_by_default
+
+    def check_input(self, data: dict) -> None:
+        check_contains_keys(data, ["atom_array"])
+        check_nonzero_length(data, "atom_array")
+
+    def forward(self, data: dict) -> dict:
+        a = data["atom_array"]
+        atomize = np.full(len(a), self.atomize_by_default, bool)
+        if len(self.res_names_to_ignore):
+            atomize[np.isin(a.res_name, self.res_names_to_ignore)] = False
+        if len(self.res_names_to_atomize):
+            atomize[np.isin(a.res_name, self.res_names_to_atomize)] = True
+        if "atomize" in a.get_annotation_categories():
+            atomize |= a.atomize
+        a.set_annotation("atomize", atomize)
+        return data
+
+
+class AnnotateCovalentModifications(Transform):
+    incompatible_previous_transforms: ClassVar[list] = ["AtomizeByCCDName", "AddGlobalTokenIdAnnotation"]
+
+    def __init__(self, reassign_modified_residue: bool = True, atomize_modified_residue: bool = True) -> None:  # noqa: FBT001, FBT002
+        self.reassign_modified_residue, self.atomize_modified_residue = reassign_modified_residue, atomize_modified_residue
+
+    def check_input(self, data: dict) -> None:
+        check_contains_keys(data, ["atom_array"])
+        check_atom_array_annotation(data, ["pn_unit_id", "pn_unit_iid"])
+
+    def forward(self, data: dict) -> dict:
+        a = data["atom_array"]
+        b = a.bonds.as_array()
+        b = b[a.pn_unit_iid[b[:, 0]] != a.pn_unit_iid[b[:, 1]]] if len(b) else b
+        b = b[a.is_polymer[b[:, 0]] != a.is_polymer[b[:, 1]]] if len(b) else b
+        cats = a.get_annotation_categories()
+        if "atomize" not in cats:
+            a.set_annotation("atomize", np.zeros(len(a), bool))
+        if "is_covalent_modification" not in cats:
+            a.set_annotation("is_covalent_modification", np.zeros(len(a), bool))
+        starts = a.get_residue_starts()
+        res_of = np.searchsorted(starts, np.arange(len(a)), side="right") - 1
+        for i, j, _ in b.tolist():
+            poly, non = (i, j) if a.is_polymer[i] else (j, i)
+            mask = res_of == res_of[poly]
+            if self.reassign_modified_residue:
+                a.pn_unit_id[mask] = a.pn_unit_id[non]
+                a.pn_unit_iid[mask] = a.pn_unit_iid[non]
+            if self.atomize_modified_residue:
+                a.atomize[mask] = True
+            a.is_covalent_modification[a.pn_unit_iid == a.pn_unit_iid[non]] = True
+        return data

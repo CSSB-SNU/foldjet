@@ -132,6 +132,8 @@ class AtomArrayPlus(AtomArray):
             return [*self._system, *self._annot]
         if n_body in (None, 1):
             return list(self._annot)
+        if n_body == 2:  # two-body annotations are never stored on these arrays; writing one raises
+            return []
         message = f"{n_body}-body annotations are not implemented"
         raise NotImplementedError(message)
 
@@ -205,6 +207,7 @@ class _Registry(type):
             cls.level = Level(cls.level)
             cls.aliases = tuple(namespace.get("aliases", ()))
             cls.full_name = cls.get_full_name()
+            cls.enum = cls.dtype if isinstance(cls.dtype, type) and issubclass(cls.dtype, Enum) else None
             claimed = {n for c in mcs.registry.values() for n in (c.name, c.full_name, *c.aliases)}
             for candidate in (key, cls.full_name, *cls.aliases):
                 if candidate in claimed:
@@ -307,6 +310,16 @@ class StandardAnnotationBase(metaclass=_Registry):
         return annotation
 
     @classmethod
+    def annotation_and_mask_at_declared_level(cls, array: AtomArray) -> tuple[np.ndarray, np.ndarray]:
+        """Annotation and mask with one entry per element of the declared level (per residue for residue-level ones)."""
+        annotation, mask = cls.annotation(array), cls.mask(array)
+        if cls.n_body == 0:
+            return np.asarray(annotation).reshape(1), np.asarray(mask, dtype=bool).reshape(1)
+        n = array.array_length()
+        idx = np.arange(n) if cls.level == Level.ATOM or n == 0 else cls.level.apply(array, np.arange(n), lambda v: v[0])
+        return np.asarray(annotation)[idx], np.asarray(mask, dtype=bool)[idx]
+
+    @classmethod
     def set_annotation(cls, array: AtomArray, values: object) -> None:
         """Store the value under the canonical name; an alias already on the array is replaced too."""
         if cls.n_body not in (0, 1):
@@ -329,6 +342,32 @@ class StandardAnnotationBase(metaclass=_Registry):
 
 class _ConditionBase(StandardAnnotationBase):
     _prefix = "condition"
+    has_ground_truth: ClassVar[bool] = False
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init_subclass__(**kwargs)
+        cls.has_ground_truth = cls.ground_truth_value.__func__ is not _ConditionBase.ground_truth_value.__func__
+
+    @classmethod
+    def ground_truth_value(cls, array: AtomArray) -> np.ndarray | None:
+        """The condition target read off the structure (``None``: not structure-derived)."""
+        return None
+
+    @classmethod
+    def set_annotation_from_ground_truth(cls, array: AtomArray, mask: np.ndarray) -> None:
+        """Set the structure-derived value at the masked atoms and the default everywhere else."""
+        if cls.n_body != 1 or not cls.has_ground_truth:
+            message = f"{cls.name} must be a one-body condition with a ground-truth value."
+            raise ValueError(message)
+        mask = np.asarray(mask)
+        if mask.dtype != np.bool_ or mask.shape != (array.array_length(),):
+            message = f"Expected a boolean mask of shape ({array.array_length()},), got {mask.shape} with dtype {mask.dtype}."
+            raise ValueError(message)
+        annotation = cls.default_annotation(array).copy()
+        if mask.any():
+            truth = cls.ground_truth_value(array)
+            annotation[mask] = truth[mask]
+        cls.set_annotation(array, annotation)
 
 
 class ExpandableSegmentMinLength(StandardAnnotationBase):

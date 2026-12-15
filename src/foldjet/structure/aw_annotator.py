@@ -379,7 +379,7 @@ def _unimplemented(name: str) -> None:
         raise NotImplementedError(message)
 
 
-for _n in ("is_carbohydrate", "within_chain_source_res_idx"):
+for _n in ("is_carbohydrate",):
     _unimplemented(_n)
 
 
@@ -390,3 +390,11 @@ def _infer_type(names: set[str]) -> str:
     if {"O3'", "P"} <= names:
         return "RNA LINKING" if "O2'" in names else "DNA LINKING"
     return "NON-POLYMER"
+
+
+@_register_lazy_annotator("within_chain_source_res_idx")
+def within_chain_source_res_idx(a: Any) -> np.ndarray:  # noqa: ANN401
+    """``res_id`` counted from the first residue of each chain (keeps the gaps of the source numbering)."""
+    from foldjet.structure.aw_expseg import _within_group_source_res_idx  # noqa: PLC0415
+
+    return _within_group_source_res_idx(a, "chain_iid" if "chain_iid" in a.get_annotation_categories() else "chain_id")

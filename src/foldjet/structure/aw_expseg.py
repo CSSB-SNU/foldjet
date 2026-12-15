@@ -252,3 +252,86 @@ def insert_expandable_segment(array: Any, seg_min: int, seg_max: int, atom_idx: 
                 result.del_annotation(name)
             ensure_annotations(result, name)
     return result
+
+
+def _ensure_seg_uids(array: Any, is_sentinel: np.ndarray) -> None:  # noqa: ANN401
+    if SEG_UID not in array.get_annotation_categories():
+        array.set_annotation(SEG_UID, np.full(len(array), -1, dtype=np.int64))
+    uid = array.get_annotation(SEG_UID)
+    missing = is_sentinel & (uid == -1)
+    if missing.any():
+        nxt = int(uid.max()) + 1
+        for i in np.flatnonzero(missing):
+            uid[i] = nxt
+            nxt += 1
+        array.set_annotation(SEG_UID, uid)
+
+
+def _realized_stubs(template: Any, sentinel: int, n: int) -> Any:  # noqa: ANN401
+    from foldjet.structure.aw_funcs import concatenate_atom_array_plus  # noqa: PLC0415
+
+    stub = template[sentinel : sentinel + 1]
+    stub.res_name = np.array([K.MASKED])
+    stub.element = np.array(["X"])
+    stubs = concatenate_atom_array_plus([stub] * n)
+    for i in range(n - 1):
+        stubs.bonds.add_bond(i, i + 1, BondType.SINGLE)
+    return stubs
+
+
+def realize_expandable_segments(array: Any, rng: np.random.Generator | None = None) -> Any:  # noqa: ANN401
+    """Replace every expandable-segment sentinel by a drawn number of masked residues (0 removes the sentinel)."""
+    array = as_atom_array_plus(array)
+    if not S_SEGMIN.has_annotation(array):
+        return array
+    is_sentinel = S_SEGMIN.mask(array) & (array.res_name != K.MASKED)
+    if not np.array_equal(S_SEGMIN.mask(array), S_SEGMAX.mask(array)):
+        message = "S_SEGMIN and S_SEGMAX masks must agree on every atom."
+        raise AssertionError(message)
+    if not is_sentinel.any():
+        return array
+    _ensure_seg_uids(array, is_sentinel)
+    if rng is None:
+        rng = np.random.default_rng(np.random.randint(0, 2**32))
+    lo, hi = S_SEGMIN.annotation(array), S_SEGMAX.annotation(array)
+    n_real = {int(i): int(rng.integers(int(lo[i]), int(hi[i]) + 1)) for i in np.flatnonzero(is_sentinel)}
+    result = array
+    key = "chain_iid" if "chain_iid" in result.get_annotation_categories() else "chain_id"
+    for idx in sorted(n_real, reverse=True):  # right to left keeps the other indices valid
+        n = n_real[idx]
+        res_id = int(result.res_id[idx])
+        chain = result.get_annotation(key)[idx]
+        if n == 0:
+            prev, nxt = _flanking(result, idx, key)
+            keep = np.ones(len(result), bool)
+            keep[idx] = False
+            result = result[keep]
+            if prev is not None and nxt is not None:
+                result.bonds.add_bond(prev, nxt - 1, BondType.SINGLE)
+            shift = (np.arange(len(result)) >= idx) & (result.get_annotation(key) == chain)
+            result.res_id[shift] -= 1
+            continue
+        result.res_name[idx] = K.MASKED
+        result.element[idx] = "X"
+        result.res_id[idx] = res_id
+        extra = n - 1
+        if extra > 0:
+            stubs = _realized_stubs(result, idx, extra)
+            stubs.res_id = np.arange(res_id + 1, res_id + 1 + extra, dtype=result.res_id.dtype)
+            result = insert_atoms(result, [stubs], [idx + 1])
+            b = result.bonds.as_array()
+            touching = (b[:, 0] == idx) | (b[:, 1] == idx)
+            nxt_new = None
+            for row in b[touching]:
+                partner = int(row[1]) if int(row[0]) == idx else int(row[0])
+                if partner > idx + extra:
+                    nxt_new = partner
+                    break
+            if nxt_new is not None:
+                result.bonds.remove_bond(idx, nxt_new)
+                result.bonds.add_bond(idx + extra, nxt_new, BondType.SINGLE)
+            result.bonds.add_bond(idx, idx + 1, BondType.SINGLE)
+            shift = (np.arange(len(result)) >= idx + 1 + extra) & (result.get_annotation(key) == chain)
+            result.res_id[shift] += extra
+    _renumber(result)
+    return result
