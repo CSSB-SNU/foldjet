@@ -559,9 +559,11 @@ class Hallucination:
         self.log.append(row)
         aux = {
             "loss": row.loss,
-            "plddt": None if plddt is None else plddt.detach(),
-            "positions": _detached(output, "positions"),
-            "atom_mask": _detached(output, "atom_mask"),
+            "plddt": None
+            if plddt is None
+            else (plddt.detach().clone() if params is not None else plddt.detach()),
+            "positions": _detached(output, "positions", keep=params is not None),
+            "atom_mask": _detached(output, "atom_mask", keep=params is not None),
             "params": (self.params if params is None else params).detach().clone(),
             "step": self.step_index,
         }
@@ -611,9 +613,9 @@ class Hallucination:
         loss = vector[0]
         aux = {
             "loss": loss,
-            "plddt": None if plddt is None else plddt.detach(),
-            "positions": _detached(output, "positions"),
-            "atom_mask": _detached(output, "atom_mask"),
+            "plddt": None if plddt is None else plddt.detach().clone(),
+            "positions": _detached(output, "positions", keep=True),
+            "atom_mask": _detached(output, "atom_mask", keep=True),
             "params": (self.params if params is None else params).detach().clone(),
             "step": torch.tensor(self.step_index, device=loss.device),
         }
@@ -929,10 +931,16 @@ def _read_scalars(values: Sequence[Tensor]) -> list[float]:
     return [float(v) for v in values]
 
 
-def _detached(output: Predicted, name: str) -> Tensor | None:
-    """A field of a prediction off the autograd graph, ``None`` where it has none."""
+def _detached(output: Predicted, name: str, *, keep: bool = False) -> Tensor | None:
+    """A field of a prediction off the autograd graph, ``None`` where it has none.
+
+    ``keep``: copy it. A captured step's outputs are the graph's own memory, which the
+    next replay overwrites, so a best-so-far that outlives the step must not be a view.
+    """
     value = getattr(output, name, None)
-    return None if value is None else value.detach()
+    if value is None:
+        return None
+    return value.detach().clone() if keep else value.detach()
 
 
 #: The name the loop had while BindCraft was the only one of these in the repository.

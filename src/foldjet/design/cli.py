@@ -908,6 +908,50 @@ def binder_command(
     help="Residues to hallucinate (the greedy stage's tries scale with it).",
 )
 @click.option("--seed", default=0, show_default=True, help="Trajectory seed.")
+@click.option(
+    "--target",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="The target: a PDB/mmCIF (bindcraft) or a Boltz yaml (boltzdesign1). "
+    "Given, the command RUNS designs; without it the procedure is printed.",
+)
+@click.option("--chain", default="A", show_default=True, help="Target chain (bindcraft).")
+@click.option(
+    "--weights",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="bindcraft: params_model_*_multimer_v3.npz; boltzdesign1: Boltz-1's .ckpt.",
+)
+@click.option(
+    "--ccd",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="boltzdesign1: Boltz's ccd.pkl.",
+)
+@click.option(
+    "--out", type=click.Path(file_okay=False, path_type=Path), help="Output directory."
+)
+@click.option(
+    "--num-designs",
+    default=1,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Designs run back to back in this one process; design i uses "
+    "derive(seed, 'trajectory', i).",
+)
+@click.option(
+    "--graph/--no-graph",
+    default=True,
+    show_default=True,
+    help="Capture the gradient step once and replay it for every design.",
+)
+@click.option(
+    "--recycles",
+    default=0,
+    show_default=True,
+    help="boltzdesign1 recycles (upstream default 0; the engine path backpropagates "
+    "through every recycle, which does not fit 80 GB at 3).",
+)
+@click.option(
+    "--dry-run", is_flag=True, help="Print the procedure even when --target is given."
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the procedure as JSON.")
 def hallucinate_command(
     *,
@@ -916,6 +960,15 @@ def hallucinate_command(
     binder_length: int,
     seed: int,
     as_json: bool,
+    target: Path | None,
+    chain: str,
+    weights: Path | None,
+    ccd: Path | None,
+    out: Path | None,
+    num_designs: int,
+    graph: bool,
+    recycles: int,
+    dry_run: bool,
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
@@ -934,6 +987,21 @@ def hallucinate_command(
     :func:`foldjet.design.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
+    if target is not None and not dry_run:
+        return _hallucinate_designs(
+            model=model,
+            target=target,
+            chain=chain,
+            weights=weights,
+            ccd=ccd,
+            out=out,
+            settings=settings,
+            binder_length=binder_length,
+            seed=seed,
+            num_designs=num_designs,
+            graph=graph,
+            recycles=recycles,
+        )
     from foldjet.design import bindcraft as bc
     from foldjet.design.hallucination import spec as hspec
 
@@ -1001,3 +1069,92 @@ def hallucinate_command(
     terms = "  ".join(f"{k} {v:g}" for k, v in procedure["losses"].items())
     click.echo(f"  losses: {terms}")
     return 0
+
+
+def _hallucinate_designs(
+    *,
+    model: str,
+    target: Path,
+    chain: str,
+    weights: Path | None,
+    ccd: Path | None,
+    out: Path | None,
+    settings: Path | None,
+    binder_length: int,
+    seed: int,
+    num_designs: int,
+    graph: bool,
+    recycles: int,
+) -> int:
+    """Run ``num_designs`` designs of one target in this process.
+
+    The order is the point: the writer process is forked and the weight file is read
+    into the page cache before torch is asked for a device, so the two overlap the
+    imports and the model build; the model and the captured step are built once; every
+    design after the first is ``restart`` + the stages; and the command ends with
+    ``generation.leave`` only after the writer has verified every file it wrote.
+    """
+    if out is None:
+        message = "--target needs --out (the directory the designs are written to)"
+        raise click.UsageError(message)
+    if model == "bindcraft" and weights is None:
+        message = "bindcraft needs --weights params_model_N_multimer_v3.npz"
+        raise click.UsageError(message)
+    if model == "boltzdesign1" and (weights is None or ccd is None):
+        message = "boltzdesign1 needs --weights (Boltz-1 .ckpt) and --ccd (ccd.pkl)"
+        raise click.UsageError(message)
+
+    from foldjet.design.hallucination.designs import DesignWriter, run_designs
+    from foldjet.design.prefetch import prefetch
+
+    writer = DesignWriter(out)  # forked before CUDA exists
+    read_ahead = prefetch(*(p for p in (weights, ccd) if p is not None))
+
+    import torch
+
+    from foldjet.design import generation
+    from foldjet.design.hallucination import targets
+
+    device = torch.device("cuda")
+    try:
+        if model == "bindcraft":
+            setup = targets.bindcraft_setup(
+                target=target, chain=chain, binder_length=binder_length,
+                params=weights, settings=settings, seed=seed, device=device, graph=graph,
+            )
+        elif model == "boltzdesign1":
+            setup = targets.boltzdesign1_setup(
+                target=target, binder_length=binder_length, checkpoint=weights,
+                ccd=ccd, seed=seed, device=device, graph=graph, recycles=recycles,
+            )
+        else:
+            setup = targets.ef2inv_setup()
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        writer.close()
+        raise click.ClickException(str(error)) from error
+    read_ahead.join()
+    for note in setup.notes:
+        click.echo(f"note: {note}", err=True)
+
+    rows = run_designs(
+        setup.loop,
+        setup.stages,
+        count=num_designs,
+        seed=seed,
+        writer=writer,
+        graph=graph and setup.graph_ok,
+        connect=setup.connect,
+        judge=setup.judge,
+        target_sequence=setup.target_sequence,
+    )
+    report = writer.close()
+    click.echo(
+        f"{model}: {len(rows)} designs -> {out} "
+        f"({report.get('files', 0)} files, {len(report.get('bad', []))} bad)",
+        err=True,
+    )
+    for bad in report.get("bad", []):
+        click.echo(f"  bad: {bad}", err=True)
+    if report.get("bad") or report.get("designs") != len(rows):
+        return generation.leave(1)
+    return generation.leave(0)

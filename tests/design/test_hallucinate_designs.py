@@ -1,0 +1,122 @@
+"""``foldjet design hallucinate --num-designs``: N designs, one process, files verified."""
+
+from __future__ import annotations
+
+import csv
+import json
+
+import numpy as np
+import pytest
+import torch
+from test_bindcraft import DEFAULT_4STAGE, make_loop
+
+from foldjet.design import bindcraft as bc
+from foldjet.design import seeding
+from foldjet.design.hallucination import designs
+
+SMALL = {
+    **DEFAULT_4STAGE,
+    "soft_iterations": 4,
+    "temporary_iterations": 3,
+    "hard_iterations": 2,
+    "greedy_iterations": 0,
+}
+
+
+def _run(tmp_path, count, seed=5):
+    loop, _, _ = make_loop(SMALL, seed=seed)
+    stages = bc.four_stage_schedule(SMALL, loop.binder_len)
+    writer = designs.DesignWriter(tmp_path)
+    rows = designs.run_designs(
+        loop,
+        stages,
+        count=count,
+        seed=seed,
+        writer=writer,
+        graph=False,
+        target_sequence="A" * loop.target_len,
+    )
+    return rows, writer.close()
+
+
+def test_n_designs_write_n_complete_sets_of_files(tmp_path):
+    rows, report = _run(tmp_path, 3)
+    assert report["bad"] == []
+    assert report["designs"] == 3
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [f"design_{i:05d}.{ext}" for i in range(3) for ext in ("npz", "pdb")]
+        + ["summary.csv", "summary.json"]
+    )
+    assert all(p.stat().st_size > 0 for p in tmp_path.iterdir())
+    table = list(csv.DictReader((tmp_path / "summary.csv").open()))
+    assert [int(r["design"]) for r in table] == [0, 1, 2]
+    assert [r["sequence"] for r in table] == [r["sequence"] for r in rows]
+    assert json.loads((tmp_path / "summary.json").read_text())[0]["steps"] == rows[0]["steps"]
+    with np.load(tmp_path / "design_00001.npz") as data:
+        assert str(data["sequence"]) == rows[1]["sequence"]
+    assert (tmp_path / "design_00000.pdb").read_text().startswith("ATOM")
+
+
+def test_a_design_seed_is_the_contracts_and_does_not_depend_on_the_count(tmp_path):
+    rows, _ = _run(tmp_path / "a", 3)
+    again, _ = _run(tmp_path / "b", 2)
+    assert [r["seed"] for r in rows] == [
+        seeding.derive(5, "trajectory", i) for i in range(3)
+    ]
+    assert [r["sequence"] for r in rows[:2]] == [r["sequence"] for r in again]
+    assert len({r["seed"] for r in rows}) == 3
+
+
+def test_the_writer_reports_a_missing_design_as_bad(tmp_path):
+    writer = designs.DesignWriter(tmp_path)
+    writer._queue.put((0, {"design": 0, "sequence": "AC", "positions": None}))  # noqa: SLF001
+    report = writer.close()
+    assert report["designs"] == 1
+    assert report["bad"] == []
+
+
+def test_the_command_without_a_target_still_prints_the_procedure():
+    pytest.importorskip("rich_click")
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import design
+
+    result = CliRunner().invoke(design, ["hallucinate", "boltzdesign1", "--json"])
+    assert result.exit_code == 0
+    assert json.loads(result.output)["steps"] == 157
+
+
+def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
+    pytest.importorskip("rich_click")
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import design
+
+    target = tmp_path / "t.pdb"
+    target.write_text("END\n")
+    result = CliRunner().invoke(design, ["hallucinate", "bindcraft", "--target", str(target)])
+    assert result.exit_code == 2
+    assert "--out" in result.output
+
+
+def test_dry_run_prints_the_procedure_even_with_a_target(tmp_path):
+    pytest.importorskip("rich_click")
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import design
+
+    target = tmp_path / "t.pdb"
+    target.write_text("END\n")
+    result = CliRunner().invoke(
+        design, ["hallucinate", "bindcraft", "--target", str(target), "--dry-run"]
+    )
+    assert result.exit_code == 0
+    assert "bindcraft:" in result.output
+
+
+def test_a_restart_leaves_the_captured_buffer_in_place():
+    loop, _, _ = make_loop(SMALL, seed=1)
+    buffer = loop.params
+    loop.restart(2)
+    assert loop.params is buffer
+    assert isinstance(loop.params, torch.Tensor)

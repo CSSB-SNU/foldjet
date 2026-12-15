@@ -518,6 +518,14 @@ def predictor(
     """
     from foldjet.design.readout import Prediction  # noqa: PLC0415
 
+    # a boolean-mask index is a ``nonzero`` and so a host synchronisation, which a CUDA
+    # graph refuses; the rows are a fixed set, so they are resolved to indices once, here
+    rows = (
+        binder_rows.nonzero(as_tuple=True)[0]
+        if binder_rows is not None and binder_rows.dtype == torch.bool
+        else binder_rows
+    )
+
     def fold(
         feats: dict[str, torch.Tensor],
         *,
@@ -526,13 +534,13 @@ def predictor(
     ) -> Prediction:
         res_type = soft_sequence.unsqueeze(0)
         feats["res_type"] = res_type
-        if binder_rows is not None:
+        if rows is not None:
             msa = feats["msa"].clone()
             msa[:, 0, :, :] = res_type.detach()
             feats["msa"] = msa
             profile = feats["profile"].clone()
-            profile[:, binder_rows, :] = (
-                msa[:, 0, binder_rows, :].float().mean(dim=1, keepdim=True)
+            profile[:, rows, :] = (
+                msa[:, 0, rows, :].float().mean(dim=1, keepdim=True)
             )
             feats["profile"] = profile
         model.predict_args = {

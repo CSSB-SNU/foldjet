@@ -1,0 +1,266 @@
+"""N designs of one target in one process: ``foldjet design hallucinate --num-designs N``.
+
+A hallucination design is a hundred-odd small steps; what a campaign of hundreds pays
+for is everything *around* them, so that is what this module removes:
+
+* **the model, the features and the captured step are built once** and every design
+  after the first starts with :meth:`Hallucination.restart`, which redraws only a
+  design's own state (initial sequence, step counter, log, best) into the buffer the
+  graph replays;
+* **a captured step's host never waits for its row**: the loop runs with
+  ``record(defer=True)`` and :meth:`Hallucination.flush` fills a stage's rows in one
+  transfer (stage end, ``best_plddt``, ``finish``);
+* **files are written by a helper process** started before CUDA exists, so formatting
+  a structure and touching the disk never takes a turn of the thread that issues
+  kernels; a design is handed over as plain arrays, and the writer verifies on close
+  that every file it promised exists, is non-empty and parses;
+* **nothing runs after the outputs are verified**: the command ends with
+  :func:`foldjet.design.generation.leave` (the interpreter's own teardown frees a model
+  and a CUDA context the operating system is about to reclaim).
+
+Design ``i`` of a run draws from ``derive(seed, "trajectory", i)`` and nothing else, so
+its initial sequence does not depend on how many designs the run asked for (the seed
+contract, ``docs/guides/DESIGN_SEED.md``).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import multiprocessing
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from foldjet.design import seeding
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from foldjet.design.hallucination.loop import Hallucination, Trajectory
+    from foldjet.design.hallucination.spec import Stage
+
+__all__ = ["DesignWriter", "run_designs"]
+
+#: AlphaFold's atom37 names and the one-letter -> three-letter residue names, spelled
+#: out so the writer process needs neither torch nor the AF2 package.
+_ATOM37 = (
+    "N CA C CB O CG CG1 CG2 OG OG1 SG CD CD1 CD2 ND1 ND2 OD1 OD2 SD CE CE1 CE2 CE3 NE "
+    "NE1 NE2 OE1 OE2 CH2 NH1 NH2 OH CZ CZ2 CZ3 NZ OXT"
+).split()
+_THREE = dict(
+    zip(
+        "ARNDCQEGHILKMFPSTWYV",
+        "ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL".split(),
+        strict=True,
+    )
+)
+
+_FIELDS = (
+    "design",
+    "seed",
+    "sequence",
+    "loss",
+    "plddt",
+    "steps",
+    "stages_run",
+    "terminate",
+    "failures",
+    "seconds",
+)
+
+
+def _pdb_text(payload: dict[str, Any]) -> str:
+    """Atom37 positions as PDB text: the target as chain A, the binder as chain B."""
+    import numpy as np  # noqa: PLC0415
+
+    positions = np.asarray(payload["positions"])
+    mask = np.asarray(payload["atom_mask"]) > 0.5
+    aatype = payload["aatype"]  # one-letter string over the whole complex
+    target_len = int(payload["target_len"])
+    lines, serial = [], 1
+    for r, letter in enumerate(aatype):
+        chain = "A" if r < target_len else "B"
+        number = r + 1 if r < target_len else r - target_len + 1
+        for a, name in enumerate(_ATOM37):
+            if not mask[r, a]:
+                continue
+            x, y, z = positions[r, a]
+            lines.append(
+                f"ATOM  {serial:5d} {name:<4s} {_THREE.get(letter, 'UNK')} {chain}"
+                f"{number:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {name[0]:>2s}"
+            )
+            serial += 1
+    lines.append("END")
+    return "\n".join(lines) + "\n"
+
+
+def _serve(queue: Any, out: str, conn: Any) -> None:
+    """The writer process: files for each design, then the summary and a verification."""
+    import numpy as np  # noqa: PLC0415
+
+    root = Path(out)
+    root.mkdir(parents=True, exist_ok=True)
+    rows: list[dict[str, Any]] = []
+    promised: list[Path] = []
+    while True:
+        item = queue.get()
+        if item is None:
+            break
+        index, payload = item
+        stem = root / f"design_{index:05d}"
+        arrays = {
+            key: np.asarray(value)
+            for key, value in payload.items()
+            if key in ("positions", "atom_mask", "plddt", "params")
+            and value is not None
+        }
+        arrays["sequence"] = np.array(payload["sequence"])
+        with stem.with_suffix(".npz").open("wb") as handle:
+            np.savez(handle, **arrays)
+        promised.append(stem.with_suffix(".npz"))
+        if payload.get("positions") is not None:
+            with stem.with_suffix(".pdb").open("w") as handle:
+                handle.write(_pdb_text(payload))
+            promised.append(stem.with_suffix(".pdb"))
+        rows.append({key: payload[key] for key in _FIELDS if key in payload})
+    rows.sort(key=lambda row: row["design"])
+    csv_path, json_path = root / "summary.csv", root / "summary.json"
+    with csv_path.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    with json_path.open("w") as handle:
+        json.dump(rows, handle, indent=1)
+    promised += [csv_path, json_path]
+
+    report: dict[str, Any] = {"designs": len(rows), "files": len(promised), "bad": []}
+    for path in promised:
+        try:
+            if path.stat().st_size == 0:
+                report["bad"].append(f"{path.name}: empty")
+            elif path.suffix == ".npz":
+                with np.load(path) as data:
+                    _ = data["sequence"]
+            elif path.suffix == ".pdb":
+                if "ATOM" not in path.read_text():
+                    report["bad"].append(f"{path.name}: no ATOM record")
+            elif path.suffix == ".json":
+                json.loads(path.read_text())
+        except Exception as error:  # noqa: BLE001 - the report names the file
+            report["bad"].append(f"{path.name}: {type(error).__name__}")
+    conn.send(report)
+    conn.close()
+
+
+class DesignWriter:
+    """Files for each design, written by a helper process forked before CUDA exists."""
+
+    def __init__(self, out: str | Path, *, depth: int = 64) -> None:
+        context = multiprocessing.get_context("fork")
+        self._queue = context.Queue(maxsize=depth)
+        parent, child = context.Pipe(duplex=False)
+        self._report = parent
+        self._process = context.Process(
+            target=_serve, args=(self._queue, str(out), child), daemon=True
+        )
+        self._process.start()
+        self.out = Path(out)
+
+    def submit(self, index: int, payload: dict[str, Any]) -> None:
+        """Hand a design over; returns when the queue has room."""
+        self._queue.put((index, payload))
+
+    def close(self) -> dict[str, Any]:
+        """Finish the files, wait for the writer, and return its verification."""
+        self._queue.put(None)
+        report = self._report.recv() if self._process.is_alive() or self._report.poll(5) else {}
+        self._process.join()
+        if self._process.exitcode:
+            report.setdefault("bad", []).append(f"writer exit {self._process.exitcode}")
+        return report
+
+
+def _payload(
+    loop: Hallucination,
+    trajectory: Trajectory,
+    *,
+    index: int,
+    seed: int,
+    seconds: float,
+    stage_count: int,
+    alphabet_complex: str | None,
+) -> dict[str, Any]:
+    """One design as plain numpy/Python values, ready to cross a pipe."""
+    best = loop.best or loop.last
+    positions = trajectory.positions
+    row: dict[str, Any] = {
+        "design": index,
+        "seed": seed,
+        "sequence": trajectory.sequence,
+        "loss": float(best["loss"]),
+        "plddt": trajectory.final_plddt,
+        "steps": len(trajectory.log),
+        "stages_run": stage_count,
+        "terminate": trajectory.terminate,
+        "failures": ";".join(trajectory.failures),
+        "seconds": round(seconds, 3),
+        "params": best["params"].float().cpu().numpy(),
+    }
+    if positions is not None:
+        row["positions"] = positions.float().cpu().numpy()
+        row["atom_mask"] = trajectory.atom_mask.float().cpu().numpy()
+        row["plddt_per_residue"] = None
+        row["target_len"] = loop.target_len
+        row["aatype"] = (alphabet_complex or "") + trajectory.sequence
+    return row
+
+
+def run_designs(
+    loop: Hallucination,
+    stages: Sequence[Stage],
+    *,
+    count: int,
+    seed: int,
+    writer: DesignWriter,
+    graph: bool = True,
+    connect: Callable[[], Any] | None = None,
+    judge: Callable[[Trajectory], Trajectory] | None = None,
+    target_sequence: str | None = None,
+    on_design: Callable[[int, dict[str, Any]], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Run ``count`` designs back to back against ``loop``'s one target.
+
+    ``graph``: capture the gradient step once (before design 0) and replay it for every
+    design; the loop refuses a run that draws a parameter set per step, and says so.
+    ``connect``: the connector context to open inside the capture stream.
+    ``judge``: a model's own verdict on a finished trajectory (BindCraft's).
+    ``target_sequence``: the target's one-letter sequence, for the structure files.
+    Returns the summary rows, in design order.
+    """
+    seeding.seed_everything(seeding.derive(seed, "process"))
+    if graph and count > 0:
+        first = stages[0]
+        loop.capture(first, first.values(0), connect=connect)
+    rows: list[dict[str, Any]] = []
+    for index in range(count):
+        started = time.perf_counter()
+        child = seeding.derive(seed, "trajectory", index)
+        loop.restart(child)
+        trajectory = loop.run(stages)
+        if judge is not None:
+            trajectory = judge(trajectory)
+        row = _payload(
+            loop,
+            trajectory,
+            index=index,
+            seed=child,
+            seconds=time.perf_counter() - started,
+            stage_count=len({r.stage for r in trajectory.log}),
+            alphabet_complex=target_sequence,
+        )
+        writer.submit(index, row)
+        rows.append({key: row[key] for key in _FIELDS})
+        if on_design is not None:
+            on_design(index, rows[-1])
+    return rows
