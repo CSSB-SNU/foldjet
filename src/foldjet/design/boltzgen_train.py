@@ -308,7 +308,10 @@ class GraphedStructure:
             )
             body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
             del probe, used
-            graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
+            from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
+
+            with own_cublas_workspace():
+                graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
@@ -591,7 +594,9 @@ class GraphedGradModule:
                 used = torch.autograd.grad([o.float().sum() for o in probe if o.requires_grad], list(body.parameters()), allow_unused=True)
             body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
             del probe, used
-            with _capture.mutable_weights(), torch.autocast("cuda", enabled=False):
+            from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
+
+            with own_cublas_workspace(), _capture.mutable_weights(), torch.autocast("cuda", enabled=False):
                 graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
