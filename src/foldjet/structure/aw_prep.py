@@ -34,11 +34,18 @@ LINK_PRODUCT_CHARGES = {("B", 0, 4): -1, ("C", 1, 4): 0, ("N", 0, 4): 1, ("O", -
 
 
 class AtomArrayStack:
-    """Models of one structure: shared annotations and bonds, coordinates ``[M, N, 3]``."""
+    """Models of one structure: shared annotations and bonds (``_base``), coordinates ``[M, N, 3]``."""
 
     def __init__(self, models: list[AtomArray]) -> None:
-        self._base = models[0]
+        object.__setattr__(self, "_base", models[0])
         self.coord = np.stack([m.coord for m in models])
+
+    @classmethod
+    def _of(cls, base: Any, coord: np.ndarray) -> AtomArrayStack:  # noqa: ANN401
+        out = cls.__new__(cls)
+        object.__setattr__(out, "_base", base)
+        out.coord = coord
+        return out
 
     def stack_depth(self) -> int:
         return len(self.coord)
@@ -54,15 +61,38 @@ class AtomArrayStack:
             raise AttributeError(name)
         return getattr(self._base, name)
 
-    def get_annotation_categories(self) -> list[str]:
-        return self._base.get_annotation_categories()
+    def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401
+        if name in ("coord", "_base"):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._base, name, value)
+
+    def copy(self) -> AtomArrayStack:
+        return self._of(self._base.copy(), self.coord.copy())
 
     def __getitem__(self, index: Any) -> Any:  # noqa: ANN401
+        if isinstance(index, tuple) and len(index) == 2:
+            models, atoms = index
+            base = self._base[atoms]
+            return self._of(base, np.ascontiguousarray(self.coord[models][:, atoms]))
         if isinstance(index, (int, np.integer)):
             out = self._base.copy()
             out.coord = self.coord[index].copy()
             return out
-        raise NotImplementedError("AtomArrayStack supports integer model indexing only")
+        if isinstance(index, slice | list | np.ndarray):
+            return self._of(self._base, self.coord[index])
+        raise NotImplementedError(f"AtomArrayStack index {type(index)} is not supported")
+
+    def get_per_stack_annotation_categories(self) -> list[str]:
+        return []
+
+    def mask(self, expr: str) -> np.ndarray:
+        from foldjet.structure import aw_query  # noqa: PLC0415
+
+        return aw_query.mask(self, expr)
+
+    def idxs(self, expr: str) -> np.ndarray:
+        return np.flatnonzero(self.mask(expr))
 
 
 def _custom_missing(what: str) -> NotImplementedError:

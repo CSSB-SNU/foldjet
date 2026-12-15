@@ -527,11 +527,16 @@ class _Registry2:
     def _find(self, name: str) -> type[StandardAnnotationBase]:
         reg = _Registry.registry
         cls = reg.get(name) or reg.get(name.replace("_", "-"))
+        if cls is None:  # canonical full name or accepted alias
+            cls = next((c for c in reg.values() if name in (c.full_name, *c.aliases)), None)
         if cls is None or (self._prefix is not None and cls._prefix != self._prefix):  # noqa: SLF001
             raise KeyError(name)
         return cls
 
     def __getitem__(self, name: str) -> type[StandardAnnotationBase]:
+        return self._find(name)
+
+    def get(self, name: str) -> type[StandardAnnotationBase]:
         return self._find(name)
 
     def __getattr__(self, name: str) -> type[StandardAnnotationBase]:

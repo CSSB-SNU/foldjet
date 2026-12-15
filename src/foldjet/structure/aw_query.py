@@ -162,8 +162,9 @@ class QueryExpression:
 
     def mask(self, a: Any) -> np.ndarray:  # noqa: ANN401
         ns = {k: a.get_annotation(k) for k in a.get_annotation_categories()}
-        ns.update(x=a.coord[:, 0], y=a.coord[:, 1], z=a.coord[:, 2])
-        return _bool(self._eval(self.tree.body, ns, a), len(a))
+        if a.coord.ndim == 2:
+            ns.update(x=a.coord[:, 0], y=a.coord[:, 1], z=a.coord[:, 2])
+        return _bool(self._eval(self.tree.body, ns, a), a.array_length())
 
     def query(self, a: Any) -> Any:  # noqa: ANN401
         return a[self.mask(a)]
@@ -179,7 +180,7 @@ class QueryExpression:
             message = "Complex function calls not supported"
             raise ValueError(message)  # noqa: TRY004
         name = node.func.id
-        n = len(a)
+        n = a.array_length()
         if name == "apply_and_spread":
             if len(node.args) != 3 or node.keywords:
                 message = "Function 'apply_and_spread' expects level, data, and reduction arguments"
@@ -216,7 +217,8 @@ class QueryExpression:
             message = f"Function '{name}' does not accept arguments"
             raise ValueError(message)
         if name == "has_nan_coord":
-            return np.isnan(a.coord).any(axis=-1)
+            nan = np.isnan(a.coord).any(axis=-1)
+            return nan.any(axis=0) if nan.ndim == 2 else nan
         if name == "has_bonds":
             if a.bonds is None:
                 return np.zeros(n, bool)
@@ -225,7 +227,7 @@ class QueryExpression:
         raise NameError(message)
 
     def _eval(self, node: ast.AST, ns: dict, a: Any) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912
-        n = len(a)
+        n = a.array_length()
         if isinstance(node, ast.Compare):
             left = self._eval(node.left, ns, a)
             results = []
@@ -303,3 +305,53 @@ def flatten(d: dict, *, fuse_keys: str | None = None) -> dict:
 
     flat = walk(d)
     return {fuse_keys.join(k): v for k, v in flat.items()} if fuse_keys is not None else flat
+
+
+def _nested_key(d: Any, key: Any) -> tuple:  # noqa: ANN401
+    if not hasattr(d, "items"):
+        message = f"Expected a dictionary-like object, got {type(d)}"
+        raise TypeError(message)
+    key = (key,) if isinstance(key, str) else key
+    if len(key) == 0:
+        message = "Empty key"
+        raise KeyError(message)
+    return tuple(key)
+
+
+def get(d: Any, key: Any, default: Any = None) -> Any:  # noqa: ANN401
+    """Value at a nested key path, ``default`` when a level is missing."""
+    for k in _nested_key(d, key):
+        if k not in d:
+            return default
+        d = d[k]
+    return d
+
+
+def getitem(d: Any, key: Any) -> Any:  # noqa: ANN401
+    """Value at a nested key path; a missing level raises ``KeyError``."""
+    for k in _nested_key(d, key):
+        if k not in d:
+            message = f"Level {k=} of nested {key=} not found in dictionary"
+            raise KeyError(message)
+        d = d[k]
+    return d
+
+
+def set_nested(d: Any, key: Any, value: Any) -> None:  # noqa: ANN401
+    path = _nested_key(d, key)
+    for k in path[:-1]:
+        d = d.setdefault(k, {})
+    d[path[-1]] = value
+
+
+def unflatten(d: dict, *, split_keys: str | None = None) -> dict:
+    out: dict = {}
+    for k, v in d.items():
+        keys = k.split(split_keys) if isinstance(k, str) and split_keys else k
+        if not isinstance(keys, tuple | list):
+            keys = (keys,)
+        cur = out
+        for key in keys[:-1]:
+            cur = cur.setdefault(key, {})
+        cur[keys[-1]] = v
+    return out

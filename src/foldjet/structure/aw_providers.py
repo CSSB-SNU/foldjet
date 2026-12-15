@@ -119,7 +119,7 @@ def _selection() -> dict[str, Any]:
 
 @provide("atomworks.io.utils.scatter")
 def _scatter() -> dict[str, Any]:
-    return {"apply_segment_wise": apply_segment_wise}
+    return {"apply_segment_wise": apply_segment_wise, **_scatter_ns()}
 
 
 def _structure_ns() -> dict[str, Any]:
@@ -141,6 +141,7 @@ def _structure_ns() -> dict[str, Any]:
         "spread_residue_wise": spread_residue_wise,
         "apply_residue_wise": apply_residue_wise,
         "get_residue_count": lambda a: len(a.get_residue_starts()),
+        **_metric_ns(),
     }
 
 
@@ -183,7 +184,7 @@ def _aap() -> dict[str, Any]:
     from foldjet.structure import plus as P  # noqa: PLC0415
 
     return {"AtomArrayPlus": P.AtomArrayPlus, "as_atom_array_plus": P.as_atom_array_plus,
-            "has_annotation": P.has_annotation, **_aw_plus_funcs()}
+            "has_annotation": P.has_annotation, **_aw_plus_funcs(), "stack_atom_array_plus": _stack_plus(), "as_atom_array_plus_stack": _stack_plus(), "AtomArrayPlusStack": _stack_cls()}
 
 
 def _conditions_ns() -> dict[str, Any]:
@@ -302,7 +303,10 @@ def _ids_ns() -> dict[str, Any]:
     from foldjet.structure import aw_funcs as F  # noqa: PLC0415
     from foldjet.structure import aw_ids as M  # noqa: PLC0415
 
-    return {"add_iid_annotations": F.add_iid_annotations, "add_id_and_entity_annotations": M.add_id_and_entity_annotations}
+    from foldjet.structure.aw_metrics import ensure_atom_array_stack  # noqa: PLC0415
+
+    return {"add_iid_annotations": F.add_iid_annotations, "add_id_and_entity_annotations": M.add_id_and_entity_annotations,
+            "ensure_atom_array_stack": ensure_atom_array_stack}
 
 
 provide("atomworks.io.transforms.atom_array")(_ids_ns)
@@ -364,7 +368,11 @@ def _query_ns(*names: str):  # noqa: ANN202
 provide("atomworks.io.utils.query")(_query_ns("QueryExpression", "AtomSelection", "AtomSelectionStack", "query", "mask", "idxs"))
 provide("atomworks.io.utils.chain")(_query_ns("create_chain_id_generator"))
 
-provide("atomworks.ml.utils.nested_dict")(_query_ns("flatten"))
+@provide("atomworks.ml.utils.nested_dict")
+def _nested() -> dict[str, Any]:
+    from foldjet.structure import aw_query as M  # noqa: PLC0415
+
+    return {"flatten": M.flatten, "unflatten": M.unflatten, "get": M.get, "getitem": M.getitem, "set": M.set_nested}
 
 
 @provide("atomworks.io.utils.sequence")
@@ -376,3 +384,59 @@ def _sequence() -> dict[str, Any]:
         return dict(zip(K.STANDARD_AA, K.STANDARD_AA_ONE_LETTER, strict=True))
 
     return {"aa_chem_comp_3to1": aa_chem_comp_3to1}
+
+
+@provide("atomworks.ml.utils.error")
+def _error() -> dict[str, Any]:
+    from foldjet.structure import aw_metrics  # noqa: PLC0415
+
+    return {"context": aw_metrics.error_context}
+
+
+@provide("atomworks.io.utils.bonds")
+def _bonds_utils() -> dict[str, Any]:
+    from foldjet.structure import aw_metrics  # noqa: PLC0415
+
+    return {"filter_bonds_by_distance": aw_metrics.filter_bonds_by_distance}
+
+
+def _metric_ns() -> dict[str, Any]:
+    from foldjet.structure import aw_metrics as M  # noqa: PLC0415
+    from foldjet.structure.geom import CellList  # noqa: PLC0415
+
+    return {
+        "CellList": CellList,
+        "rmsd": M.rmsd,
+        "annotate_sse": M.annotate_sse,
+        "filter_amino_acids": M.filter_amino_acids,
+        "distance": M.distance,
+        "angle": M.angle,
+        "dihedral": M.dihedral,
+    }
+
+
+def _stack_cls() -> type:
+    from foldjet.structure.aw_prep import AtomArrayStack  # noqa: PLC0415
+
+    return AtomArrayStack
+
+
+def _stack_plus() -> Any:  # noqa: ANN401
+    from foldjet.structure.aw_metrics import ensure_atom_array_stack  # noqa: PLC0415
+
+    return ensure_atom_array_stack
+
+
+
+def _scatter_ns() -> dict[str, Any]:
+    from foldjet.structure import aw_metrics as M  # noqa: PLC0415
+
+    return {n: getattr(M, n) for n in ("get_segments", "get_groups", "apply_group_wise", "spread_group_wise",
+                                       "apply_and_spread_group_wise", "safe_scatter")}
+
+
+@provide("atomworks.ml.transforms.symmetry")
+def _symmetry() -> dict[str, Any]:
+    from foldjet.structure import aw_metrics as M  # noqa: PLC0415
+
+    return {"find_automorphisms_with_networkx": M.find_automorphisms_with_networkx}

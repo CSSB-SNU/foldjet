@@ -80,6 +80,12 @@ class _Module(types.ModuleType):
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
+        full = f"{self.__name__}.{name}"
+        if full in PROVIDERS or any(p.startswith(full + ".") for p in PROVIDERS):
+            # `from pkg import submodule`: a provided submodule, not an attribute stub
+            sub = importlib.import_module(full)
+            setattr(self, name, sub)
+            return sub
         obj = make_stub(f"{self.__name__}.{name}")
         setattr(self, name, obj)
         return obj
