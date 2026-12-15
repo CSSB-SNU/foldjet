@@ -961,9 +961,17 @@ def _token_forward(stack, upstream, projections, *, compute_dtype):  # noqa: ANN
         single = a.view(batch, multiplicity, length, width).transpose(0, 1)
         cond = s.view(batch, multiplicity, length, -1).transpose(0, 1)
         keep = mask.view(batch, multiplicity, length)[:, 0] > 0
-        out = stack(
-            single, cond, bias, keep, **({} if compute_dtype is None else {"compute_dtype": compute_dtype})
-        )
+        kw = {} if compute_dtype is None else {"compute_dtype": compute_dtype}
+        if getattr(upstream, "activation_checkpointing", False) and torch.is_grad_enabled():
+            # boltzgen.yaml checkpoints the diffusion transformer: the engine blocks keep their
+            # activations otherwise (69 GiB at multiplicity 32 against upstream's 37)
+            from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+
+            out = single
+            for block in stack.blocks:
+                out = checkpoint(lambda x, b=block: b(x, cond, bias, keep, **kw), out, use_reentrant=False)
+        else:
+            out = stack(single, cond, bias, keep, **kw)
         return out.transpose(0, 1).reshape(rows, length, width)
 
     return forward

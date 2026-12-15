@@ -356,7 +356,7 @@ class GraphedNoGrad:
                 tensors.append((where, None, value))
                 shape.append((where, tuple(value.shape), value.dtype))
             elif isinstance(value, dict):
-                shape.append((where, "dict", tuple(sorted(value))))
+                shape.append((where, "dict", tuple(sorted((k, tuple(v.shape) if torch.is_tensor(v) else None) for k, v in value.items()))))
             elif isinstance(value, (tuple, list)):
                 items = [v for v in value if torch.is_tensor(v)]
                 for i, v in enumerate(value):
@@ -538,11 +538,15 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
             if engine and fast:
                 # the rest of the step: the MSA module's OPM / pair-weighted averaging, the pair stack's LayerNorms,
                 # smooth-LDDT, the recycling passes from CUDA graphs
-                if hasattr(module, "msa_module"):
+                skip = set(__import__("os").environ.get("BGFAST_SKIP", "").split(","))  # ablation knob for debugging
+                if hasattr(module, "msa_module") and "msa" not in skip:
                     state["msa"] = self.stack.enter_context(boltzgen.connect_msa(module, backend=backend))
-                state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
-                state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
-                state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
+                if "ln" not in skip:
+                    state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
+                if "loss" not in skip:
+                    state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
+                if "graph" not in skip:
+                    state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
 
