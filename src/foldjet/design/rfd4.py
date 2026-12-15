@@ -1500,26 +1500,6 @@ def deferred_lora() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def native_cif_writes() -> Iterator[None]:
-    """Write RFD4's CIFs with the native looped-category serialiser (same bytes, less CPU).
-
-    ``atomworks.io.utils.io_utils.to_cif_file`` builds its categories and then serialises them
-    with biotite's pure-Python ``CIFCategory._serialize_looped`` (about half of the 40-90 ms a
-    design's file costs). For the duration that method is
-    :func:`foldjet.structure.biotite_speed.fast_cif_serialization`'s, whose output is
-    byte-identical (checked against biotite on real RFD4 outputs). ``FOLDJET_NATIVE_IO=0``
-    leaves upstream's own.
-    """
-    if os.environ.get("FOLDJET_NATIVE_IO") == "0":
-        yield
-        return
-    from foldjet.structure.biotite_speed import fast_cif_serialization  # noqa: PLC0415
-
-    with fast_cif_serialization():
-        yield
-
-
-@contextlib.contextmanager
 def generation_context(
     *,
     weights: Path,
@@ -1540,6 +1520,11 @@ def generation_context(
     # upstream's configuration interpolates it even when the weights are given
     os.environ.setdefault("DATA_PATH", str(weights.resolve()))
     os.environ.setdefault("WANDB_MODE", "disabled")
+    # upstream imports atomworks and biotite by name: the native structure core answers to those names,
+    # and it must be in place before the first upstream import
+    from foldjet.structure import aw_compat  # noqa: PLC0415
+
+    aw_compat.install()
     trunk = (
         engine_trunk(graph=graph, compile=compile, network=network)
         if engine
@@ -1548,7 +1533,6 @@ def generation_context(
     with (
         contextlib.nullcontext() if draw else undrawn_weights(),
         unpinned_batches() if engine and graph else contextlib.nullcontext(),
-        native_cif_writes(),
         trunk as runners,
         overlapped(),
         fused(),
