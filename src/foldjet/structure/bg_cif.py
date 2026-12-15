@@ -412,31 +412,38 @@ def _raw(text: str) -> str:
 
 
 class NativeBlock(Block):
-    """A block backed by the native reader: categories decode their columns when first asked."""
+    """A block backed by the native reader: a column is decoded when it is first asked for."""
 
     def __init__(self, native, name: str) -> None:
         super().__init__(name)
         self._native = native
-        self._cat_cache: dict[str, list[list[str]]] = {}
         self._cats = native.categories()
         self._lower = {c.lower(): c for c in self._cats}
-        self._built = False
+        self._items: dict[str, dict[str, str]] = {}  # category (lower) -> {item (lower): item}
+        self._col_cache: dict[tuple[str, str], list[str]] = {}
 
-    def category_columns(self, category: str) -> tuple[list[str], list[list[str]]] | None:
-        """``(item names, raw columns)`` of one category, or None."""
-        real = self._lower.get(category.lower().lstrip("_"))
-        if real is None:
-            return None
-        names = self._native.items(real)
-        cached = self._cat_cache.get(real)
-        if cached is None:
-            cached = [self._decode(real, n) for n in names]
-            self._cat_cache[real] = cached
-        return names, cached
+    def category_items(self, category: str) -> dict[str, str] | None:
+        """``{lower item name: item name}`` of a category, or None when it is absent."""
+        key = category.lower().lstrip("_")
+        got = self._items.get(key)
+        if got is None:
+            real = self._lower.get(key)
+            if real is None:
+                return None
+            got = self._items[key] = {n.lower(): n for n in self._native.items(real)}
+        return got
 
-    def _decode(self, category: str, item: str) -> list[str]:
-        strings = column_strings(self._native, category, item)
-        return [_raw(s) for s in strings]
+    def raw_column(self, category: str, item: str) -> list[str] | None:
+        """Raw values of ``category.item`` (strings re-quoted as in gemmi), or None when absent."""
+        key = (category.lower().lstrip("_"), item.lower())
+        got = self._col_cache.get(key)
+        if got is None:
+            items = self.category_items(key[0])
+            if items is None or key[1] not in items:
+                return None
+            got = [_raw(s) for s in column_strings(self._native, self._lower[key[0]], items[key[1]])]
+            self._col_cache[key] = got
+        return got
 
     def _split(self, tag: str) -> tuple[str, str]:
         cat, _, item = tag.lstrip("_").partition(".")
@@ -444,8 +451,8 @@ class NativeBlock(Block):
 
     def _find_item(self, tag: str) -> int:
         cat, item = self._split(tag)
-        got = self.category_columns(cat)
-        if got is None or item.lower() not in [n.lower() for n in got[0]]:
+        items = self.category_items(cat)
+        if items is None or item.lower() not in items:
             return -1
         return self._cats.index(self._lower[cat.lower()])
 
@@ -454,17 +461,15 @@ class NativeBlock(Block):
 
     def _columns(self, tags: list[str]) -> list[list[str]] | None:
         cat0, _ = self._split(tags[0])
-        got = self.category_columns(cat0)
-        if got is None:
-            return None
-        names, cols = got
-        low = [n.lower() for n in names]
         out = []
         for t in tags:
             c, item = self._split(t)
-            if c.lower() != cat0.lower() or item.lower() not in low:
+            if c.lower() != cat0.lower():
                 return None
-            out.append(cols[low.index(item.lower())])
+            col = self.raw_column(c, item)
+            if col is None:
+                return None
+            out.append(col)
         return out
 
     def find_value(self, tag: str) -> str | None:

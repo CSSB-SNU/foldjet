@@ -206,86 +206,106 @@ def make_structure_from_block(block) -> Structure:
 
 
 def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
+    from foldjet.structure.bg_native import intern_spans  # noqa: PLC0415
+
     cat = next(c for c in native.categories() if c.lower() == "atom_site")
     items = {x.lower(): x for x in native.items(cat)}
-
-    def strs(item: str, default: str = ""):
-        if item.lower() in items:
-            return bg_cif.column_strings(native, cat, items[item.lower()])
-        return None
-
     n = native.nrows(cat)
-    group = strs("group_PDB") or ["ATOM"] * n
+    address = native._buf.address
+
+    def interned(item: str, default: str):
+        """``(ids int32 [n], table np object array)`` of one string column."""
+        if item.lower() in items:
+            ids, table = intern_spans(address, native.spans(cat, items[item.lower()]))
+            return ids, np.array(table, dtype=object)
+        return np.zeros(n, np.int32), np.array([default], dtype=object)
+
+    def first_of(*names: str, default: str):
+        for nm in names:
+            if nm.lower() in items:
+                return interned(nm, default)
+        return interned("", default)
+
+    g_ids, g_tbl = interned("group_PDB", "ATOM")
+    e_ids, e_tbl = interned("type_symbol", "")
+    n_ids, n_tbl = first_of("label_atom_id", "auth_atom_id", default="")
+    a_ids, a_tbl = interned("label_alt_id", ".")
+    c_ids, c_tbl = first_of("label_comp_id", "auth_comp_id", default="")
+    s_ids, s_tbl = interned("label_asym_id", "")
+    t_ids, t_tbl = interned("label_entity_id", "")
+    i_ids, i_tbl = interned("pdbx_PDB_ins_code", "?")
+    ch_ids, ch_tbl = first_of("auth_asym_id", "label_asym_id", default="")
+    m_ids, m_tbl = interned("pdbx_PDB_model_num", "1")
+    null_int = -(2**31)
+    label_seq = native.ints(cat, items["label_seq_id"], null=null_int) if "label_seq_id" in items else np.full(n, null_int, np.int32)
+    auth_seq = native.ints(cat, items["auth_seq_id"], null=null_int) if "auth_seq_id" in items else label_seq
     serial = native.ints(cat, items["id"]) if "id" in items else np.zeros(n, np.int32)
-    elem = strs("type_symbol") or [""] * n
-    aname = strs("label_atom_id") or strs("auth_atom_id")
-    alt = strs("label_alt_id") or ["."] * n
-    comp = strs("label_comp_id") or strs("auth_comp_id")
-    lasym = strs("label_asym_id") or [""] * n
-    lent = strs("label_entity_id") or [""] * n
-    lseq = strs("label_seq_id") or ["."] * n
-    ins = strs("pdbx_PDB_ins_code") or ["?"] * n
-    aseq = strs("auth_seq_id") or lseq
-    achain = strs("auth_asym_id") or lasym
-    model_num = strs("pdbx_PDB_model_num") or ["1"] * n
-    x = (native.floats(cat, items["cartn_x"]) + 0.0).tolist()  # gemmi reads "-0.000" as +0.0
-    y = (native.floats(cat, items["cartn_y"]) + 0.0).tolist()
-    z = (native.floats(cat, items["cartn_z"]) + 0.0).tolist()
+    xs = (native.floats(cat, items["cartn_x"]) + 0.0).tolist()  # gemmi reads "-0.000" as +0.0
+    ys = (native.floats(cat, items["cartn_y"]) + 0.0).tolist()
+    zs = (native.floats(cat, items["cartn_z"]) + 0.0).tolist()
     occ = (native.floats(cat, items["occupancy"]) + 0.0).astype(np.float32).tolist() if "occupancy" in items else [1.0] * n
     bf = (native.floats(cat, items["b_iso_or_equiv"]) + 0.0).astype(np.float32).tolist() if "b_iso_or_equiv" in items else [0.0] * n
-    charge = strs("pdbx_formal_charge") or ["?"] * n
-    serial = serial.tolist()
-    ent_type = {k: e.entity_type for k, e in entities.items()}
+    if "pdbx_formal_charge" in items:
+        charge = native.ints(cat, items["pdbx_formal_charge"], null=0).tolist()
+    else:
+        charge = [0] * n
 
-    model: Model | None = None
-    chain: Chain | None = None
-    res: Residue | None = None
-    cur_model = None
-    elements: dict[str, Element] = {}
-    for i in range(n):
-        if model is None or model_num[i] != cur_model:
-            cur_model = model_num[i]
-            model = Model(int(cur_model) if cur_model.lstrip("-").isdigit() else 1)
+    # per-atom Python values, one numpy take each
+    elem_objs = np.array([Element(s) for s in e_tbl.tolist()], dtype=object)
+    elements = elem_objs[e_ids].tolist()
+    names = n_tbl[n_ids].tolist()
+    altlocs = np.array(["\0" if s in (".", "?") else s for s in a_tbl.tolist()], dtype=object)[a_ids].tolist()
+    het = g_tbl[g_ids] == "HETATM"
+    serial_l = serial.tolist()
+    auth_l = auth_seq.tolist()
+    label_l = label_seq.tolist()
+
+    # boundaries of models, chains (auth chain name changes) and residues
+    if n == 0:
+        return
+    new_model = np.concatenate(([True], m_ids[1:] != m_ids[:-1]))
+    new_chain = new_model | np.concatenate(([True], ch_ids[1:] != ch_ids[:-1]))
+    new_res = new_chain | np.concatenate(
+        (
+            [True],
+            (auth_seq[1:] != auth_seq[:-1]) | (i_ids[1:] != i_ids[:-1]) | (c_ids[1:] != c_ids[:-1]) | (s_ids[1:] != s_ids[:-1]),
+        )
+    )
+    starts = np.flatnonzero(new_res).tolist()
+    ends = starts[1:] + [n]
+    chain_first = new_chain[starts].tolist()
+    model_first = new_model[starts].tolist()
+    ent_type = {k: e.entity_type for k, e in entities.items()}
+    icode_l = np.array([" " if s in ("?", ".") else s for s in i_tbl.tolist()], dtype=object)[i_ids[starts]].tolist()
+    c_names = c_tbl[c_ids[starts]].tolist()
+    sub_names = s_tbl[s_ids[starts]].tolist()
+    ent_ids = t_tbl[t_ids[starts]].tolist()
+    chain_names = ch_tbl[ch_ids[starts]].tolist()
+    model_names = m_tbl[m_ids[starts]].tolist()
+    P = Position._make
+    A = Atom._make
+    model = None
+    chain = None
+    for k, (s, e) in enumerate(zip(starts, ends, strict=True)):
+        if model_first[k]:
+            mn = model_names[k]
+            model = Model(int(mn) if mn.lstrip("-").isdigit() else 1)
             st.models.append(model)
-            chain = None
-            res = None
-        cname = achain[i]
-        if chain is None or chain.name != cname:
-            chain = Chain(cname)
+        if chain_first[k]:
+            chain = Chain(chain_names[k])
             model.chains.append(chain)
-            res = None
-        seq_num = int(aseq[i]) if aseq[i] not in (".", "?") else None
-        icode = " " if ins[i] in ("?", ".") else ins[i]
-        rname = comp[i]
-        if (
-            res is None
-            or res.seqid.num != seq_num
-            or res.seqid.icode != icode
-            or res.name != rname
-            or res.subchain != lasym[i]
-        ):
-            res = Residue()
-            res.name = rname
-            res.seqid = SeqId(seq_num, icode)
-            res.label_seq = int(lseq[i]) if lseq[i] not in (".", "?") else None
-            res.subchain = lasym[i]
-            res.entity_id = lent[i]
-            res.het_flag = "H" if group[i] == "HETATM" else "A"
-            res.entity_type = ent_type.get(lent[i], EntityType.Unknown)
-            chain.residues.append(res)
-        a = Atom()
-        a.name = aname[i]
-        a.altloc = "\0" if alt[i] in (".", "?") else alt[i]
-        el = elements.get(elem[i])
-        if el is None:
-            el = elements[elem[i]] = Element(elem[i])
-        a.element = el
-        a.charge = 0 if charge[i] in ("?", ".") else int(charge[i])
-        a.pos = Position(x[i], y[i], z[i])
-        a.occ = occ[i]
-        a.b_iso = bf[i]
-        a.serial = serial[i]
-        res.atoms.append(a)
+        res = Residue()
+        res.name = c_names[k]
+        res.seqid = SeqId(None if auth_l[s] == null_int else auth_l[s], icode_l[k])
+        res.label_seq = None if label_l[s] == null_int else label_l[s]
+        res.subchain = sub_names[k]
+        res.entity_id = ent_ids[k]
+        res.het_flag = "H" if het[s] else "A"
+        res.entity_type = ent_type.get(ent_ids[k], EntityType.Unknown)
+        res.atoms = [
+            A(names[i], altlocs[i], elements[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], charge[i], serial_l[i]) for i in range(s, e)
+        ]
+        chain.residues.append(res)
 
 
 def _read_connections(st: Structure, block) -> None:
@@ -469,6 +489,34 @@ def _merge_special(c: Residue, key: tuple, placed: dict, counts: dict) -> None:
     c.atoms = kept
 
 
+def _select(gen: Generator, model: Model) -> list[tuple[str, list[Residue]]]:
+    partial: list[tuple[str, list[Residue]]] = []
+    for ch in model.chains:
+        if ch.name in gen.chains:
+            partial.append((ch.name, list(ch.residues)))
+        elif gen.subchains:
+            rs = [r for r in ch.residues if r.subchain in gen.subchains]
+            if rs:
+                partial.append((ch.name, rs))
+    return partial
+
+
+def _adopt_residue(r: Residue, oper: Operator, suffix: str) -> Residue:
+    """The only copy of ``r`` that the assembly makes: reuse the object (the source model is dropped afterwards)."""
+    r.subchain = r.subchain + suffix
+    if not oper.transform.is_identity():
+        m = oper.transform.mat.tolist()
+        v = oper.transform.vec.tolist()
+        for a in r.atoms:
+            p = a.pos
+            a.pos = Position._make(
+                m[0][0] * p.x + m[0][1] * p.y + m[0][2] * p.z + v[0],
+                m[1][0] * p.x + m[1][1] * p.y + m[1][2] * p.z + v[1],
+                m[2][0] * p.x + m[2][1] * p.y + m[2][2] * p.z + v[2],
+            )
+    return r
+
+
 def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tuple[set[str], int]], set[str]]:
     new_model = Model(model.num)
     copies: list[tuple[set[str], int]] = []
@@ -476,15 +524,14 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
     placed: dict = {}
     counts: dict = {}
     n = 0
+    total = sum(len(g.operators) for g in assembly.generators)
+    uses: dict[int, int] = {}
     for gen in assembly.generators:
-        partial: list[tuple[str, list[Residue]]] = []
-        for ch in model.chains:
-            if ch.name in gen.chains:
-                partial.append((ch.name, list(ch.residues)))
-            elif gen.subchains:
-                rs = [r for r in ch.residues if r.subchain in gen.subchains]
-                if rs:
-                    partial.append((ch.name, rs))
+        for _, rs in _select(gen, model):
+            for r in rs:
+                uses[id(r)] = uses.get(id(r), 0) + len(gen.operators)
+    for gen in assembly.generators:
+        partial = _select(gen, model)
         for oper in gen.operators:
             n += 1
             copies.append(({c for c, _ in partial}, n))
@@ -492,7 +539,7 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
             for cname, rs in partial:
                 ch = Chain(_name_copy(how, cname, n))
                 for ri, r in enumerate(rs):
-                    c = _copy_residue(r, oper, str(n))
+                    c = _adopt_residue(r, oper, str(n)) if uses[id(r)] == 1 else _copy_residue(r, oper, str(n))
                     created.add(c.subchain)
                     key = (cname, ri)
                     if n > 1:
@@ -500,7 +547,8 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
                         if not c.atoms:
                             continue
                     ch.residues.append(c)
-                    fresh.extend((key, a) for a in c.atoms)
+                    if total > 1:
+                        fresh.extend((key, a) for a in c.atoms)
                 new_model.chains.append(ch)
             for key, a in fresh:
                 placed.setdefault((*key, a.name), []).append(a)

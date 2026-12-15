@@ -187,6 +187,14 @@ class Position:
         self.y = float(y)
         self.z = float(z)
 
+    @staticmethod
+    def _make(x: float, y: float, z: float) -> Position:
+        p = Position.__new__(Position)
+        p.x = x
+        p.y = y
+        p.z = z
+        return p
+
     def dist(self, other: Position) -> float:
         return math.sqrt((self.x - other.x) ** 2 + (self.y - other.y) ** 2 + (self.z - other.z) ** 2)
 
@@ -232,11 +240,32 @@ class Atom:
         self.name = ""
         self.altloc = "\0"
         self.charge = 0
-        self.element = Element(0)
-        self.pos = Position()
         self.occ = 1.0
         self.b_iso = 0.0
         self.serial = 0
+
+    def __getattr__(self, name: str):
+        # ``pos`` and ``element`` are almost always assigned by the caller: their defaults are made on demand
+        if name == "pos":
+            self.pos = Position()
+            return self.pos
+        if name == "element":
+            self.element = Element(0)
+            return self.element
+        raise AttributeError(name)
+
+    @staticmethod
+    def _make(name, altloc, element, pos, occ, b_iso, charge, serial) -> Atom:
+        a = Atom.__new__(Atom)
+        a.name = name
+        a.altloc = altloc
+        a.element = element
+        a.pos = pos
+        a.occ = occ
+        a.b_iso = b_iso
+        a.charge = charge
+        a.serial = serial
+        return a
 
     def has_altloc(self) -> bool:
         return self.altloc != "\0"
