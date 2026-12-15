@@ -1392,6 +1392,34 @@ PREFETCH = 2
 FORK = "fork"
 
 
+_loaders_made = [0]
+
+
+def _seed_workers(loader: Any) -> None:
+    """Give a loader's workers their random state from the run seed, not from the parent's stream.
+
+    A worker is seeded by torch with ``base_seed + worker_id``, ``base_seed`` drawn from the
+    parent's global generator when the iterator is made: whatever the parent drew before (which
+    depends on how many designs the run asked for) changes what a worker's featuriser draws,
+    so design ``i`` was not the same design under a different ``--num_designs``. Here the
+    worker is seeded by ``derive(run seed, "loader", ordinal of this loader, worker id)``
+    (:func:`foldjet.utils.seed.seed_all`), after upstream's own initialiser.
+    """
+    if not getattr(loader, "num_workers", 0):
+        return
+    run_seed = torch.initial_seed()  # the driver's seed_all(derive(seed, "process"))
+    ordinal = _loaders_made[0]
+    _loaders_made[0] += 1
+    inner = loader.worker_init_fn
+
+    def worker_init(worker_id: int) -> None:
+        if inner is not None:
+            inner(worker_id)
+        seeding.seed_all(seeding.derive(run_seed, "loader", ordinal, worker_id))
+
+    loader.worker_init_fn = worker_init
+
+
 def workers_for(items: int) -> int:
     """How many prediction-dataloader workers ``items`` items are worth."""
     return WORKERS if items >= WORKERS_FROM else 0

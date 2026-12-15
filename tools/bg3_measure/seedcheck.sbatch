@@ -16,10 +16,10 @@ ENV=/home/psk6950/boltzgen-env; U=/home/psk6950/boltzgen-upstream/upstream; C=/h
 FJDEPS=/home/psk6950/foldjet-design-wt/rfd4-mod-run/fjdeps
 ENG=/home/psk6950/eng-util/src
 export PATH=$ENV/bin:$BASE/bin:$PATH LD_LIBRARY_PATH=$BASE/lib CUDA_HOME=$BASE CUTLASS_PATH=/home/psk6950/cutlass PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
-export PYTHONPATH=${FJSRC:-/home/psk6950/fj-bg4/src}:$ENG:$FJDEPS FOLDJET_OFF=
+export PYTHONPATH=${FJSRC:-/home/psk6950/fj-bg4/src}:$ENG:$FJDEPS FOLDJET_OFF=${OFFARM:-}
 cd $U
 for n in "$@"; do
-  out=$O/out/seed_${SLURM_JOB_ID}_N$n; rm -rf $out
-  python /home/psk6950/fj-bg3-scratch/cli_run.py run $U/example/vanilla_protein/1g13prot.yaml --output $out --cache $C --num_designs $n --diffusion_batch_size 10 --devices 1 --budget 10 --config analysis esmfold2_metrics=false --steps design > $out.log 2>&1
+  out=$O/out/seed_${SLURM_JOB_ID}${OFFARM}_N${n}_$((++k)); rm -rf $out
+  python /home/psk6950/fj-bg3-scratch/cli_run.py run $U/example/vanilla_protein/1g13prot.yaml --output $out --cache $C --num_designs $n --diffusion_batch_size 10 --devices 1 --budget 10 --config analysis esmfold2_metrics=false --steps ${STEPS:-design} > $out.log 2>&1
   echo "N=$n rc=$? designs=$(ls $out/intermediate_designs/*.cif 2>/dev/null | wc -l)"
 done
