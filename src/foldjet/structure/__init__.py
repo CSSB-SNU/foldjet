@@ -1,0 +1,26 @@
+"""Structure I/O for the design paths: native mmCIF / PDB reader and writer, ``AtomTable``.
+
+No biotite, atomworks or gemmi: the parsing and formatting are the C++ in ``_native``.
+"""
+
+from foldjet.structure.io import (
+    CifBlock,
+    read_cif,
+    read_cif_block,
+    read_pdb,
+    read_structure_file,
+    write_cif,
+    write_pdb,
+)
+from foldjet.structure.table import AtomTable
+
+__all__ = [
+    "AtomTable",
+    "CifBlock",
+    "read_cif",
+    "read_cif_block",
+    "read_pdb",
+    "read_structure_file",
+    "write_cif",
+    "write_pdb",
+]

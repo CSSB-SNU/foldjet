@@ -19,7 +19,7 @@ import numpy as np
 from foldjet.design.connector import BUCKET, pad_to
 
 if TYPE_CHECKING:
-    from biotite.structure import AtomArray
+    from foldjet.structure import AtomTable
 
 __all__ = [
     "ALPHABET",
@@ -126,41 +126,28 @@ def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
     )
 
 
-def read_atoms(path: str | Path) -> AtomArray:
-    """Read the first model of a ``.pdb`` / ``.cif`` file.
+def read_atoms(path: str | Path) -> AtomTable:
+    """Read the first model of a ``.pdb`` / ``.cif`` file (``.gz`` too).
 
-    Returns a biotite ``AtomArray`` with occupancies, author chain ids and numbering.
+    Returns an :class:`~foldjet.structure.AtomTable` with occupancies, author chain ids
+    and numbering: the values ``biotite``'s ``get_structure(model=1)`` gave, read by the
+    native parser (no biotite).
     """
-    path = Path(path)
-    suffix = path.suffix.lower()
-    if suffix == ".pdb":
-        from biotite.structure.io import pdb  # noqa: PLC0415
+    from foldjet.structure import read_structure_file  # noqa: PLC0415
 
-        return pdb.PDBFile.read(str(path)).get_structure(
-            model=1, extra_fields=["occupancy"]
-        )
-    if suffix in (".cif", ".mmcif"):
-        from biotite.structure.io import pdbx  # noqa: PLC0415
-
-        return pdbx.get_structure(
-            pdbx.CIFFile.read(str(path)), model=1, extra_fields=["occupancy"]
-        )
-    message = f"{path.name}: expected a .pdb, .cif or .mmcif file"
-    raise ValueError(message)
+    return read_structure_file(path)
 
 
-def _is_protein(atoms: AtomArray) -> np.ndarray:
+def _is_protein(atoms: AtomTable) -> np.ndarray:
     """Mark the atoms whose residue is an amino acid.
 
     That is one of the twenty, or has N, CA and C (ProDy's ``protein`` also takes
     modified amino acids such as MSE). One pass per atom name rather than a Python
     loop over the residues: a 3576-residue file is 28 000 atoms.
     """
-    from biotite.structure import get_residue_starts  # noqa: PLC0415
-
     if len(atoms) == 0:
         return np.zeros(0, bool)
-    starts = get_residue_starts(atoms, add_exclusive_stop=True)
+    starts = atoms.residue_starts(add_exclusive_stop=True)
     begin, width = starts[:-1], np.diff(starts)
     names = atoms.atom_name
 
@@ -173,7 +160,7 @@ def _is_protein(atoms: AtomArray) -> np.ndarray:
     return np.repeat(standard | backbone, width)
 
 
-def _residue_codes(atoms: AtomArray) -> np.ndarray:
+def _residue_codes(atoms: AtomTable) -> np.ndarray:
     """One integer per atom, equal where ``(chain, number, insertion code)`` is.
 
     The key the original's parser puts its residues in a dictionary under; here it is
@@ -194,7 +181,7 @@ def _residue_codes(atoms: AtomArray) -> np.ndarray:
 
 
 def _backbone_atoms(
-    atoms: AtomArray, protein: np.ndarray, row: np.ndarray, codes: np.ndarray
+    atoms: AtomTable, protein: np.ndarray, row: np.ndarray, codes: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """``([L, 4, 3] N/CA/C/O coordinates, [L, 4] whether each was found)``.
 
