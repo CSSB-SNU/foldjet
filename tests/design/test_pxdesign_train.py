@@ -120,3 +120,18 @@ def test_distogram_by_index_matches_upstream_label():
     bins, pair = DistogramLoss().calculate_label(label["coordinate"], label["coordinate_mask"], feats["distogram_rep_atom_mask"])
     err = softmax_cross_entropy(logits=logits, labels=bins)
     assert ours.item() == pytest.approx(((err * pair).sum() / (pair.sum() + 1e-6)).item(), rel=1e-5)
+
+
+def test_paper_config_values_and_overrides():
+    cfg = pxdesign_train.paper_config(steps=7, seed=3, engine=True, graph=True, overrides=("samples=2", "workers=5"))
+    assert (cfg.batch_size, cfg.samples, cfg.crop, cfg.lr, cfg.steps, cfg.workers) == (64, 2, 640, 5e-4, 7, 5)
+    with pytest.raises(ValueError, match="unknown PXDesign training option"):
+        pxdesign_train.paper_config(steps=1, seed=0, engine=True, graph=True, overrides=("nope=1",))
+
+
+def test_epoch_order_is_a_function_of_seed_and_epoch():
+    a = pxdesign_data.epoch_order(10, 5, 0)
+    assert a == pxdesign_data.epoch_order(10, 5, 0)
+    assert sorted(a) == list(range(10))
+    assert a != pxdesign_data.epoch_order(10, 5, 1)
+    assert a != pxdesign_data.epoch_order(10, 6, 0)

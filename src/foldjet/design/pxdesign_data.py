@@ -19,14 +19,14 @@ same entry as stand-in, and a few PDB entries given by the user (``--cif``) with
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-    from pathlib import Path
+    from collections.abc import Iterator, Sequence
 
 
 def task_dict(
@@ -51,12 +51,16 @@ def task_dict(
     }
 
 
-def binder_atoms(cif: Path, chain: str) -> tuple[list[tuple[int, str]], np.ndarray]:
-    """``[(residue order, atom name)]`` and coordinates of ``chain`` in ``cif`` (biotite, polymer atoms only)."""
+def binder_atoms(
+    cif: Path, chain: str, window: tuple[int, int] | None = None
+) -> tuple[list[tuple[int, str]], np.ndarray]:
+    """``[(residue order, atom name)]`` and coordinates of ``chain`` in ``cif`` (biotite, polymer atoms only; ``window``: residue ids lo..hi)."""
     import biotite.structure.io.pdbx as pdbx
 
-    array = pdbx.get_structure(pdbx.CIFFile.read(str(cif)), model=1)
+    array = pdbx.get_structure(pdbx.CIFFile.read(str(cif)), model=1, use_author_fields=False)
     array = array[(array.chain_id == chain) & ~array.hetero]
+    if window is not None:
+        array = array[(array.res_id >= window[0]) & (array.res_id <= window[1])]
     order: dict[int, int] = {}
     keys = []
     for res_id in array.res_id:
@@ -70,11 +74,12 @@ def label_for(
     design_chain: str,
     cif: Path,
     binder_chain: str,
+    binder_window: tuple[int, int] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Per-atom label of the featurized array: condition atoms keep their coordinates, design atoms come from the binder."""
     coord = np.asarray(atom_array.coord, dtype=np.float32).copy()
     mask = np.ones(len(coord), dtype=np.float32)
-    keys, found = binder_atoms(cif, binder_chain)
+    keys, found = binder_atoms(cif, binder_chain, binder_window)
     table = {k: found[i] for i, k in enumerate(keys)}
     design = np.flatnonzero(atom_array.chain_id == design_chain)
     first = int(atom_array.res_id[design[0]]) if len(design) else 0
@@ -94,11 +99,12 @@ def example(
     *,
     crop: str | None = None,
     hotspots: Sequence[int] = (),
+    binder_window: tuple[int, int] | None = None,
     workdir: Path,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
     """One ``(input_feature_dict, label)`` from a complex entry (upstream's featurizer on the task)."""
 
-    keys, _ = binder_atoms(cif, binder_chain)
+    keys, _ = binder_atoms(cif, binder_chain, binder_window)
     length = keys[-1][0] + 1
     task = task_dict(f"{cif.stem}_{target_chain}{binder_chain}", cif, target_chain, length, crop=crop, hotspots=hotspots)
     import yaml
@@ -118,7 +124,7 @@ def example(
     if error:
         raise ValueError(error)
     design_chain = str(atom_array.chain_id[-1])
-    label = label_for(atom_array, design_chain, cif, binder_chain)
+    label = label_for(atom_array, design_chain, cif, binder_chain, binder_window)
     return data["input_feature_dict"], label
 
 
@@ -153,3 +159,175 @@ def parse_entry(text: str) -> tuple[str, str, str | None]:
         msg = f"{text!r}: expected TARGET:BINDER[:CROP]"
         raise ValueError(msg)
     return parts[0], parts[1], parts[2] if len(parts) == 3 else None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Real PDB path: complexes from a directory of mmCIF files, cached as shards, read by a DataLoader.
+#
+# Training examples are MY construction (the report gives no recipe for them): the binder is a protein chain of 30-250
+# residues that touches another protein chain (the target), the target is cropped to a contiguous residue window around
+# the interface so that target + binder fit ``crop`` tokens, and up to three interface residues of the target are
+# hotspots (drawn from ``derive(seed, entry)``).
+# ---------------------------------------------------------------------------------------------------------------------
+
+#: contacts (heavy-atom pairs closer than 5 A) a chain pair needs to count as an interface
+MIN_CONTACTS = 30
+BINDER_LENGTHS = (30, 150)
+
+
+def select_pair(
+    cif: Path, seed: int, crop: int = 640
+) -> tuple[str, str, str, list[int], tuple[int, int]] | None:
+    """``(target chain, binder chain, target crop, hotspots, binder window)`` of an entry, or None without a usable interface.
+
+    The pair is the two protein chains with the most atom contacts (< 5 A); the binder is the chain with fewer residues
+    cut to a window of at most ``BINDER_LENGTHS[1]`` residues around its contacts.
+    """
+    import biotite.structure as struc
+    import biotite.structure.io.pdbx as pdbx
+
+    from foldjet.utils import seed as seeds
+
+    array = pdbx.get_structure(pdbx.CIFFile.read(str(cif)), model=1, use_author_fields=False)
+    array = array[~array.hetero & struc.filter_amino_acids(array)]
+    chains = {str(c): array[array.chain_id == c] for c in np.unique(array.chain_id)}
+    best = None
+    for b, binder in chains.items():
+        for t, target in chains.items():
+            n_b, n_t = len(set(binder.res_id)), len(set(target.res_id))
+            if t == b or n_b < BINDER_LENGTHS[0] or n_t < 20 or n_b > n_t:
+                continue
+            hits = struc.CellList(target, 5.0).get_atoms(binder.coord, 5.0)
+            touching = (hits >= 0).any(axis=1) if hits.ndim == 2 else np.zeros(len(binder), dtype=bool)
+            contacts = int((hits >= 0).sum()) if hits.size else 0
+            if contacts >= MIN_CONTACTS and (best is None or contacts > best[0]):
+                best = (contacts, t, b, sorted(set(int(r) for r in binder.res_id)), binder.res_id[touching])
+    if best is None:
+        return None
+    _, t, b, b_res, b_touch = best
+    centre_b = int(np.median(b_touch)) if len(b_touch) else b_res[len(b_res) // 2]
+    n_b = min(len(b_res), BINDER_LENGTHS[1])
+    at_b = min(range(len(b_res)), key=lambda i: abs(b_res[i] - centre_b))
+    lo_b = max(0, min(at_b - n_b // 2, len(b_res) - n_b))
+    b_window = (b_res[lo_b], b_res[lo_b + n_b - 1])
+    target, binder = chains[t], chains[b]
+    binder = binder[(binder.res_id >= b_window[0]) & (binder.res_id <= b_window[1])]
+    hits = struc.CellList(binder, 8.0).get_atoms(target.coord, 8.0)
+    near = np.flatnonzero((hits >= 0).any(axis=1)) if hits.ndim == 2 else np.array([], dtype=int)
+    interface = sorted(set(int(r) for r in target.res_id[near]))
+    residues = sorted(set(int(r) for r in target.res_id))
+    budget = max(crop - n_b, 20)
+    centre = interface[len(interface) // 2] if interface else residues[len(residues) // 2]
+    at = residues.index(centre)
+    lo = max(0, min(at - budget // 2, len(residues) - budget))
+    window = residues[lo : lo + budget]
+    rng = seeds.numpy_rng(seed, "hotspots", cif.stem)
+    inside = [r for r in interface if window[0] <= r <= window[-1]]
+    take = min(3, len(inside))
+    hotspots = sorted(int(r) for r in rng.choice(inside, size=take, replace=False)) if take else []
+    return t, b, f"{window[0]}-{window[-1]}", hotspots, b_window
+
+
+def _build_one(args: tuple[str, str, int, int]) -> str | None:
+    cif_path, out, seed, crop = args
+    cif = Path(cif_path)
+    try:
+        pair = select_pair(cif, seed, crop)
+        if pair is None:
+            return None
+        t, b, window, hotspots, b_window = pair
+        name = f"{cif.stem}_{t}{b}"
+        feats, label = example(
+            cif, t, b, crop=window, hotspots=hotspots, binder_window=b_window, workdir=Path(out) / "tasks" / name
+        )
+        feats = dict(feats)
+        feats["distogram_rep_index"] = feats["distogram_rep_atom_mask"].nonzero()[:, 0]
+        torch.save({"feats": feats, "label": label}, Path(out) / f"{name}.pt")
+        return name
+    except Exception as error:  # noqa: BLE001 - one bad entry must not stop a shard build
+        print(f"skip {cif.stem}: {str(error)[:200]}", flush=True)
+        return None
+
+
+def build_real(cifs: Sequence[Path], out: Path, *, seed: int, crop: int = 640, workers: int = 12) -> list[str]:
+    """Featurize ``cifs`` into ``out/<entry>_<target><binder>.pt`` shards (a process pool); returns the shard names."""
+    import multiprocessing as mp
+
+    out.mkdir(parents=True, exist_ok=True)
+    with mp.get_context("spawn").Pool(workers) as pool:
+        names = [n for n in pool.imap_unordered(_build_one, [(str(c), str(out), seed, crop) for c in cifs]) if n]
+    names.sort()
+    (out / "index.json").write_text(json.dumps(names))
+    return names
+
+
+class ShardSet(torch.utils.data.Dataset):
+    """The shards under ``root`` as ``(features, label)`` CPU tensors (memory-mapped reads, no pinned memory)."""
+
+    def __init__(self, root: Path, limit: int | None = None) -> None:
+        self.root = Path(root)
+        self.names = json.loads((self.root / "index.json").read_text())[:limit]
+
+    def __len__(self) -> int:
+        return len(self.names)
+
+    def __getitem__(self, i: int) -> tuple[dict, dict]:
+        blob = torch.load(self.root / f"{self.names[i]}.pt", mmap=True, weights_only=False)
+        return blob["feats"], blob["label"]
+
+
+def epoch_order(n: int, seed: int, epoch: int) -> list[int]:
+    """The visiting order of epoch ``epoch``: a function of ``(seed, epoch)`` only."""
+    from foldjet.utils import seed as seeds
+
+    return [int(i) for i in seeds.numpy_rng(seed, "order", epoch).permutation(n)]
+
+
+def loader(
+    root: Path, *, seed: int, epochs: int, workers: int = 3, prefetch: int = 8, limit: int | None = None
+) -> Iterator[tuple[dict, dict]]:
+    """``epochs`` passes over the shards through ``workers`` fork workers (``prefetch`` examples ahead each)."""
+    data = ShardSet(root, limit)
+    order = [i for e in range(epochs) for i in epoch_order(len(data), seed, e)]
+    yield from torch.utils.data.DataLoader(
+        data, batch_size=None, sampler=order, num_workers=workers, prefetch_factor=prefetch if workers else None,
+        pin_memory=False, persistent_workers=False,
+    )
+
+
+def plain_cifs(cif_dir: Path, count: int, scratch: Path, seed: int = 0) -> list[Path]:
+    """``count`` entries of ``cif_dir`` as plain ``.cif`` paths (``.cif.gz`` unpacked under ``scratch/cif``).
+
+    ``cif_dir`` is a PDB mirror (``<two characters>/<id>.cif.gz``) or a flat directory; the entries are one random file of
+    each of ``count`` random sub-directories (a function of ``seed``), so that the sample spreads over the whole mirror.
+    """
+    import gzip
+    import shutil
+
+    from foldjet.utils import seed as seeds
+
+    root = Path(cif_dir)
+    rng = seeds.numpy_rng(seed, "entries")
+    subdirs = sorted(p for p in root.iterdir() if p.is_dir())
+    found: list[Path] = []
+    if subdirs:
+        for i in rng.permutation(len(subdirs)):
+            files = sorted(subdirs[int(i)].glob("*.cif*"))
+            if files:
+                found.append(files[int(rng.integers(len(files)))])
+            if len(found) >= count:
+                break
+    else:
+        found = sorted(root.glob("*.cif*"))[:count]
+    plain = []
+    (scratch / "cif").mkdir(parents=True, exist_ok=True)
+    for path in found:
+        if path.suffix == ".gz":
+            target = scratch / "cif" / path.name[: -len(".gz")]
+            if not target.exists():
+                with gzip.open(path, "rb") as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            plain.append(target)
+        else:
+            plain.append(path)
+    return plain

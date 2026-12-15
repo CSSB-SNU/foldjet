@@ -765,7 +765,8 @@ def train_command(
     try:
         if model == "pxdesign":
             return _pxdesign_train(
-                data=data, out=out, steps=steps, seed=seed, engine=engine == "auto", graph=graph, gpus=gpus, nodes=nodes
+                data=data, out=out, steps=steps, seed=seed, engine=engine == "auto", graph=graph, gpus=gpus, nodes=nodes,
+                overrides=overrides,
             )
         if model == "boltzgen":
             return _boltzgen_train(
@@ -832,22 +833,52 @@ def train_command(
     return 0
 
 
-def _pxdesign_train(*, data: Path, out: Path, steps: int | None, seed: int, engine: bool, graph: bool, gpus: int, nodes: int) -> int:
-    """``design train --model pxdesign``: the diffusion-module training step of PXDesign-d on the engine."""
+def _pxdesign_train(
+    *, data: Path, out: Path, steps: int | None, seed: int, engine: bool, graph: bool, gpus: int, nodes: int,
+    overrides: tuple[str, ...],
+) -> int:
+    """``design train --model pxdesign``: the diffusion-module training of PXDesign-d on the engine, from PDB shards.
+
+    ``--override name=value`` sets a ``TrainConfig`` field (``batch_size=64``, ``samples=8``, ``workers=3``, ...).
+    """
     from foldjet.design import pxdesign_data, pxdesign_train
 
     if gpus > 1 or nodes > 1:
         msg = "PXDesign training runs on one GPU here (--gpus 1, --nodes 1)"
         raise ValueError(msg)
-    cfg = pxdesign_train.TrainConfig(steps=steps or 20, seed=seed, engine=engine, graph=graph)
-    summary = pxdesign_train.train(cfg, pxdesign_data.load(data))
+    cfg = pxdesign_train.paper_config(steps=steps, seed=seed, engine=engine, graph=graph, overrides=overrides)
+    shards = pxdesign_data.ShardSet(data)
+    epochs = -(-cfg.steps * cfg.batch_size // len(shards)) + 1
+    source = pxdesign_data.loader(data, seed=seed, epochs=epochs, workers=cfg.workers, prefetch=cfg.prefetch)
+    summary = pxdesign_train.train(cfg, source)
     pxdesign_train.dump(summary, Path(out) / "summary.json")
     click.echo(
-        f"PXDesign training: {summary['steps']} steps, {summary['step_s_mean']:.3f} s each "
-        f"(min {summary['step_s_min']:.3f}); engine moved {summary['moved']}; peak {summary['peak_gib']:.1f} GiB"
+        f"PXDesign training: {summary['steps']} updates of {cfg.batch_size} examples, {summary['step_s_mean']:.3f} s each; "
+        f"engine moved {summary['moved']}; peak {summary['peak_gib']:.1f} GiB"
     )
     return 0
 
+
+@design.command(
+    "pxdesign-build-data",
+    help="Featurize PDB complexes (a directory of .cif / .cif.gz) into PXDesign training shards.",
+)
+@click.argument("cif_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@click.option("--count", default=200, show_default=True, type=int, help="Entries to try (first by name).")
+@click.option("--crop", default=640, show_default=True, type=int)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option("--workers", default=12, show_default=True, type=int)
+def pxdesign_build_data_command(cif_dir: Path, out: Path, count: int, crop: int, seed: int, workers: int) -> int:
+    """``foldjet design pxdesign-build-data ~/data/cif_raw --out SHARDS --count 200``."""
+    try:
+        from foldjet.design import pxdesign_data
+
+        names = pxdesign_data.build_real(pxdesign_data.plain_cifs(cif_dir, count, out, seed), out, seed=seed, crop=crop, workers=workers)
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"{len(names)} shards under {out}")
+    return 0
 
 @design.command(
     "pxdesign-smoke-data",

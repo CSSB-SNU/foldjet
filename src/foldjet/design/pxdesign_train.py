@@ -31,7 +31,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
-import random
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -40,7 +39,7 @@ import torch
 from foldjet.design import pxdesign
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
     from pathlib import Path
 
 #: The parts of :data:`foldjet.design.pxdesign.PARTS` a training step connects.
@@ -90,7 +89,10 @@ class TrainConfig:
     graph: bool = True
     seed: int = 0
     workers: int = 3
-    timer_skip: int = 2
+    #: examples each loader worker reads ahead
+    prefetch: int = 8
+    #: updates before the steady window starts (the captures of the first sight of each shape happen before it)
+    warm_steps: int = 2
 
 
 def lr_at(step: int, cfg: TrainConfig) -> float:
@@ -101,19 +103,38 @@ def lr_at(step: int, cfg: TrainConfig) -> float:
 
 
 @contextlib.contextmanager
-def connect_training(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_training(
+    model: torch.nn.Module, *, backend: str = "auto", parts: Sequence[str] = TRAIN_PARTS
+) -> Iterator[dict[str, int]]:
     """Run ``model``'s (``ProtenixDesign``) diffusion module on the engine for the duration, training-mode.
 
-    Only :data:`TRAIN_PARTS`; yields ``{part: blocks moved}``. Refuses a Triton backend (a Triton connection in a
-    real run is a bug): the per-module backends are printed once connected.
+    ``parts``: which of :data:`TRAIN_PARTS` to move. Yields ``{part: blocks moved}``. The engine backend every stack is built
+    with is the one named here (``auto``: this GPU's own, ``cuda`` on an H100) and a Triton one is refused; what really
+    runs is checked from the kernels of a step (:func:`kernel_names`), not from a name.
     """
-    with pxdesign.connect(model, backend=backend, parts=TRAIN_PARTS) as moved:
-        backends = sorted({m.backend for m in model.modules() if hasattr(m, "backend") and isinstance(m.backend, str)})
-        print(f"pxdesign training: engine parts {moved}; backends {backends}", flush=True)
-        if any("triton" in b for b in backends):
-            msg = f"a Triton backend is connected in a training run: {backends}"
-            raise RuntimeError(msg)
+    resolved = pxdesign._backend(backend)  # noqa: SLF001
+    if "triton" in resolved:
+        msg = f"a Triton backend is connected in a training run: {resolved}"
+        raise RuntimeError(msg)
+    with pxdesign.connect(model, backend=backend, parts=parts) as moved:
+        print(f"pxdesign training: engine parts {moved}; backend {resolved}", flush=True)
         yield moved
+
+
+def kernel_names(fn: Any) -> dict[str, float]:  # noqa: ANN401
+    """Run ``fn`` once under the torch profiler: ``{CUDA kernel name: total device time in us}``."""
+    from torch.profiler import ProfilerActivity, profile
+
+    fn()
+    torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CUDA]) as prof:
+        fn()
+        torch.cuda.synchronize()
+    names: dict[str, float] = {}
+    for event in prof.events():
+        if event.device_type == torch.autograd.DeviceType.CUDA:
+            names[event.name] = names.get(event.name, 0.0) + float(getattr(event, "device_time", None) or getattr(event, "cuda_time", 0.0))
+    return names
 
 
 class Noise:
@@ -284,13 +305,12 @@ def diffusion_loss(
     )
 
 
-def build_model(device: str = "cuda", seed: int = 0) -> tuple[torch.nn.Module, Any]:
+def build_model(device: str = "cuda") -> tuple[torch.nn.Module, Any]:
     """Random-initialised ``ProtenixDesign`` + the two distogram heads the release leaves out, in training mode."""
     from protenix.model.modules.head import DistogramHead
     from pxdesign.model.pxdesign import ProtenixDesign
     from pxdesign.utils.infer import get_configs
 
-    torch.manual_seed(seed)
     configs = get_configs([])
     with pxdesign.drawn_by_torch():
         model = ProtenixDesign(configs)
@@ -471,21 +491,82 @@ class GraphedMicroStep:
         return out
 
 
-def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: Path | None = None) -> dict[str, Any]:
-    """Train on ``items`` ((features, label) pairs, cycled); returns the step timing and the loss trace."""
-    stream = None if hasattr(items, "__len__") else iter(items)  # a DataLoader yields (feats, label) on the device
-    stamps: list[tuple[float, float]] = []
-    from foldjet.design import rfd4_optim
+def _to_device(x: Any, side: torch.cuda.Stream) -> Any:  # noqa: ANN401
+    """``x`` copied to the GPU on ``side`` (a stream of its own: the copy never waits for the step running on the main one)."""
+    if isinstance(x, torch.Tensor):
+        return x.to("cuda", non_blocking=False)
+    if isinstance(x, dict):
+        return {k: _to_device(v, side) for k, v in x.items()}
+    return x
 
-    random.seed(cfg.seed)
+
+def _record(x: Any, stream: torch.cuda.Stream) -> None:  # noqa: ANN401
+    if isinstance(x, torch.Tensor):
+        x.record_stream(stream)
+    elif isinstance(x, dict):
+        for v in x.values():
+            _record(v, stream)
+
+
+class GpuPrefetch:
+    """The next ``(features, label)`` already on the GPU while the current step runs.
+
+    The loader's CPU tensors are copied from pageable memory on a side stream (no pinned memory: the loader forks); the main
+    stream waits for that copy only when it takes the batch, which has been ready since the step before.
+    """
+
+    def __init__(self, source: Iterable[tuple[dict, dict]]) -> None:
+        self.source = iter(source)
+        self.side = torch.cuda.Stream()
+        self.ready: tuple[dict, dict] | None = None
+        self._fill()
+
+    def _fill(self) -> None:
+        try:
+            item = next(self.source)
+        except StopIteration:
+            self.ready = None
+            return
+        with torch.cuda.stream(self.side):
+            self.ready = _to_device(item, self.side)
+
+    def __iter__(self) -> GpuPrefetch:
+        return self
+
+    def __next__(self) -> tuple[dict, dict]:
+        if self.ready is None:
+            raise StopIteration
+        main = torch.cuda.current_stream()
+        main.wait_stream(self.side)
+        item = self.ready
+        _record(item, main)
+        self._fill()
+        return item
+
+
+def train(
+    cfg: TrainConfig, items: Sequence[tuple[dict, dict]] | Iterable[tuple[dict, dict]], *, checkpoint: Path | None = None
+) -> dict[str, Any]:
+    """Train on ``items`` (a list, cycled, or an iterator of ``(features, label)``); returns the timing, the loss trace and the windows.
+
+    No host wait inside the loop (loss tensors are kept, the learning rate is a host value, the representative-atom index
+    comes with the shard): the host runs ahead of the GPU, and two synchronisations bracket the steady window, which starts
+    after ``cfg.warm_steps`` updates (the graphs of the first sight of each shape are captured before it).
+    """
+    from foldjet.design import rfd4_optim
+    from foldjet.utils import seed as seeds
+
+    seeds.seed_all(cfg.seed)
     device = "cuda"
-    model, _ = build_model(device, cfg.seed)
+    with seeds.seed_context(seeds.derive(cfg.seed, "init")):
+        model, _ = build_model(device)
     if checkpoint is not None:
         load_released(model, checkpoint)
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.Adam(params, lr=cfg.lr, betas=cfg.betas)
     ema = Ema(params, cfg.ema_decay)
     losses, noise = Losses(cfg), Noise(cfg)
+    drop_rng = seeds.numpy_rng(cfg.seed, "condition-drop")
 
     for p in params:
         p.grad = torch.zeros_like(p)  # fixed gradient buffers: eager and graphed micro-steps accumulate into them
@@ -495,29 +576,43 @@ def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: P
         out["loss"] = out["loss"] / cfg.batch_size
         return out
 
+    cycled = hasattr(items, "__len__")
+    stream = None if cycled else GpuPrefetch(items)
+    if cycled:
+        items = [(tree_to(f), tree_to(label)) for f, label in items]
     stack = contextlib.ExitStack()
     stack.enter_context(capturable_scatter())
     moved: dict[str, int] = {}
     if cfg.engine:
         moved = stack.enter_context(connect_training(model, backend=cfg.backend))
     micro = GraphedMicroStep(run, params) if cfg.graph else None
-    trace, times = [], []
+    trace: list[dict[str, torch.Tensor]] = []
     opt_graph = None
+    window: dict[str, Any] = {}
     with stack:
         torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+        t_start = time.time()
         for step in range(cfg.steps):
+            if step == cfg.warm_steps:
+                torch.cuda.synchronize()
+                window["t0"], window["step0"] = time.time(), step
             for group in optimizer.param_groups:
                 group["lr"] = lr_at(step + 1, cfg)
-            torch.cuda.synchronize()
-            start = time.perf_counter()
+            out = None
             for b in range(cfg.batch_size):
-                feats, label = next(stream) if stream is not None else items[(step * cfg.batch_size + b) % len(items)]
-                drop = random.random() < cfg.condition_drop_rate
+                try:
+                    feats, label = next(stream) if stream is not None else items[(step * cfg.batch_size + b) % len(items)]
+                except StopIteration:
+                    break
+                drop = bool(drop_rng.random() < cfg.condition_drop_rate)
                 if micro is not None:
                     out = micro(feats, label, not drop)
                 else:
                     out = run(feats, label, not drop)
                     out["loss"].backward()
+            if out is None:
+                break
             if opt_graph is None:
                 if cfg.graph and step >= 1:
                     # one ordinary step made Adam's state; from now on the step is the graph's
@@ -532,25 +627,52 @@ def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: P
                 optimizer.zero_grad(set_to_none=False)
             else:
                 opt_graph()
-            torch.cuda.synchronize()
-            times.append(time.perf_counter() - start)
-            stamps.append((time.time() - times[-1], time.time()))
-            trace.append({k: float(v) for k, v in out.items()})
-    timed = times[cfg.timer_skip :] or times
+            trace.append({k: v.detach().clone() for k, v in out.items()})
+        torch.cuda.synchronize()
+        t_end = time.time()
+    done = len(trace)
+    if "t0" in window:
+        window.update(t1=t_end, steps=done - window["step0"], seconds=t_end - window["t0"])
     return {
-        "steps": cfg.steps,
+        "steps": done,
         "moved": moved,
-        "step_s_mean": sum(timed) / len(timed),
-        "step_s_min": min(timed),
-        "step_s_max": max(timed),
-        "loss": trace,
+        "t_start": t_start,
+        "t_end": t_end,
+        "command_s": t_end - t_start,
+        "window": window,
+        "step_s_mean": (window["seconds"] / window["steps"]) if window.get("steps") else (t_end - t_start) / max(done, 1),
+        "loss": [{k: float(v) for k, v in row.items()} for row in trace],
         "graph": None if micro is None else {"captures": micro.captures, "replays": micro.replays},
         "peak_gib": torch.cuda.max_memory_allocated() / 2**30,
-        "stamps": stamps,
     }
+
+
+def tree_to(x: Any) -> Any:  # noqa: ANN401
+    """``x`` (tensors in nested dicts) on the GPU."""
+    return _to_device(x, torch.cuda.current_stream())
 
 
 def dump(summary: dict[str, Any], path: Path) -> None:
     """Write the summary as JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(summary, indent=2))
+
+
+def paper_config(
+    *, steps: int | None, seed: int, engine: bool, graph: bool, overrides: Sequence[str] = ()
+) -> TrainConfig:
+    """The report's recipe (batch 64, diffusion batch 8, crop 640, lr 5e-4) with ``name=value`` overrides applied.
+
+    Stage 1 (monomer distillation from AFDB / MGnify): not implemented (no such data here); this is stage 2, the PDB
+    complexes with a target condition.
+    """
+    cfg = TrainConfig(steps=steps or 20, seed=seed, engine=engine, graph=graph, batch_size=64)
+    kinds = {f.name: f.type for f in dataclasses.fields(TrainConfig)}
+    for item in overrides:
+        name, _, value = item.partition("=")
+        if name not in kinds:
+            msg = f"unknown PXDesign training option {name!r}; known: {', '.join(sorted(kinds))}"
+            raise ValueError(msg)
+        current = getattr(cfg, name)
+        setattr(cfg, name, type(current)(value) if not isinstance(current, bool) else value.lower() in ("1", "true", "yes"))
+    return cfg
