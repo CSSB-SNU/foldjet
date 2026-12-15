@@ -81,6 +81,7 @@ def pad_example(feats: dict[str, Any], label: dict[str, torch.Tensor]) -> tuple[
     if a >= atoms:  # at least one padding atom is kept
         return None
     out: dict[str, Any] = dict(feats)
+    out.pop("label_dict", None)  # per-example metadata (atom-count shaped) no step reads; it would make every example its own graph shape
     for key, axes in _TOKEN_AXES.items():
         if key in out:
             out[key] = _grow(out[key], axes, tokens)
