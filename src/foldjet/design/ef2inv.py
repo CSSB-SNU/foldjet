@@ -41,6 +41,7 @@ plan (``recompute``).
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import torch
@@ -48,8 +49,7 @@ import torch
 from foldjet.design import connector
 
 if TYPE_CHECKING:
-    import contextlib
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 #: One triangle multiplication's leaves that map one-to-one (ESMFold2's
 #: ``TriangleMultiplicativeBlock`` -> the engine's ``TriangleMultiplication``).
@@ -541,3 +541,79 @@ def pseudo_perplexity_gradient(
         return [(weight, torch.autograd.grad(loss, params)[0])]
 
     return term
+
+
+# --------------------------------------------------------------------------------
+# a lean import of upstream's ESMFold2
+# --------------------------------------------------------------------------------
+def _verify_tp_plan_without_plan(expected_keys: object, tp_plan: object) -> None:
+    if tp_plan is not None:
+        msg = "tensor-parallel loading was asked for under ef2inv.lean_imports"
+        raise RuntimeError(msg)
+
+
+#: What ``import transformers`` (the parent of ``transformers.models.esmfold2``) loads
+#: that this command never calls, measured on the H100 nodes' pixi env (``-X importtime``,
+#: cumulative, warm): the flex-attention integration 0.68 s (it is ``torch._dynamo`` and
+#: ``torch._inductor``; only ``attn_implementation="flex_attention"`` calls it, ESMFold2
+#: runs on sdpa), the debugging helper 0.54 s (``torch.distributed.tensor`` + ``sympy``;
+#: only ``model_addition_debugger_context`` calls it), the five object-detection losses
+#: 0.28 s (``scipy.optimize``; only DETR-family heads call them). Each is a name the
+#: importer binds and never calls here, and the tensor-parallel integration 0.45 s (the same
+#: two again; only a ``tp_plan`` uses it).
+_STUBS = {
+    "transformers.integrations.flex_attention": ["flex_attention_forward"],
+    "transformers.model_debugging_utils": ["model_addition_debugger_context"],
+    "transformers.integrations.tensor_parallel": {
+        # called by `from_pretrained` on every load, and returns at once when no
+        # tensor-parallel plan is given (its first statement)
+        "verify_tp_plan": _verify_tp_plan_without_plan,
+        "_get_parameter_tp_plan": None,
+        "distribute_model": None,
+        "initialize_tensor_parallelism": None,
+        "repack_weights": None,
+        "replace_state_dict_local_with_dtensor": None,
+        "shard_and_distribute_module": None,
+    },
+    "transformers.loss.loss_d_fine": ["DFineForObjectDetectionLoss"],
+    "transformers.loss.loss_deformable_detr": [
+        "DeformableDetrForObjectDetectionLoss",
+        "DeformableDetrForSegmentationLoss",
+    ],
+    "transformers.loss.loss_for_object_detection": [
+        "ForObjectDetectionLoss",
+        "ForSegmentationLoss",
+    ],
+    "transformers.loss.loss_grounding_dino": ["GroundingDinoForObjectDetectionLoss"],
+    "transformers.loss.loss_rt_detr": ["RTDetrForObjectDetectionLoss"],
+}
+
+#: Imported by ESMFold2's modelling file (``cuequivariance_torch``, 1.75 s, 2.6 s with the
+#: operator package) and by ESM-C's (``transformer_engine``): both behind
+#: ``try/except ImportError`` and used only when a kernel backend is selected that this
+#: connector replaces. ``transformer_engine`` is not installed in these envs (ESM-C says
+#: so itself); what ``import`` found of it was a partial namespace.
+_ABSENT = ("cuequivariance_torch", "cuequivariance_ops_torch", "transformer_engine")
+
+
+@contextlib.contextmanager
+def lean_imports(*, cueq: bool = False) -> Iterator[None]:
+    """Import upstream's ESMFold2 / ESM-C without what ef2inv never calls.
+
+    Wrap the first ``import transformers...`` of the process in it::
+
+        with ef2inv.lean_imports():
+            from transformers.models.esmfold2.modeling_esmfold2_experimental import ...
+
+    ``cueq=True`` keeps ``cuequivariance_torch`` (needed for upstream's own
+    ``set_kernel_backend("cuequivariance")``, the baseline this connector is measured
+    against). Without it ``CUE_AVAILABLE`` is False in upstream's modelling file and
+    selecting that backend raises upstream's "not installed" error. See
+    :mod:`foldjet.design.lean_imports` for what is stubbed and how a wrong claim fails.
+    """
+    from foldjet.design import lean_imports as lean  # noqa: PLC0415
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(lean.stubbed(_STUBS))
+        stack.enter_context(lean.blocked(*(_ABSENT[2:] if cueq else _ABSENT)))
+        yield
