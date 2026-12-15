@@ -1790,6 +1790,306 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
             owner.close()
 
 
+#: Designs an inverse-folding ``predict_step`` takes at once. Upstream's SolubleMPNN
+#: asserts ``batch_size == 1``: one backbone per call, and its autoregressive decoder
+#: runs one position at a time -- 0.32 s of a 0.40 s design step, of which the device
+#: holds ~0.1 s (10-100 us kernels, launch bound). The decode is the same program for
+#: every backbone, so B of them take the time of one.
+IF_GROUP = 16
+
+#: ``FOLDJET_IF_CHECK=1``: once per run, compare :func:`_decode` against upstream's ``sample``
+#: on the first group, one backbone at a time under one seed (they draw alike at B = 1).
+_CHECK = bool(__import__("os").environ.get("FOLDJET_IF_CHECK"))
+
+
+def _pad_to(value: torch.Tensor, length: int, fill: float) -> torch.Tensor:
+    """``value`` ([1, L, ...]) zero-extended along dim 1 to ``length``."""
+    extra = length - value.shape[1]
+    if extra == 0:
+        return value
+    shape = (value.shape[0], extra, *value.shape[2:])
+    return torch.cat([value, value.new_full(shape, fill)], dim=1)
+
+
+def _decode(model: Any, f: dict[str, Any]) -> torch.Tensor:
+    """Upstream's untied ``ProteinMPNN.sample`` for ``B`` backbones, sequences only.
+
+    The same recurrence line for line (``vendor/ligandmpnn/model_utils.py``: encode,
+    decoding order from ``randn``, one position at a time through the decoder layers,
+    sampling at ``temperature`` with the bias). Upstream's is written for one backbone
+    repeated ``batch_size`` times (``E_idx.repeat(batch_size)``, outputs sized by it), so
+    it cannot take ``B`` different backbones; the probability and log-probability
+    tensors it also fills are not read by the step and are not computed here.
+    """
+    from boltzgen._vendor.ligandmpnn.model_utils import (  # noqa: PLC0415
+        _backward_attend_mask,
+        cat_neighbors_nodes,
+    )
+
+    S_true, mask, bias = f["S"], f["mask"], f["bias"]
+    B, L = S_true.shape
+    device = S_true.device
+    h_V, h_E, E_idx = model.encode(f)
+    chain_mask = mask * f["chain_mask"]
+    decoding_order = torch.argsort((chain_mask + 0.0001) * torch.abs(f["randn"]))
+    mask_attend = _backward_attend_mask(decoding_order, E_idx)
+    mask_1D = mask.view([B, L, 1, 1])
+    mask_bw = mask_1D * mask_attend
+    mask_fw = mask_1D * (1.0 - mask_attend)
+    h_S = torch.zeros_like(h_V)
+    S = 20 * torch.ones((B, L), dtype=torch.int64, device=device)
+    h_V_stack = [h_V] + [torch.zeros_like(h_V) for _ in model.decoder_layers]
+    h_EX_encoder = cat_neighbors_nodes(torch.zeros_like(h_S), h_E, E_idx)
+    h_EXV_encoder_fw = mask_fw * cat_neighbors_nodes(h_V, h_EX_encoder, E_idx)
+    rows = torch.arange(B, device=device)
+    for t_ in range(L):
+        t = decoding_order[:, t_]
+        mask_t = mask[rows, t]
+        chain_mask_t = chain_mask[rows, t]
+        bias_t = bias[rows, t]
+        E_idx_t = E_idx[rows, t][:, None]
+        h_E_t = h_E[rows, t][:, None]
+        h_ES_t = cat_neighbors_nodes(h_S, h_E_t, E_idx_t)
+        h_EXV_encoder_t = h_EXV_encoder_fw[rows, t][:, None]
+        mask_bw_t = mask_bw[rows, t][:, None]
+        for layer_index, layer in enumerate(model.decoder_layers):
+            h_ESV_decoder_t = cat_neighbors_nodes(h_V_stack[layer_index], h_ES_t, E_idx_t)
+            h_V_t = h_V_stack[layer_index][rows, t][:, None]
+            h_ESV_t = mask_bw_t * h_ESV_decoder_t + h_EXV_encoder_t
+            h_V_stack[layer_index + 1][rows, t] = layer(h_V_t, h_ESV_t, mask_V=mask_t)[:, 0]
+        logits = model.W_out(h_V_stack[-1][rows, t])
+        sampling_logits = (logits + bias_t).double()
+        sampling_logits -= sampling_logits.amax(dim=-1, keepdim=True)
+        probs = torch.nn.functional.softmax(sampling_logits / f["temperature"], dim=-1).float()
+        probs_sample = probs[:, :20] / torch.sum(probs[:, :20], dim=-1, keepdim=True)
+        S_t = torch.multinomial(probs_sample, 1)[:, 0]
+        S_true_t = S_true[rows, t]
+        S_t = (S_t * chain_mask_t + S_true_t * (1.0 - chain_mask_t)).long()
+        h_S[rows, t] = model.W_s(S_t)
+        S[rows, t] = S_t
+    return S
+
+
+def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> list[torch.Tensor]:
+    """Decode every call's backbone in one ``sample``, padded to the longest.
+
+    Pad positions have ``mask = 0`` (so no real position attends to them: the
+    neighbour search puts a masked pair at the row's maximum distance, behind all
+    ``top_k`` real neighbours, which holds when the backbone has more than ``top_k``
+    positions -- shorter ones, and any with symmetry ties, take upstream's call) and
+    sort first in the decoding order (``randn = 0``, ``chain_mask = 0``), where only
+    fixed positions are anyway.
+    """
+    top_k = int(model.features.top_k)
+    results: list[torch.Tensor | None] = [None] * len(calls)
+    batched = [
+        i for i, f in enumerate(calls)
+        if f["S"].shape[1] > top_k and not f["symmetry_residues"][0]
+    ]
+    for i, f in enumerate(calls):
+        if i not in batched:
+            results[i] = originals(f)["S"]
+    if batched:
+        fs = [calls[i] for i in batched]
+        length = max(f["S"].shape[1] for f in fs)
+        merged = {
+            "X": torch.cat([_pad_to(f["X"], length, 0.0) for f in fs]),
+            "S": torch.cat([_pad_to(f["S"], length, 20) for f in fs]),
+            "mask": torch.cat([_pad_to(f["mask"], length, 0.0) for f in fs]),
+            "chain_mask": torch.cat([_pad_to(f["chain_mask"], length, 0.0) for f in fs]),
+            "chain_labels": torch.cat([_pad_to(f["chain_labels"], length, 0) for f in fs]),
+            "R_idx": torch.cat([_pad_to(f["R_idx"], length, 0) for f in fs]),
+            "bias": torch.cat([_pad_to(f["bias"], length, 0.0) for f in fs]),
+            "randn": torch.cat([_pad_to(f["randn"], length, 0.0) for f in fs]),
+            "batch_size": 1,
+            "temperature": fs[0]["temperature"],
+            "symmetry_residues": [[]],
+            "symmetry_weights": [[]],
+        }
+        sampled = _decode(model, merged)
+        for row, i in zip(range(len(fs)), batched, strict=True):
+            results[i] = sampled[row : row + 1, : fs[row]["S"].shape[1]]
+    return results  # pyright: ignore[reportReturnType]
+
+
+class _Lane:
+    """One design's ``predict_step`` on a thread that parks where it would call ``sample``.
+
+    The lanes run one after the other (never at once), so the generator's draws are
+    taken in design order exactly as upstream takes them; only the decode in the middle
+    is shared. A design that never reaches ``sample`` (skipped, nothing to redesign,
+    an out-of-memory) simply finishes.
+    """
+
+    def __init__(self, step: Any, item: dict[str, Any]) -> None:
+        import threading  # noqa: PLC0415
+
+        self.features: dict[str, Any] | None = None
+        self.result: torch.Tensor | None = None
+        self.output: Any = None
+        self.error: BaseException | None = None
+        self.parked = threading.Event()
+        self.done = threading.Event()
+        self._go = threading.Event()
+
+        def sampler(features: dict[str, Any]) -> dict[str, torch.Tensor]:
+            self.features = features
+            self.parked.set()
+            self._go.wait()
+            return {"S": self.result}
+
+        def body() -> None:
+            try:
+                self.output = step(item, sampler)
+            except BaseException as error:  # noqa: BLE001
+                self.error = error
+            finally:
+                self.done.set()
+                self.parked.set()
+
+        self.thread = threading.Thread(target=body, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+        self.parked.wait()
+
+    def resume(self, result: torch.Tensor) -> None:
+        self.result = result
+        self._go.set()
+        self.done.wait()
+        self.thread.join()
+
+
+@contextlib.contextmanager
+def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
+    """Run the inverse-folding step ``group`` designs at a time.
+
+    The loader of the step is wrapped to yield groups of ``group`` designs, one
+    ``predict_step`` takes the group (the prefix of each design is upstream's own code,
+    on a :class:`_Lane`), the decodes are one batched ``sample`` (:func:`_grouped_sample`)
+    and the writer is called per design, as upstream does. ``group`` of 1, or
+    ``FOLDJET_OFF=ifbatch``, leaves upstream's.
+
+    The random stream differs from upstream's: one ``multinomial`` over the group in
+    place of one per position per design, so **sequences are not the ones upstream's
+    serial step draws for the same seed** -- they are draws from the same distribution
+    (same logits, same temperature, same bias), and the run is reproducible under a
+    seed. A design is padded only with masked positions (see :func:`_grouped_sample`).
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if group < 2 or switched_off("ifbatch"):
+        yield
+        return
+    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
+    from boltzgen.task.predict import predict_solublempnn as released  # noqa: PLC0415
+    from boltzgen.task.predict import writer as written  # noqa: PLC0415
+
+    active = {"on": False}
+    checked: list[int] = []
+    mpnn, task = released.SolubleMPNN, released.PredictSolubleMPNN
+    run, predict_step = task.run, mpnn.predict_step
+    inner_loader = generated.FromGeneratedDataModule.predict_dataloader
+    inner_transfer = generated.FromGeneratedDataModule.transfer_batch_to_device
+    write = written.DesignWriter.write_on_batch_end
+
+    class Grouped:
+        def __init__(self, loader: Any) -> None:
+            self.loader = loader
+
+        def __len__(self) -> int:
+            return -(-len(self.loader) // group)
+
+        def __iter__(self) -> Iterator[dict[str, Any]]:
+            held: list[Any] = []
+            for item in self.loader:
+                held.append(item)
+                if len(held) == group:
+                    yield {"_group": held}
+                    held = []
+            if held:
+                yield {"_group": held}
+
+    def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
+        active["on"] = True
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            active["on"] = False
+
+    def predict_dataloader(self):  # noqa: ANN001, ANN202
+        loader = inner_loader(self)
+        return Grouped(loader) if active["on"] else loader
+
+    def transfer(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+        if isinstance(batch, dict) and "_group" in batch:
+            return {"_group": [inner_transfer(self, b, device, dataloader_idx) for b in batch["_group"]]}
+        return inner_transfer(self, batch, device, dataloader_idx)
+
+    def grouped_step(self, batch, batch_idx=0, dataloader_idx=0):  # noqa: ANN001, ANN202
+        if not (isinstance(batch, dict) and "_group" in batch):
+            return predict_step(self, batch, batch_idx, dataloader_idx)
+        decode = self.model.sample
+
+        def one(item: dict[str, Any], sampler: Any) -> Any:
+            self.model.sample = sampler  # per-lane: the lane's own parking call
+            return predict_step(self, item, batch_idx, dataloader_idx)
+
+        # ``self.model.sample`` is one attribute; lanes run one at a time up to their
+        # park, so each one sets it for itself and nothing else reads it meanwhile.
+        lanes = []
+        try:
+            for item in batch["_group"]:
+                lane = _Lane(one, item)
+                lane.start()
+                lanes.append(lane)
+            self.model.sample = decode
+            parked = [lane for lane in lanes if not lane.done.is_set()]
+            if parked:
+                if _CHECK and not checked:
+                    checked.append(1)
+                    equal = 0
+                    for lane in parked:
+                        torch.manual_seed(1234)
+                        expected = decode(lane.features)["S"]
+                        torch.manual_seed(1234)
+                        equal += int(torch.equal(expected, _decode(self.model, lane.features)))
+                    print(f"IFCHECK decode == upstream sample on {equal}/{len(parked)} backbones", flush=True)
+                sampled = _grouped_sample(self.model, [lane.features for lane in parked], decode)
+                for lane, result in zip(parked, sampled, strict=True):
+                    lane.resume(result)
+        finally:
+            self.model.sample = decode
+        for lane in lanes:
+            if lane.error is not None:
+                raise lane.error
+        return {"_group": [lane.output for lane in lanes]}
+
+    def write_group(self, trainer=None, pl_module=None, prediction=None, batch_indices=None,  # noqa: ANN001, ANN202, PLR0913
+                    batch=None, batch_idx=None, dataloader_idx=0, sample_id=None):  # noqa: ANN001
+        if isinstance(batch, dict) and "_group" in batch:
+            for one_prediction, one_batch in zip(prediction["_group"], batch["_group"], strict=True):
+                write(self, trainer, pl_module, prediction=one_prediction, batch_indices=batch_indices,
+                      batch=one_batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)
+            return None
+        return write(self, trainer, pl_module, prediction=prediction, batch_indices=batch_indices,
+                     batch=batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)
+
+    task.run = run_marked
+    generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader
+    generated.FromGeneratedDataModule.transfer_batch_to_device = transfer
+    mpnn.predict_step = grouped_step
+    written.DesignWriter.write_on_batch_end = write_group
+    try:
+        yield
+    finally:
+        task.run = run
+        generated.FromGeneratedDataModule.predict_dataloader = inner_loader
+        generated.FromGeneratedDataModule.transfer_batch_to_device = inner_transfer
+        mpnn.predict_step = predict_step
+        written.DesignWriter.write_on_batch_end = write
+
+
 @contextlib.contextmanager
 def connected_models(
     *,
@@ -1820,6 +2120,7 @@ def connected_models(
         warmed_imports(),
         chosen_workers(workers),
         background_writers(),
+        batched_inverse_folding(),
         connector.on_first_use(
             released.Boltz,
             lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
