@@ -1,11 +1,11 @@
 """Run an upstream diffusion-design program with its network on the engine.
 
-One function. PXDesign, BoltzGen and RFD4-Proteina all reduce to the same six
-statements -- build the command line, hold ``sys.argv``, enter the context that puts
-the engine's stacks under whatever model the program builds, call the program's own
-entry point, give ``sys.argv`` back, return what the context moved -- and the three
-things that differ between them are rows of
-:mod:`foldjet.design.generation.spec`.
+One function. PXDesign, BoltzGen and RFD4-Proteina all reduce to the same statements --
+build the command line, hold ``sys.argv``, enter what a release defers of its own
+imports, import the program's entry point, enter the context that puts the engine's
+stacks under whatever model the program builds, call that entry point, give ``sys.argv``
+back, return what the context moved -- and the things that differ between them are rows
+of :mod:`foldjet.design.generation.spec`.
 
 Nothing is rewritten on the way through. The program reads its own inputs, runs its
 own sampler, applies its own filters and writes its own output files; what FoldJet
@@ -89,31 +89,36 @@ def generate(
     command = spec.arguments(argv, **(arguments or {}))
     if seed is not None:
         command = with_seed(spec, command, seed)
-    entry = entry_point(spec)
     held = sys.argv
-    sys.argv = [spec.prog, *command]
     try:
-        with (
-            seeding.deterministic(deterministic),
-            spec.connect(**options) as moved,
-            contextlib.ExitStack() as stack,
-        ):
-            if seed is not None:
-                # after the engine is connected, before the program draws: construction
-                # inside the program is deterministic, so a run is a function of the seed
-                seeding.seed_everything(seeding.derive(seed, "process"))
-                # a release's own default_rng(None) draws OS entropy (BoltzGen's
-                # featuriser): make it a function of the seed too
-                stack.enter_context(
-                    seeding.seeded_default_rng(seeding.derive(seed, "numpy"))
-                )
-            if spec.invoke == "click":
-                entry.main(args=list(command), standalone_mode=False)
-            elif spec.invoke == "argv":
-                entry()
-            else:
-                msg = f"unknown invocation {spec.invoke!r}; expected click or argv"
-                raise ValueError(msg)
+        # entered before the program's own package is imported, which is what it is
+        # about (:attr:`~foldjet.design.generation.spec.GenerationSpec.imports`), and
+        # held open for the run, so a deferred import still happens when asked for
+        with spec.imports():
+            entry = entry_point(spec)
+            sys.argv = [spec.prog, *command]
+            with (
+                seeding.deterministic(deterministic),
+                spec.connect(**options) as moved,
+                contextlib.ExitStack() as stack,
+            ):
+                if seed is not None:
+                    # after the engine is connected, before the program draws:
+                    # construction inside the program is deterministic, so a run is a
+                    # function of the seed
+                    seeding.seed_everything(seeding.derive(seed, "process"))
+                    # a release's own default_rng(None) draws OS entropy (BoltzGen's
+                    # featuriser): make it a function of the seed too
+                    stack.enter_context(
+                        seeding.seeded_default_rng(seeding.derive(seed, "numpy"))
+                    )
+                if spec.invoke == "click":
+                    entry.main(args=list(command), standalone_mode=False)
+                elif spec.invoke == "argv":
+                    entry()
+                else:
+                    msg = f"unknown invocation {spec.invoke!r}; expected click or argv"
+                    raise ValueError(msg)
     finally:
         sys.argv = held
     return moved

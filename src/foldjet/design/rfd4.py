@@ -1375,6 +1375,77 @@ def unpinned_batches() -> Iterator[None]:
         upstream.DataLoader = inner
 
 
+#: Upstream's LoRA module. ``rfproteina.proteina`` imports it at its own import, and it
+#: imports PEFT, which imports Transformer Engine.
+LORA = "rfproteina.utils.lora"
+
+#: The names upstream binds from :data:`LORA` at its own import. Everything else in that
+#: module goes through the stub's ``__getattr__``, which loads the real one.
+LORA_NAMES = ("add_lora_adapter", "load_lora_adapter", "save_lora_adapter")
+
+
+@contextlib.contextmanager
+def deferred_lora() -> Iterator[None]:
+    """Let a generation run import PEFT only if it really adapts the denoiser.
+
+    ``rfproteina.proteina`` ends its own import with
+    ``from rfproteina.utils.lora import add_lora_adapter``, that module begins with
+    ``from peft import LoraConfig, ...`` -- and PEFT's LoRA package imports
+    **Transformer Engine** to define its TE adapter. ``python -X importtime`` over a
+    whole ``generate`` command on this box: ``peft`` 8.24 s cumulative, 7.56 s of it
+    ``transformer_engine``, out of 17.0 s of imports in a 43 s command. Nothing in a
+    generation run uses any of it. LoRA belongs to fine-tuning, and the two ways in are
+    both guarded by a configured adapter: ``Proteina.__init__`` calls
+    ``add_lora_adapter`` only when ``cfg_exp.lora`` is set, and
+    ``rfproteina.generate`` imports ``load_lora_adapter`` inside the branch that an
+    ``adapter_path`` takes. (Upstream loads Transformer Engine itself only for
+    ``precision: fp8``, through its own ``_load_transformer_engine``, which this does
+    not touch.)
+
+    So for the duration that module is a stub whose three functions import the real one
+    on their first call. Nothing is skipped and nothing is faked: a run that adapts the
+    denoiser imports PEFT exactly as it would have, a few milliseconds later, and a
+    name the stub does not carry loads the real module through ``__getattr__``. The
+    stub is in place only while the run is, and only if upstream has not been imported
+    already -- a process that has it in ``sys.modules`` has paid for it and keeps it.
+    """
+    import sys
+
+    if LORA in sys.modules:
+        yield  # already imported: there is nothing left to defer
+        return
+    stub = types.ModuleType(LORA)
+
+    def real() -> types.ModuleType:
+        """Upstream's own module, in place of this stub, from here on."""
+        if sys.modules.get(LORA) is stub:
+            del sys.modules[LORA]
+        return importlib.import_module(LORA)
+
+    def deferred(name: str) -> Callable[..., Any]:
+        def call(*args: Any, **options: Any) -> Any:
+            return getattr(real(), name)(*args, **options)
+
+        call.__name__ = call.__qualname__ = name
+        call.__doc__ = f"{LORA}.{name}, imported when it is called."
+        return call
+
+    def attribute(name: str) -> Any:
+        """PEP 562: a name the stub does not carry comes from the real module."""
+        return getattr(real(), name)
+
+    stub.__doc__ = deferred_lora.__doc__
+    for name in LORA_NAMES:
+        setattr(stub, name, deferred(name))
+    stub.__getattr__ = attribute  # pyright: ignore[reportAttributeAccessIssue]
+    sys.modules[LORA] = stub
+    try:
+        yield
+    finally:
+        if sys.modules.get(LORA) is stub:
+            del sys.modules[LORA]
+
+
 @contextlib.contextmanager
 def generation_context(
     *,

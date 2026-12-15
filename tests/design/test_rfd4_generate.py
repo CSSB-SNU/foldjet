@@ -188,6 +188,56 @@ def test_the_generation_loader_is_built_without_pinned_batches():
         upstream.DataLoader = saved
 
 
+def test_the_lora_module_is_a_stub_that_loads_the_real_one_when_it_is_called():
+    """PEFT (and the Transformer Engine import behind it) is deferred, not skipped."""
+    import sys
+    import types
+
+    held = {
+        name: module
+        for name, module in sys.modules.items()
+        if name == rfd4.LORA or name.startswith("peft")
+    }
+    for name in held:
+        del sys.modules[name]
+    asked = []
+    real = types.ModuleType(rfd4.LORA)
+    real.add_lora_adapter = lambda *a, **k: asked.append((a, k)) or "adapted"
+    real.only_in_the_real_one = "yes"
+    try:
+        with rfd4.deferred_lora():
+            stub = sys.modules[rfd4.LORA]
+            assert stub is not real
+            # importing upstream's module is what a stub costs: nothing
+            assert not [one for one in sys.modules if one.startswith("peft")]
+            sys.modules[rfd4.LORA] = real  # what import_module would give back
+            assert stub.add_lora_adapter(1, config=2) == "adapted"
+            assert asked == [((1,), {"config": 2})]
+            # a name the stub does not carry comes from the real module too
+            assert stub.only_in_the_real_one == "yes"
+        assert sys.modules.get(rfd4.LORA) is real  # a loaded module is left alone
+    finally:
+        sys.modules.pop(rfd4.LORA, None)
+        sys.modules.update(held)
+
+
+def test_a_release_already_imported_keeps_the_module_it_has():
+    """The stub goes in only while there is something left to defer."""
+    import sys
+    import types
+
+    held = sys.modules.get(rfd4.LORA)
+    mine = types.ModuleType(rfd4.LORA)
+    sys.modules[rfd4.LORA] = mine
+    try:
+        with rfd4.deferred_lora():
+            assert sys.modules[rfd4.LORA] is mine
+    finally:
+        sys.modules.pop(rfd4.LORA, None)
+        if held is not None:
+            sys.modules[rfd4.LORA] = held
+
+
 def test_the_load_that_skips_the_draw_is_the_releases_own_again_after():
     """``undrawn_weights`` patches one classmethod and puts it back."""
     proteina = pytest.importorskip("rfproteina.proteina")

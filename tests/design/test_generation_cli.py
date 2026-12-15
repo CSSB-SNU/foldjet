@@ -52,6 +52,74 @@ def test_the_binder_command_passes_a_bare_dashdash_line_to_the_default_model(
     assert seen["argv"] == ("run", "-o", "out")
 
 
+def test_what_a_release_defers_of_its_imports_is_entered_before_it_is_imported():
+    """``imports`` opens first and closes last, around the program's own import.
+
+    That order is what the deferral depends on: a stub that goes into ``sys.modules``
+    after the release has been imported defers nothing.
+    """
+    import contextlib
+    import dataclasses
+    import importlib.util
+    import sys
+    import types
+
+    order = []
+
+    @contextlib.contextmanager
+    def imports():  # noqa: ANN202
+        order.append("imports in")
+        yield
+        order.append("imports out")
+
+    @contextlib.contextmanager
+    def connect(**options):  # noqa: ANN003, ANN202
+        order.append("connect")
+        yield []
+
+    program = types.ModuleType("a_program_for_this_test")
+    program.main = lambda: order.append("run")
+
+    class Loader:
+        """Hands the import machinery the module above, and says when it ran."""
+
+        def create_module(self, spec):  # noqa: ANN202
+            return program
+
+        def exec_module(self, module) -> None:
+            order.append("import the program")
+
+    class Finder:
+        """Finds that one name, so the import is observable."""
+
+        def find_spec(self, name, path=None, target=None):  # noqa: ANN202
+            if name != program.__name__:
+                return None
+            return importlib.util.spec_from_loader(name, Loader())
+
+    row = dataclasses.replace(
+        generation.PXDESIGN,
+        entry=(program.__name__, "main"),
+        invoke="argv",
+        connect=connect,
+        imports=imports,
+        seed_flag=None,
+    )
+    sys.meta_path.insert(0, Finder())
+    try:
+        generation.generate(row, ())
+    finally:
+        sys.meta_path.pop(0)
+        sys.modules.pop(program.__name__, None)
+    assert order == [
+        "imports in",
+        "import the program",
+        "connect",
+        "run",
+        "imports out",
+    ]
+
+
 def test_the_generate_command_still_refuses_a_model_it_does_not_know():
     """``generate`` defaults to rfd4, whose arguments are FoldJet's own: a first word
     that is not a model is a mistake there and is named as one."""

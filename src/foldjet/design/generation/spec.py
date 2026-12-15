@@ -28,6 +28,12 @@ What genuinely differs, and is therefore a field:
   stay its own -- so their builder is the identity. RFD4's is Hydra's
   ``key=value`` form plus the engine's padded lengths, which is why it has a real one
   (:func:`foldjet.design.rfd4.arguments`).
+* **what a release imports and a run does not use** (:attr:`imports`). RFD4's package
+  imports PEFT at its own import, and PEFT imports Transformer Engine: 1.9 s of a 43 s
+  command, for a LoRA path that generation never takes. The driver enters this context
+  before the program is imported, which is the only moment at which an import can be
+  deferred; the other two rows have nothing to declare here, which is why it is a field
+  and not a step.
 * **what installs the engine** (:attr:`connect`): PXDesign's and BoltzGen's connectors
   hook the model class at its first forward; RFD4's trunk runner also captures CUDA
   graphs and compiles blocks. Each is the model module's own function.
@@ -52,6 +58,15 @@ __all__ = [
     "model_and_arguments",
     "spec_for",
 ]
+
+
+def _nothing() -> contextlib.AbstractContextManager[None]:
+    """No import of this release's is deferred: the default :attr:`imports`."""
+    # contextlib is a TYPE_CHECKING import in this module, and this is the one place
+    # that needs it at run time
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    return nullcontext()
 
 
 def passthrough(argv: Sequence[str], **options: Any) -> list[str]:
@@ -90,6 +105,11 @@ class GenerationSpec:
     #: The model module's own; set per row below, because importing it here would pull
     #: torch into every ``--help``.
     connect: Callable[..., contextlib.AbstractContextManager[Any]] | None = None
+    #: ``() -> a context entered BEFORE the program's own package is imported``, for
+    #: what that import costs a run that does not use it (RFD4's
+    #: :func:`foldjet.design.rfd4.deferred_lora`). The driver holds it open for the
+    #: whole run, so a deferred import still happens if something asks for it.
+    imports: Callable[[], contextlib.AbstractContextManager[Any]] = _nothing
     #: What a run conditions on: ``"target"`` (a target to bind against),
     #: ``"free"`` (nothing, or a motif or a symmetry the spec file carries).
     conditioning: str = "target"
@@ -125,6 +145,12 @@ def _rfd4_arguments(argv: Sequence[str], **options: Any) -> list[str]:
     from foldjet.design import rfd4  # noqa: PLC0415
 
     return rfd4.arguments(*argv, **options)
+
+
+def _rfd4_imports():  # noqa: ANN202
+    from foldjet.design import rfd4  # noqa: PLC0415
+
+    return rfd4.deferred_lora()
 
 
 #: PXDesign (ByteDance, Apache-2.0): a condition embedder and a Protenix diffusion
@@ -167,6 +193,7 @@ RFD4 = GenerationSpec(
     invoke="argv",
     arguments=_rfd4_arguments,
     connect=_rfd4_connect,
+    imports=_rfd4_imports,
     conditioning="free",
     output="backbone",
     options=("weights", "engine", "graph", "compile", "network", "draw"),
