@@ -533,3 +533,134 @@ FJG_EXPORT int fjg_sasa(const float* coord, const float* radii, const u8* sasa_f
   return 0;
 }
 
+// ------------------------------------------------------------------------------------------
+// hbond: candidate generation by cell list + biotite's geometric criteria
+// ------------------------------------------------------------------------------------------
+namespace {
+struct HbResult {
+  std::vector<i64> trip;  // 3 * T
+  std::vector<u8> mask;   // M * T
+  i64 T = 0, M = 0;
+};
+}  // namespace
+
+// coord: [M][N][3] float32; box: [M][9] float32 or null.
+// donor_h[nh] / donor_of_h[nh] are atom indices (ascending donor_h); acceptors ascending.
+FJG_EXPORT void* fjg_hbond(const float* coord, i64 M, i64 N, const float* box, const i64* donor_h, const i64* donor_of_h,
+                           i64 nh, const i64* acceptors, i64 na, float cutoff_dist, double cutoff_angle_rad, int nt,
+                           i64* n_out) {
+  auto* res = new HbResult();
+  res->M = M;
+  *n_out = 0;
+  if (nh == 0 || na == 0 || M == 0) return res;
+  // cell list of the donor hydrogens per model
+  std::vector<CellList<float>*> cls(M, nullptr);
+  std::vector<Box> boxes(M);
+  std::vector<float> hc((size_t)nh * 3);
+  for (i64 mi = 0; mi < M; ++mi) {
+    for (i64 h = 0; h < nh; ++h)
+      for (int j = 0; j < 3; ++j) hc[3 * h + j] = coord[(mi * N + donor_h[h]) * 3 + j];
+    int err = 0;
+    cls[mi] = cl_build<float>(hc.data(), nh, cutoff_dist, nullptr, nh, box ? box + 9 * mi : nullptr, &err);
+    if (box) boxes[mi].set(box + 9 * mi);
+    if (!cls[mi]) {
+      for (auto* c : cls) delete c;
+      return nullptr;
+    }
+  }
+  std::vector<std::vector<i64>> trip_part(nt > 0 ? nt : 1);
+  std::vector<std::vector<u8>> mask_part(nt > 0 ? nt : 1);
+  std::vector<i64> bounds;
+  const int T = nt > 0 ? nt : 1;
+  std::vector<i64> chunk_begin(T + 1, 0);
+  i64 chunk = (na + T - 1) / T;
+  for (int t = 0; t <= T; ++t) chunk_begin[t] = std::min<i64>(na, t * chunk);
+  std::vector<std::vector<i64>> part_t(T);
+  std::vector<std::vector<u8>> part_m(T);
+  std::vector<std::thread> th;
+  const float ang_cut = (float)cutoff_angle_rad;
+  (void)ang_cut;
+  for (int t = 0; t < T; ++t) {
+    th.emplace_back([&, t] {
+      std::vector<int32_t> cand;
+      std::vector<u8> ok((size_t)M);
+      for (i64 ai = chunk_begin[t]; ai < chunk_begin[t + 1]; ++ai) {
+        i64 acc = acceptors[ai];
+        cand.clear();
+        for (i64 mi = 0; mi < M; ++mi) {
+          const float* q = coord + (mi * N + acc) * 3;
+          cl_visit<float>(*cls[mi], q, 0.0f, 1, 1, [&](int32_t idx) { cand.push_back(idx); });
+        }
+        if (M > 1 || box) {
+          // periodic copies map several ids to the same atom: make them unique
+          std::sort(cand.begin(), cand.end());
+          cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+        } else {
+          std::sort(cand.begin(), cand.end());
+        }
+        for (int32_t h : cand) {
+          i64 hid = box ? (h % nh) : h;
+          i64 don = donor_of_h[hid];
+          if (don == acc) continue;
+          bool any = false;
+          for (i64 mi = 0; mi < M; ++mi) {
+            const float* D = coord + (mi * N + don) * 3;
+            const float* H = coord + (mi * N + donor_h[hid]) * 3;
+            const float* A = coord + (mi * N + acc) * 3;
+            float v1[3], v2[3], dd[3];
+            float dv1[3] = {H[0] - D[0], H[1] - D[1], H[2] - D[2]};
+            float dv2[3] = {H[0] - A[0], H[1] - A[1], H[2] - A[2]};
+            float dv3[3] = {A[0] - H[0], A[1] - H[1], A[2] - H[2]};
+            if (box) {
+              boxes[mi].min_image(dv1, v1);
+              boxes[mi].min_image(dv2, v2);
+              boxes[mi].min_image(dv3, dd);
+            } else {
+              for (int j = 0; j < 3; ++j) v1[j] = dv1[j], v2[j] = dv2[j], dd[j] = dv3[j];
+            }
+            float n1 = std::sqrt(v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2]);
+            float n2 = std::sqrt(v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2]);
+            for (int j = 0; j < 3; ++j) v1[j] /= n1, v2[j] /= n2;
+            float dot = v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2];
+            float theta = std::acos(dot);
+            float dist = std::sqrt(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]);
+            ok[mi] = ((double)theta > cutoff_angle_rad) && (dist <= cutoff_dist);
+            any |= ok[mi];
+          }
+          if (any) {
+            part_t[t].push_back(don);
+            part_t[t].push_back(donor_h[hid]);
+            part_t[t].push_back(acc);
+            for (i64 mi = 0; mi < M; ++mi) part_m[t].push_back(ok[mi]);
+          }
+        }
+      }
+    });
+  }
+  for (auto& x : th) x.join();
+  for (auto* c : cls) delete c;
+  i64 total = 0;
+  for (int t = 0; t < T; ++t) total += (i64)part_t[t].size() / 3;
+  res->T = total;
+  res->trip.reserve((size_t)total * 3);
+  for (int t = 0; t < T; ++t) res->trip.insert(res->trip.end(), part_t[t].begin(), part_t[t].end());
+  // mask is stored [M][T]
+  res->mask.assign((size_t)M * total, 0);
+  i64 col = 0;
+  for (int t = 0; t < T; ++t) {
+    i64 cnt = (i64)part_t[t].size() / 3;
+    for (i64 c = 0; c < cnt; ++c)
+      for (i64 mi = 0; mi < M; ++mi) res->mask[(size_t)mi * total + col + c] = part_m[t][(size_t)c * M + mi];
+    col += cnt;
+  }
+  *n_out = total;
+  return res;
+}
+FJG_EXPORT void fjg_hbond_get(void* h, i64* trip, u8* mask) {
+  auto* r = (HbResult*)h;
+  if (r->T) {
+    std::memcpy(trip, r->trip.data(), sizeof(i64) * r->trip.size());
+    std::memcpy(mask, r->mask.data(), r->mask.size());
+  }
+}
+FJG_EXPORT void fjg_hbond_free(void* h) { delete (HbResult*)h; }

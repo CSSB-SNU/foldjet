@@ -24,6 +24,7 @@ __all__ = [
     "KDTree",
     "distance",
     "distance_sq",
+    "hbond",
     "protor_radii",
     "sasa",
     "single_radii",
@@ -81,6 +82,9 @@ def _prototypes(d: C.CDLL) -> None:
         "fjg_cl_fill_f64": (None, [vp, vp, i64, vp, f64, vp, ci, vp, vp, i64, ci]),
         "fjg_knn_f64": (ci, [vp, i64, vp, i64, ci, f64, vp, vp, ci]),
         "fjg_sasa": (ci, [vp, vp, vp, vp, i64, vp, i64, ci, vp, ci]),
+        "fjg_hbond": (vp, [vp, i64, i64, vp, vp, vp, i64, vp, i64, f32, f64, ci, vp]),
+        "fjg_hbond_get": (None, [vp, vp, vp]),
+        "fjg_hbond_free": (None, [vp]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)
@@ -629,5 +633,152 @@ def sasa(
         message = f"sasa failed (code {code}; 2 = grid too large)"
         raise ValueError(message)
     return out
+
+
+# ------------------------------------------------------------------------------------------
+# hbond
+# ------------------------------------------------------------------------------------------
+def _bonded_h(array: object, donor_mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    n = len(array)
+    h_mask = (array.element == "H") | (array.element == "D")
+    donor_h = np.zeros(n, bool)
+    assoc = np.full(n, -1, np.int64)
+    b = array.bonds.as_array()
+    if len(b):
+        i, j = b[:, 0].astype(np.int64), b[:, 1].astype(np.int64)
+        d = np.concatenate([i, j])
+        h = np.concatenate([j, i])
+        ok = donor_mask[d] & h_mask[h]
+        d, h = d[ok], h[ok]
+        order = np.argsort(d, kind="stable")  # donors in ascending order; the later donor wins
+        d, h = d[order], h[order]
+        donor_h[h] = True
+        assoc[h] = d
+    return donor_h, assoc
+
+
+def _bonded_h_via_distance(
+    array: object, donor_mask: np.ndarray, box: np.ndarray | None, same_residue: str
+) -> tuple[np.ndarray, np.ndarray]:
+    n = len(array)
+    if same_residue == "residue":  # biotite 2.0: the residue the atom sits in
+        starts = array.get_residue_starts(add_exclusive_stop=True)
+        residue_key = np.repeat(np.arange(len(starts) - 1), np.diff(starts))
+    else:  # biotite 1.x: equal residue number
+        residue_key = np.asarray(array.res_id)
+    h_mask = (array.element == "H") | (array.element == "D")
+    donor_h = np.zeros(n, bool)
+    assoc = np.full(n, -1, np.int64)
+    donors = np.flatnonzero(donor_mask)
+    hyd = np.flatnonzero(h_mask)
+    if len(donors) == 0 or len(hyd) == 0:
+        return donor_h, assoc
+    coord = np.asarray(array.coord, np.float32)
+    cl = CellList(coord[hyd], 1.5, periodic=box is not None, box=box)
+    offsets, idx = cl.get_atoms_csr(coord[donors], 1.5)
+    for k, d in enumerate(donors):
+        cand = hyd[np.unique(idx[offsets[k] : offsets[k + 1]])]
+        cand = cand[residue_key[cand] == residue_key[d]]
+        assoc[cand] = d
+        donor_h[cand] = True
+    return donor_h, assoc
+
+
+def _hbond_core(
+    coord: np.ndarray,
+    donor_h_i: np.ndarray,
+    donor_of_h: np.ndarray,
+    acceptor_i: np.ndarray,
+    box: np.ndarray | None,
+    cutoff_dist: float,
+    cutoff_angle: float,
+    threads: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    m, n = coord.shape[0], coord.shape[1]
+    coord = np.ascontiguousarray(coord, np.float32)
+    box32 = None if box is None else np.ascontiguousarray(box, np.float32)
+    dh = np.ascontiguousarray(donor_h_i, np.int64)
+    dof = np.ascontiguousarray(donor_of_h, np.int64)
+    acc = np.ascontiguousarray(acceptor_i, np.int64)
+    cnt = C.c_int64(0)
+    h = _lib().fjg_hbond(
+        _p(coord), m, n, _p(box32), _p(dh), _p(dof), len(dh), _p(acc), len(acc),
+        float(cutoff_dist), float(np.deg2rad(cutoff_angle)), threads, C.byref(cnt),
+    )  # fmt: skip
+    if not h:
+        message = "hbond cell list construction failed"
+        raise ValueError(message)
+    t = cnt.value
+    trip = np.empty((t, 3), np.int64)
+    mask = np.empty((m, t), np.uint8)
+    _lib().fjg_hbond_get(h, _p(trip), _p(mask))
+    _lib().fjg_hbond_free(h)
+    return trip, mask.view(bool)
+
+
+def hbond(
+    atoms: object,
+    selection1: np.ndarray | None = None,
+    selection2: np.ndarray | None = None,
+    selection1_type: str = "both",
+    cutoff_dist: float = 2.5,
+    cutoff_angle: float = 120,
+    donor_elements: tuple[str, ...] = ("O", "N", "S"),
+    acceptor_elements: tuple[str, ...] = ("O", "N", "S"),
+    periodic: bool = False,
+    *,
+    same_residue: str = "residue",
+    threads: int | None = None,
+) -> np.ndarray:
+    """Hydrogen bonds of one model as ``(donor, hydrogen, acceptor)`` index triplets.
+
+    Criteria (biotite's): hydrogen-acceptor distance <= ``cutoff_dist`` and the angle
+    donor-hydrogen-acceptor above ``cutoff_angle`` degrees.  ``atoms`` is an AtomArray (one model,
+    ``coord`` ``[N, 3]``) with ``element`` and, preferably, ``bonds`` (without bonds, hydrogens within
+    1.5 A in the same residue number are taken as bonded).  Rows come in the reference order
+    (per selection combination, acceptor-major).
+    """
+    nt = threads or default_threads()
+    n = len(atoms)
+    coord = np.asarray(atoms.coord, np.float32)[None]
+    box = None
+    if periodic:
+        box = np.asarray(atoms.box, np.float32)
+        if box.ndim == 2:
+            box = box[None]
+    d_el = np.isin(atoms.element, donor_elements)
+    a_el = np.isin(atoms.element, acceptor_elements)
+    sel1 = np.ones(n, bool) if selection1 is None else np.asarray(selection1, bool)
+    sel2 = np.ones(n, bool) if selection2 is None else np.asarray(selection2, bool)
+
+    def one(donor_mask: np.ndarray, acceptor_mask: np.ndarray) -> np.ndarray:
+        donor_mask = donor_mask & d_el
+        acceptor_mask = acceptor_mask & a_el
+        if atoms.bonds is not None:
+            dh_mask, assoc = _bonded_h(atoms, donor_mask)
+        else:
+            dh_mask, assoc = _bonded_h_via_distance(atoms, donor_mask, None if box is None else box[0], same_residue)
+        dh = np.flatnonzero(dh_mask)
+        acc = np.flatnonzero(acceptor_mask)
+        if len(dh) == 0 or len(acc) == 0:
+            return np.zeros((0, 3), np.int64)
+        trip, _ = _hbond_core(coord, dh, assoc[dh], acc, box, cutoff_dist, cutoff_angle, nt)
+        return trip
+
+    if selection1_type == "both":
+        overlap = sel1 & sel2
+        excl1, excl2 = sel1 & ~overlap, sel2 & ~overlap
+        sels = [excl1, excl2, overlap]
+        parts = []
+        for a, b in ((0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1), (2, 2)):
+            if sels[a].any() and sels[b].any():
+                parts.append(one(sels[a], sels[b]))
+        return np.concatenate(parts, axis=0) if parts else np.zeros((0, 3), np.int64)
+    if selection1_type == "donor":
+        return one(sel1, sel2)
+    if selection1_type == "acceptor":
+        return one(sel2, sel1)
+    message = f"Unknown selection type '{selection1_type}'"
+    raise ValueError(message)
 
 
