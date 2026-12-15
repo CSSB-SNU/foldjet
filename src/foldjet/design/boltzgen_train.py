@@ -668,7 +668,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
                 if "graph" not in skip:
                     state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
-                    if "trunkgrad" not in skip:
+                    if __import__("os").environ.get("BGTRUNKGRAD"):  # opt-in: the capture fails today (engine backward kernel)
                         state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
