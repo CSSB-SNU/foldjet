@@ -96,3 +96,28 @@ def test_cif_and_pdb_round_trip(tmp_path):
     assert np.abs(back.coord - t.coord).max() < 1e-3
     assert back.atom_name.tolist() == t.atom_name.tolist()
     assert back.res_id.tolist() == t.res_id.tolist()
+
+
+@pytest.mark.parametrize("n", [511, 512, 513, 1024, 1025, 2048, 2049, 5000])
+def test_interner_growth(tmp_path, n):
+    """Columns whose distinct-string count crosses the interner's table growth points."""
+    names = [f"X{i}" for i in range(n)]
+    chains = [f"c{i % 700}" for i in range(n)]
+    header = (
+        "data_g\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n"
+        "_atom_site.label_atom_id\n_atom_site.label_alt_id\n_atom_site.label_comp_id\n"
+        "_atom_site.label_asym_id\n_atom_site.label_seq_id\n_atom_site.pdbx_PDB_ins_code\n"
+        "_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n_atom_site.occupancy\n"
+        "_atom_site.B_iso_or_equiv\n_atom_site.auth_seq_id\n_atom_site.auth_comp_id\n"
+        "_atom_site.auth_asym_id\n_atom_site.auth_atom_id\n_atom_site.pdbx_PDB_model_num\n"
+    )
+    rows = [
+        f"ATOM {i + 1} C {names[i]} . ALA A {i + 1} ? 1.0 2.0 3.0 1.0 1.0 {i + 1} ALA {chains[i]} {names[i]} 1\n"
+        for i in range(n)
+    ]
+    path = tmp_path / "g.cif"
+    path.write_text(header + "".join(rows))
+    t = read_cif(path)
+    assert len(t) == n
+    assert t.atom_name.tolist() == names
+    assert t.chain_id.tolist() == chains

@@ -359,9 +359,10 @@ struct Interner {
       s = (s + 1) & mask;
     }
     strings.emplace_back(p, n);
-    slots[s] = static_cast<int32_t>(strings.size() - 1);
-    if (strings.size() * 2 > slots.size()) rehash(slots.size() * 2);
-    return slots[s];
+    const auto id = static_cast<int32_t>(strings.size() - 1);
+    slots[s] = id;
+    if (strings.size() * 2 > slots.size()) rehash(slots.size() * 2);  // s is stale after this; return the id
+    return id;
   }
 };
 
