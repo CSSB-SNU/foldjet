@@ -256,7 +256,7 @@ def boltzdesign1_setup(
     seed: int,
     device: torch.device,
     graph: bool,
-    recycles: int = 3,
+    recycles: int = 0,
 ) -> Setup:
     """BoltzDesign1 on the engine: a Boltz yaml for the target, a binder chain appended."""
     import yaml  # noqa: PLC0415

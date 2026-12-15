@@ -1385,9 +1385,9 @@ def binder_command(
 )
 @click.option(
     "--recycles",
-    default=3,
+    default=0,
     show_default=True,
-    help="boltzdesign1 recycling rounds (BoltzDesign1's README: 3). The gradient flows "
+    help="boltzdesign1 recycling rounds (upstream default 0; the final structure prediction uses 3). The gradient flows "
     "through every round, as upstream's; each round is checkpointed to fit 80 GB.",
 )
 @click.option(

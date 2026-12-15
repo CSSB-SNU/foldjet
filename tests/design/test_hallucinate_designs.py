@@ -169,3 +169,13 @@ def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
     assert primitives.trunc_normal_init_ is original
     primitives.lecun_normal_init_(weights)
     assert not torch.equal(weights, torch.full((4, 4), 7.0))  # and the draw still works
+
+
+def test_boltzdesign1_recycles_default_to_upstreams_zero():
+    pytest.importorskip("rich_click")
+    from foldjet.design.cli import hallucinate_command
+
+    option = next(p for p in hallucinate_command.params if p.name == "recycles")
+    assert option.default == 0
+    assert "upstream default 0" in option.help
+    assert "README: 3" not in option.help

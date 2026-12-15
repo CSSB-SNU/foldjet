@@ -674,6 +674,22 @@ kernels, so the `cuda` backend is a different optimiser, not a faster one; `pyto
 upstream, and it is not faster. Whether the designs a bf16 hallucination finds are as good is an open question and the
 measurement that would settle it (upstream's own filtering pipeline) is not run here.
 
+`foldjet design hallucinate boltzdesign1` takes `--recycles`, **default 0 as in upstream** (`--recycling_steps` 0 in
+`boltzdesign.py` and the notebook; the 3 recycles of upstream's code are those of the *final structure prediction*, not of
+the gradient loop). `--recycles 3` is supported: the gradient flows through every round, as upstream's `get_distogram`, and
+each round is checkpointed (a 3-recycle design costs about 5.3x a 0-recycle one: four trunk passes plus the recompute). Two
+things are not upstream's path, by choice:
+
+* **Dropout.** Upstream's `boltz_hallucination` runs with `set_train=True`, so the trunk's dropout is on in every
+  gradient step; this command runs the model in `eval()` (no dropout), which is also what makes a captured graph and a
+  same-seed rerun reproducible.
+* **Semi-greedy stage.** Upstream's default config has `semi_greedy_steps` 0 and a distogram-only step has no pLDDT for the
+  greedy stage to read, so the 155 gradient iterations (30+75+45+5) are the whole design; the stage is left out.
+
+Measured (H100, PD-L1 target 124 residues + 100-residue binder, 155 iterations, per design, final structure prediction
+excluded from upstream's number): recycles 0, upstream 196.2-197.3 s (3 designs) against 23.9 s here; recycles 3,
+upstream 777 s (1 design) against 126.3 s here.
+
 Not checked: BoltzDesign1's loop end to end (this is the trunk in isolation, with synthetic trunk activations, not a
 featurised target), the MSA module (4 more blocks of a different shape -- `PairWeightedAveraging` is not a Pairformer
 block), the confidence stack's own timing, other lengths and cards, and the designs' quality.
