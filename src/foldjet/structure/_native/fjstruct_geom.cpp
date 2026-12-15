@@ -429,3 +429,107 @@ FJG_EXPORT int fjg_knn_f64(const double* pts, i64 n, const double* q, i64 m, int
   delete cl;
   return bad ? 3 : 0;
 }
+
+// ------------------------------------------------------------------------------------------
+// SASA (Shrake-Rupley, float32 arithmetic as biotite)
+// ------------------------------------------------------------------------------------------
+// radii include the probe; sasa_f / occl_f are the filters; out is NaN where not computed.
+FJG_EXPORT int fjg_sasa(const float* coord, const float* radii, const u8* sasa_f, const u8* occl_f, i64 n,
+                        const float* sphere, i64 np, int point_number, float* out, int nt) {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (i64 i = 0; i < n; ++i) out[i] = nan;
+  std::vector<i64> occ;
+  float maxr = 0;
+  float mn[3] = {INFINITY, INFINITY, INFINITY};
+  for (i64 i = 0; i < n; ++i) {
+    if (!occl_f[i]) continue;
+    if (!std::isfinite(coord[3 * i]) || !std::isfinite(coord[3 * i + 1]) || !std::isfinite(coord[3 * i + 2])) continue;
+    occ.push_back(i);
+    maxr = std::max(maxr, radii[i]);
+    for (int j = 0; j < 3; ++j) mn[j] = std::min(mn[j], coord[3 * i + j]);
+  }
+  if (occ.empty() || np == 0) return 1;
+  const float cs = maxr * 2;
+  i64 nc[3] = {1, 1, 1};
+  float mx[3] = {-INFINITY, -INFINITY, -INFINITY};
+  for (i64 i : occ)
+    for (int j = 0; j < 3; ++j) mx[j] = std::max(mx[j], coord[3 * i + j]);
+  for (int j = 0; j < 3; ++j) nc[j] = (i64)(((mx[j] - mn[j]) / cs) + 1.0f);
+  if ((double)nc[0] * nc[1] * nc[2] > 4.0e8) return 2;
+  i64 ncell = nc[0] * nc[1] * nc[2];
+  std::vector<int32_t> start((size_t)ncell + 1, 0), items(occ.size());
+  std::vector<int32_t> cell_of(occ.size());
+  auto cidx = [&](const float* c, int* ijk) {
+    for (int j = 0; j < 3; ++j) ijk[j] = (int)((c[j] - mn[j]) / cs);
+  };
+  for (size_t a = 0; a < occ.size(); ++a) {
+    int ijk[3];
+    cidx(coord + 3 * occ[a], ijk);
+    cell_of[a] = (int32_t)((ijk[0] * nc[1] + ijk[1]) * nc[2] + ijk[2]);
+    start[cell_of[a] + 1]++;
+  }
+  for (i64 q = 0; q < ncell; ++q) start[q + 1] += start[q];
+  {
+    std::vector<int32_t> fill(start.begin(), start.end() - 1);
+    for (size_t a = 0; a < occ.size(); ++a) items[fill[cell_of[a]]++] = (int32_t)occ[a];
+  }
+  const float area_per_point = (float)(4.0 * M_PI / point_number);
+  parallel_for(n, nt, [&](i64 b, i64 e, int) {
+    std::vector<float> ox, oy, oz, orr;
+    for (i64 i = b; i < e; ++i) {
+      if (!sasa_f[i]) continue;
+      const float ax = coord[3 * i], ay = coord[3 * i + 1], az = coord[3 * i + 2];
+      if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az)) continue;
+      const float radius = radii[i], radius_sq = radius * radius;
+      ox.clear(), oy.clear(), oz.clear(), orr.clear();
+      int ijk[3];
+      float a3[3] = {ax, ay, az};
+      cidx(a3, ijk);
+      for (i64 ci = ijk[0] - 1; ci <= ijk[0] + 1; ++ci) {
+        if (ci < 0 || ci >= nc[0]) continue;
+        for (i64 cj = ijk[1] - 1; cj <= ijk[1] + 1; ++cj) {
+          if (cj < 0 || cj >= nc[1]) continue;
+          for (i64 ck = ijk[2] - 1; ck <= ijk[2] + 1; ++ck) {
+            if (ck < 0 || ck >= nc[2]) continue;
+            i64 cell = (ci * nc[1] + cj) * nc[2] + ck;
+            for (int32_t p = start[cell]; p < start[cell + 1]; ++p) {
+              int32_t j = items[p];
+              float x = coord[3 * (size_t)j], y = coord[3 * (size_t)j + 1], z = coord[3 * (size_t)j + 2];
+              float adj_r = radii[j];
+              float dx = x - ax, dy = y - ay, dz = z - az;
+              float d2 = dx * dx + dy * dy + dz * dz;
+              if (d2 != 0 && d2 < (adj_r + radius) * (adj_r + radius)) {
+                ox.push_back(x), oy.push_back(y), oz.push_back(z), orr.push_back(adj_r * adj_r);
+              }
+            }
+          }
+        }
+      }
+      const size_t nrel = ox.size();
+      int n_acc = point_number;
+      size_t last = 0;
+      for (i64 s = 0; s < np; ++s) {
+        float px = sphere[3 * s] * radius + ax, py = sphere[3 * s + 1] * radius + ay, pz = sphere[3 * s + 2] * radius + az;
+        auto blocked = [&](size_t k) {
+          float dx = ox[k] - px, dy = oy[k] - py, dz = oz[k] - pz;
+          return dx * dx + dy * dy + dz * dz < orr[k];
+        };
+        if (nrel == 0) continue;
+        if (blocked(last)) {
+          --n_acc;
+          continue;
+        }
+        for (size_t k = 0; k < nrel; ++k) {
+          if (k != last && blocked(k)) {
+            --n_acc;
+            last = k;
+            break;
+          }
+        }
+      }
+      out[i] = area_per_point * (float)n_acc * radius_sq;
+    }
+  });
+  return 0;
+}
+

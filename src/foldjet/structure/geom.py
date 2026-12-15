@@ -24,6 +24,9 @@ __all__ = [
     "KDTree",
     "distance",
     "distance_sq",
+    "protor_radii",
+    "sasa",
+    "single_radii",
 ]
 
 _DIR = Path(__file__).parent / "_native"
@@ -77,6 +80,7 @@ def _prototypes(d: C.CDLL) -> None:
         "fjg_cl_count_f64": (None, [vp, vp, i64, vp, f64, vp, ci, vp, ci]),
         "fjg_cl_fill_f64": (None, [vp, vp, i64, vp, f64, vp, ci, vp, vp, i64, ci]),
         "fjg_knn_f64": (ci, [vp, i64, vp, i64, ci, f64, vp, vp, ci]),
+        "fjg_sasa": (ci, [vp, vp, vp, vp, i64, vp, i64, ci, vp, ci]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)
@@ -423,5 +427,207 @@ class KDTree:
             message = f"kNN query failed (code {code}; 3 = non-finite query)"
             raise ValueError(message)
         return (dist, idx) if return_distance else idx
+
+
+# ------------------------------------------------------------------------------------------
+# SASA
+# ------------------------------------------------------------------------------------------
+_SOLVENT = ("HOH", "DOD", "SOL", "WAT", "H2O", "TIP3", "TIP4", "TIP5")
+
+_PROTOR = {
+    ("C", 3, 0): 1.61, ("C", 3, 1): 1.76, ("C", 4, 1): 1.88, ("C", 4, 2): 1.88, ("C", 4, 3): 1.88,
+    ("N", 3, 0): 1.64, ("N", 3, 1): 1.64, ("N", 3, 2): 1.64, ("N", 4, 3): 1.64,
+    ("O", 1, 0): 1.42, ("O", 2, 1): 1.46,
+    ("S", 1, 0): 1.77, ("S", 2, 0): 1.77, ("S", 2, 1): 1.77,
+    ("F", 1, 0): 1.47, ("CL", 1, 0): 1.75, ("BR", 1, 0): 1.85, ("I", 1, 0): 1.98,
+}  # fmt: skip
+
+_SINGLE = {
+    "H": 1.10, "HE": 1.40, "LI": 1.81, "BE": 1.53, "B": 1.92, "C": 1.70, "N": 1.55, "O": 1.52, "F": 1.47,
+    "NE": 1.54, "NA": 2.27, "MG": 1.73, "AL": 1.84, "SI": 2.10, "P": 1.80, "S": 1.80, "CL": 1.75, "AR": 1.88,
+    "K": 2.75, "CA": 2.31, "GA": 1.87, "GE": 2.11, "AS": 1.85, "SE": 1.90, "BR": 1.83, "KR": 2.02,
+    "RB": 3.03, "SR": 2.49, "IN": 1.93, "SN": 2.17, "SB": 2.06, "TE": 2.06, "I": 1.98, "XE": 2.16,
+    "CS": 3.43, "BA": 2.68, "TL": 1.96, "PB": 2.02, "BI": 2.07, "PO": 1.97, "AT": 2.02, "RN": 2.20,
+    "FR": 3.48, "RA": 2.83, "FE": 2.05, "CU": 2.00, "ZN": 2.10, "MN": 2.05, "CO": 2.00, "NI": 2.00,
+    "MO": 2.10, "RU": 2.05, "W": 2.10, "PT": 2.05, "AU": 2.10,
+}  # fmt: skip
+# ProtOr: Tsai et al. 1999; main-group single-atom radii: Mantina et al. 2009 (transition metals: RDKit)
+
+
+def single_radii(element: np.ndarray, default: float = 1.8) -> np.ndarray:
+    """Per-atom single-atom van-der-Waals radius from the element symbol (float32)."""
+    uniq, inv = np.unique(np.char.upper(np.asarray(element, str)), return_inverse=True)
+    table = np.array([_SINGLE.get(e, default) for e in uniq.tolist()], np.float32)
+    return table[inv.reshape(-1)]
+
+
+def ccd_residue_info(ccd: object) -> Callable[[str], tuple[list[tuple[str, str]], dict[str, str]]]:
+    """``residue_info`` for :func:`protor_radii` / :func:`sasa` from a :class:`~foldjet.structure.ccd.CcdIndex`."""
+
+    def info(res_name: str) -> tuple[list[tuple[str, str]], dict[str, str]]:
+        comp = ccd.component(res_name, keep_leaving_atoms=True, keep_hydrogens=True)
+        if comp is None:
+            message = f"No bond information found for residue '{res_name}'"
+            raise KeyError(message)
+        names = comp.atom_name.tolist()
+        bonds = [(names[i], names[j]) for i, j in np.asarray(comp.bonds)[:, :2].tolist()] if comp.bonds is not None else []
+        return bonds, dict(zip(names, comp.element.tolist(), strict=True))
+
+    return info
+
+
+def protor_radii(
+    res_name: np.ndarray,
+    atom_name: np.ndarray,
+    residue_info: Callable[[str], tuple[list[tuple[str, str]], dict[str, str] | None]],
+    default: float = 1.8,
+) -> np.ndarray:
+    """Per-atom ProtOr radius (heavy atoms).
+
+    ``residue_info(res_name)`` returns ``(bonds, elements)``: the ``(atom_1, atom_2)`` name pairs of the
+    residue's chemical-component bonds (hydrogens included) and a name -> element mapping (``None``: the
+    element is the first character of the atom name, as biotite 1.x).  A residue or atom it does not
+    know raises ``KeyError`` as the reference does.
+    """
+    res = np.asarray(res_name, str)
+    atm = np.asarray(atom_name, str)
+    key = np.char.add(np.char.add(np.char.upper(res), "\x00"), atm)
+    uniq, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    cache: dict[str, dict[str, float | None]] = {}
+    vals = np.empty(len(uniq), np.float32)
+    for u, f in enumerate(first.tolist()):
+        rn = str(res[f]).upper()
+        an = str(atm[f])
+        if an[:1] == "H":
+            message = f"Calculating the ProtOr radius for the hydrogen atom '{an}' is not meaningful"
+            raise ValueError(message)
+        table = cache.get(rn)
+        if table is None:
+            groups: dict[str, list | tuple] = {}
+            bonds, elements = residue_info(rn)
+
+            def elem(name: str, elements: dict[str, str] | None = elements) -> str:
+                return name[0] if elements is None else elements[name]
+
+            for a1, a2 in bonds:
+                for main, bound in ((a1, a2), (a2, a1)):
+                    el = elem(main)
+                    if el in ("H", "D"):
+                        continue
+                    if el not in ("C", "N", "O", "S"):
+                        groups[main] = ()
+                        continue
+                    g = groups.get(main, [el, 0, 0])
+                    g[1] += 1
+                    if elem(bound) in ("H", "D"):
+                        g[2] += 1
+                    groups[main] = g
+            table = {a: _PROTOR.get(tuple(g)) for a, g in groups.items()}
+            cache[rn] = table
+        if an not in table:
+            message = f"Residue '{rn}' does not contain an atom named '{an}'"
+            raise KeyError(message)
+        r = table[an]
+        vals[u] = default if r is None else r
+    return vals[inv.reshape(-1)]
+
+
+@lru_cache(maxsize=1)
+def ion_residue_names() -> tuple[str, ...]:
+    """Component codes of the monoatomic ions (one atom, alphabetic formula, from the CCD)."""
+    lines = (_DIR.parent / "geom_ion_names.txt").read_text().splitlines()
+    return tuple(s for s in lines if s and not s.startswith("#"))
+
+
+@lru_cache(maxsize=8)
+def _fibonacci(n: int) -> np.ndarray:
+    phi = (3 - np.sqrt(5)) * np.pi * np.arange(n)
+    z = np.linspace(1 - 1.0 / n, 1.0 / n - 1, n)
+    radius = np.sqrt(1 - z * z)
+    pts = np.zeros((n, 3))
+    pts[:, 0] = radius * np.cos(phi)
+    pts[:, 1] = radius * np.sin(phi)
+    pts[:, 2] = z
+    return pts.astype(np.float32)
+
+
+def sasa(
+    array: object,
+    probe_radius: float = 1.4,
+    atom_filter: np.ndarray | None = None,
+    ignore_ions: bool = True,
+    point_number: int = 1000,
+    point_distr: str | Callable[[int], np.ndarray] = "Fibonacci",
+    vdw_radii: str | np.ndarray = "ProtOr",
+    *,
+    residue_info: Callable[[str], tuple[list[tuple[str, str]], dict[str, str] | None]] | None = None,
+    ions: str | tuple[str, ...] = "ccd",
+    threads: int | None = None,
+) -> np.ndarray:
+    """Atom-wise solvent-accessible surface area (Shrake-Rupley); NaN where not computed.
+
+    ``vdw_radii``: ``"ProtOr"`` (needs ``residue_info``), ``"Single"`` or a per-atom array
+    (the radii BoltzGen passes).  Waters and monoatomic ions are not surface atoms (ions
+    optionally), non-finite coordinates are skipped.  ``ions``: ``"ccd"`` (residue codes of the
+    monoatomic-ion components, biotite 2.0), ``"element"`` (residue name equal to the element, biotite
+    1.x, which also drops the atoms of residues named ``C``, ``N``, ...) or an explicit code list.
+    """
+    n = len(array)
+    coord = np.ascontiguousarray(array.coord, np.float32)
+    sasa_f = np.ones(n, bool) if atom_filter is None else np.array(atom_filter, bool)
+    sasa_f &= np.isfinite(coord).all(axis=-1)
+    occl_f = np.ones(n, bool)
+    keep = ~np.isin(array.res_name, _SOLVENT)
+    sasa_f &= keep
+    occl_f &= keep
+    if ignore_ions:
+        if ions == "ccd":
+            keep = ~np.isin(array.res_name, ion_residue_names())
+        elif ions == "element":  # biotite 1.x: a residue named like its element
+            keep = ~(array.res_name == array.element)
+        else:
+            keep = ~np.isin(array.res_name, list(ions))
+        sasa_f &= keep
+        occl_f &= keep
+    if callable(point_distr):
+        sphere = np.ascontiguousarray(point_distr(point_number), np.float32)
+    elif point_distr == "Fibonacci":
+        sphere = np.ascontiguousarray(_fibonacci(point_number))
+    else:
+        message = f"'{point_distr}' is not a valid point distribution"
+        raise ValueError(message)
+    if isinstance(vdw_radii, np.ndarray):
+        radii = vdw_radii.astype(np.float32)
+        if len(radii) != n:
+            message = f"Amount VdW radii ({len(radii)}) and amount of atoms ({n}) are not equal"
+            raise ValueError(message)
+    elif vdw_radii == "ProtOr":
+        heavy = (array.element != "H") & (array.element != "D")
+        sasa_f &= heavy
+        occl_f &= heavy
+        radii = np.full(n, np.nan, np.float32)
+        if residue_info is None:
+            message = "vdw_radii='ProtOr' needs residue_info (see ccd_residue_info), or pass per-atom radii"
+            raise ValueError(message)
+        radii[occl_f] = protor_radii(array.res_name[occl_f], array.atom_name[occl_f], residue_info)
+    elif vdw_radii == "Single":
+        radii = np.full(n, np.nan, np.float32)
+        radii[occl_f] = single_radii(array.element[occl_f])
+    else:
+        message = f"'{vdw_radii}' is not a valid radii set"
+        raise KeyError(message)
+    radii = np.ascontiguousarray(radii + np.float32(probe_radius), np.float32)
+    if coord.shape[0] == 0 or not occl_f.any() or len(sphere) == 0:
+        message = "Coordinates are empty"
+        raise ValueError(message)
+    out = np.empty(n, np.float32)
+    s8, o8 = np.ascontiguousarray(sasa_f, np.uint8), np.ascontiguousarray(occl_f, np.uint8)
+    code = _lib().fjg_sasa(
+        _p(coord), _p(radii), _p(s8), _p(o8), n, _p(sphere), len(sphere), int(point_number), _p(out), threads or default_threads()
+    )
+    if code:
+        message = f"sasa failed (code {code}; 2 = grid too large)"
+        raise ValueError(message)
+    return out
 
 
