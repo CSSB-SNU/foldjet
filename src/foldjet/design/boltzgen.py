@@ -987,7 +987,16 @@ def _atom_forward(stack, upstream, projections):  # noqa: ANN001, ANN202
         single = q.view(batch, multiplicity, atoms, width).transpose(0, 1)
         cond = c.view(batch, multiplicity, atoms, -1).transpose(0, 1)
         keep = mask.view(batch, multiplicity, atoms)[:, 0] > 0
-        out = stack(single, cond, bias, keep)
+        if getattr(upstream.diffusion_transformer, "activation_checkpointing", False) and torch.is_grad_enabled():
+            # upstream checkpoints every atom layer too (boltzgen.yaml): without it the engine's atom activations at
+            # multiplicity 128 are the 4 GiB the large configuration's peak is above upstream's
+            from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+
+            out = single
+            for block in stack.blocks:
+                out = checkpoint(lambda x, b=block: b(x, cond, bias, keep), out, use_reentrant=False)
+        else:
+            out = stack(single, cond, bias, keep)
         return out.transpose(0, 1).reshape(rows, atoms, width)
 
     return forward
@@ -1287,26 +1296,68 @@ def connect_distance_encoder(model: torch.nn.Module, *, backend: str = "auto") -
             module.forward = original
 
 
-@contextlib.contextmanager
-def connect_hoisted(model: torch.nn.Module, *, graph: bool = False) -> Iterator[dict[str, int]]:
-    """Compute the recycle-invariant token-distance and template features once per forward, not once per recycling pass.
+class _TensorBody(torch.nn.Module):
+    """A stack's no-gradient forward on tensors only, for a CUDA graph: ``fn(body, *tensors)``; ``training`` follows ``owner``."""
 
-    ``Boltz.forward`` hoists ``precompute_distance_features`` / ``precompute_template_features`` out of the recycle loop only
-    for inference (``hoist_recycles``); a training step runs them again in every pass (``recycling_steps + 1`` times, the
-    distance encoder's 4-atom MLP over the pair and the template projections among them). They depend on the batch and the
-    parameters only, so the value of the first call serves every pass: it is computed with gradients on (the last pass is
-    differentiated through it, the earlier passes read it under ``no_grad`` and record nothing), keyed by the pair mask /
-    relative-position tensor ``Boltz.forward`` builds once per forward. Same values, same parameter gradients, no RNG draw.
-    ``graph``: the template stack's no-gradient passes replay from a CUDA graph over the hoisted tensors (a graph per template count).
-    Yields ``{"token_distance": hits, "template": hits}``.
+    def __init__(self, owner: torch.nn.Module, fn) -> None:  # noqa: ANN001
+        super().__init__()
+        object.__setattr__(self, "_owner", owner)
+        object.__setattr__(self, "_fn", fn)
+        self.use_kernels = False
+
+    @property
+    def training(self) -> bool:  # noqa: D102
+        return self._owner.training
+
+    @training.setter
+    def training(self, value: bool) -> None:
+        pass
+
+    def forward(self, *tensors):  # noqa: ANN002, ANN202
+        return self._fn(self, *tensors)
+
+
+def _tensor_graph(owner: torch.nn.Module, name: str, fn):  # noqa: ANN001, ANN202
+    """``(body, runner)`` of ``owner``'s hoisted-tensor graph ``name`` (own stream, own pool: one graph per stack, never shared)."""
+    from foldjet.design.boltzgen_train import GraphedNoGrad  # noqa: PLC0415
+
+    key = f"_fj_graph_{name}"
+    cached = getattr(owner, key, None)  # the graphs outlive one connection (a benchmark / a run connects once)
+    if cached is None:
+        body = _TensorBody(owner, fn)
+        cached = (body, GraphedNoGrad(body, f"{name}_body"))
+        object.__setattr__(owner, key, cached)
+    return cached
+
+
+@contextlib.contextmanager
+def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = False) -> Iterator[dict[str, int]]:  # noqa: C901, PLR0915
+    """Compute the recycle-invariant token-distance, template and MSA input features once per forward, not once per recycling pass.
+
+    ``Boltz.forward`` hoists ``precompute_*`` out of the recycle loop only for inference (``hoist_recycles``); a training step
+    runs them again in every pass (``recycling_steps + 1`` times). They depend on the batch and the parameters only, so the
+    value of the first call serves every pass: it is computed with gradients on (the last pass is differentiated through it, the
+    earlier passes read it under ``no_grad`` and record nothing), keyed by the tensor ``Boltz.forward`` builds once per forward
+    (the relative-position encoding, the pair mask, the single embedding). Same values, same parameter gradients, no RNG draw.
+    ``graph``: the stacks whose no-gradient passes replay from a CUDA graph over the hoisted tensors, each stack its own graph
+    (own stream and memory pool) -- ``"template"``, ``"token_distance"``, ``"msa"``; ``True`` is all three.
+    Yields ``{"token_distance": hits, "template": hits, "msa": hits}``.
     """
-    stats = {"token_distance": 0, "template": 0}
-    runner = body = None
+    graphs = {"template", "token_distance", "msa"} if graph is True else set(graph or ())
+    stats = {"token_distance": 0, "template": 0, "msa": 0}
+    runners: dict[str, Any] = {}
     patched = []
     td = getattr(model, "token_distance_module", None)
-    if td is not None and getattr(td, "use_token_distance_feats", False) is not None:
+    if td is not None:
         original = td.forward
         memo: dict[str, Any] = {}
+        td_body = td_runner = None
+        if "token_distance" in graphs:
+            td_body, td_runner = _tensor_graph(
+                td, "token_distance",
+                lambda body, z, a_ij, pair_mask: original(z, None, pair_mask, None, use_kernels=body.use_kernels, precomputed_a_ij=a_ij),
+            )
+            runners["token_distance"] = td_runner
 
         def td_forward(z, feats, pair_mask, relative_position_encoding, use_kernels=False, precomputed_a_ij=None):  # noqa: ANN001, ANN202
             if precomputed_a_ij is None and td.training and not torch.compiler.is_compiling():
@@ -1317,6 +1368,9 @@ def connect_hoisted(model: torch.nn.Module, *, graph: bool = False) -> Iterator[
                 else:
                     stats["token_distance"] += 1
                 precomputed_a_ij = memo["a"]
+                if td_runner is not None and not torch.is_grad_enabled():
+                    td_body.use_kernels = use_kernels
+                    return td_runner(z, precomputed_a_ij, pair_mask)
             return original(z, feats, pair_mask, relative_position_encoding, use_kernels=use_kernels, precomputed_a_ij=precomputed_a_ij)
 
         td.forward = td_forward
@@ -1325,35 +1379,15 @@ def connect_hoisted(model: torch.nn.Module, *, graph: bool = False) -> Iterator[
     if tm is not None:
         original_t = tm.forward
         memo_t: dict[str, Any] = {}
+        tm_body = tm_runner = None
+        if "template" in graphs:
+            def tm_fn(body, z, a_tij, pair_mask_exp, template_mask, num_templates):  # noqa: ANN001, ANN202
+                pre = {"empty": False, "B": template_mask.shape[0], "T": template_mask.shape[1], "a_tij": a_tij,
+                       "pair_mask": pair_mask_exp, "template_mask": template_mask, "num_templates": num_templates}
+                return original_t(z, None, None, use_kernels=body.use_kernels, precomputed=pre)
 
-        if graph:
-            from foldjet.design.boltzgen_train import GraphedNoGrad  # noqa: PLC0415
-
-            class _Body(torch.nn.Module):
-                """The template stack on the hoisted tensors only: z, a_tij, pair mask, template mask, template count."""
-
-                def __init__(self) -> None:
-                    super().__init__()
-                    self.use_kernels = False
-
-                @property
-                def training(self) -> bool:  # noqa: D102
-                    return tm.training
-
-                @training.setter
-                def training(self, value: bool) -> None:
-                    pass
-
-                def forward(self, z, a_tij, pair_mask_exp, template_mask, num_templates):  # noqa: ANN001, ANN202
-                    pre = {"empty": False, "B": template_mask.shape[0], "T": template_mask.shape[1], "a_tij": a_tij,
-                           "pair_mask": pair_mask_exp, "template_mask": template_mask, "num_templates": num_templates}
-                    return original_t(z, None, None, use_kernels=self.use_kernels, precomputed=pre)
-
-            cached = getattr(tm, "_fj_template_graph", None)  # the graphs outlive one connection (a benchmark / a run connects once)
-            if cached is None:
-                body = _Body()
-                cached = tm._fj_template_graph = (body, GraphedNoGrad(body, "template_body"))  # noqa: SLF001
-            body, runner = cached
+            tm_body, tm_runner = _tensor_graph(tm, "template", tm_fn)
+            runners["template"] = tm_runner
 
         def tm_forward(z, feats, pair_mask, use_kernels=False, precomputed=None):  # noqa: ANN001, ANN202
             if precomputed is None and tm.training and not torch.compiler.is_compiling():
@@ -1364,18 +1398,46 @@ def connect_hoisted(model: torch.nn.Module, *, graph: bool = False) -> Iterator[
                 else:
                     stats["template"] += 1
                 precomputed = memo_t["p"]
-                if runner is not None and not torch.is_grad_enabled() and not precomputed["empty"]:
-                    body.use_kernels = use_kernels
-                    return runner(z, precomputed["a_tij"], precomputed["pair_mask"], precomputed["template_mask"], precomputed["num_templates"])
+                if tm_runner is not None and not torch.is_grad_enabled() and not precomputed["empty"]:
+                    tm_body.use_kernels = use_kernels
+                    return tm_runner(z, precomputed["a_tij"], precomputed["pair_mask"], precomputed["template_mask"], precomputed["num_templates"])
             return original_t(z, feats, pair_mask, use_kernels=use_kernels, precomputed=precomputed)
 
         tm.forward = tm_forward
         patched.append((tm, original_t, memo_t))
+    ms = getattr(model, "msa_module", None)
+    if ms is not None and hasattr(ms, "precompute_msa_features"):
+        original_m = ms.forward
+        memo_m: dict[str, Any] = {}
+        ms_body = ms_runner = None
+        if "msa" in graphs:
+            ms_body, ms_runner = _tensor_graph(
+                ms, "msa",
+                lambda body, z, emb, m, token_mask, msa_mask: original_m(z, emb, None, use_kernels=body.use_kernels, precomputed=(m, token_mask, msa_mask)),
+            )
+            runners["msa"] = ms_runner
+
+        def ms_forward(z, emb, feats, use_kernels=False, precomputed=None):  # noqa: ANN001, ANN202
+            if precomputed is None and ms.training and not torch.compiler.is_compiling():
+                if memo_m.get("key") is not emb:
+                    with torch.enable_grad():
+                        memo_m["p"] = ms.precompute_msa_features(emb, feats)
+                    memo_m["key"] = emb
+                else:
+                    stats["msa"] += 1
+                precomputed = memo_m["p"]
+                if ms_runner is not None and not torch.is_grad_enabled():
+                    ms_body.use_kernels = use_kernels
+                    return ms_runner(z, emb, *precomputed)
+            return original_m(z, emb, feats, use_kernels=use_kernels, precomputed=precomputed)
+
+        ms.forward = ms_forward
+        patched.append((ms, original_m, memo_m))
     try:
         yield stats
     finally:
-        if runner is not None:
-            print(f"template graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} keys {len(runner.entries)} off: {runner.off[:200]}", flush=True)
+        for name, runner in runners.items():
+            print(f"{name} graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} keys {len(runner.entries)} off: {runner.off[:200]}", flush=True)
         for module, original_forward, held in patched:
             module.forward = original_forward
             held.clear()

@@ -500,6 +500,87 @@ class GraphedNoGrad:
         return entry
 
 
+class GraphedGradModule:
+    """A stack's differentiated forward AND backward replayed from CUDA graphs (``torch.cuda.make_graphed_callables``).
+
+    For the one pass of a training step that runs with gradients (the last recycling pass) of a stack that takes tensors and
+    returns a tuple of tensors: ``module(*tensors, *constants)``. After one eager call per shape the next call captures the
+    forward and the backward; later calls replay (the live tensors are the graph's static inputs), the parameter gradients are
+    handed back to autograd, so accumulation, clipping and the optimiser are untouched. A no-gradient call and a capture
+    that fails run the module's own forward (``off`` says why).
+    """
+
+    def __init__(self, module: Any, name: str, *, tensors: int) -> None:  # noqa: ANN401
+        self.module, self.name, self.tensors = module, name, tensors
+        self.original = module.forward
+        self.entries: dict[tuple, Any] = {}
+        self.seen: set[tuple] = set()
+        self.off = ""
+        self.captures = self.replays = self.fallbacks = 0
+
+    def __call__(self, *args: Any) -> Any:  # noqa: ANN401
+        import torch
+
+        usable = not self.off and self.module.training and torch.is_grad_enabled() and not torch.compiler.is_compiling()
+        if not usable or torch.cuda.is_current_stream_capturing():
+            self.fallbacks += 1
+            return self.original(*args)
+        tensors, constants = args[: self.tensors], args[self.tensors :]
+        key = (tuple((tuple(t.shape), t.dtype, t.requires_grad) for t in tensors), constants, torch.is_autocast_enabled())
+        entry = self.entries.get(key)
+        if entry is None:
+            if key not in self.seen:
+                self.seen.add(key)
+                self.fallbacks += 1
+                return self.original(*args)
+            entry = self._capture(key, tensors, constants)
+            if entry is None:
+                self.fallbacks += 1
+                return self.original(*args)
+        self.replays += 1
+        return entry(*tensors)
+
+    def _capture(self, key: tuple, tensors: tuple, constants: tuple) -> Any:  # noqa: ANN401
+        import torch
+        from foldjet_engine.kernels import _capture  # noqa: PLC0415
+
+        original, owner = self.original, self.module
+
+        class Body(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.net = owner
+                self.unused: list = []
+
+            def forward(self, *ts):  # noqa: ANN002, ANN202
+                outs = original(*ts, *constants)
+                if self.unused:
+                    # a parameter this configuration never reads (make_graphed_callables differentiates every parameter)
+                    outs = (outs[0] + sum(p.sum() for p in self.unused) * 0.0, *outs[1:])
+                return tuple(outs)
+
+        body = Body()
+        sample = tuple(t.detach().clone().requires_grad_(t.requires_grad) for t in tensors)
+        try:
+            if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
+                torch.autograd.graph.set_override_stale_capture_stream(True)
+            torch.cuda.synchronize()
+            probe = body(*sample)
+            used = torch.autograd.grad([o.float().sum() for o in probe if o.requires_grad], list(body.parameters()), allow_unused=True)
+            body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
+            del probe, used
+            with _capture.mutable_weights():
+                graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
+        except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
+            self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
+            return None
+        for parameter in self.module.parameters():
+            parameter.grad = None
+        self.captures += 1
+        self.entries[key] = graphed
+        return graphed
+
+
 def _clone_tree(value: Any) -> Any:  # noqa: ANN401
     import torch
 
@@ -582,11 +663,13 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                 if "embedder" not in skip:
                     state["embedder"] = self.stack.enter_context(boltzgen.connect_embedder(module, backend=backend))
                 if "hoist" not in skip:
-                    state["hoist"] = self.stack.enter_context(boltzgen.connect_hoisted(module, graph="graph" not in skip))
+                    state["hoist"] = self.stack.enter_context(boltzgen.connect_hoisted(module, graph=() if "graph" in skip else True))
                 if "loss" not in skip:
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
                 if "graph" not in skip:
                     state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
+                    if "trunkgrad" not in skip:
+                        state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
 
@@ -699,3 +782,38 @@ def dump(summary: dict[str, Any], path: Path | None) -> None:
     print("BOLTZGEN_TRAIN " + line)  # noqa: T201
     if path is not None:
         Path(path).write_text(line)
+
+
+@contextlib.contextmanager
+def graph_trunk_grad(model: Any, names: Sequence[str] = ("pairformer_module",)) -> Iterator[dict[str, GraphedGradModule]]:  # noqa: ANN401
+    """The differentiated pass of the trunk modules ``names`` (forward + backward) from CUDA graphs; no-gradient calls go to
+    whatever ``forward`` the module had (its recycle graph)."""
+    import torch
+
+    runners: dict[str, GraphedGradModule] = {}
+    restore = []
+    try:
+        for name in names:
+            module = getattr(model, name, None)
+            if module is None:
+                continue
+            runner = getattr(module, "_fj_grad_graph", None)
+            if runner is None:
+                runner = GraphedGradModule(module, name, tensors=4)
+                object.__setattr__(module, "_fj_grad_graph", runner)
+            runners[name] = runner
+            previous = module.forward
+
+            def forward(s, z, mask, pair_mask, use_kernels=False, *, runner=runner, previous=previous):  # noqa: ANN001, ANN202
+                if torch.is_grad_enabled():
+                    return runner(s, z, mask, pair_mask, use_kernels)
+                return previous(s, z, mask, pair_mask, use_kernels=use_kernels)
+
+            module.forward = forward
+            restore.append((module, previous))
+        yield runners
+    finally:
+        for name, runner in runners.items():
+            print(f"{name} grad graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} off: {runner.off[:300]}", flush=True)
+        for module, previous in restore:
+            module.forward = previous
