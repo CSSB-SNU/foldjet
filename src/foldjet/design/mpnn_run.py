@@ -71,6 +71,17 @@ def _bucket(structure: object) -> int:
     return -(-length // BUCKET) * BUCKET
 
 
+def _ligand_hook(checkpoint: Path):  # noqa: ANN202
+    """For a LigandMPNN checkpoint, the reader-helper hook that picks each backbone's nearest ligand atoms."""
+    import torch  # noqa: PLC0415
+
+    from foldjet.design import mpnn_batch  # noqa: PLC0415
+
+    released = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    count = released.get("atom_context_num")
+    return None if count is None else mpnn_batch.prepare_ligand_atoms(int(count))
+
+
 def run_sample(  # noqa: PLR0913, PLR0915
     backbones: list[Backbone],
     *,
@@ -112,7 +123,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
-    reading = Readahead(paths, workers=read_workers)  # before any thread or CUDA context
+    reading = Readahead(paths, workers=read_workers, prepare=_ligand_hook(checkpoint))  # before any thread or CUDA context
     warming = warm(device) if warm else None
     loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
@@ -266,7 +277,7 @@ def run_score(  # noqa: PLR0913
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
-    reading = Readahead(paths, workers=read_workers)
+    reading = Readahead(paths, workers=read_workers, prepare=_ligand_hook(checkpoint))
     loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
     loaded = time.perf_counter() - loading

@@ -145,13 +145,34 @@ def _width(full: int, count: int, captured: bool) -> int:  # noqa: ARG001
     return full
 
 
-def _ligand_atoms(model: torch.nn.Module, padded: Structure) -> tuple | None:
+def _ligand_atoms(
+    model: torch.nn.Module, padded: Structure, source: Structure | None = None
+) -> tuple | None:
     """The nearest ligand atoms of every residue (LigandMPNN only), chosen once per backbone."""
     from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
 
     if not isinstance(model, LigandMPNN):
         return None
-    return nearest_ligand_atoms(padded, model.config.atom_context_num)
+    count = model.config.atom_context_num
+    ready = getattr(source, "ligand_atoms_ready", None)  # chosen by a reader helper (see prepare_ligand_atoms)
+    if ready is not None and ready[0] == count:
+        return ready[1]
+    return nearest_ligand_atoms(padded, count)
+
+
+def prepare_ligand_atoms(count: int) -> Callable[[Structure], None]:
+    """A reader-helper hook choosing the nearest ligand atoms (``count`` per residue) of a structure.
+
+    It runs in the forked helpers, in parallel; ``_ligand_atoms`` uses the result when the
+    model's context size is ``count`` and the structure arrives unchanged.
+    """
+
+    def prepare(structure: Structure) -> None:
+        if len(structure.ligand_types):
+            atoms = nearest_ligand_atoms(bucketed(structure, BUCKET), count)
+            object.__setattr__(structure, "ligand_atoms_ready", (count, atoms))
+
+    return prepare
 
 
 def _up(value: object, device: torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
@@ -461,7 +482,7 @@ def sample_many(  # noqa: PLR0913, PLR0915
             noise = torch.nn.functional.pad(
                 drawn, (0, 0, 0, len(padded.sequence) - length)
             )
-        atoms = _ligand_atoms(model, padded)
+        atoms = _ligand_atoms(model, padded, structure)
         return _Item(
             index, name, item_seed, structure, padded, designable, bias, orders, noise,
             (len(padded.sequence), num, temp, letters), num, atoms=atoms,
@@ -763,7 +784,7 @@ def score_many(  # noqa: PLR0913
             fixed=keep,
         )
         padded = bucketed(structure, BUCKET)
-        atoms = _ligand_atoms(model, padded)
+        atoms = _ligand_atoms(model, padded, structure)
         length = len(structure.sequence)
         drawn = _padded_tail(
             decoding_orders(torch.as_tensor(counted), count, item_seed),

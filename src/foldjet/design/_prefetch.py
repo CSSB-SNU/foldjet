@@ -147,8 +147,14 @@ class Readahead:
     reads each file in the parent when it is asked for.
     """
 
-    def __init__(self, paths: Sequence[str | Path], workers: int = 2) -> None:
+    def __init__(
+        self,
+        paths: Sequence[str | Path],
+        workers: int = 2,
+        prepare: Callable[[Structure], None] | None = None,
+    ) -> None:
         self.paths = [Path(p) for p in paths]
+        self._prepare = prepare
         self._pipes: list[int] = []
         self._pids: list[int] = []
         workers = max(1, min(workers, len(self.paths)))
@@ -177,7 +183,7 @@ class Readahead:
                 os.close(fd)
             for index in range(w, len(self.paths), workers):
                 try:
-                    _send(write_end, ("ok", read_backbone(self.paths[index])))
+                    _send(write_end, ("ok", self._read(self.paths[index])))
                 except Exception as error:  # noqa: BLE001  (reported per file)
                     _send(write_end, ("error", f"{type(error).__name__}: {error}"))
             status = 0
@@ -185,6 +191,12 @@ class Readahead:
             pass
         finally:
             os._exit(status)
+
+    def _read(self, path: Path) -> Structure:
+        structure = read_backbone(path)
+        if self._prepare is not None:
+            self._prepare(structure)  # per-backbone host work done in the helper, not the parent
+        return structure
 
     @staticmethod
     def _can_fork() -> bool:
@@ -209,7 +221,7 @@ class Readahead:
                     message = _receive(self._pipes[index % len(self._pipes)])
                 if message is None:  # no helper, or a helper that died: read it here
                     try:
-                        yield index, read_backbone(path)
+                        yield index, self._read(path)
                     except Exception as error:  # noqa: BLE001
                         yield index, ReadError(f"{type(error).__name__}: {error}")
                 elif message[0] == "ok":
