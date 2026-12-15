@@ -577,3 +577,38 @@ def test_the_trunk_is_narrowed_to_one_sample_only_when_it_is_broadcast():
     assert pxdesign._one_sample(None, "z") is None
     with pytest.raises(ValueError, match="not one broadcast over the samples"):
         pxdesign._one_sample(shared.contiguous(), "z")
+
+
+def test_the_whole_step_graph_draws_what_the_eager_loop_draws():
+    """Each diffusion step as one graph gives the coordinates upstream's loop gives.
+
+    A toy denoiser (a fixed linear map of the noisy coordinates, scaled by the noise
+    level) stands in for the network; the sampler, the rotations, the noise and the
+    Euler update are upstream's own, so what is compared is the loop. Both runs start
+    from the same torch and NumPy seeds.
+    """
+    import numpy as np
+
+    generator = pytest.importorskip("pxdesign.model.generator")
+    atoms, steps, chunk, samples = 40, 6, 4, 12
+    schedule = torch.linspace(160.0, 0.5, steps + 1, device="cuda")
+    weight = torch.randn(3, 3, device="cuda") * 0.1
+    features = {"atom_to_token_idx": torch.zeros(atoms, dtype=torch.long, device="cuda")}
+    inputs = torch.zeros(1, 4, device="cuda")
+
+    def denoise(*, x_noisy, t_hat_noise_level, **_):
+        return (x_noisy @ weight) / (1.0 + t_hat_noise_level[..., None, None])
+
+    def run(function):
+        torch.manual_seed(7)
+        np.random.seed(7)
+        with torch.no_grad():
+            return function(
+                denoise, features, inputs, inputs, inputs, schedule,
+                N_sample=samples, diffusion_chunk_size=chunk,
+            )
+
+    eager = run(generator.sample_diffusion)
+    graphed = run(pxdesign.graphed_sample_diffusion(generator.sample_diffusion))
+    assert graphed.shape == eager.shape == (samples, atoms, 3)
+    torch.testing.assert_close(graphed, eager, rtol=1e-5, atol=1e-4)

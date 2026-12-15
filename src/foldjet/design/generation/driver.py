@@ -83,7 +83,7 @@ def start_cuda() -> Any:
     import os  # noqa: PLC0415
     import threading  # noqa: PLC0415
 
-    if os.environ.get("FOLDJET_EARLY_CUDA", "1") == "0":
+    if switched_off("early_cuda"):
         return None
     os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
@@ -102,6 +102,17 @@ def start_cuda() -> Any:
     return thread
 
 
+def switched_off(name: str) -> bool:
+    """Whether ``FOLDJET_OFF`` (comma-separated) names this start-up optimisation.
+
+    A measurement switch, not an option: it lets one build run with each of the
+    start-up changes on or off, so that each is measured on its own.
+    """
+    import os  # noqa: PLC0415
+
+    return name in os.environ.get("FOLDJET_OFF", "").split(",")
+
+
 @contextlib.contextmanager
 def without_transformer_engine(spec: GenerationSpec) -> Any:
     """Do not let the program's package import Transformer Engine while it is imported.
@@ -115,7 +126,11 @@ def without_transformer_engine(spec: GenerationSpec) -> Any:
     (upstream's fp8 path imports it itself) gets the real one. Only RFD4's row (it is
     the one that imports it for nothing), only when it is not imported already.
     """
-    held = spec.model == "rfd4" and "transformer_engine" not in sys.modules
+    held = (
+        spec.model == "rfd4"
+        and "transformer_engine" not in sys.modules
+        and not switched_off("te")
+    )
     if held:
         sys.modules["transformer_engine"] = None  # type: ignore[assignment]
     try:

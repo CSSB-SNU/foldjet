@@ -882,7 +882,9 @@ def undrawn_weights() -> Iterator[None]:
         return tensor
 
     def init_model(self: Any) -> None:
-        if not self.configs.load_strict:
+        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+        if not self.configs.load_strict or switched_off("undrawn"):
             original(self)
             return
         held = []
@@ -904,6 +906,253 @@ def undrawn_weights() -> Iterator[None]:
         yield
     finally:
         inference.InferenceRunner.init_model = original
+
+
+#: Chunks of a sampler call from which the whole step is captured: the capture is paid
+#: once (about a step and a half) and replayed ``N_step`` times a chunk, so it needs
+#: chunks to spread over -- one or two chunks keep upstream's loop.
+STEP_GRAPH_FROM_CHUNKS = 3
+
+
+def graphed_sample_diffusion(original: Any) -> Any:
+    """Upstream's ``sample_diffusion`` with each whole diffusion step one CUDA graph.
+
+    The loop of ``pxdesign.model.generator.sample_diffusion`` is, per step: centre and
+    randomly rotate the coordinates, add noise, call the denoiser, one Euler update.
+    The denoiser is already a graph (:class:`_GraphedStep`); the rest is ~15 small
+    kernels and, worse, a host step: ``centre_random_augmentation`` draws its rotation
+    from SciPy on the host and copies it up, so between two replays the card waits for
+    that -- 1.5 s of a 300-design command (about 250 us a step, 6000 steps).
+
+    Here the step's ops are upstream's own, captured together with the denoiser. What
+    leaves the loop is only where the numbers come from, with the same values:
+
+    * the rotations: ``Rotation.random`` is drawn on the host for the whole chunk at
+      once -- ``N_step x chunk`` of them, which is the stream NumPy's global generator
+      would have given step by step -- and the graph reads row ``step`` of that table
+      (``uniform_random_rotation`` is swapped for the read while capturing);
+    * the schedule: ``t_hat``, the noise level, ``dt`` and ``eta`` of every step are
+      computed with upstream's own expressions into tables the graph indexes with a
+      device-side step counter, which the graph also advances;
+    * torch's randoms (the translation, the noise) are drawn inside the graph on the
+      default generator, whose offset a replay advances exactly as the eager call
+      would. The generator's state is put back after the warm-up pass, so the draws
+      of a seed are the ones the eager loop draws.
+
+    A run that does not qualify keeps upstream's loop untouched: not fp32, a batch
+    shape, an ``eta`` schedule that is not constant, fewer than
+    :data:`STEP_GRAPH_FROM_CHUNKS` chunks, a failed capture, ``FOLDJET_OFF=sampler``.
+    """
+    from scipy.spatial.transform import Rotation  # noqa: PLC0415
+
+    def sample_diffusion(  # noqa: PLR0912, PLR0913, PLR0914, PLR0915
+        denoise_net: Any,
+        input_feature_dict: dict[str, Any],
+        s_inputs: torch.Tensor,
+        s_trunk: torch.Tensor,
+        z_trunk: torch.Tensor,
+        noise_schedule: torch.Tensor,
+        N_sample: int = 1,  # noqa: N803
+        gamma0: float = 0.8,
+        gamma_min: float = 1.0,
+        noise_scale_lambda: float = 1.003,
+        step_scale_eta: Any = None,
+        diffusion_chunk_size: int | None = None,
+        inplace_safe: bool = False,  # noqa: FBT002
+        attn_chunk_size: int | None = None,
+    ) -> torch.Tensor:
+        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+        from protenix.model import utils as protenix_utils  # noqa: PLC0415
+
+        kwargs = {
+            "N_sample": N_sample,
+            "gamma0": gamma0,
+            "gamma_min": gamma_min,
+            "noise_scale_lambda": noise_scale_lambda,
+            "diffusion_chunk_size": diffusion_chunk_size,
+            "inplace_safe": inplace_safe,
+            "attn_chunk_size": attn_chunk_size,
+        }
+        if step_scale_eta is not None:
+            kwargs["step_scale_eta"] = step_scale_eta
+
+        def upstream() -> torch.Tensor:
+            return original(
+                denoise_net,
+                input_feature_dict,
+                s_inputs,
+                s_trunk,
+                z_trunk,
+                noise_schedule,
+                **kwargs,
+            )
+
+        eta_spec = step_scale_eta if step_scale_eta is not None else {"type": "const", "min": 1.5, "max": 1.5}
+        if isinstance(eta_spec, float):
+            eta = eta_spec
+        elif eta_spec["type"] == "const" and eta_spec["min"] == eta_spec["max"]:
+            eta = eta_spec["min"]
+        else:
+            return upstream()
+        chunk = diffusion_chunk_size
+        if (
+            switched_off("sampler")
+            or not chunk
+            or N_sample // chunk + (N_sample % chunk != 0) < STEP_GRAPH_FROM_CHUNKS
+            or s_inputs.shape[:-2] != ()
+            or s_inputs.dtype != torch.float32
+            or not s_inputs.is_cuda
+            or torch.is_grad_enabled()
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return upstream()
+
+        print("sampling eta schedule: ", eta_spec)
+        print("diffusion_chunk_size: ", chunk)
+        n_atom = input_feature_dict["atom_to_token_idx"].size(-1)
+        device, dtype = s_inputs.device, s_inputs.dtype
+        steps = len(noise_schedule) - 1
+        # upstream's own expressions, step by step, into tables
+        dnls: list[torch.Tensor] = []
+        gammas = [
+            float(gamma0) if bool(c_tau > gamma_min) else 0
+            for c_tau in noise_schedule[1:]
+        ]
+        per_chunk: dict[int, Any] = {}
+
+        def tables(size: int) -> tuple[torch.Tensor, torch.Tensor]:
+            th, dt = [], []
+            for (c_last, c_tau), gamma in zip(
+                zip(noise_schedule[:-1], noise_schedule[1:], strict=True),
+                gammas,
+                strict=True,
+            ):
+                t_hat = c_last * (gamma + 1)
+                t_hat = t_hat.reshape((1,)).expand(size).to(dtype)
+                th.append(t_hat)
+                dt.append(c_tau - t_hat)
+            return torch.stack(th), torch.stack(dt)
+
+        for c_last, gamma in zip(noise_schedule[:-1], gammas, strict=True):
+            t_hat = c_last * (gamma + 1)
+            dnls.append(torch.sqrt(t_hat**2 - c_last**2))
+        dnl = torch.stack(dnls)
+        etas = torch.full((steps,), eta, device=device, dtype=torch.float32)
+
+        def prepare(size: int) -> dict[str, Any]:
+            th, dt = tables(size)
+            run: dict[str, Any] = {
+                "x": torch.zeros((size, n_atom, 3), device=device, dtype=dtype),
+                "idx": torch.zeros(1, dtype=torch.long, device=device),
+                "rot": torch.zeros((steps, size, 3, 3), device=device),
+                "th": th,
+                "dt": dt,
+                "graph": None,
+            }
+
+            def body() -> None:
+                idx = run["idx"]
+                original_rotation = protenix_utils.uniform_random_rotation
+                protenix_utils.uniform_random_rotation = lambda N_sample=1: run[  # noqa: ARG005, N803
+                    "rot"
+                ].index_select(0, idx)[0]
+                try:
+                    x = (
+                        protenix_utils.centre_random_augmentation(
+                            x_input_coords=run["x"], N_sample=1
+                        )
+                        .squeeze(dim=-3)
+                        .to(dtype)
+                    )
+                finally:
+                    protenix_utils.uniform_random_rotation = original_rotation
+                level = dnl.index_select(0, idx)[0]
+                x_noisy = x + noise_scale_lambda * level * torch.randn(
+                    size=x.shape, device=device, dtype=dtype
+                )
+                t_hat = th.index_select(0, idx)[0]
+                x_denoised = denoise_net(
+                    x_noisy=x_noisy,
+                    t_hat_noise_level=t_hat,
+                    input_feature_dict=input_feature_dict,
+                    s_inputs=s_inputs,
+                    s_trunk=s_trunk,
+                    z_trunk=z_trunk,
+                    chunk_size=attn_chunk_size,
+                    inplace_safe=inplace_safe,
+                )
+                delta = (x_noisy - x_denoised) / t_hat[..., None, None]
+                step_dt = run["dt"].index_select(0, idx)[0]
+                run["x"].copy_(
+                    x_noisy + etas.index_select(0, idx)[0] * step_dt[..., None, None] * delta
+                )
+                idx.add_(1)
+
+            run["body"] = body
+            return run
+
+        def capture(run: dict[str, Any]) -> bool:
+            stream = torch.cuda.Stream(device=device)
+            saved = torch.cuda.get_rng_state(device)
+            try:
+                stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(stream):
+                    run["body"]()
+                torch.cuda.current_stream().wait_stream(stream)
+                torch.cuda.synchronize()
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(
+                    graph, stream=stream, capture_error_mode="thread_local"
+                ):
+                    run["body"]()
+            except (RuntimeError, torch.cuda.OutOfMemoryError):
+                torch.cuda.set_rng_state(saved, device)
+                return False
+            torch.cuda.set_rng_state(saved, device)  # the warm-up drew; eager would not
+            run["graph"] = graph
+            return True
+
+        pieces = []
+        count = N_sample // chunk + (N_sample % chunk != 0)
+        for i in range(count):
+            size = chunk if i < count - 1 else N_sample - i * chunk
+            run = per_chunk.get(size)
+            if run is None:
+                run = per_chunk[size] = prepare(size)
+                if not capture(run):
+                    per_chunk.pop(size)
+                    if not pieces:
+                        return upstream()
+                    msg = "the step capture failed mid-run"
+                    raise RuntimeError(msg)
+            x_l = noise_schedule[0] * torch.randn(
+                size=(size, n_atom, 3), device=device, dtype=dtype
+            )
+            rotations = Rotation.random(num=steps * size)
+            run["rot"].copy_(
+                torch.from_numpy(rotations.as_matrix()).float().reshape(steps, size, 3, 3)
+            )
+            run["x"].copy_(x_l)
+            run["idx"].zero_()
+            for _ in range(steps):
+                run["graph"].replay()
+            pieces.append(run["x"].clone())
+        return torch.cat(pieces, -3)
+
+    return sample_diffusion
+
+
+@contextlib.contextmanager
+def graphed_sampler() -> Iterator[None]:
+    """Run PXDesign's sampler with each whole step as one graph (:func:`graphed_sample_diffusion`)."""
+    from pxdesign.model import pxdesign as released  # noqa: PLC0415
+
+    original = released.sample_diffusion
+    released.sample_diffusion = graphed_sample_diffusion(original)
+    try:
+        yield
+    finally:
+        released.sample_diffusion = original
 
 
 #: Structures a run writes before the writer is worth forking for.
@@ -947,7 +1196,9 @@ def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
     ) -> None:
         count = pred_coordinates.shape[0]
         usable = min(workers, len(os.sched_getaffinity(0)))
-        if count < WRITERS_FROM or usable < 2:
+        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+        if count < WRITERS_FROM or usable < 2 or switched_off("writers"):
             return original(
                 self,
                 pred_coordinates,
@@ -1102,6 +1353,7 @@ def connected_models(
             held.enter_context(drawn_by_torch())
             held.enter_context(undrawn_weights())
         held.enter_context(parallel_structure_dump())
+        held.enter_context(graphed_sampler())
         yield held.enter_context(
             connector.on_first_use(
                 released.ProtenixDesign,
