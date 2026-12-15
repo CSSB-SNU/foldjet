@@ -455,7 +455,7 @@ def _engine_pair_forward(
     def forward(z, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs  # the chunk size and the kernel flag are the torch path's
         length, dtype = z.shape[1], z.dtype
-        ready = _prepare(stack, z, connector.residue_mask(pair_mask))
+        ready = _prepare(stack, z, connector.residue_mask(pair_mask, defer=True))
         return _checkpointed(stack, upstream, run, ready.pair, ready.mask)[:, :length, :length].to(dtype)
 
     forward.engine_stack, forward.engine_runner = stack, run
@@ -476,10 +476,8 @@ def _engine_forward(
 
     def forward(s, z, mask, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs
-        residue = connector.residue_mask(pair_mask)
-        if not torch.equal(residue, mask > 0):
-            msg = "the single mask and the pair mask disagree"
-            raise ValueError(msg)
+        residue = connector.residue_mask(pair_mask, defer=True)
+        connector._note((residue != (mask > 0)).any())  # noqa: SLF001  (read by check_masks when the connection ends: no host wait here)
         length, dtype = z.shape[1], z.dtype
         if torch.is_grad_enabled() and stack.training:
             # the single attention's pair-norm offset: absorbed by the softmax, its gradient is exactly zero (see ABSORBED); routed so the leaf has one
@@ -674,7 +672,13 @@ def _default_parts() -> tuple[str, ...]:
     import os  # noqa: PLC0415
 
     asked = {name.strip() for name in os.environ.get(ON_VARIABLE, "").split(",")}
-    return tuple(name for name in PARTS if name != DIFFUSION or DIFFUSION in asked)
+    return tuple(name for name in PARTS if name not in OPT_IN or name in asked)
+
+
+#: Parts a bare ``connect`` leaves off: ``diffusion`` (see :data:`DIFFUSION`) and ``confidence`` -- measured against an fp64 reference on real
+#: calls, the engine Pairformer's bf16 single track is 15x (single) / 2x (pair) less accurate than upstream's fp32 single track, which feeds the
+#: confidence heads (pLDDT / PAE / ipTM) the designs are ranked by.
+OPT_IN = (DIFFUSION, "confidence")
 
 
 @contextlib.contextmanager

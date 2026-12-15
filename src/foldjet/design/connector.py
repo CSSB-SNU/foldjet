@@ -405,15 +405,39 @@ def cast_and_pad(
     )
 
 
-def residue_mask(pair_mask: torch.Tensor) -> torch.Tensor:
+#: Mask disagreements found by calls that did not look (``defer``): one device flag per device, read by :func:`check_masks`.
+_BAD: dict[torch.device, torch.Tensor] = {}
+
+
+def _note(bad: torch.Tensor) -> None:
+    """OR ``bad`` (a device scalar) into the pending flag: no host synchronisation."""
+    held = _BAD.get(bad.device)
+    _BAD[bad.device] = bad if held is None else held | bad
+
+
+def check_masks() -> None:
+    """Raise if a deferred mask check found a disagreement since the last call (one host read, at the end of a run)."""
+    flags = list(_BAD.values())
+    _BAD.clear()
+    if any(bool(flag) for flag in flags):
+        msg = "the engine blocks take a [B, L] residue mask; a call's pair mask was not the outer product of one (or disagreed with the single mask)"
+        raise ValueError(msg)
+
+
+def residue_mask(pair_mask: torch.Tensor, *, defer: bool = False) -> torch.Tensor:
     """Upstream's ``[B, L, L]`` pair mask as the engine's ``[B, L]`` bool mask.
 
     Upstream builds it as the outer product of the token pad mask, so its diagonal is
     the residue mask; a pair mask that is not such an outer product is refused rather
-    than squeezed.
+    than squeezed. ``defer``: do not read the answer on the host (``torch.equal`` is a
+    synchronisation on every call, L^2 compared); the disagreement is raised by
+    :func:`check_masks`, which :func:`connected` calls when it leaves.
     """
     residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
     outer = residue[:, :, None] & residue[:, None, :]
+    if defer:
+        _note((outer != (pair_mask > 0)).any())
+        return residue
     if not torch.equal(outer, pair_mask > 0):
         msg = (
             "the engine blocks take a [B, L] residue mask; this call's pair mask "
@@ -543,6 +567,7 @@ def connected(
     finally:
         for target, original in restore:
             target.forward = original
+        check_masks()
 
 
 @contextlib.contextmanager

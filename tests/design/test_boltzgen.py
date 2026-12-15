@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from foldjet.design import boltzgen
+from foldjet.design import boltzgen, connector
 
 upstream = pytest.importorskip(
     "boltzgen.model.layers.pairformer",
@@ -173,8 +173,9 @@ def test_a_pair_mask_that_is_not_an_outer_product_is_refused():
     pair_mask[0, 0, 1] = 0
     stack = boltzgen.engine_pairformer(module, backend="pytorch")
     call = boltzgen._engine_pair_forward(stack, module)
-    with pytest.raises(ValueError, match="not the outer product"):
-        call(pair, pair_mask)
+    call(pair, pair_mask)  # no host wait here: the disagreement is raised when the connection ends
+    with pytest.raises(ValueError, match="outer product"):
+        connector.check_masks()
 
 
 def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
@@ -201,7 +202,9 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
         theirs = trunk(single, pair, mask, pair_mask)
         their_small = small(small_pair, small_mask)
         their_conf = conf(single, pair, mask, pair_mask)
-        with boltzgen.connect(model, backend="pytorch") as moved:
+        with boltzgen.connect(
+            model, backend="pytorch", parts=[p for p in boltzgen.PARTS if p not in (boltzgen.DIFFUSION, boltzgen.MSA)]
+        ) as moved:
             # the diffusion step is only served on the H100 backend, on a model that has one
             assert moved == dict.fromkeys(
                 [part for part in boltzgen.PARTS if part not in (boltzgen.DIFFUSION, boltzgen.MSA)], BLOCKS
