@@ -698,28 +698,21 @@ def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
     n_res = len(rs) - 1
     if n_res < 2:
         return atoms
+    from foldjet.structure.aw_funcs import residue_layouts  # noqa: PLC0415
+
     first = rs[:-1]
     res_name, chain_type = atoms.res_name[first], atoms.chain_type[first]
     names = atoms.atom_name
-    cache: dict[Any, Any] = {}
-    layouts: dict[Any, tuple[int, int]] = {}
-    p0 = np.full(n_res, -1, np.int64)
-    p1 = np.full(n_res, -1, np.int64)
-    for r in range(n_res):
-        s, e = int(rs[r]), int(rs[r + 1])
-        key = (str(res_name[r]), int(chain_type[r]))
-        sites = cache.get(key)
-        if sites is None:
-            sites = cache[key] = polymerization_atoms(key[0], ChainType.as_enum(key[1]))
-        lk = (key, tuple(names[s:e].tolist()))
-        loc = layouts.get(lk)
-        if loc is None:
-            where = {nm: i for i, nm in reversed(list(enumerate(lk[1])))}
-            loc = layouts[lk] = tuple(where.get(sites[j], -1) if sites[j] is not None else -1 for j in (0, 1))
-        if loc[0] >= 0:
-            p0[r] = s + loc[0]
-        if loc[1] >= 0:
-            p1[r] = s + loc[1]
+    _, layout, rep = residue_layouts(atoms, chain_type)
+    loc = np.full((len(rep), 2), -1, np.int64)
+    for g, r0 in enumerate(rep.tolist()):
+        s, e = int(rs[r0]), int(rs[r0 + 1])
+        sites = polymerization_atoms(str(res_name[r0]), ChainType.as_enum(int(chain_type[r0])))
+        where = {nm: i for i, nm in reversed(list(enumerate(names[s:e].tolist())))}
+        loc[g] = [where.get(sites[j], -1) if sites[j] is not None else -1 for j in (0, 1)]
+    at = loc[layout]
+    p0 = np.where(at[:, 0] >= 0, first + at[:, 0], -1)
+    p1 = np.where(at[:, 1] >= 0, first + at[:, 1], -1)
     chain = np.unique(atoms.chain_id[first], return_inverse=True)[1]
     tid = np.unique(atoms.transformation_id[first], return_inverse=True)[1] if "transformation_id" in cats else np.zeros(n_res, np.int64)
     res_of = np.repeat(np.arange(n_res), np.diff(rs))

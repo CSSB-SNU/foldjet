@@ -393,18 +393,56 @@ def _ccd_atom_order(code: str) -> tuple[str, ...]:
     return tuple(block.strings("chem_comp_atom", "atom_id"))
 
 
+def residue_layouts(atoms: Any, extra: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # noqa: ANN401
+    """``(starts, layout per residue, first residue per layout)``: residues share a layout when their component code, atom-name
+    sequence (and ``extra``, one integer per residue) are equal.  Layouts are numbered by first occurrence; a hash groups the
+    residues and an exact comparison of every atom name confirms it (a collision falls back to an exact grouping)."""
+    starts = atoms.get_residue_starts(add_exclusive_stop=True)
+    n_res = len(starts) - 1
+    if n_res == 0:
+        return starts, np.zeros(0, np.int64), np.zeros(0, np.int64)
+    sizes = np.diff(starts)
+    first = starts[:-1]
+    names = atoms.atom_name
+    _, nid = np.unique(names, return_inverse=True)
+    offs = np.arange(len(names)) - np.repeat(first, sizes)
+    with np.errstate(over="ignore"):
+        power = np.cumprod(np.full(int(sizes.max()), 0x9E3779B97F4A7C15, np.uint64))
+        h = np.add.reduceat((nid.astype(np.uint64) + 1) * power[offs], first)
+    cols = [np.unique(atoms.res_name[first], return_inverse=True)[1], sizes, h.view(np.int64)]
+    if extra is not None:
+        cols.append(np.asarray(extra, np.int64))
+    _, idx, inv = np.unique(np.stack(cols, axis=1), axis=0, return_index=True, return_inverse=True)
+    inv = inv.reshape(-1)
+    rank = np.empty(len(idx), np.int64)
+    rank[np.argsort(idx, kind="stable")] = np.arange(len(idx))  # number layouts by first occurrence
+    layout = rank[inv]
+    rep = np.sort(idx)
+    expect = nid[np.repeat(starts[:-1][rep][layout], sizes) + offs]
+    if not np.array_equal(expect, nid):  # hash collision: exact grouping
+        seen: dict[tuple, int] = {}
+        key_cols = [c.tolist() for c in cols[:1] + cols[3:]]
+        rows = [(*(c[r] for c in key_cols), tuple(nid[starts[r] : starts[r + 1]].tolist())) for r in range(n_res)]
+        layout = np.array([seen.setdefault(k, len(seen)) for k in rows], np.int64)
+        rep = np.array([next(r for r in range(n_res) if layout[r] == g) for g in range(len(seen))], np.int64)
+    return starts, layout, rep
+
+
 def standardize_order(atoms: Any) -> np.ndarray:  # noqa: ANN401
     """Index array reordering the atoms of each residue to the CCD atom order (extras stay last)."""
-    starts = atoms.get_residue_starts(add_exclusive_stop=True)
+    starts, layout, rep = residue_layouts(atoms)
     out = np.empty(len(atoms), dtype=int)
-    for s, e in zip(starts[:-1], starts[1:], strict=True):
-        names = list(atoms.atom_name[s:e])
+    for g, r0 in enumerate(rep.tolist()):
+        s0, e0 = int(starts[r0]), int(starts[r0 + 1])
+        names = list(atoms.atom_name[s0:e0])
         if len(set(names)) != len(names):
             message = "Residue has duplicate atom names"
             raise ValueError(message)
-        ref = {n: i for i, n in enumerate(_ccd_atom_order(str(atoms.res_name[s])))}
-        rank = [ref.get(n, len(ref)) for n in names]
-        out[s:e] = s + np.argsort(rank, kind="stable")
+        ref = {n: i for i, n in enumerate(_ccd_atom_order(str(atoms.res_name[s0])))}
+        perm = np.argsort([ref.get(n, len(ref)) for n in names], kind="stable")
+        members = np.flatnonzero(layout == g)
+        base = starts[members][:, None]
+        out[base + np.arange(e0 - s0)] = base + perm
     return out
 
 

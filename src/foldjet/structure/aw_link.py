@@ -273,11 +273,6 @@ def struct_conn_bonds(atoms: AtomArray, block: Any, add_types: tuple[str, ...], 
     cats = atoms.get_annotation_categories()
     use_tid = "transformation_id" in cats and f["ptnr1_transformation_id"] is not None and f["ptnr2_transformation_id"] is not None
     use_alt = "label_alt_id" in cats and (f["pdbx_ptnr1_label_alt_id"] is not None or f["pdbx_ptnr2_label_alt_id"] is not None)
-    ref_alt = None
-    if use_alt:
-        ref_alt = atoms.label_alt_id.copy()
-        ref_alt[np.isin(ref_alt, (".", "?", " "))] = ""
-    ref_seq = atoms.res_id.astype(str)
     idx = []
     for p in (1, 2):
         q = [block.strings(sc, f"ptnr{p}_label_asym_id")[rows], block.strings(sc, f"ptnr{p}_label_comp_id")[rows]]
@@ -287,18 +282,20 @@ def struct_conn_bonds(atoms: AtomArray, block: Any, add_types: tuple[str, ...], 
         else:
             seq = np.where(seq == ".", "", seq)
         q += [seq, block.strings(sc, f"ptnr{p}_label_atom_id")[rows]]
-        r = [atoms.chain_id, atoms.res_name, ref_seq, atoms.atom_name]
+        # only atoms that can match some row (chain, component and atom name all occur in the rows) enter the lookup table
+        cand_idx = np.flatnonzero(np.isin(atoms.chain_id, np.unique(q[0])) & np.isin(atoms.res_name, np.unique(q[1])) & np.isin(atoms.atom_name, np.unique(q[3])))
+        r = [atoms.chain_id[cand_idx], atoms.res_name[cand_idx], atoms.res_id[cand_idx].astype(str), atoms.atom_name[cand_idx]]
         if use_alt:
             a = f[f"pdbx_ptnr{p}_label_alt_id"]
             a = np.where(np.isin(a, (".", "?", " ")), "", a) if a is not None else np.full(len(rows), "")
             q.append(a)
+            ref_alt = atoms.label_alt_id[cand_idx].copy()
+            ref_alt[np.isin(ref_alt, (".", "?", " "))] = ""
             r.append(ref_alt)
         if use_tid:
             q.append(f[f"ptnr{p}_transformation_id"].astype(str))
-            r.append(atoms.transformation_id.astype(str))
-        cand = np.isin(r[0], np.unique(q[0]))
-        cand_idx = np.flatnonzero(cand)
-        table = {key: int(i) for key, i in zip(zip(*[x[cand_idx].tolist() for x in r], strict=True), cand_idx.tolist(), strict=True)}
+            r.append(atoms.transformation_id[cand_idx].astype(str))
+        table = {key: int(i) for key, i in zip(zip(*[x.tolist() for x in r], strict=True), cand_idx.tolist(), strict=True)}
         idx.append(np.array([table.get(key, -1) for key in zip(*[x.tolist() for x in q], strict=True)], dtype=np.int64))
     idx1, idx2 = idx
     valid = (idx1 != -1) & (idx2 != -1)

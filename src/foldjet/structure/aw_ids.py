@@ -87,16 +87,26 @@ def _entities(array: Any, level: str, lower_id: str, lower_entity: str, bond_has
     uniq, inverse = np.unique(ids, return_inverse=True)
     order = np.argsort(inverse, kind="stable")
     bounds = np.searchsorted(inverse[order], np.arange(len(uniq) + 1))
+    # every bond belongs to the instance holding both its atoms (bond order kept within an instance)
+    rank = np.empty(len(array), np.int64)
+    rank[order] = np.arange(len(array)) - bounds[inverse[order]]
+    if len(bonds):
+        same = inverse[bonds[:, 0]] == inverse[bonds[:, 1]]
+        sb_all = bonds[same]
+        b_order = np.argsort(inverse[sb_all[:, 0]], kind="stable")
+        sb_all = sb_all[b_order]
+        b_bounds = np.searchsorted(inverse[sb_all[:, 0]], np.arange(len(uniq) + 1))
+    else:
+        sb_all = bonds
+        b_bounds = np.zeros(len(uniq) + 1, np.int64)
     for g in range(len(uniq)):
         atoms = order[bounds[g] : bounds[g + 1]]  # ascending atom indices of this instance
         sub_lower = lower[atoms]
-        local = np.full(len(array), -1, np.int64)
-        local[atoms] = np.arange(len(atoms))
-        sel = (local[bonds[:, 0]] >= 0) & (local[bonds[:, 1]] >= 0) if len(bonds) else np.zeros(0, bool)
-        sb = bonds[sel]
-        nodes, atom_to_node, pairs = _coarse(sub_lower, np.stack((local[sb[:, 0]], local[sb[:, 1]], sb[:, 2]), axis=1) if len(sb) else sb, True)
+        sb = sb_all[b_bounds[g] : b_bounds[g + 1]]
+        nodes, atom_to_node, pairs = _coarse(sub_lower, np.stack((rank[sb[:, 0]], rank[sb[:, 1]], sb[:, 2]), axis=1) if len(sb) else sb, True)
         first = np.unique(atom_to_node, return_index=True)[1]
-        colors = [str(entity[atoms][i]) for i in first]
+        ent = entity[atoms]
+        colors = [str(ent[i]) for i in first]
         key: Any = _wl_key(colors, pairs)
         if bond_hash and len(sb):
             inter = sb[lower[sb[:, 0]] != lower[sb[:, 1]]]
@@ -115,7 +125,8 @@ def add_id_and_entity_annotations(array: Any, overwrite: bool = True, exclude_bo
     n = len(array)
     bonds = array.bonds.as_array() if array.bonds is not None else np.empty((0, 3), np.int64)
     chain = np.asarray(array.chain_id)
-    pn = chain.astype(object)
+    chain_u, chain_inv = np.unique(chain, return_inverse=True)
+    label = chain_u.astype(object)
     nonpoly = np.flatnonzero(~array.is_polymer)
     if len(nonpoly):
         local = np.full(n, -1, np.int64)
@@ -126,13 +137,14 @@ def add_id_and_entity_annotations(array: Any, overwrite: bool = True, exclude_bo
         for comp in _components(len(nodes), pairs):
             joined = ",".join(sorted(str(nodes[i]) for i in comp))
             for i in comp:
-                pn[chain == nodes[i]] = joined
-    pn = np.asarray(pn.astype(str))
+                label[np.searchsorted(chain_u, nodes[i])] = joined
+    pn = np.asarray(label[chain_inv].astype(str))
     array.set_annotation("pn_unit_id", pn)
     nodes, atom_to_node, pairs = _coarse(pn, bonds, True)
-    mol = np.zeros(n, np.int16)
+    node_mol = np.zeros(max(len(nodes), 1), np.int16)
     for k, comp in enumerate(_components(len(nodes), pairs)):
-        mol[np.isin(atom_to_node, comp)] = k
+        node_mol[comp] = k
+    mol = node_mol[atom_to_node] if n else np.zeros(0, np.int16)
     array.set_annotation("molecule_id", mol)
     for level, lower_id, lower_ent, bh in (("chain", "res_id", "res_name", False), ("pn_unit", "chain_id", "chain_entity", True),
                                            ("molecule", "pn_unit_id", "pn_unit_entity", True)):
