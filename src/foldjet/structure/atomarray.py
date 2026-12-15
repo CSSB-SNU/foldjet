@@ -166,14 +166,15 @@ class BondList:
 class AtomArray:
     """Atoms as columns. ``array.coord`` ``[N, 3]``; every other column is an annotation."""
 
-    def __init__(self, length: int) -> None:
+    def __init__(self, length: int, *, _defaults: bool = True) -> None:
         object.__setattr__(self, "_n", int(length))
         object.__setattr__(self, "_annot", {})
-        object.__setattr__(self, "coord", np.full((int(length), 3), np.nan, np.float32))
+        object.__setattr__(self, "coord", np.full((int(length), 3), np.nan, np.float32) if _defaults else None)
         object.__setattr__(self, "bonds", None)
         object.__setattr__(self, "box", None)
-        for name, (dtype, fill) in _DEFAULTS.items():
-            self._annot[name] = np.full(int(length), fill, dtype)
+        if _defaults:
+            for name, (dtype, fill) in _DEFAULTS.items():
+                self._annot[name] = np.full(int(length), fill, dtype)
 
     # -- attribute access: annotations
     def __getattr__(self, name: str) -> np.ndarray:
@@ -236,9 +237,8 @@ class AtomArray:
 
     def copy(self) -> AtomArray:
         """Deep copy."""
-        out = AtomArray(self._n)
+        out = AtomArray(self._n, _defaults=False)
         object.__setattr__(out, "coord", self.coord.copy())
-        out._annot.clear()
         out._annot.update({k: v.copy() for k, v in self._annot.items()})
         object.__setattr__(out, "bonds", None if self.bonds is None else self.bonds.copy())
         object.__setattr__(out, "box", None if self.box is None else self.box.copy())
@@ -253,10 +253,8 @@ class AtomArray:
                 message = "boolean mask has the wrong length"
                 raise IndexError(message)
         coord = self.coord[index]
-        out = AtomArray(len(coord))
+        out = AtomArray(len(coord), _defaults=False)
         object.__setattr__(out, "coord", coord)
-        object.__setattr__(out, "coord", self.coord[index])
-        out._annot.clear()
         out._annot.update({k: v[index] for k, v in self._annot.items()})
         object.__setattr__(out, "bonds", None if self.bonds is None else self.bonds[index])
         object.__setattr__(out, "box", None if self.box is None else self.box.copy())
