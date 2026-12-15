@@ -1810,6 +1810,7 @@ def connected_models(
         held.enter_context(chosen_workers(workers))
         held.enter_context(ccd_by_the_block())
         held.enter_context(_native_cif_serialization())
+        held.enter_context(deterministic_inference())
         if draw:
             held.enter_context(drawn_by_torch())
             held.enter_context(undrawn_weights())
@@ -1841,3 +1842,28 @@ def _native_cif_serialization() -> Iterator[None]:
 
     with fast_cif_serialization():
         yield
+
+
+@contextlib.contextmanager
+def deterministic_inference() -> Iterator[None]:
+    """Run PXDesign's inference with ``seed_everything(seed, deterministic=True)``.
+
+    Upstream's ``pxdesign/runner/inference.py`` seeds every RNG but passes
+    ``deterministic=False``, so ``torch.use_deterministic_algorithms``, ``cudnn.deterministic``
+    and ``CUBLAS_WORKSPACE_CONFIG`` stay off and the same seed gives different designs from run
+    to run (up to ~9 A on the quick start). On at the quick start's N=100, chunk 64: 34.2 s
+    against 33.3 s (median of three interleaved runs, +2.7 %). Off unless
+    ``FOLDJET_DETERMINISTIC=1``; upstream's file is not edited.
+    """
+    if os.environ.get("FOLDJET_DETERMINISTIC") != "1":
+        yield
+        return
+    from pxdesign.runner import inference  # noqa: PLC0415
+
+    original = inference.seed_everything
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    inference.seed_everything = lambda seed, deterministic: original(seed=seed, deterministic=True)  # noqa: ARG005
+    try:
+        yield
+    finally:
+        inference.seed_everything = original
