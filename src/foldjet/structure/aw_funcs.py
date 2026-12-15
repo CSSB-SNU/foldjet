@@ -213,6 +213,7 @@ def _templates() -> dict[str, dict]:
 
 
 _TEMPLATES: dict[str, dict] | None = None
+_PREBUILT: dict[str, Any] = {}
 
 
 def get_empty_ccd_template(ccd_code: str, *, ccd_mirror_path: Any = None, hydrogen_policy: str = "remove",  # noqa: ANN401
@@ -230,12 +231,16 @@ def get_empty_ccd_template(ccd_code: str, *, ccd_mirror_path: Any = None, hydrog
     if entry is None:
         message = f"no native CCD template for {ccd_code!r} (aw_templates.pkl holds the RFD4 vocabulary)"
         raise NotImplementedError(message)
-    out = AtomArray(entry["n"])
-    out.coord = entry["coord"]
-    for name, value in entry["annot"].items():
-        out.set_annotation(name, value.copy())
-    if entry["bonds"] is not None:
-        out.bonds = BondList(entry["n"], entry["bonds"].copy())
+    out = _PREBUILT.get(ccd_code)
+    if out is None:
+        out = AtomArray(entry["n"])
+        out.coord = entry["coord"]
+        for name, value in entry["annot"].items():
+            out.set_annotation(name, value.copy())
+        if entry["bonds"] is not None:
+            out.bonds = BondList(entry["n"], entry["bonds"].copy())
+        _PREBUILT[ccd_code] = out
+    out = out.copy()
     for name, value in res_wise.items():
         if value is not None:
             out.set_annotation(name, np.full(entry["n"], value))
@@ -258,26 +263,53 @@ def default_annotations_and_conditions_from_registry(array: Any, annotations: An
     from foldjet.structure.plus import as_atom_array_plus  # noqa: PLC0415
 
     array = as_atom_array_plus(array)
-    for name in annotations:
+    names = tuple(sorted(annotations))
+    # the generated columns depend on the residue (atoms, chain-level values), not on its numbering: cached per layout
+    skip = {"res_id", "token_id", "atom_id", "original_global_index", "ins_code", "label_seq_id"}
+    cats = array.get_annotation_categories()
+    key = (tuple(array.atom_name.tolist()), names,
+           tuple((k, array.get_annotation(k)[0].item() if len(array) else None) for k in cats
+                 if k not in skip and array.get_annotation(k).ndim == 1))
+    hit = _DEFAULTS_CACHE.get(key)
+    if hit is not None:
+        for name, col in hit.items():
+            array.set_annotation(name, col.copy())
+        return array
+    before = set(cats)
+    for name in names:
         try:
             ensure_annotations(array, name)
         except ValueError as e:
             warnings.warn(f"Failed to generate annotation '{name}': {e}; skipping.", stacklevel=2)
+    _DEFAULTS_CACHE[key] = {n: array.get_annotation(n).copy() for n in array.get_annotation_categories() if n not in before}
     return array
+
+
+_DEFAULTS_CACHE: dict = {}
 
 
 def _fill_missing_standard(arrays: list[Any]) -> list[Any]:
     from foldjet.structure.plus import STANDARD_ANNOTATIONS  # noqa: PLC0415
 
     present = set().union(*(set(a.get_annotation_categories()) for a in arrays))
-    filled = [a.copy() for a in arrays]
+    filled = []
+    copied: dict[int, Any] = {}
+    for a in arrays:  # a piece repeated in the list is copied once
+        if id(a) not in copied:
+            cats = set(a.get_annotation_categories())
+            need = any(not (names := present.intersection((c.full_name, *c.aliases))) <= set() and not names <= cats
+                       for c in STANDARD_ANNOTATIONS if c.n_body == 1)
+            copied[id(a)] = a.copy() if need else a
+        filled.append(copied[id(a)])
     for cls in STANDARD_ANNOTATIONS:
         if cls.n_body != 1:
             continue
         names = present.intersection((cls.full_name, *cls.aliases))
         if not names:
             continue
-        for a in filled:
+        for a in {id(x): x for x in filled}.values():
+            if names <= set(a.get_annotation_categories()):
+                continue  # already carries every name: the value would be set to itself
             value = cls.annotation(a, default="generate")
             for alias in names - {cls.full_name}:
                 a.set_annotation(alias, value)
@@ -421,14 +453,23 @@ def connect_via_residue_names(atoms: Any, inter_residue: bool = True, custom_bon
     starts = atoms.get_residue_starts(add_exclusive_stop=True)
     rows: list[tuple[int, int, int]] = []
     names = atoms.atom_name
+    layouts: dict[Any, np.ndarray] = {}
+    res_names = atoms.res_name
     for i in range(len(starts) - 1):
         s, e = int(starts[i]), int(starts[i + 1])
-        local = names[s:e]
-        for (n1, n2), bt in _bonds_in_residue(str(atoms.res_name[s])).items():
-            for a in np.flatnonzero(local == n1):
-                for b in np.flatnonzero(local == n2):
-                    rows.append((s + int(a), s + int(b), bt))  # noqa: PERF401
-    bonds = BondList(len(atoms), np.array(rows, dtype=np.int64).reshape(-1, 3))
+        key = (str(res_names[s]), tuple(names[s:e].tolist()))
+        local_rows = layouts.get(key)
+        if local_rows is None:
+            where: dict[str, list[int]] = {}
+            for j, nm in enumerate(key[1]):
+                where.setdefault(nm, []).append(j)
+            lr = [(a, b, bt) for (n1, n2), bt in _bonds_in_residue(key[0]).items() for a in where.get(n1, ()) for b in where.get(n2, ())]
+            local_rows = layouts[key] = np.array(lr, dtype=np.int64).reshape(-1, 3)
+        if len(local_rows):
+            chunk = local_rows.copy()
+            chunk[:, :2] += s
+            rows.append(chunk)
+    bonds = BondList(len(atoms), np.concatenate(rows) if rows else np.zeros((0, 3), np.int64))
     if not inter_residue:
         return bonds
     inter: list[tuple[int, int, int]] = []

@@ -1,0 +1,53 @@
+"""Faster stand-ins for two per-token helpers of RFD4's ``copy_generated_coordinates_to_input``.
+
+They are applied to the upstream module right after it is imported (:func:`aw_compat.install`); the results are
+the same as upstream's (checked on the real dumped calls), only the per-token numpy overhead is gone.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+
+def patch_coordinate_transfer(mod: Any) -> None:  # noqa: ANN401
+    original_copy = mod._copy_coords_by_atom_name  # noqa: SLF001
+    original_levels = mod.get_residue_level_annotations
+
+    def copy_coords_by_atom_name(source_array: Any, source_mask: np.ndarray, target_array: Any, target_mask: np.ndarray) -> None:  # noqa: ANN401
+        s_idx, t_idx = np.flatnonzero(source_mask), np.flatnonzero(target_mask)
+        s_names, t_names = source_array.atom_name[s_idx].tolist(), target_array.atom_name[t_idx].tolist()
+        where = {n: i for i, n in enumerate(s_names)}
+        if len(where) != len(s_names) or len(set(t_names)) != len(t_names):
+            original_copy(source_array, source_mask, target_array, target_mask)  # repeated names: upstream's pairing rule
+            return
+        pairs = [(i, where[n]) for i, n in enumerate(t_names) if n in where]
+        if pairs:
+            ti, si = zip(*pairs, strict=True)
+            target_array.coord[t_idx[list(ti)]] = source_array.coord[s_idx[list(si)]]
+
+    def get_residue_level_annotations(atom_array: Any, token_mask: np.ndarray, annotations_to_exclude: Any = None) -> dict:  # noqa: ANN401
+        if annotations_to_exclude is None:
+            return original_levels(atom_array, token_mask, annotations_to_exclude)
+        idx = np.flatnonzero(token_mask)
+        out = {}
+        for annot in set(atom_array.get_annotation_categories(n_body=1)) - annotations_to_exclude:
+            values = atom_array.get_annotation(annot)[idx]
+            if values.ndim > 1:
+                continue
+            first = values[0] if len(values) else None
+            if len(values) == 0:
+                continue
+            same = values == first
+            if values.dtype.kind == "f":
+                same = same | (np.isnan(values) & np.isnan(first))
+            if same.all():
+                out[annot] = first
+        return out
+
+    mod._copy_coords_by_atom_name = copy_coords_by_atom_name  # noqa: SLF001
+    mod.get_residue_level_annotations = get_residue_level_annotations
+
+
+PATCHES = {"rfproteina.utils.coordinate_transfer": patch_coordinate_transfer}

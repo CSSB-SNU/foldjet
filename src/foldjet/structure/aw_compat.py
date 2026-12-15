@@ -24,6 +24,8 @@ import typing
 from collections.abc import Callable
 from typing import Any
 
+from foldjet.structure.aw_patches import PATCHES
+
 PREFIXES = ("atomworks", "biotite")
 # module name -> callable returning {attribute: object}; filled by ``provide`` (see aw_providers).
 PROVIDERS: dict[str, Callable[[], dict[str, Any]]] = {}
@@ -114,6 +116,8 @@ def install() -> None:
             raise RuntimeError(message)
     if _FINDER not in sys.meta_path:
         sys.meta_path.insert(0, _FINDER)
+    if _PATCH_FINDER not in sys.meta_path:
+        sys.meta_path.insert(1, _PATCH_FINDER)
     importlib.import_module("foldjet.structure.aw_providers")
     from foldjet.structure.aw_ccd import default_components_path  # noqa: PLC0415
 
@@ -131,3 +135,27 @@ def real_packages_loaded() -> list[str]:
         for n, m in sys.modules.items()
         if n.split(".")[0] in PREFIXES and m is not None and not getattr(m, "__fj_native__", False)
     )
+
+
+class _PatchFinder(importlib.abc.MetaPathFinder):
+    """Runs a stand-in patch on selected upstream modules right after they are imported (never the real atomworks/biotite)."""
+
+    def find_spec(self, name: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:  # noqa: ANN401
+        patch = PATCHES.get(name)
+        if patch is None:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        loader = spec.loader
+        original = loader.exec_module
+
+        def exec_module(module: types.ModuleType) -> None:
+            original(module)
+            patch(module)
+
+        loader.exec_module = exec_module  # type: ignore[method-assign]
+        return spec
+
+
+_PATCH_FINDER = _PatchFinder()
