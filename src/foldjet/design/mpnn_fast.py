@@ -198,9 +198,15 @@ class FastReader:
                 except Exception as error:  # noqa: BLE001  (reported per file)
                     self._tell(write_end, index, -1, _ERROR, f"{type(error).__name__}: {error}")
                     continue
-                slot = mine[turn % len(mine)]
-                while flag[slot]:
-                    time.sleep(5e-5)
+                slot = -1
+                while slot < 0:  # any free slot of this helper's pool (a held one must not block the rest)
+                    for step in range(len(mine)):
+                        candidate = mine[(turn + step) % len(mine)]
+                        if not flag[candidate]:
+                            slot = candidate
+                            break
+                    else:
+                        time.sleep(5e-5)
                 try:
                     rows = _fill(self.arena, slot, structure, name, seed=self._seed, chains=self._chains)
                 except (ValueError, RuntimeError) as error:
