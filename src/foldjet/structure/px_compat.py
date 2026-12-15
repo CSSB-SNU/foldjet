@@ -733,3 +733,972 @@ def vectors_from_unitcell(len_a: float, len_b: float, len_c: float, alpha: float
     return box
 
 
+# ---------------------------------------------------------------------------------------------
+# 3. CIF containers (biotite.structure.io.pdbx) and the pdbx.convert helpers
+# ---------------------------------------------------------------------------------------------
+
+
+class InvalidFileError(Exception):
+    """``biotite.InvalidFileError``."""
+
+
+class BadStructureError(Exception):
+    """``biotite.structure.BadStructureError``."""
+
+
+class MaskValue(IntEnum):
+    PRESENT = 0
+    INAPPLICABLE = 1
+    MISSING = 2
+
+
+def _arrayfy(data: object) -> np.ndarray:
+    if not isinstance(data, (list, tuple, np.ndarray)) or isinstance(data, str):
+        data = [data]
+    elif len(data) == 0:
+        message = "Array must contain at least one element"
+        raise ValueError(message)
+    return np.asarray(data)
+
+
+_PX_READY = []
+
+
+def _px_lib():  # noqa: ANN202
+    """The native library with the ``fj_px_*`` prototypes set (once)."""
+    import ctypes as C  # noqa: N812, PLC0415
+
+    from foldjet.structure._lib import lib  # noqa: PLC0415
+
+    dll = lib()
+    if not _PX_READY:
+        vp, sz = C.c_void_p, C.c_size_t
+        dll.fj_px_span_info.argtypes = [vp, vp, sz, vp, vp, vp]
+        dll.fj_px_span_info.restype = None
+        dll.fj_px_span_ucs4.argtypes = [vp, vp, sz, vp, C.c_int64]
+        dll.fj_px_span_ucs4.restype = None
+        _PX_READY.append(True)
+    return dll
+
+
+def _fix_text(value: str) -> str:
+    """A multi-line text field as the reference parser hands it over: lines are stripped (the first one only
+    at its end), empty lines and lines starting with ``#`` are dropped."""
+    lines = value.split("\n")
+    out = [lines[0].rstrip()]
+    out.extend(line.strip() for line in lines[1:] if line.strip() and line[0] != "#")
+    return "\n".join(out)
+
+
+def _native_strings(block: object, category: str, item: str) -> np.ndarray:
+    """One column of a natively parsed block as a numpy ``U`` array (``?`` / ``.`` kept)."""
+    import ctypes as C  # noqa: N812, PLC0415
+
+    from foldjet.structure._lib import ptr  # noqa: PLC0415
+
+    spans = block.spans(category, item)
+    n = len(spans)
+    if n == 0:
+        return np.zeros(0, "U1")
+    dll = _px_lib()
+    buf = block._buf  # noqa: SLF001
+    maxlen, nonascii, has_nl = C.c_int64(), C.c_int32(), C.c_int32()
+    dll.fj_px_span_info(buf.address, ptr(spans), n, C.byref(maxlen), C.byref(nonascii), C.byref(has_nl))
+    if nonascii.value or has_nl.value:
+        values = [C.string_at(buf.address + int(s["off"]), int(s["len"]) & 0x3FFFFFFF).decode() for s in spans]
+        if has_nl.value:
+            values = [_fix_text(v) if "\n" in v else v for v in values]
+        return np.array(values)
+    width = max(1, maxlen.value)
+    out = np.empty(n, f"U{width}")
+    dll.fj_px_span_ucs4(buf.address, ptr(spans), n, out.ctypes.data, width)
+    return out
+
+
+class CIFData:
+    def __init__(self, array: object, dtype: object = None) -> None:
+        self._array = _arrayfy(array)
+        if np.issubdtype(self._array.dtype, np.object_):
+            message = "Object arrays are not supported"
+            raise ValueError(message)
+        if dtype is not None:
+            self._array = self._array.astype(dtype)
+
+    @property
+    def array(self) -> np.ndarray:
+        return self._array
+
+    def __len__(self) -> int:
+        return len(self._array)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, type(self)) and np.array_equal(self._array, other._array)
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class CIFColumn:
+    def __init__(self, data: object, mask: object = None) -> None:
+        if not isinstance(data, CIFData):
+            data = CIFData(data, str)
+        if mask is None:
+            mask = np.full(len(data), MaskValue.PRESENT, dtype=np.uint8)
+            mask[data.array == "."] = MaskValue.INAPPLICABLE
+            mask[data.array == "?"] = MaskValue.MISSING
+            mask = None if np.all(mask == MaskValue.PRESENT) else CIFData(mask)
+        else:
+            if not isinstance(mask, CIFData):
+                mask = CIFData(mask, np.uint8)
+            if len(mask) != len(data):
+                message = f"Data has length {len(data)}, but mask has length {len(mask)}"
+                raise IndexError(message)
+        self._data = data
+        self._mask = mask
+
+    @property
+    def data(self) -> CIFData:
+        return self._data
+
+    @property
+    def mask(self) -> CIFData | None:
+        return self._mask
+
+    def as_item(self) -> str:
+        if self._mask is None:
+            return self._data.array.item()
+        mask = self._mask.array.item()
+        if mask == MaskValue.PRESENT:
+            item = self._data.array.item()
+            if isinstance(item, float):
+                return f"{item:.3f}"
+            return str(item)
+        if mask == MaskValue.INAPPLICABLE:
+            return "."
+        return "?"
+
+    def as_array(self, dtype: object = str, masked_value: object = None) -> np.ndarray:
+        if self._mask is None:
+            return self._data.array.astype(dtype, copy=False)
+        if np.issubdtype(dtype, np.str_):
+            if np.issubdtype(self._data.array.dtype, np.floating):
+                array = np.array([f"{e:.3f}" for e in self._data.array], dtype=dtype)
+            else:
+                array = self._data.array.astype(dtype, copy=True)
+            fill_inapplicable = "." if masked_value is None else masked_value
+            fill_missing = "?" if masked_value is None else masked_value
+            array[self._mask.array == MaskValue.INAPPLICABLE] = fill_inapplicable
+            array[self._mask.array == MaskValue.MISSING] = fill_missing
+            return array
+        if masked_value is None:
+            array = np.zeros(len(self._data), dtype=dtype)
+        else:
+            array = np.full(len(self._data), masked_value, dtype=dtype)
+        present = self._mask.array == MaskValue.PRESENT
+        array[present] = self._data.array[present].astype(dtype)
+        return array
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, type(self)) and self._data == other._data and self._mask == other._mask
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+def _escape(value: str) -> str:
+    if "\n" in value or ("'" in value and '"' in value):
+        return "\n;" + value + "\n;\n"
+    if len(value) == 0:
+        return "''"
+    if value[0] == "_":
+        return "'" + value + "'"
+    if "'" in value:
+        return '"' + value + '"'
+    if '"' in value or " " in value or "\t" in value:
+        return "'" + value + "'"
+    return value
+
+
+class CIFCategory(MutableMapping):
+    """A category: named columns, from a dict or (when read) lazily from the native parse of a block."""
+
+    def __init__(self, columns: dict | None = None, name: str | None = None, *, _native: tuple | None = None) -> None:
+        self._name = name
+        self._native = _native  # (CifBlock, category name, [item names])
+        self._row_count = None
+        if _native is not None:
+            self._columns: dict[str, CIFColumn] = {}
+        elif columns is None:
+            self._columns = {}
+        else:
+            self._columns = {k: (c if isinstance(c, CIFColumn) else CIFColumn(c)) for k, c in columns.items()}
+
+    # -- native-backed storage
+    def _materialise(self) -> None:
+        if self._native is not None:
+            block, cat, items = self._native
+            self._columns = {k: self._columns[k] if k in self._columns else CIFColumn(_native_strings(block, cat, k)) for k in items}
+            self._native = None
+
+    @property
+    def name(self) -> str | None:
+        return self._name
+
+    @name.setter
+    def name(self, name: str) -> None:
+        self._name = name
+
+    @property
+    def row_count(self) -> int:
+        if self._row_count is None:
+            if self._native is not None:
+                block, cat, _ = self._native
+                self._row_count = block.nrows(cat)
+            else:
+                self._row_count = len(next(iter(self.values())))
+        return self._row_count
+
+    # -- mapping
+    def __getitem__(self, key: str) -> CIFColumn:
+        col = self._columns.get(key)
+        if col is not None:
+            return col
+        if self._native is not None and key in self._native[2]:
+            block, cat, _ = self._native
+            col = CIFColumn(_native_strings(block, cat, key))
+            self._columns[key] = col
+            return col
+        raise KeyError(key)
+
+    def __setitem__(self, key: str, column: object) -> None:
+        self._materialise()
+        if not isinstance(column, CIFColumn):
+            column = CIFColumn(column)
+        self._columns[key] = column
+
+    def __delitem__(self, key: str) -> None:
+        self._materialise()
+        if len(self._columns) == 1:
+            message = "At least one column must remain"
+            raise ValueError(message)
+        del self._columns[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._native[2] if self._native is not None else self._columns)
+
+    def __len__(self) -> int:
+        return len(self._native[2]) if self._native is not None else len(self._columns)
+
+    def __contains__(self, key: object) -> bool:
+        if self._native is not None:
+            return key in self._native[2]
+        return key in self._columns
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, type(self)) or set(self.keys()) != set(other.keys()):
+            return False
+        return all(self[k] == other[k] for k in self.keys())
+
+    __hash__ = None  # type: ignore[assignment]
+
+    # -- text
+    def serialize(self) -> str:
+        if self._name is None:
+            message = "Category name is required"
+            raise ValueError(message)
+        self._materialise()
+        if not self._columns:
+            message = "At least one column is required"
+            raise ValueError(message)
+        for column_name, column in self.items():
+            if self._row_count is None:
+                self._row_count = len(column)
+            elif len(column) != self._row_count:
+                message = (
+                    f"All columns must have the same length, but '{column_name}' has length {len(column)}, "
+                    f"while the first column has row_count {self._row_count}"
+                )
+                raise ValueError(message)
+        if self._row_count == 0:
+            message = "At least one row is required"
+            raise ValueError(message)
+        lines = self._serialize_single() if self._row_count == 1 else self._serialize_looped()
+        lines.append("")
+        return "\n".join(lines)
+
+    def _serialize_single(self) -> list[str]:
+        keys = ["_" + self._name + "." + name for name in self.keys()]
+        req_len = max(len(key) for key in keys) + 3
+        return [(key.ljust(req_len) + _escape(column.as_item())).strip() for key, column in zip(keys, self.values(), strict=True)]
+
+    def _serialize_looped(self) -> list[str]:
+        from foldjet.structure.biotite_speed import serialize_looped_native  # noqa: PLC0415
+
+        lines = serialize_looped_native(self)
+        if lines is not None:
+            return lines
+        key_lines = ["_" + self._name + "." + key + " " for key in self.keys()]
+        arrays = [np.array([_escape(e) for e in column.as_array(str)]) for column in self.values()]
+        widths = [a.dtype.itemsize // 4 + 1 for a in arrays]
+        value_lines = []
+        for i in range(self._row_count):
+            line = "".join(a[i].ljust(widths[j]) for j, a in enumerate(arrays))
+            value_lines.append(line.strip())
+        return ["loop_", *key_lines, *value_lines]
+
+
+class CIFBlock(MutableMapping):
+    def __init__(self, categories: dict | None = None, *, _native: object = None) -> None:
+        self._native = _native  # CifBlock
+        self._categories: dict[str, CIFCategory] = {} if categories is None else categories
+        self._names: list[str] | None = list(_native.categories()) if _native is not None else None
+
+    def _materialise(self) -> None:
+        if self._names is not None:
+            self._categories = {k: self[k] for k in self._names}
+            self._names = None
+            self._native = None
+
+    def serialize(self) -> str:
+        self._materialise()
+        parts = []
+        for name, category in self._categories.items():
+            category.name = name
+            parts.append(category.serialize())
+            parts.append("#\n")
+        return "".join(parts)
+
+    def __getitem__(self, key: str) -> CIFCategory:
+        cat = self._categories.get(key)
+        if cat is not None:
+            return cat
+        if self._names is not None and key in self._names:
+            cat = CIFCategory(None, key, _native=(self._native, key, self._native.items(key)))
+            self._categories[key] = cat
+            return cat
+        raise KeyError(key)
+
+    def __setitem__(self, key: str, category: CIFCategory) -> None:
+        if not isinstance(category, CIFCategory):
+            message = f"Expected 'CIFCategory', but got '{type(category).__name__}'"
+            raise TypeError(message)
+        if self._names is not None:
+            self._materialise()
+        category.name = key
+        self._categories[key] = category
+
+    def __delitem__(self, key: str) -> None:
+        self._materialise()
+        del self._categories[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names if self._names is not None else self._categories)
+
+    def __len__(self) -> int:
+        return len(self._names) if self._names is not None else len(self._categories)
+
+    def __contains__(self, key: object) -> bool:
+        if self._names is not None:
+            return key in self._names
+        return key in self._categories
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, type(self)) or set(self.keys()) != set(other.keys()):
+            return False
+        return all(self[k] == other[k] for k in self.keys())
+
+    __hash__ = None  # type: ignore[assignment]
+
+
+class CIFFile(MutableMapping):
+    def __init__(self, blocks: dict | None = None, *, _lazy: tuple | None = None) -> None:
+        self._blocks: dict[str, CIFBlock] = {} if blocks is None else blocks
+        self._lazy = _lazy  # (_Buffer, {name: ordinal})
+
+    @property
+    def lines(self) -> list[str]:
+        return self.serialize().splitlines()
+
+    @property
+    def block(self) -> CIFBlock:
+        if len(self) != 1:
+            message = "There are multiple blocks in the file"
+            raise ValueError(message)
+        return self[next(iter(self))]
+
+    @classmethod
+    def read(cls, file: object) -> CIFFile:
+        if isinstance(file, (str, bytes, __import__("os").PathLike)):
+            with open(file) as handle:  # noqa: PTH123
+                text = handle.read()
+        else:
+            if not hasattr(file, "read") or isinstance(file.read(0), bytes):
+                message = "A file opened in 'text' mode is required"
+                raise TypeError(message)
+            text = file.read()
+        return cls.deserialize(text)
+
+    @classmethod
+    def deserialize(cls, text: str) -> CIFFile:
+        import ctypes as C  # noqa: N812, PLC0415
+
+        from foldjet.structure._lib import lib, ptr  # noqa: PLC0415
+        from foldjet.structure.io import _Buffer  # noqa: PLC0415
+
+        buf = _Buffer(text.encode())
+        count = lib().fj_block_index(buf.address, buf.size, 1, None, None, 0) if buf.size else 0
+        starts = np.empty(count, np.uint64)
+        lengths = np.empty(count, np.uint32)
+        if count:
+            lib().fj_block_index(buf.address, buf.size, 1, ptr(starts), ptr(lengths), count)
+        names = [C.string_at(buf.address + int(s) + 5, int(n)).decode() for s, n in zip(starts, lengths, strict=True)]
+        out = cls({}, _lazy=(buf, {n: i for i, n in enumerate(names)}))
+        out._order = names  # noqa: SLF001
+        return out
+
+    def serialize(self) -> str:
+        parts = []
+        for name in self:
+            parts.append("data_" + name + "\n")
+            parts.append("#\n")
+            parts.append(self[name].serialize())
+        parts.append("")
+        return "".join(parts)
+
+    def write(self, file: object) -> None:
+        if isinstance(file, (str, bytes, __import__("os").PathLike)):
+            with open(file, "w") as handle:  # noqa: PTH123
+                handle.write(self.serialize())
+        else:
+            file.write(self.serialize())
+
+    def __getitem__(self, key: str) -> CIFBlock:
+        block = self._blocks.get(key)
+        if block is not None:
+            return block
+        if self._lazy is not None and key in self._lazy[1]:
+            from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+
+            buf, where = self._lazy
+            block = CIFBlock(None, _native=read_cif_block(b"", block=where[key], buffer=buf))
+            self._blocks[key] = block
+            return block
+        raise KeyError(key)
+
+    def __setitem__(self, key: str, block: CIFBlock) -> None:
+        if not isinstance(block, CIFBlock):
+            message = f"Expected 'CIFBlock', but got '{type(block).__name__}'"
+            raise TypeError(message)
+        self._blocks[key] = block
+
+    def __delitem__(self, key: str) -> None:
+        self._blocks.pop(key, None)
+        if self._lazy is not None:
+            self._lazy[1].pop(key, None)
+            self._order.remove(key)
+
+    def __iter__(self) -> Iterator[str]:
+        if self._lazy is not None:
+            yield from (n for n in self._order if n in self._lazy[1])
+            yield from (n for n in self._blocks if n not in self._lazy[1])
+        else:
+            yield from self._blocks
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._blocks or (self._lazy is not None and key in self._lazy[1])
+
+
+PDBX_COVALENT_TYPES = [
+    "covale",
+    "covale_base",
+    "covale_phosphate",
+    "covale_sugar",
+    "disulf",
+    "modres",
+    "modres_link",
+    "metalc",
+]
+PDBX_BOND_ORDER_TO_TYPE = {
+    "": BondType.ANY,
+    "sing": BondType.SINGLE,
+    "doub": BondType.DOUBLE,
+    "trip": BondType.TRIPLE,
+    "quad": BondType.QUADRUPLE,
+}
+PDBX_BOND_TYPE_TO_ORDER = {
+    BondType.ANY: "",
+    BondType.SINGLE: "sing",
+    BondType.DOUBLE: "doub",
+    BondType.TRIPLE: "trip",
+    BondType.QUADRUPLE: "quad",
+    BondType.AROMATIC_SINGLE: "sing",
+    BondType.AROMATIC_DOUBLE: "doub",
+    BondType.AROMATIC_TRIPLE: "trip",
+}
+COMP_BOND_ORDER_TO_TYPE = {
+    ("SING", "N"): BondType.SINGLE,
+    ("DOUB", "N"): BondType.DOUBLE,
+    ("TRIP", "N"): BondType.TRIPLE,
+    ("QUAD", "N"): BondType.QUADRUPLE,
+    ("SING", "Y"): BondType.AROMATIC_SINGLE,
+    ("DOUB", "Y"): BondType.AROMATIC_DOUBLE,
+    ("TRIP", "Y"): BondType.AROMATIC_TRIPLE,
+}
+COMP_BOND_TYPE_TO_ORDER = {bond_type: order for order, bond_type in COMP_BOND_ORDER_TO_TYPE.items()}
+
+
+def unitcell_from_vectors(box: np.ndarray) -> tuple:
+    a, b, c = box[0], box[1], box[2]
+    len_a, len_b, len_c = np.linalg.norm(a), np.linalg.norm(b), np.linalg.norm(c)
+    alpha = np.arccos(np.dot(b, c) / (len_b * len_c))
+    beta = np.arccos(np.dot(a, c) / (len_a * len_c))
+    gamma = np.arccos(np.dot(a, b) / (len_a * len_b))
+    return len_a, len_b, len_c, alpha, beta, gamma
+
+
+def get_segment_starts_for(starts: np.ndarray, indices: np.ndarray) -> np.ndarray:
+    indices = np.asarray(indices)
+    length = starts[-1]
+    starts = starts[:-1]
+    if (indices < 0).any():
+        message = "This function does not support negative indices"
+        raise ValueError(message)
+    if (indices >= length).any():
+        index = np.min(np.where(indices >= length)[0])
+        message = f"Index {index} is out of range for an atom array with length {length}"
+        raise ValueError(message)
+    return starts[np.searchsorted(starts, indices, side="right") - 1]
+
+
+def get_residue_starts_for(array: AtomArray, indices: np.ndarray) -> np.ndarray:
+    return get_segment_starts_for(get_residue_starts(array, add_exclusive_stop=True), indices)
+
+
+def _filter(category: CIFCategory, index: object) -> CIFCategory:
+    return CIFCategory(
+        {
+            key: CIFColumn(
+                CIFData(column.data.array[index]),
+                CIFData(column.mask.array[index]) if column.mask is not None else None,
+            )
+            for key, column in category.items()
+        }
+    )
+
+
+def _get_or_fallback(category: CIFCategory, key: str, fallback_key: str) -> CIFColumn:
+    if key not in category:
+        import warnings  # noqa: PLC0415
+
+        warnings.warn(
+            f"Attribute '{key}' not found within 'atom_site' category. The fallback attribute '{fallback_key}' will be used instead",
+            UserWarning,
+            stacklevel=2,
+        )
+        try:
+            return category[fallback_key]
+        except KeyError as key_exc:
+            message = f"Fallback attribute '{fallback_key}' not found within 'atom_site' category"
+            raise InvalidFileError(message) from key_exc
+    return category[key]
+
+
+def _fill_annotations(array: AtomArray, atom_site: CIFCategory, extra_fields: set, use_author_fields: bool) -> None:
+    prefix, alt_prefix = ("auth", "label") if use_author_fields else ("label", "auth")
+    array.set_annotation("chain_id", _get_or_fallback(atom_site, f"{prefix}_asym_id", f"{alt_prefix}_asym_id").as_array(str))
+    array.set_annotation("res_id", _get_or_fallback(atom_site, f"{prefix}_seq_id", f"{alt_prefix}_seq_id").as_array(int, -1))
+    array.set_annotation("ins_code", atom_site["pdbx_PDB_ins_code"].as_array(str, ""))
+    array.set_annotation("res_name", _get_or_fallback(atom_site, f"{prefix}_comp_id", f"{alt_prefix}_comp_id").as_array(str))
+    array.set_annotation("hetero", atom_site["group_PDB"].as_array(str) == "HETATM")
+    array.set_annotation("atom_name", _get_or_fallback(atom_site, f"{prefix}_atom_id", f"{alt_prefix}_atom_id").as_array(str))
+    array.set_annotation("element", atom_site["type_symbol"].as_array(str))
+    if "atom_id" in extra_fields:
+        array.set_annotation("atom_id", atom_site["id"].as_array(int))
+        extra_fields.remove("atom_id")
+    if "b_factor" in extra_fields:
+        array.set_annotation("b_factor", atom_site["B_iso_or_equiv"].as_array(float))
+        extra_fields.remove("b_factor")
+    if "occupancy" in extra_fields:
+        array.set_annotation("occupancy", atom_site["occupancy"].as_array(float))
+        extra_fields.remove("occupancy")
+    if "charge" in extra_fields:
+        array.set_annotation("charge", atom_site["pdbx_formal_charge"].as_array(int, 0))
+        extra_fields.remove("charge")
+    for field in extra_fields:
+        array.set_annotation(field, atom_site[field].as_array(str))
+
+
+def _get_struct_conn_col_name(col_name: str, partner: int) -> str:
+    if col_name == "label_alt_id":
+        return f"pdbx_ptnr{partner}_label_alt_id"
+    if col_name.startswith("pdbx_"):
+        return f"pdbx_ptnr{partner}_{col_name[5:]}"
+    return f"ptnr{partner}_{col_name}"
+
+
+def _find_matches(query_arrays: list, reference_arrays: list) -> np.ndarray:
+    """For each query row the index of the reference row equal in every column (-1: none); two matches raise."""
+    n_query = len(query_arrays[0])
+    n_ref = len(reference_arrays[0])
+    # one integer key per row of each side, built column by column on the joint value codes
+    key_q = np.zeros(n_query, np.int64)
+    key_r = np.zeros(n_ref, np.int64)
+    for query, reference in zip(query_arrays, reference_arrays, strict=True):
+        both = np.concatenate([query, reference]) if query.dtype == reference.dtype else np.concatenate([query.astype(reference.dtype), reference])
+        _, codes = np.unique(both, return_inverse=True)
+        codes = codes.reshape(-1)
+        width = int(codes.max()) + 1 if len(codes) else 1
+        key = np.concatenate([key_q, key_r]) * width + codes
+        _, joint = np.unique(key, return_inverse=True)
+        joint = joint.reshape(-1)
+        key_q, key_r = joint[:n_query].astype(np.int64), joint[n_query:].astype(np.int64)
+    order = np.argsort(key_r, kind="stable")
+    sorted_r = key_r[order]
+    left = np.searchsorted(sorted_r, key_q, side="left")
+    right = np.searchsorted(sorted_r, key_q, side="right")
+    count = right - left
+    if np.any(count > 1):
+        ambiguous = int(np.where(count > 1)[0][0])
+        message = (
+            f"The covalent bond in the 'struct_conn' category at index {ambiguous} cannot be unambiguously "
+            f"assigned to atoms in the 'atom_site' category"
+        )
+        raise InvalidFileError(message)
+    out = np.full(n_query, -1, dtype=int)
+    hit = count == 1
+    out[hit] = order[left[hit]]
+    return out
+
+
+def _parse_inter_residue_bonds(atom_site: CIFCategory, struct_conn: CIFCategory) -> BondList:
+    identity = "1_555"
+    columns = [
+        "label_asym_id",
+        "label_comp_id",
+        "label_seq_id",
+        "label_atom_id",
+        "label_alt_id",
+        "auth_asym_id",
+        "auth_comp_id",
+        "auth_seq_id",
+        "pdbx_PDB_ins_code",
+    ]
+    covale_mask = np.isin(struct_conn["conn_type_id"].as_array(str), PDBX_COVALENT_TYPES)
+    if "ptnr1_symmetry" in struct_conn:
+        covale_mask &= struct_conn["ptnr1_symmetry"].as_array(str, identity) == identity
+    if "ptnr2_symmetry" in struct_conn:
+        covale_mask &= struct_conn["ptnr2_symmetry"].as_array(str, identity) == identity
+    atom_indices = [None, None]
+    for i in range(2):
+        reference_arrays = []
+        query_arrays = []
+        for col_name in columns:
+            sc_name = _get_struct_conn_col_name(col_name, i + 1)
+            if col_name not in atom_site or sc_name not in struct_conn:
+                continue
+            reference = atom_site[col_name].as_array()
+            dtype = reference.dtype
+            query = struct_conn[sc_name].as_array(dtype)
+            if np.issubdtype(reference.dtype, str):
+                reference[reference == "?"] = "."
+                query[query == "?"] = "."
+            reference_arrays.append(reference)
+            query_arrays.append(query[covale_mask])
+        atom_indices[i] = _find_matches(query_arrays, reference_arrays)
+    first, second = atom_indices
+    exists = (first != -1) & (second != -1)
+    first, second = first[exists], second[exists]
+    bond_order = struct_conn["pdbx_value_order"].as_array(str, "")
+    bond_order = bond_order[covale_mask][exists]
+    bond_types = [PDBX_BOND_ORDER_TO_TYPE[order] for order in bond_order]
+    return BondList(atom_site.row_count, np.stack([first, second, bond_types], axis=-1))
+
+
+def _get_model_starts(model_array: np.ndarray) -> np.ndarray:
+    _, indices = np.unique(model_array, return_index=True)
+    indices.sort()
+    return indices
+
+
+def _filter_model(atom_site: CIFCategory, model_starts: np.ndarray, model: int) -> CIFCategory:
+    model_starts = np.append(model_starts, [atom_site.row_count])
+    model_index = model - 1
+    return _filter(atom_site, slice(model_starts[model_index], model_starts[model_index + 1]))
+
+
+def _get_box(block: CIFBlock) -> np.ndarray | None:
+    cell = block.get("cell")
+    if cell is None:
+        return None
+    try:
+        len_a, len_b, len_c = (float(cell[length].as_item()) for length in ["length_a", "length_b", "length_c"])
+        alpha, beta, gamma = (np.deg2rad(float(cell[angle].as_item())) for angle in ["angle_alpha", "angle_beta", "angle_gamma"])
+    except ValueError:
+        return None
+    return vectors_from_unitcell(len_a, len_b, len_c, alpha, beta, gamma)
+
+
+def _apply_transformations(structure: AtomArray, transformation_dict: dict, operations: list) -> AtomArray:
+    assembly_coord = np.zeros((len(operations), *structure.coord.shape))
+    for i, operation in enumerate(operations):
+        coord = structure.coord
+        for op_step in operation:
+            rotation_matrix, translation_vector = transformation_dict[op_step]
+            coord = matrix_rotate(coord, rotation_matrix)
+            coord += translation_vector
+        assembly_coord[i] = coord
+    return repeat(structure, assembly_coord)
+
+
+def _get_transformations(struct_oper: CIFCategory) -> dict:
+    transformation_dict = {}
+    for index, id_ in enumerate(struct_oper["id"].as_array(str)):
+        rotation_matrix = np.array([[struct_oper[f"matrix[{i}][{j}]"].as_array(float)[index] for j in (1, 2, 3)] for i in (1, 2, 3)])
+        translation_vector = np.array([struct_oper[f"vector[{i}]"].as_array(float)[index] for i in (1, 2, 3)])
+        transformation_dict[id_] = (rotation_matrix, translation_vector)
+    return transformation_dict
+
+
+def _parse_operation_expression(expression: str) -> list:
+    steps = [e for e in expression.replace(")", "").split("(") if len(e) > 0]
+    steps.reverse()
+    operations = []
+    for one_step_expr in steps:
+        ids = []
+        for expr in one_step_expr.split(","):
+            if "-" in expr:
+                first, last = expr.split("-")
+                ids.extend([str(i) for i in range(int(first), int(last) + 1)])
+            else:
+                ids.append(expr)
+        operations.append(ids)
+    return list(itertools.product(*operations))
+
+
+def _determine_entity_id(chain_id: np.ndarray) -> np.ndarray:
+    entity_id = np.zeros(len(chain_id), dtype=int)
+    translation: dict = {}
+    next_id = 1
+    for i in range(len(chain_id)):
+        try:
+            entity_id[i] = translation[chain_id[i]]
+        except KeyError:
+            translation[chain_id[i]] = next_id
+            entity_id[i] = next_id
+            next_id += 1
+    return entity_id
+
+
+def _filter_bonds(array: AtomArray, connection: str) -> np.ndarray:
+    bond_array = array.bonds.as_array()
+    r1, r2 = get_residue_starts_for(array, bond_array[:, :2].flatten()).reshape(-1, 2).T
+    if connection == "intra":
+        return bond_array[r1 == r2]
+    if connection == "inter":
+        return bond_array[r1 != r2]
+    message = "Invalid 'connection' option"
+    raise ValueError(message)
+
+
+def _set_inter_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCategory | None:
+    columns = ["label_asym_id", "label_comp_id", "label_seq_id", "label_atom_id", "pdbx_PDB_ins_code"]
+    bond_array = _filter_bonds(array, "inter")
+    if len(bond_array) == 0:
+        return None
+    struct_conn = CIFCategory()
+    struct_conn["id"] = np.arange(1, len(bond_array) + 1)
+    struct_conn["conn_type_id"] = np.full(len(bond_array), "covale")
+    struct_conn["pdbx_value_order"] = CIFColumn(
+        np.array([PDBX_BOND_TYPE_TO_ORDER[btype] for btype in bond_array[:, 2]]),
+        np.where(bond_array[:, 2] == BondType.ANY, MaskValue.MISSING, MaskValue.PRESENT),
+    )
+    for col_name in columns:
+        annot = atom_site[col_name].as_array()
+        for i in range(2):
+            struct_conn[_get_struct_conn_col_name(col_name, i + 1)] = annot[bond_array[:, i]]
+    return struct_conn
+
+
+def _set_intra_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCategory | None:
+    if (array.res_name == "").any():
+        message = "Structure contains atoms with empty residue name, but it is required to write intra-residue bonds"
+        raise BadStructureError(message)
+    if (array.atom_name == "").any():
+        message = "Structure contains atoms with empty atom name, but it is required to write intra-residue bonds"
+        raise BadStructureError(message)
+    bond_array = _filter_bonds(array, "intra")
+    if len(bond_array) == 0:
+        return None
+    value_order = np.zeros(len(bond_array), dtype="U4")
+    aromatic_flag = np.zeros(len(bond_array), dtype="U1")
+    for i, bond_type in enumerate(bond_array[:, 2]):
+        if bond_type == BondType.ANY:
+            continue
+        order, aromatic = COMP_BOND_TYPE_TO_ORDER[bond_type]
+        value_order[i] = order
+        aromatic_flag[i] = aromatic
+    any_mask = bond_array[:, 2] == BondType.ANY
+    atom_id_1 = array.atom_name[bond_array[:, 0]]
+    atom_id_2 = array.atom_name[bond_array[:, 1]]
+    comp_id = array.res_name[bond_array[:, 0]]
+    _, unique_indices = np.unique(np.stack([comp_id, atom_id_1, atom_id_2], axis=-1), axis=0, return_index=True)
+    unique_indices.sort()
+    chem_comp_bond = CIFCategory()
+    n_bonds = len(unique_indices)
+    chem_comp_bond["pdbx_ordinal"] = np.arange(1, n_bonds + 1, dtype=np.int32)
+    chem_comp_bond["comp_id"] = comp_id[unique_indices]
+    chem_comp_bond["atom_id_1"] = atom_id_1[unique_indices]
+    chem_comp_bond["atom_id_2"] = atom_id_2[unique_indices]
+    chem_comp_bond["value_order"] = CIFColumn(
+        value_order[unique_indices], np.where(any_mask[unique_indices], MaskValue.MISSING, MaskValue.PRESENT)
+    )
+    chem_comp_bond["pdbx_aromatic_flag"] = CIFColumn(
+        aromatic_flag[unique_indices], np.where(any_mask[unique_indices], MaskValue.MISSING, MaskValue.PRESENT)
+    )
+    chem_comp_bond["pdbx_stereo_config"] = CIFColumn(np.zeros(n_bonds, dtype="U1"), np.full(n_bonds, MaskValue.MISSING))
+    return chem_comp_bond
+
+
+def _get_or_create_block(pdbx_component: object, block_name: str | None) -> CIFBlock:
+    if isinstance(pdbx_component, CIFFile):
+        if block_name is None:
+            block_name = next(iter(pdbx_component.keys())) if len(pdbx_component) > 0 else "structure"
+        if block_name not in pdbx_component:
+            pdbx_component[block_name] = CIFBlock()
+        return pdbx_component[block_name]
+    return pdbx_component  # type: ignore[return-value]
+
+
+def set_structure(pdbx_file: object, array: AtomArray, data_block: str | None = None, include_bonds: bool = False) -> None:
+    if not isinstance(array, _base.AtomArray):
+        message = f"Structure must be AtomArray or AtomArrayStack, but got {type(array).__name__}"
+        raise ValueError(message)
+    if array.array_length() == 0:
+        message = "Structure must not be empty"
+        raise BadStructureError(message)
+    block = _get_or_create_block(pdbx_file, data_block)
+    atom_site = CIFCategory()
+    atom_site["group_PDB"] = np.where(array.hetero, "HETATM", "ATOM")
+    atom_site["type_symbol"] = np.copy(array.element)
+    atom_site["label_atom_id"] = np.copy(array.atom_name)
+    atom_site["label_alt_id"] = CIFColumn(np.full(array.array_length(), "."), np.full(array.array_length(), MaskValue.INAPPLICABLE))
+    atom_site["label_comp_id"] = np.copy(array.res_name)
+    atom_site["label_asym_id"] = np.copy(array.chain_id)
+    atom_site["label_entity_id"] = _determine_entity_id(array.chain_id)
+    atom_site["label_seq_id"] = np.copy(array.res_id)
+    atom_site["pdbx_PDB_ins_code"] = CIFColumn(
+        np.copy(array.ins_code), np.where(array.ins_code == "", MaskValue.INAPPLICABLE, MaskValue.PRESENT)
+    )
+    atom_site["auth_seq_id"] = atom_site["label_seq_id"]
+    atom_site["auth_comp_id"] = atom_site["label_comp_id"]
+    atom_site["auth_asym_id"] = atom_site["label_asym_id"]
+    atom_site["auth_atom_id"] = atom_site["label_atom_id"]
+    categories = array.get_annotation_categories()
+    if "atom_id" in categories:
+        atom_site["id"] = np.copy(array.atom_id)
+    if "b_factor" in categories:
+        atom_site["B_iso_or_equiv"] = np.copy(array.b_factor)
+    if "occupancy" in categories:
+        atom_site["occupancy"] = np.copy(array.occupancy)
+    if "charge" in categories:
+        atom_site["pdbx_formal_charge"] = CIFColumn(
+            np.array([f"{c:+d}" if c != 0 else "?" for c in array.charge]),
+            np.where(array.charge == 0, MaskValue.MISSING, MaskValue.PRESENT),
+        )
+    if array.bonds is not None:
+        struct_conn = _set_inter_residue_bonds(array, atom_site)
+        if struct_conn is not None:
+            block["struct_conn"] = struct_conn
+        if include_bonds:
+            chem_comp_bond = _set_intra_residue_bonds(array, atom_site)
+            if chem_comp_bond is not None:
+                block["chem_comp_bond"] = chem_comp_bond
+    atom_site["Cartn_x"] = np.copy(np.ravel(array.coord[..., 0]))
+    atom_site["Cartn_y"] = np.copy(np.ravel(array.coord[..., 1]))
+    atom_site["Cartn_z"] = np.copy(np.ravel(array.coord[..., 2]))
+    atom_site["pdbx_PDB_model_num"] = np.ones(array.array_length(), dtype=np.int32)
+    if "atom_id" not in categories:
+        atom_site["id"] = np.arange(1, len(atom_site["group_PDB"]) + 1)
+    block["atom_site"] = atom_site
+    if array.box is not None:
+        box = array.box[0] if array.box.ndim == 3 else array.box
+        len_a, len_b, len_c, alpha, beta, gamma = unitcell_from_vectors(box)
+        cell = CIFCategory()
+        cell["length_a"] = len_a
+        cell["length_b"] = len_b
+        cell["length_c"] = len_c
+        cell["angle_alpha"] = np.rad2deg(alpha)
+        cell["angle_beta"] = np.rad2deg(beta)
+        cell["angle_gamma"] = np.rad2deg(gamma)
+        block["cell"] = cell
+
+
+def _get_block(pdbx_component: object, block_name: str | None) -> object:
+    if not isinstance(pdbx_component, CIFBlock):
+        if block_name is None:
+            return pdbx_component.block  # type: ignore[attr-defined]
+        return pdbx_component[block_name]  # type: ignore[index]
+    return pdbx_component
+
+
+def get_component(pdbx_file: object, data_block: str | None = None, use_ideal_coord: bool = True, res_name: str | None = None) -> AtomArray:
+    import warnings  # noqa: PLC0415
+
+    block = _get_block(pdbx_file, data_block)
+    try:
+        atom_category = block["chem_comp_atom"]
+    except KeyError:
+        message = "Missing 'chem_comp_atom' category in file"
+        raise InvalidFileError(message) from None
+    if res_name is not None:
+        atom_category = _filter(atom_category, atom_category["comp_id"].as_array() == res_name)
+        if atom_category.row_count == 0:
+            message = f"No rows with residue name '{res_name}' found in 'chem_comp_atom' category"
+            raise KeyError(message)
+    array = AtomArray(atom_category.row_count)
+    array.set_annotation("hetero", np.full(len(atom_category["comp_id"]), True))
+    array.set_annotation("res_name", atom_category["comp_id"].as_array(str))
+    array.set_annotation("atom_name", atom_category["atom_id"].as_array(str))
+    array.set_annotation("element", atom_category["type_symbol"].as_array(str))
+    array.set_annotation("charge", atom_category["charge"].as_array(int, 0))
+    coord_fields = [f"pdbx_model_Cartn_{dim}_ideal" for dim in ("x", "y", "z")]
+    alt_coord_fields = [f"model_Cartn_{dim}" for dim in ("x", "y", "z")]
+    if not use_ideal_coord:
+        coord_fields, alt_coord_fields = alt_coord_fields, coord_fields
+    try:
+        for i, field in enumerate(coord_fields):
+            array.coord[:, i] = atom_category[field].as_array(np.float32)
+    except KeyError as err:
+        warnings.warn(
+            f"Attribute '{err.args[0]}' not found within 'chem_comp_atom' category. The fallback coordinates will be used instead",
+            UserWarning,
+            stacklevel=2,
+        )
+        for i, field in enumerate(alt_coord_fields):
+            array.coord[:, i] = atom_category[field].as_array(np.float32)
+    try:
+        bond_category = block["chem_comp_bond"]
+        if res_name is not None:
+            bond_category = _filter(bond_category, bond_category["comp_id"].as_array() == res_name)
+    except KeyError:
+        warnings.warn("Category 'chem_comp_bond' not found. No bonds will be parsed", UserWarning, stacklevel=2)
+    else:
+        bonds = BondList(array.array_length())
+        for atom1, atom2, order, aromatic_flag in zip(
+            bond_category["atom_id_1"].as_array(str),
+            bond_category["atom_id_2"].as_array(str),
+            bond_category["value_order"].as_array(str),
+            bond_category["pdbx_aromatic_flag"].as_array(str),
+            strict=True,
+        ):
+            atom_i = np.where(array.atom_name == atom1)[0][0]
+            atom_j = np.where(array.atom_name == atom2)[0][0]
+            bonds.add_bond(atom_i, atom_j, COMP_BOND_ORDER_TO_TYPE[order, aromatic_flag])
+        array.bonds = bonds
+    return array
+
+
