@@ -214,7 +214,7 @@ def prepare_score_orders(
         object.__setattr__(
             structure,
             "score_orders_ready",
-            ((seed, tuple(chains), orders, name), counted, drawn, (tokens, counted_padded)),
+            ((seed, tuple(chains), orders, name), counted, drawn.numpy(), (tokens.numpy(), counted_padded)),
         )
 
     return prepare
@@ -920,7 +920,9 @@ def score_many(  # noqa: PLR0913
             and given == Options()
             and ready[0] == (seed, tuple(scored_chains), orders, name)
         ):
-            counted, drawn, staged = ready[1], ready[2], ready[3]
+            counted = ready[1]
+            drawn = torch.from_numpy(ready[2])  # numpy crosses the pipe much faster than a tensor
+            staged = (torch.from_numpy(ready[3][0]), ready[3][1])
         else:
             staged = None
             counted = counted_positions(
