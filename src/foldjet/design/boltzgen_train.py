@@ -173,7 +173,7 @@ def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
 
 #: The tensors of ``diffusion_conditioning`` the structure module reads, in call order.
 #: Captured shapes a step keeps (each holds its own memory pool).
-MAX_GRAPHS = 2
+MAX_GRAPHS = int(__import__("os").environ.get("BGMAXGRAPHS", "2"))
 
 _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
@@ -214,6 +214,7 @@ class GraphedStructure:
         self.original = module.forward
         self.entries: dict[tuple, Any] = {}
         self.seen: dict[tuple, _Recorder] = {}
+        self.key_counts: dict[tuple, int] = {}
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
 
@@ -237,6 +238,7 @@ class GraphedStructure:
             return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
         args = (s_inputs, s_trunk, *(diffusion_conditioning[k] for k in _CONDITIONING))
         key = self._key(args, feats, multiplicity)
+        self.key_counts[key] = self.key_counts.get(key, 0) + 1
         entry = self.entries.get(key)
         if entry is None:
             if key not in self.seen:
@@ -318,7 +320,7 @@ class GraphedStructure:
             self.evictions = getattr(self, "evictions", 0) + 1
             __import__("gc").collect()  # a graph's private pool is freed with the graph, not with the dict entry
             torch.cuda.empty_cache()
-        if getattr(self, "evictions", 0) > 4:
+        if getattr(self, "evictions", 0) > int(__import__("os").environ.get("BGMAXEVICT", "4")):
             # shapes keep changing: every capture costs a pool and a few steps, so the graph is worth less than its memory
             self.off = f"shape churn: {self.captures} captures, {self.evictions} evictions"
             self.entries.clear()
@@ -645,6 +647,7 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
         yield runner
     finally:
         module.forward = runner.original
+        print("structure graph keys (count, shapes of s_inputs/s_trunk):", sorted(((c, k[1][0][0], k[1][1][0]) for k, c in runner.key_counts.items()), reverse=True)[:12], flush=True)
         print(f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}", flush=True)
 
 
