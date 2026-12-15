@@ -110,6 +110,48 @@ def _cached_namespaces(upstream: Callable) -> Callable:
     return is_loaded_module_namespace
 
 
+def _skipping_failed(upstream: Callable, failures: int = 2) -> Callable:
+    """The fallback wrapper of atomworks datasets, without retrying an index that always fails.
+
+    A few examples of a dataset fail every time they are drawn (a crop with no atoms left);
+    upstream pays the whole attempt, then falls back to the next index. Each loader worker
+    remembers the indices that failed ``failures`` times and never succeeded, and tries the
+    next index straight away: the same index the fallback would have used. The last index
+    of a draw is always tried. ``FOLDJET_SKIP_FAILED=0``: upstream's behaviour.
+    """
+    import logging
+
+    log = logging.getLogger("datasets")
+    failed: dict = {}
+    worked: set = set()
+
+    def getitem(self, idxs):  # noqa: ANN001, ANN202
+        errors: list = []
+        ids: list = []
+        order = list(enumerate(idxs))
+        for position, (i, idx) in enumerate(order):
+            key = (i == 0, idx)
+            if position < len(order) - 1 and failed.get(key, 0) >= failures and key not in worked:
+                continue
+            dataset = self.dataset if i == 0 else self.fallback_dataset
+            try:
+                item = dataset[idx]
+            except (KeyboardInterrupt, StopIteration):
+                raise
+            except Exception as error:  # noqa: BLE001 - upstream's own catch
+                failed[key] = failed.get(key, 0) + 1
+                errors.append(error)
+                ids.append(f" ({dataset.idx_to_id(idx)})" if hasattr(dataset, "idx_to_id") else "")
+                log.error("(%s): Error (%s) at index %s.%s", "Primary dataset" if i == 0 else f"Fallback {i}", error, idx, ids[-1])
+                continue
+            worked.add(key)
+            return item
+        msg = f"All attempts failed for indices {idxs}. See error_list for details."
+        raise RuntimeError(msg) from ExceptionGroup("All fallback attempts failed", errors)
+
+    return getitem
+
+
 def _cached_parse(resolve: Callable) -> Callable:
     def resolve_parse_config(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
         config = resolve(*args, **kwargs)
@@ -162,6 +204,15 @@ def fast_data_pipeline() -> Iterator[None]:
         if target_policy is not None and hasattr(target_policy, "_is_loaded_module_namespace"):
             restore.append((target_policy, "_is_loaded_module_namespace", target_policy._is_loaded_module_namespace))  # noqa: SLF001
             target_policy._is_loaded_module_namespace = _cached_namespaces(target_policy._is_loaded_module_namespace)  # noqa: SLF001
+    if os.environ.get("FOLDJET_SKIP_FAILED") != "0":
+        try:
+            from atomworks.ml.datasets import concat_dataset
+        except ImportError:
+            concat_dataset = None
+        wrapper = getattr(concat_dataset, "FallbackDatasetWrapper", None)  # noqa: E501
+        if wrapper is not None:
+            restore.append((wrapper, "__getitem__", wrapper.__getitem__))
+            wrapper.__getitem__ = _skipping_failed(wrapper.__getitem__)
     try:
         yield
     finally:

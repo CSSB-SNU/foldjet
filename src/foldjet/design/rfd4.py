@@ -676,8 +676,12 @@ class TrainStepRunner:
         self._check_grads()
         torch._foreach_zero_([p.grad for p in self._parameters if p.grad is not None])
 
-    def __call__(self, batch: dict) -> torch.Tensor:
-        """Add ``batch``'s gradients to the parameters' ``.grad``; return the loss."""
+    def __call__(self, batch: dict, *, clone: bool = True) -> torch.Tensor:
+        """Add ``batch``'s gradients to the parameters' ``.grad``; return the loss.
+
+        ``clone=False`` returns the graph's own output tensors (in new containers): only for
+        a caller that has queued every use of them before the next replay.
+        """
         from torch.utils._pytree import tree_flatten, tree_map
 
         batch = dict(batch.items())
@@ -700,6 +704,8 @@ class TrainStepRunner:
         graph.replay()
         self.replays += 1
         # the next replay overwrites the graph's outputs
+        if not clone:
+            return tree_map(lambda x: x, result)
         return tree_map(lambda x: x.clone(), result)
 
     def _hosted_values(self, hosted: list, batch: dict) -> list:

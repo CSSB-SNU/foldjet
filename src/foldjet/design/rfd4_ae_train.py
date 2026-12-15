@@ -328,7 +328,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         if not self.cfg_ae.loss.struct.get("atom_permutation", False):
             inputs = {k: v for k, v in batch.items() if k not in rfd4_train._METADATA}
         inputs = {**inputs, _KL: torch.full((), kl.weight * anneal, device=self.device)}
-        scaled, read = runner(inputs)
+        scaled, read = runner(inputs, clone=False)
         loss = scaled * accumulation
         call._call_callback_hooks(self.trainer, "on_before_backward", loss)
         call._call_callback_hooks(self.trainer, "on_after_backward")
