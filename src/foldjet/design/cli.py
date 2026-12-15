@@ -633,12 +633,13 @@ def sample_command(
     "--model",
     default="flow",
     show_default=True,
-    type=click.Choice(["flow", "autoencoder"]),
-    help="Which of the two models to train.",
+    type=click.Choice(["flow", "autoencoder", "boltzgen", "pxdesign"]),
+    help="Which model to train: RFD4-Proteina's flow model or autoencoder, BoltzGen, or PXDesign-d "
+    "(--data: a set built by `foldjet design pxdesign-smoke-data`).",
 )
 @click.option(
     "--weights",
-    required=True,
+    default=None,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     help="Downloaded nvidia/RFD4-Proteina directory (training starts from it).",
 )
@@ -749,7 +750,7 @@ def train_command(
     *,
     gpus: int,
     nodes: int,
-    weights: Path,
+    weights: Path | None,
     data: Path,
     out: Path,
     experiment: str | None,
@@ -762,6 +763,29 @@ def train_command(
 ) -> int:
     """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU or (flow) several."""
     try:
+        if model == "pxdesign":
+            return _pxdesign_train(
+                data=data, out=out, steps=steps, seed=seed, engine=engine == "auto", graph=graph, gpus=gpus, nodes=nodes
+            )
+        if model == "boltzgen":
+            return _boltzgen_train(
+                config=boltzgen_config,
+                data=data,
+                out=out,
+                init=init,
+                steps=steps,
+                seed=seed,
+                dtype=dtype,
+                smoke=smoke_data,
+                engine=engine == "auto",
+                graph=graph,
+                gpus=gpus,
+                nodes=nodes,
+                overrides=overrides,
+            )
+        if weights is None:
+            msg = "--weights is required for RFD4-Proteina"
+            raise ValueError(msg)
         from foldjet.design import rfd4_ae_train, rfd4_train
         from foldjet.utils import seed as seeding
 
@@ -805,6 +829,108 @@ def train_command(
             )
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
+    return 0
+
+
+def _pxdesign_train(*, data: Path, out: Path, steps: int | None, seed: int, engine: bool, graph: bool, gpus: int, nodes: int) -> int:
+    """``design train --model pxdesign``: the diffusion-module training step of PXDesign-d on the engine."""
+    from foldjet.design import pxdesign_data, pxdesign_train
+
+    if gpus > 1 or nodes > 1:
+        msg = "PXDesign training runs on one GPU here (--gpus 1, --nodes 1)"
+        raise ValueError(msg)
+    cfg = pxdesign_train.TrainConfig(steps=steps or 20, seed=seed, engine=engine, graph=graph)
+    summary = pxdesign_train.train(cfg, pxdesign_data.load(data))
+    pxdesign_train.dump(summary, Path(out) / "summary.json")
+    click.echo(
+        f"PXDesign training: {summary['steps']} steps, {summary['step_s_mean']:.3f} s each "
+        f"(min {summary['step_s_min']:.3f}); engine moved {summary['moved']}; peak {summary['peak_gib']:.1f} GiB"
+    )
+    return 0
+
+
+@design.command(
+    "pxdesign-smoke-data",
+    help="Build a few-complex PXDesign training set (upstream's featurizer) for smoke runs and timing.",
+)
+@click.argument("cif", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--pair", "pairs", multiple=True, required=True, help="TARGET:BINDER[:CROP] chains of CIF; repeatable.")
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) -> int:
+    """``foldjet design pxdesign-smoke-data 5o45.cif --pair A:B:1-116 --out DIR``."""
+    try:
+        from foldjet.design import pxdesign_data
+
+        entries = [(cif, *pxdesign_data.parse_entry(p)) for p in pairs]
+        names = pxdesign_data.build(entries, out)
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"{len(names)} records under {out}: {', '.join(names)}")
+    return 0
+
+
+def _boltzgen_train(  # noqa: PLR0913
+    *,
+    config: str,
+    data: Path,
+    out: Path,
+    init: Path | None,
+    steps: int | None,
+    seed: int,
+    dtype: str,
+    smoke: bool,
+    engine: bool,
+    graph: bool,
+    gpus: int,
+    nodes: int,
+    overrides: tuple[str, ...],
+) -> int:
+    """``design train --model boltzgen``: upstream's ``Training`` task, diffusion module on the engine."""
+    from foldjet.design import boltzgen_train
+
+    if gpus > 1 or nodes > 1:
+        msg = "BoltzGen training runs on one GPU here (--gpus 1, --nodes 1)"
+        raise ValueError(msg)
+    cfg = boltzgen_train.configure(
+        config,
+        data=data,
+        out=out,
+        seed=seed,
+        steps=steps,
+        init=init,
+        overrides=overrides,
+        smoke=smoke,
+    )
+    summary = boltzgen_train.train(cfg, engine=engine, graph=graph, dtype=dtype, seed=seed)
+    boltzgen_train.dump(summary, Path(out) / "summary.json")
+    click.echo(
+        f"BoltzGen training: {summary['micro_batches']} micro-batches, "
+        f"{summary['wall_per_batch_s']:.3f} s each; engine moved {summary['moved']}"
+    )
+    return 0
+
+
+@design.command(
+    "train-smoke-data",
+    help="Build a few-structure BoltzGen training set (upstream's parser) for smoke runs and timing.",
+)
+@click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@click.option(
+    "--mols-zip",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Upstream's mols.zip (the CCD dictionary).",
+)
+def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -> int:
+    """``foldjet design train-smoke-data a.cif b.cif --out DIR --mols-zip mols.zip``."""
+    try:
+        from foldjet.design import boltzgen_data
+
+        ids = boltzgen_data.build(cif, out, mols_zip)
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"{len(ids)} records under {out}: {', '.join(ids)}")
     return 0
 
 
