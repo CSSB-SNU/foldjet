@@ -107,11 +107,13 @@ def _base_template(code: str) -> AtomArray | None:
 
     t.set_annotation("is_aromatic", _flag(col("pdbx_aromatic_flag")))
     t.set_annotation("is_leaving_atom", _flag(col("pdbx_leaving_atom_flag")))
-    t.set_annotation("alt_atom_id", col("alt_atom_id"))
-    t.set_annotation("stereo", col("pdbx_stereo_config"))
-    t.set_annotation("is_backbone_atom", _flag(col("pdbx_backbone_atom_flag")))
-    t.set_annotation("is_n_terminal_atom", _flag(col("pdbx_n_terminal_atom_flag")))
-    t.set_annotation("is_c_terminal_atom", _flag(col("pdbx_c_terminal_atom_flag")))
+    from foldjet.structure.aw_ccd import CUSTOM_ONLY  # noqa: PLC0415
+
+    for name, item, flag in (("alt_atom_id", "alt_atom_id", False), ("stereo", "pdbx_stereo_config", False), ("is_backbone_atom", "pdbx_backbone_atom_flag", True),
+                             ("is_n_terminal_atom", "pdbx_n_terminal_atom_flag", True), ("is_c_terminal_atom", "pdbx_c_terminal_atom_flag", True)):
+        if code in CUSTOM_ONLY and not block.has(c, item):
+            continue  # a component defined by the file carries only the columns the file authors
+        t.set_annotation(name, _flag(col(item)) if flag else col(item))
     if "chem_comp_bond" in block:
         from foldjet.structure.aw_funcs import _BOND_ORDER  # noqa: PLC0415
 
@@ -187,7 +189,8 @@ def _atom_names(code: str) -> tuple[frozenset[str], frozenset[str], dict[str, st
     if t is None:
         return None
     std = frozenset(t.atom_name.tolist())
-    alt = {a: s for a, s in zip(t.alt_atom_id.tolist(), t.atom_name.tolist(), strict=True) if a not in ("", "?", ".")}
+    alt_ids = t.alt_atom_id.tolist() if "alt_atom_id" in t.get_annotation_categories() else [""] * len(t)
+    alt = {a: s for a, s in zip(alt_ids, t.atom_name.tolist(), strict=True) if a not in ("", "?", ".")}
     return std, frozenset(alt), alt
 
 
@@ -991,12 +994,15 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict
     differ = file_component_differences(block)
     if differ:
         raise _custom_missing("components defined in the file that differ from the dictionary: " + ", ".join(differ[:6]))
-    kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
-    meta = block_metadata(block, path.stem)
-    if kind == "list":
-        return [_parse_unit(block, a, a.coord[None], cfg, meta) for a in payload]
-    atoms, coords = payload
-    return _parse_unit(block, atoms, coords, cfg, meta)
+    from foldjet.structure.aw_comp import custom_component_blocks, registered_components  # noqa: PLC0415
+
+    with registered_components(custom_component_blocks(block)):
+        kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
+        meta = block_metadata(block, path.stem)
+        if kind == "list":
+            return [_parse_unit(block, a, a.coord[None], cfg, meta) for a in payload]
+        atoms, coords = payload
+        return _parse_unit(block, atoms, coords, cfg, meta)
 
 
 def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401

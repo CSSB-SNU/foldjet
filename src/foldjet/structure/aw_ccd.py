@@ -19,8 +19,40 @@ _CANDIDATES = (
 )
 
 
-@lru_cache(maxsize=1)
+CUSTOM_ONLY: set = set()  # the registered codes that have no dictionary entry (their templates carry only the authored columns)
+CUSTOM: dict = {}  #components defined by the structure being parsed (code -> parsed block), see ``aw_comp``
+
+
+class _Overlay:
+    """The dictionary index with the file's own components added for the length of one parse."""
+
+    def __init__(self, base) -> None:  # noqa: ANN001
+        self._base = base
+
+    def __contains__(self, code: object) -> bool:
+        return code in CUSTOM or code in self._base
+
+    def block(self, code: str):  # noqa: ANN201
+        return CUSTOM[code] if code in CUSTOM else self._base.block(code)
+
+    def chem_comp(self, code: str, item: str) -> str:
+        block = self.block(code)
+        if not block.has("chem_comp", item):
+            raise KeyError(item)
+        return block.text("chem_comp", item)
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        return getattr(self._base, name)
+
+
 def ccd_index():  # noqa: ANN201
+    """The CCD block index, with the parsed file's own components while one is registered."""
+    base = _base_index()
+    return _Overlay(base) if CUSTOM else base
+
+
+@lru_cache(maxsize=1)
+def _base_index():  # noqa: ANN201
     """The CCD block index (first call scans or loads the sidecar)."""
     from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
 

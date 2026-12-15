@@ -106,6 +106,10 @@ def _annotations(block: Any, sl: slice) -> AtomArray:  # noqa: ANN401
     a.set_annotation("element", block.strings(c, "type_symbol")[sl])
     a.set_annotation("ins_code", np.full(n, "", "U1"))
     a.set_annotation("label_alt_id", block.strings(c, "label_alt_id")[sl] if block.has(c, "label_alt_id") else np.full(n, ".", "U1"))
+    if block.has(c, "id"):  # kept only when no atom is inserted later (the insertion keeps the annotations every part has)
+        a.set_annotation("atom_id", block.ints(c, "id", null=-1)[sl].astype(np.int64))
+    if block.has(c, "label_alt_id"):
+        a.set_annotation("altloc_id", block.strings(c, "label_alt_id")[sl])
     if block.has(c, "label_entity_id"):
         a.set_annotation("label_entity_id", block.ints(c, "label_entity_id", null=-1)[sl].astype(np.int16))
     if block.has(c, "auth_seq_id"):

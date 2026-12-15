@@ -42,8 +42,7 @@ def file_component_differences(block: Any) -> list[str]:  # noqa: ANN401, C901
             continue  # not registered by the reference (no bond rows): the dictionary entry stays
         t = _base_template(code.upper())
         if t is None:
-            out.append(f"{code} (not in the dictionary)")
-            continue
+            continue  # registered for the parse by ``registered_components``
         if t.atom_name.tolist() != atom[rows].tolist():
             out.append(f"{code} (atoms)")
         elif elem is not None and t.element.tolist() != elem[rows].tolist():
@@ -55,3 +54,131 @@ def file_component_differences(block: Any) -> list[str]:  # noqa: ANN401, C901
             if ref != bonds.get(code, {}):
                 out.append(f"{code} (bonds)")
     return out
+
+
+# --------------------------------------------------------------------------- registering components that are not in the dictionary
+def _quote(v: str) -> str:
+    if v and not any(ch in v for ch in " \t'\"#;_$[]") and v[0] not in "?.":
+        return v
+    if "'" not in v:
+        return f"'{v}'"
+    return f'"{v}"'
+
+
+def _category_text(name: str, columns: dict[str, np.ndarray], rows: np.ndarray) -> str:
+    keys = list(columns)
+    out = ["loop_", *[f"_{name}.{k}" for k in keys]]
+    cols = [columns[k][rows] for k in keys]
+    out.extend(" ".join(_quote(str(c[i])) for c in cols) for i in range(len(rows)))
+    return "\n".join(out) + "\n"
+
+
+_EXTRA_COLUMNS = ("pdbx_stereo_config", "pdbx_aromatic_flag", "pdbx_leaving_atom_flag", "pdbx_backbone_atom_flag",
+                  "pdbx_n_terminal_atom_flag", "pdbx_c_terminal_atom_flag", "alt_atom_id")
+
+
+def _merged_with_dictionary(code: str, rows: np.ndarray, atom_cols: dict[str, np.ndarray]) -> bytes | None:
+    """A dictionary component whose file definition authors other annotation columns: the dictionary entry with those columns replaced."""
+    from foldjet.structure.aw_ccd import ccd_index  # noqa: PLC0415
+
+    d = ccd_index().block(code.upper())
+    c = "chem_comp_atom"
+    cols = {k: d.strings(c, k) for k in d.items(c)}
+    lower = {k.lower(): k for k in cols}
+    changed = False
+    for item in _EXTRA_COLUMNS:
+        if item not in atom_cols:
+            continue
+        mine = atom_cols[item][rows]
+        key = lower.get(item.lower())
+        if key is None or not np.array_equal(cols[key], mine):
+            cols[key or item] = mine
+            changed = True
+    if not changed:
+        return None
+    text = f"data_{code}\n"
+    cc = {k: d.text("chem_comp", k) for k in d.items("chem_comp")} if "chem_comp" in d else {"id": code}
+    text += "".join(f"_chem_comp.{k} {_quote(v.strip().strip(chr(39)).strip(chr(34)))}\n" for k, v in cc.items())
+    text += _category_text(c, cols, np.arange(len(next(iter(cols.values())))))
+    if "chem_comp_bond" in d:
+        bc = {k: d.strings("chem_comp_bond", k) for k in d.items("chem_comp_bond")}
+        text += _category_text("chem_comp_bond", bc, np.arange(len(next(iter(bc.values())))))
+    return text.encode()
+
+
+def custom_component_blocks(block: Any) -> dict[str, bytes]:  # noqa: ANN401, C901
+    """CIF text of each file-defined component the reference registers that has no dictionary entry."""
+    from foldjet.structure import aw_ccd  # noqa: PLC0415
+    from foldjet.structure.aw_prep import _base_template, _custom_missing  # noqa: PLC0415
+
+    c = "chem_comp_atom"
+    aw_ccd.CUSTOM_ONLY.clear()
+    if c not in block:
+        return {}
+    comp = block.strings(c, "comp_id")
+    bonds_present = set(block.strings("chem_comp_bond", "comp_id").tolist()) if "chem_comp_bond" in block else set()
+    types = {}
+    if "chem_comp" in block and block.has("chem_comp", "type"):
+        types = dict(zip(block.strings("chem_comp", "id").tolist(), block.strings("chem_comp", "type").tolist(), strict=True))
+    atom_cols = {k: block.strings(c, k) for k in block.items(c)}
+    bond_cols = {k: block.strings("chem_comp_bond", k) for k in block.items("chem_comp_bond")} if "chem_comp_bond" in block else {}
+    out: dict[str, bytes] = {}
+    for code in dict.fromkeys(comp.tolist()):
+        rows = np.flatnonzero(comp == code)
+        if len(rows) > 1 and code not in bonds_present:
+            continue
+        if _base_template(code.upper()) is not None:
+            merged = _merged_with_dictionary(code, rows, atom_cols)
+            if merged is not None:
+                out[code] = merged
+            continue
+        aw_ccd.CUSTOM_ONLY.add(code)
+        if "type_symbol" not in atom_cols:
+            raise _custom_missing(f"file component {code} without type_symbol")
+        if code not in types:
+            raise _custom_missing(f"file component {code} without a chem_comp type (the reference infers one from the atom names)")
+        text = f"data_{code}\n_chem_comp.id {_quote(code)}\n_chem_comp.type {_quote(types[code])}\n"
+        text += _category_text(c, atom_cols, rows)
+        if code in bonds_present:
+            text += _category_text("chem_comp_bond", bond_cols, np.flatnonzero(bond_cols["comp_id"] == code))
+        out[code] = text.encode()
+    return out
+
+
+_CACHED = (("aw_ccd", "get_chem_comp_type"), ("aw_funcs", "_ccd_atom_order"), ("aw_funcs", "_bonds_in_residue"), ("aw_link", "polymerization_atoms"),
+           ("aw_link", "leaving_bond_type"), ("aw_prep", "_base_template"), ("aw_prep", "leaving_groups"), ("aw_prep", "_atom_names"), ("aw_prep", "_comp_info"))
+
+
+def _clear_component_caches() -> None:
+    import importlib  # noqa: PLC0415
+
+    for mod, fn in _CACHED:
+        f = getattr(importlib.import_module(f"foldjet.structure.{mod}"), fn, None)
+        if hasattr(f, "cache_clear"):
+            f.cache_clear()
+    import foldjet.structure.aw_funcs as F  # noqa: PLC0415
+
+    F._DEFAULTS_CACHE.clear()  # noqa: SLF001
+
+
+class registered_components:  # noqa: N801
+    """Scope in which the file's own components (not in the dictionary) answer the component lookups."""
+
+    def __init__(self, texts: dict[str, bytes]) -> None:
+        self.texts = texts
+
+    def __enter__(self) -> None:
+        if self.texts:
+            from foldjet.structure import aw_ccd  # noqa: PLC0415
+            from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+
+            aw_ccd.CUSTOM.update({code: read_cif_block(t) for code, t in self.texts.items()})
+            _clear_component_caches()
+
+    def __exit__(self, *exc: object) -> None:
+        if self.texts:
+            from foldjet.structure import aw_ccd  # noqa: PLC0415
+
+            aw_ccd.CUSTOM.clear()
+            aw_ccd.CUSTOM_ONLY.clear()
+            _clear_component_caches()
