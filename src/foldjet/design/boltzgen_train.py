@@ -618,9 +618,9 @@ def _clone_tree(value: Any) -> Any:  # noqa: ANN401
 
 
 #: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
-# only the Miniformer / Pairformer stack is replayed (the template graph made the step slower; the token-distance stack and the MSA module raised "unspecified launch failure" on replay in the full step, root cause open)
+# the pair stack, the MSA module and the token-distance stack are replayed (bit-equal to eager; 241 -> 221 ms per micro-step, small cfg H100); the template graph made the step slower. A graph owns its cuBLAS workspace (own_cublas_workspace): the earlier "unspecified launch failure" was a split-K GEMM writing into a workspace another capture had freed
 TRUNK_MODULES = ("pairformer_module", "msa_module", "token_distance_module", "template_module")
-DEFAULT_GRAPHS = ("pairformer_module",)
+DEFAULT_GRAPHS = ("pairformer_module", "msa_module", "token_distance_module")
 
 
 @contextlib.contextmanager
