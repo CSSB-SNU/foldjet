@@ -1074,21 +1074,70 @@ def _structure_difference(a: AtomArray, b: AtomArray) -> str | None:
     return None if ba == bb else "bonds"
 
 
+class _Coords:
+    """Just the coordinates of one model (what ``AtomArrayStack`` reads of the models after the first)."""
+
+    def __init__(self, coord: np.ndarray) -> None:
+        self.coord = coord
+
+
+class _Shim:
+    """The columns ``resolve_arginine_naming`` reads."""
+
+    def __init__(self, atoms: AtomArray, coord: np.ndarray) -> None:
+        self.res_name, self.atom_name, self.coord = atoms.res_name, atoms.atom_name, coord
+
+    def __len__(self) -> int:
+        return len(self.res_name)
+
+
 def _parse_unit(block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta: dict) -> dict:  # noqa: ANN401
-    """One result: every model of ``coords`` prepared on its own (annotation-wise they must come out equal)."""
-    models, infos = [], []
-    for m in range(len(coords)):
+    """One result.  Models whose coordinates are finite in the same places are prepared once: nothing in the preparation reads the
+    coordinate values except the arginine naming, which is applied to each model afterwards; the atoms of the prepared model are
+    traced back to the input atoms through a coordinate channel that carries the input index."""
+    import dataclasses  # noqa: PLC0415
+
+    n_models = len(coords)
+    if n_models == 1:
         am = atoms.copy()
-        am.coord = np.ascontiguousarray(coords[m])
+        am.coord = np.ascontiguousarray(coords[0])
         am, info = _prepare(am, block, cfg)
-        models.append(am)
-        infos.append(info)
-    for other in models[1:]:
-        why = _structure_difference(models[0], other)
-        if why:
-            raise _custom_missing(f"models that differ after preparation ({why})")
-    stack = AtomArrayStack(models)
-    return _assemble(models[0], infos[0], block, cfg, cfg.build_assembly, dict(meta), stack=stack)
+        return _assemble(am, info, block, cfg, cfg.build_assembly, dict(meta), stack=AtomArrayStack([am]))
+    groups: dict[tuple[bytes, bytes], list[int]] = {}
+    for m in range(n_models):
+        c = coords[m]
+        groups.setdefault((np.isfinite(c).all(axis=-1).tobytes(), np.isnan(c).any(axis=-1).tobytes()), []).append(m)
+    tracked_cfg = dataclasses.replace(cfg, fix_arginines=False)
+    final: list[Any] = [None] * n_models
+    base = info0 = None
+    for members in groups.values():
+        rep = coords[members[0]]
+        finite = np.isfinite(rep).all(axis=-1)
+        nan = np.isnan(rep).any(axis=-1)
+        trace = np.zeros((len(rep), 3), np.float32)
+        trace[:, 0] = np.arange(len(rep))
+        trace[:, 1] = np.where(finite, 0.0, np.where(nan, np.nan, np.inf))
+        am = atoms.copy()
+        am.coord = trace
+        am, info = _prepare(am, block, tracked_cfg)
+        if base is None:
+            base, info0 = am, info
+        else:
+            why = _structure_difference(base, am)
+            if why:
+                raise _custom_missing(f"models that differ after preparation ({why})")
+        src = am.coord[:, 0]
+        valid = ~np.isnan(src)
+        where = src[valid].astype(np.int64)
+        for m in members:
+            cm = np.full((len(am), 3), np.nan, np.float32)
+            cm[valid] = coords[m][where]
+            if cfg.fix_arginines:
+                resolve_arginine_naming(_Shim(am, cm))
+            final[m] = cm
+    base.coord = final[0]
+    stack = AtomArrayStack([base, *(_Coords(c) for c in final[1:])])
+    return _assemble(base, info0, block, cfg, cfg.build_assembly, dict(meta), stack=stack)
 
 
 def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict]:  # noqa: ANN401

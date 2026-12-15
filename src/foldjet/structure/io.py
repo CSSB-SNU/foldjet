@@ -173,17 +173,35 @@ class CifBlock:
         """Whether the category has the item."""
         return category in self and item.lower() in (x.lower() for x in self.items(category))
 
+    def _column_ids(self, category: str, item: str) -> tuple[np.ndarray, list[str]]:
+        """``(ids, distinct strings)`` of one column in a single native call."""
+        d = lib()
+        memo = self.__dict__.setdefault("_cat_memo", {})
+        hit = memo.get(category)
+        if hit is None:
+            c = self._find(category)
+            if c < 0:
+                raise KeyError(category)
+            hit = memo[category] = (c, {x.lower(): i for i, x in enumerate(self.items(category))}, int(d.fj_res_nrows(self._handle, c)))
+        c, index, n = hit
+        ids = np.empty(n, np.int32)
+        count, blen = C.c_size_t(), C.c_size_t()
+        blob = d.fj_col_strings(self._handle, self._buf.address, c, index[item.lower()], ptr(ids), n, C.byref(count), C.byref(blen))
+        if not blob:
+            raise ValueError(f"column {category}.{item} longer than its category")
+        if n == 0 or count.value == 0:
+            return ids, []
+        return ids, C.string_at(blob, blen.value).decode("utf-8", "replace").split("\0")
+
     def strings(self, category: str, item: str, *, null_to: str | None = None) -> np.ndarray:
         """The column as a numpy ``U`` array (``?`` / ``.`` kept unless ``null_to``)."""
         if category == "atom_site":  # the atom columns become the annotations of the atoms (writable): never shared
-            ids, table = _intern(self._buf, self.spans(category, item))
-            return _strings(ids, table, null_to=null_to)
+            return _strings(*self._column_ids(category, item), null_to=null_to)
         memo = self.__dict__.setdefault("_strings_memo", {})  # the other categories are read by several steps: read once, read-only
         key = (category, item, null_to)
         out = memo.get(key)
         if out is None:
-            ids, table = _intern(self._buf, self.spans(category, item))
-            out = memo[key] = _strings(ids, table, null_to=null_to)
+            out = memo[key] = _strings(*self._column_ids(category, item), null_to=null_to)
             out.flags.writeable = False
         return out
 

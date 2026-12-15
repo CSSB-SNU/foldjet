@@ -545,6 +545,32 @@ const char* fj_intern_str(void* it, size_t i, size_t* len) {
 }
 void fj_intern_free(void* it) { delete static_cast<Interner*>(it); }
 
+// One call per column: intern the column's spans, write the ids, and return the distinct strings joined by NUL
+// (valid until the next call on this thread).  Returns null when the column is longer than `cap`.
+const char* fj_col_strings(void* h, const char* buf, int c, int i, int32_t* ids, size_t cap, size_t* count, size_t* blob_len) {
+  static thread_local std::string blob;
+  auto& col = static_cast<FJResult*>(h)->r.cats[c].cols[i];
+  if (col.size() > cap) return nullptr;
+  Interner it;
+  const Span* sp = reinterpret_cast<const Span*>(col.data());
+  const char* pp = nullptr;
+  size_t pl = 0;
+  int32_t last = -1;
+  for (size_t k = 0; k < col.size(); ++k) {
+    const char* p = buf + sp[k].off;
+    size_t l = sp[k].len & LEN_MASK;
+    if (last >= 0 && l == pl && (l == 0 || memcmp(p, pp, l) == 0)) { ids[k] = last; continue; }
+    last = it.get(p, l);
+    pp = p; pl = l;
+    ids[k] = last;
+  }
+  blob.clear();
+  for (size_t k = 0; k < it.strings.size(); ++k) { if (k) blob.push_back('\0'); blob += it.strings[k]; }
+  *count = it.strings.size();
+  *blob_len = blob.size();
+  return blob.data();
+}
+
 // 1 where the span is an unquoted ? (bit 0) or . (bit 1)
 void fj_span_nulls(const Span* sp, size_t n, uint8_t* out) {
   for (size_t i = 0; i < n; ++i) out[i] = ((sp[i].len & F_QMARK) ? 1 : 0) | ((sp[i].len & F_DOT) ? 2 : 0);

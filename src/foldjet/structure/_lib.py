@@ -46,7 +46,7 @@ def _candidates() -> list[Path]:
 
 def ptr(array: np.ndarray) -> int:
     """Address of a numpy array's data."""
-    return array.ctypes.data
+    return array.__array_interface__["data"][0]
 
 
 @lru_cache(maxsize=1)
@@ -90,6 +90,7 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_intern_count": (sz, [vp]),
         "fj_intern_str": (vp, [vp, sz, C.POINTER(sz)]),
         "fj_intern_free": (None, [vp]),
+        "fj_col_strings": (vp, [vp, vp, ci, ci, vp, sz, C.POINTER(sz), C.POINTER(sz)]),
         "fj_span_nulls": (None, [vp, sz, vp]),
         "fj_block_index": (sz, [vp, sz, ci, vp, vp, sz]),
         "fj_pdb_read": (vp, [vp, sz, ci]),
