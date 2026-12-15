@@ -484,6 +484,7 @@ class GraphedNoGrad:
             # autocast without its weight-cast cache: a cast made during the capture would live in the graph pool and be cached by the enclosing eager autocast
             ac = lambda: torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False)  # noqa: E731
             from foldjet_engine.kernels import _capture  # noqa: PLC0415
+            from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
 
             # the optimizer changes the weights between replays: a capture is never served the eager forms
             # (``mutable_weights``), it repacks the current weights at every replay
@@ -498,7 +499,9 @@ class GraphedNoGrad:
                 if GraphedNoGrad.shared_pool is None:
                     GraphedNoGrad.shared_pool = torch.cuda.graph_pool_handle()
                 pool = GraphedNoGrad.shared_pool
-            with _capture.mutable_weights(), torch.cuda.graph(
+            # own_cublas_workspace: a split-K GEMM of the graph reads torch's per-stream cuBLAS workspace; one shared with another graph is freed
+            # (and its pages unmapped) when the next capture clears it, and this graph then writes into it (illegal address on replay)
+            with own_cublas_workspace(), _capture.mutable_weights(), torch.cuda.graph(
                 graph, pool=pool, stream=self.stream, capture_error_mode="thread_local"
             ), torch.no_grad(), ac():
                 out = self.original(*static_args, **static_kwargs)
