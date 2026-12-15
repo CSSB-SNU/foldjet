@@ -690,6 +690,8 @@ Measured (H100, PD-L1 target 124 residues + 100-residue binder, 155 iterations, 
 excluded from upstream's number): recycles 0, upstream 196.2-197.3 s (3 designs) against 23.9 s here; recycles 3,
 upstream 777 s (1 design) against 126.3 s here.
 
+Does the dropout change what is found? Same target, recycles 0, helix weight -0.3, best loss over the run (distogram-only, no ipTM exists without a structure prediction): upstream with dropout (`set_train=True`) 1.19, 3.47, 3.21 (n=3, mean 2.62); upstream in eval 2.22, 3.14, 2.93, 3.82 (n=4, mean 3.03); this command (eval) 2.88, 4.01, 3.95, 2.43, 2.03, 4.19, 4.54, 2.80 (n=8, mean 3.36, sd 0.93). The three distributions overlap and the sample is too small to separate them (the spread between designs is about 1.0); no effect of dropout on the loss reached is visible here, none is excluded.
+
 Not checked: BoltzDesign1's loop end to end (this is the trunk in isolation, with synthetic trunk activations, not a
 featurised target), the MSA module (4 more blocks of a different shape -- `PairWeightedAveraging` is not a Pairformer
 block), the confidence stack's own timing, other lengths and cards, and the designs' quality.
