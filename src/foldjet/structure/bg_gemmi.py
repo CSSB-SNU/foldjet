@@ -278,7 +278,13 @@ class Atom:
 class AtomCols:
     """Per-atom columns shared by the residues of one parsed file; residues build their Atom objects on first use."""
 
-    __slots__ = ("alt_prefix", "altlocs", "bf", "charge", "elements", "h_prefix", "names", "occ", "serial", "xs", "ys", "zs")
+    __slots__ = ("_xyz", "alt_prefix", "altlocs", "bf", "charge", "elements", "h_prefix", "names", "occ", "serial", "xs", "ys", "zs")
+
+    def xyz(self):
+        a = getattr(self, "_xyz", None)
+        if a is None:
+            a = self._xyz = np.column_stack((self.xs, self.ys, self.zs))
+        return a
 
 
 class Residue:
@@ -286,6 +292,7 @@ class Residue:
         "_atoms",
         "_serial_base",
         "_src",
+        "_xf",
         "entity_id",
         "entity_type",
         "flag",
@@ -310,6 +317,7 @@ class Residue:
         self._atoms: list[Atom] | None = []
         self._src = None
         self._serial_base = None
+        self._xf = None
 
     @property
     def atoms(self) -> list[Atom]:
@@ -328,6 +336,22 @@ class Residue:
         base = self._serial_base
         P, A = Position._make, Atom._make
         names, alts, els, xs, ys, zs, occ, bf, ch = c.names, c.altlocs, c.elements, c.xs, c.ys, c.zs, c.occ, c.bf, c.charge
+        xf = self._xf
+        if xf is not None:
+            m, v = xf
+            ser = c.serial
+            out = []
+            for i in range(s, e):
+                x, y, z = xs[i], ys[i], zs[i]
+                out.append(
+                    A(
+                        names[i], alts[i], els[i],
+                        P(m[0][0] * x + m[0][1] * y + m[0][2] * z + v[0], m[1][0] * x + m[1][1] * y + m[1][2] * z + v[1], m[2][0] * x + m[2][1] * y + m[2][2] * z + v[2]),
+                        occ[i], bf[i], ch[i], ser[i] if base is None else base + i - s,
+                    )
+                )
+            self._atoms = out
+            return out
         if base is None:
             ser = c.serial
             out = [A(names[i], alts[i], els[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], ch[i], ser[i]) for i in range(s, e)]

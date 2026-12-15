@@ -535,6 +535,9 @@ def _adopt_residue(r: Residue, oper: Operator, suffix: str) -> Residue:
     if not oper.transform.is_identity():
         m = oper.transform.mat.tolist()
         v = oper.transform.vec.tolist()
+        if r._atoms is None and r._xf is None:
+            r._xf = (m, v)
+            return r
         for a in r.atoms:
             p = a.pos
             a.pos = Position._make(
@@ -543,6 +546,57 @@ def _adopt_residue(r: Residue, oper: Operator, suffix: str) -> Residue:
                 m[2][0] * p.x + m[2][1] * p.y + m[2][2] * p.z + v[2],
             )
     return r
+
+
+def _lazy_copy(r: Residue, oper: Operator, suffix: str) -> Residue:
+    out = Residue()
+    out.name = r.name
+    out.seqid = SeqId(r.seqid.num, r.seqid.icode)
+    out.label_seq = r.label_seq
+    out.subchain = r.subchain + suffix
+    out.entity_id = r.entity_id
+    out.entity_type = r.entity_type
+    out.het_flag = r.het_flag
+    out.segment = r.segment
+    out.flag = r.flag
+    out._atoms = None
+    out._src = r._src
+    if not oper.transform.is_identity():
+        out._xf = (oper.transform.mat.tolist(), oper.transform.vec.tolist())
+    return out
+
+
+def _slow_residues(gen: Generator, partial) -> set[int]:
+    """ids of source residues whose copies must go through the atom-level path: not lazy, or two images of an atom
+    lie within the special-position tolerance (checked on whole columns)."""
+    ops = gen.operators
+    slow: set[int] = set()
+    lazy = []
+    for _, rs in partial:
+        for r in rs:
+            if r._atoms is None and r._xf is None:
+                lazy.append(r)
+            else:
+                slow.add(id(r))
+    if len(ops) < 2 or not lazy:
+        return slow
+    cols = lazy[0]._src[0]
+    if any(r._src[0] is not cols for r in lazy):
+        return slow | {id(r) for r in lazy}
+    idx = np.concatenate([np.arange(r._src[1], r._src[2]) for r in lazy])
+    if len(idx) * len(ops) * (len(ops) - 1) // 2 > 4e7:
+        return slow | {id(r) for r in lazy}
+    rid = np.repeat(np.arange(len(lazy)), [r._src[2] - r._src[1] for r in lazy])
+    pts = cols.xyz()[idx]
+    images = [pts @ np.asarray(o.transform.mat).T + np.asarray(o.transform.vec) for o in ops]
+    tol2 = SPECIAL_POSITION_TOL * SPECIAL_POSITION_TOL
+    hit = np.zeros(len(lazy), bool)
+    for a in range(len(ops)):
+        for b in range(a + 1, len(ops)):
+            near = ((images[a] - images[b]) ** 2).sum(axis=1) < tol2 * 1.0001
+            if near.any():
+                hit[np.unique(rid[near])] = True
+    return slow | {id(lazy[i]) for i in np.flatnonzero(hit)}
 
 
 def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tuple[set[str], int]], set[str]]:
@@ -560,6 +614,7 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
                 uses[id(r)] = uses.get(id(r), 0) + len(gen.operators)
     for gen in assembly.generators:
         partial = _select(gen, model)
+        slow = _slow_residues(gen, partial) if len(gen.operators) > 1 else set()
         for oper in gen.operators:
             n += 1
             copies.append(({c for c, _ in partial}, n))
@@ -567,7 +622,15 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
             for cname, rs in partial:
                 ch = Chain(_name_copy(how, cname, n))
                 for ri, r in enumerate(rs):
-                    c = _adopt_residue(r, oper, str(n)) if uses[id(r)] == 1 else _copy_residue(r, oper, str(n))
+                    if uses[id(r)] == 1:
+                        c = _adopt_residue(r, oper, str(n))
+                    elif uses[id(r)] == len(gen.operators) and id(r) not in slow:
+                        c = _lazy_copy(r, oper, str(n))
+                        created.add(c.subchain)
+                        ch.residues.append(c)
+                        continue
+                    else:
+                        c = _copy_residue(r, oper, str(n))
                     created.add(c.subchain)
                     key = (cname, ri)
                     if n > 1:
