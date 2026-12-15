@@ -217,7 +217,8 @@ def engine_pairformer(
     config = PairformerConfig(
         model="boltz2",
         n_block=len(layers),
-        p_drop=0.0,  # inference: upstream's eval path applies no dropout
+        # eval applies no dropout; a training stack applies upstream's own rate
+        p_drop=float(getattr(first, "dropout", 0.0)) if module.training else 0.0,
         **widths,
     )
     if single:
@@ -531,6 +532,389 @@ def connect(
                 if step is not None:
                     moved[DIFFUSION] = step.blocks
         yield moved
+
+
+# ------------------------------------------------------------------ training
+#
+# Upstream's training step (``Boltz.training_step``) runs the same modules as its
+# design step, with gradients: the trunk under bf16 autocast, then the diffusion module
+# in fp32 (``autocast(enabled=False)``) over ``diffusion_multiplicity`` noised copies of
+# the structure. The diffusion module is where a training step spends most of its
+# time: 8 (small) or 24 (large) token blocks over the multiplicity, and the atom
+# encoder and decoder (3 blocks each) over the atoms. They are Boltz-2's blocks, the
+# engine's ``TokenDiTBoltz2`` / ``AtomDiTBoltz2``, which have training kernels
+# (``token_dit_train``, ``dit_variants``): fp32 master weights, forward AND backward.
+
+#: One diffusion-transformer layer's leaves (BoltzGen's ``DiffusionTransformerLayer``)
+#: and the engine's ``TokenDiTBoltz2`` / ``AtomDiTBoltz2`` block. ``layer.`` is upstream's
+#: block; ``proj.`` is the layer's own pair-bias projection, which upstream keeps in
+#: ``DiffusionConditioning`` (``token_trans_proj_z[i]`` / ``atom_{enc,dec}_proj_z[i]``,
+#: ``Sequential(LayerNorm, Linear(c, heads))``) and the engine block keeps in the block
+#: (``attention.ln_pair`` / ``attention.to_bias``).
+_DIT_LAYER = {
+    "adaln.s_norm.weight": "attention.ada_ln_in.ln_cond.weight",
+    "adaln.s_scale.weight": "attention.ada_ln_in.to_scale.weight",
+    "adaln.s_scale.bias": "attention.ada_ln_in.to_scale.bias",
+    "adaln.s_bias.weight": "attention.ada_ln_in.to_bias.weight",
+    "pair_bias_attn.proj_q.weight": "attention.to_query.weight",
+    "pair_bias_attn.proj_q.bias": "attention.to_query.bias",
+    "pair_bias_attn.proj_k.weight": "attention.to_key.weight",
+    "pair_bias_attn.proj_v.weight": "attention.to_value.weight",
+    "pair_bias_attn.proj_g.weight": "attention.to_gate.weight",
+    "pair_bias_attn.proj_o.weight": "attention.to_out.weight",
+    "output_projection_linear.weight": "attention.to_scale.weight",
+    "output_projection_linear.bias": "attention.to_scale.bias",
+    "transition.adaln.s_norm.weight": "transition.ada_ln_in.ln_cond.weight",
+    "transition.adaln.s_scale.weight": "transition.ada_ln_in.to_scale.weight",
+    "transition.adaln.s_scale.bias": "transition.ada_ln_in.to_scale.bias",
+    "transition.adaln.s_bias.weight": "transition.ada_ln_in.to_bias.weight",
+    "transition.a_to_b.weight": "transition.up.weight",
+    "transition.b_to_a.weight": "transition.squeeze.weight",
+    "transition.output_projection.0.weight": "transition.to_scale.weight",
+    "transition.output_projection.0.bias": "transition.to_scale.bias",
+}
+_DIT_PROJ = {
+    "proj.0.weight": "attention.ln_pair.weight",
+    "proj.1.weight": "attention.to_bias.weight",
+}
+
+#: Boltz's ``SwiGLU`` reads ``Linear(c, 2h)`` as ``[x | gates]`` and returns
+#: ``silu(gates) * x``; the engine's up-gated transition is ``silu(W_a h) (W_b h) (W_u h)``,
+#: so ``expand_b`` is the first half, ``expand_a`` the second (views of one weight).
+_DIT_PACKED = {
+    "layer.transition.swish_gate.0.weight": (
+        "transition.expand_b.weight",
+        "transition.expand_a.weight",
+    )
+}
+
+#: ``proj.0.bias``: the pair-bias LayerNorm's offset reaches every logit of a head as
+#: the same constant (``W_bias @ bias``), which the softmax cancels -- exactly the leaf
+#: :data:`ABSORBED` names for the single attention, and its gradient is zero.
+DIT_ABSORBED = ("proj.0.bias",)
+
+DIT_BLOCK = connector.Leaves(
+    {
+        **{f"layer.{theirs}": ours for theirs, ours in _DIT_LAYER.items()},
+        **_DIT_PROJ,
+    },
+    packed=_DIT_PACKED,
+    absorbed=DIT_ABSORBED,
+    as_parameter=True,
+)
+
+#: ``(upstream fused weight, its engine halves)`` of every connected DiT block, for
+#: :func:`sync_packed_gradients`. The engine's training block takes its leaves with
+#: ``get_parameter`` and hooks their ``AccumulateGrad`` nodes, so the two halves of the
+#: swish gate are real ``Parameter`` objects over the SAME storage as upstream's fused
+#: weight (an optimiser update of the fused weight is seen by both halves); their
+#: gradients are written back onto the fused weight after each backward.
+_PACKED: list[tuple[torch.nn.Parameter, tuple[torch.nn.Parameter, ...]]] = []
+
+
+def sync_packed_gradients(*_args: object) -> None:
+    """Add the halves' gradients to upstream's fused weights' ``.grad`` and clear them."""
+    for fused, halves in _PACKED:
+        if any(h.grad is None for h in halves):
+            continue
+        grad = torch.cat([h.grad for h in halves], 0)
+        fused.grad = grad if fused.grad is None else fused.grad.add_(grad)
+        for half in halves:
+            half.grad = None
+
+
+
+class _Layer(torch.nn.Module):
+    """One upstream layer with its pair-bias projection, so :func:`connector.tie` sees both."""
+
+    def __init__(self, layer: torch.nn.Module, proj: torch.nn.Module) -> None:
+        super().__init__()
+        self.layer, self.proj = layer, proj
+
+
+def engine_diffusion_transformer(
+    module: torch.nn.Module,
+    projections: Sequence[torch.nn.Module],
+    *,
+    kind: str,
+    backend: str = "auto",
+) -> torch.nn.Module:
+    """The engine stack for one of upstream's ``DiffusionTransformer`` modules.
+
+    ``module``: the token transformer (``kind="token"``) or an atom transformer's
+    ``diffusion_transformer`` (``kind="atom"``). ``projections``: the layers' pair-bias
+    projections in ``DiffusionConditioning``. Every parameter of the returned stack IS
+    upstream's (the swish gate's two halves are views of one weight), gradients land on
+    upstream's tensors.
+    """
+    from foldjet_engine.modules.dit_stack import AtomDiTStack, TokenDiTStack
+
+    layers = list(module.layers)
+    first = layers[0]
+    if first.pair_bias_attn.use_qk_norm or not isinstance(
+        first.post_lnorm, torch.nn.Identity
+    ):
+        msg = "the engine Boltz-2 DiT block has no q/k norm and no post-layer-norm"
+        raise ValueError(msg)
+    d_single = int(first.pair_bias_attn.proj_q.weight.shape[0])
+    d_cond = int(first.adaln.s_norm.weight.shape[0])
+    d_pair = int(projections[0][1].weight.shape[1])
+    n_head = int(projections[0][1].weight.shape[0])
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    build = TokenDiTStack if kind == "token" else AtomDiTStack
+    stack = connector.on_meta(
+        lambda: build(
+            "boltz2",
+            len(layers),
+            d_single=d_single,
+            d_cond=d_cond,
+            d_pair=d_pair,
+            n_head=n_head,
+            backend=backend,
+        )
+    )
+    connector.tie(
+        stack.blocks,
+        [_Layer(layer, proj) for layer, proj in zip(layers, projections, strict=True)],
+        DIT_BLOCK,
+        upstream_is="BoltzGen's diffusion transformer layer",
+        engine_is=kind,
+    )
+    stack.train(module.training)
+    for block, layer in zip(stack.blocks, layers, strict=True):
+        fused = layer.transition.swish_gate[0].weight
+        halves = []
+        for name in _DIT_PACKED["layer.transition.swish_gate.0.weight"]:
+            owner, _, leaf = name.rpartition(".")
+            holder = block.get_submodule(owner)
+            half = torch.nn.Parameter(holder._parameters[leaf].detach())  # noqa: SLF001
+            holder._parameters[leaf] = half  # noqa: SLF001
+            halves.append(half)
+        _PACKED.append((fused, tuple(halves)))
+    return connector.real(stack, kind)
+
+
+def _engaged(module: torch.nn.Module) -> bool:
+    """Whether this call is a training call (the engine's blocks carry the backward)."""
+    return (
+        module.training
+        and torch.is_grad_enabled()
+        and not torch.compiler.is_compiling()
+    )
+
+
+#: Upstream's per-layer pair-bias projections of ``DiffusionConditioning``, by consumer.
+_PROJECTIONS = {
+    "token": "token_trans_proj_z",
+    "atom_encoder": "atom_enc_proj_z",
+    "atom_decoder": "atom_dec_proj_z",
+}
+
+
+def _absorbed_zero(projections: Sequence[torch.nn.Module]) -> torch.Tensor:
+    """``0 * (the absorbed LayerNorm offsets)``: gives them the zero gradient they have.
+
+    Their true gradient is exactly zero (the softmax cancels them); a leaf with no
+    gradient at all would make upstream's ``on_before_optimizer_step`` print it every
+    step, so a zero is routed to it, which costs one scalar.
+    """
+    return sum(p[0].bias.sum() for p in projections) * 0.0
+
+
+def _token_forward(stack, upstream, projections, *, compute_dtype):  # noqa: ANN001, ANN202
+    """Upstream's ``DiffusionTransformer.forward(a, s, bias, mask, ..., multiplicity)``."""
+    original = upstream.forward
+
+    def forward(  # noqa: ANN202
+        a, s, bias=None, mask=None, to_keys=None, multiplicity=1, use_uniform_bias=False
+    ):
+        if not _engaged(upstream) or to_keys is not None or use_uniform_bias:
+            return original(
+                a, s, bias, mask, to_keys, multiplicity, use_uniform_bias
+            )
+        a = a + _absorbed_zero(projections)
+        rows, length, width = a.shape
+        batch = rows // multiplicity
+        single = a.view(batch, multiplicity, length, width).transpose(0, 1)
+        cond = s.view(batch, multiplicity, length, -1).transpose(0, 1)
+        keep = mask.view(batch, multiplicity, length)[:, 0] > 0
+        out = stack(
+            single, cond, bias, keep, **({} if compute_dtype is None else {"compute_dtype": compute_dtype})
+        )
+        return out.transpose(0, 1).reshape(rows, length, width)
+
+    return forward
+
+
+def _atom_forward(stack, upstream, projections):  # noqa: ANN001, ANN202
+    """Upstream's ``AtomTransformer.forward(q, c, bias, to_keys, mask, multiplicity)``."""
+    original = upstream.forward
+
+    def forward(q, c, bias, to_keys, mask, multiplicity=1):  # noqa: ANN202
+        if not _engaged(upstream):
+            return original(q, c, bias, to_keys, mask, multiplicity)
+        q = q + _absorbed_zero(projections)
+        rows, atoms, width = q.shape
+        batch = rows // multiplicity
+        single = q.view(batch, multiplicity, atoms, width).transpose(0, 1)
+        cond = c.view(batch, multiplicity, atoms, -1).transpose(0, 1)
+        keep = mask.view(batch, multiplicity, atoms)[:, 0] > 0
+        out = stack(single, cond, bias, keep)
+        return out.transpose(0, 1).reshape(rows, atoms, width)
+
+    return forward
+
+
+def _conditioning_forward(upstream: torch.nn.Module, names: Sequence[str]):  # noqa: ANN202
+    """``DiffusionConditioning.forward`` leaving the pair biases to the engine blocks.
+
+    Upstream projects the pair once per layer (``LayerNorm`` + ``Linear`` to the head
+    count) and hands the projected biases to the transformers; the engine blocks do that
+    projection themselves, on their own copies of the same parameters, so the
+    conditioning returns the *unprojected* pair for the stacks it was told about.
+    """
+    original = upstream.forward
+    inner = upstream._run_proj_list  # noqa: SLF001
+
+    def passthrough(x, name, *, use_kernels=True):  # noqa: ANN001, ANN202
+        if name in names:
+            return x
+        return inner(x, name, use_kernels=use_kernels)
+
+    def forward(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        if not _engaged(upstream):
+            return original(*args, **kwargs)
+        upstream._run_proj_list = passthrough  # noqa: SLF001
+        try:
+            return original(*args, **kwargs)
+        finally:
+            del upstream._run_proj_list  # noqa: SLF001
+
+    return forward
+
+
+def _training_parts(
+    conditioning: torch.nn.Module, compute_dtype: torch.dtype | None
+) -> tuple[connector.Part, ...]:
+    """The diffusion module's parts: three stacks and the conditioning that feeds them."""
+
+    def build(kind: str, path: tuple[str, ...]):  # noqa: ANN202
+        def make(module, backend="auto"):  # noqa: ANN001, ANN202
+            projections = list(getattr(conditioning, _PROJECTIONS[kind]))
+            inner = module if kind == "token" else module.diffusion_transformer
+            return engine_diffusion_transformer(
+                inner,
+                projections,
+                kind="token" if kind == "token" else "atom",
+                backend=backend,
+            )
+
+        return make
+
+    def wrap(kind: str):  # noqa: ANN202
+        def make(stack, module, **_):  # noqa: ANN001, ANN003, ANN202
+            projections = list(getattr(conditioning, _PROJECTIONS[kind]))
+            if kind == "token":
+                return _token_forward(
+                    stack, module, projections, compute_dtype=compute_dtype
+                )
+            return _atom_forward(stack, module, projections)
+
+        return make
+
+    return (
+        connector.Part(
+            "token_dit",
+            ("structure_module", "score_model", "token_transformer"),
+            build("token", ()),
+            wrap("token"),
+        ),
+        connector.Part(
+            "atom_encoder",
+            ("structure_module", "score_model", "atom_attention_encoder", "atom_encoder"),
+            build("atom_encoder", ()),
+            wrap("atom_encoder"),
+        ),
+        connector.Part(
+            "atom_decoder",
+            ("structure_module", "score_model", "atom_attention_decoder", "atom_decoder"),
+            build("atom_decoder", ()),
+            wrap("atom_decoder"),
+        ),
+    )
+
+
+#: The diffusion module's parts (training).
+DIFFUSION_PARTS = ("token_dit", "atom_encoder", "atom_decoder")
+
+
+@contextlib.contextmanager
+def connect_training(  # noqa: C901
+    model: torch.nn.Module,
+    *,
+    backend: str = "auto",
+    parts: Sequence[str] | None = None,
+    compute_dtype: torch.dtype | None = None,
+    trunk: bool = True,
+) -> Iterator[dict[str, int]]:
+    """Run ``model``'s training step on the engine for the duration.
+
+    ``model``: BoltzGen's ``Boltz`` LightningModule, **on the device it trains on**
+    (the Pairformer's packed halves are views of upstream's storage, which a later
+    ``.to(device)`` would leave behind). ``parts``: which of :data:`DIFFUSION_PARTS` to
+    move (all by default); ``trunk``: also move the Pairformer stacks
+    (:data:`PARTS`) when the model has the real Pairformer (the ``boltzgen.yaml`` model;
+    the small model's trunk is a Miniformer, which the engine has no block for).
+    ``compute_dtype``: ``None`` runs the diffusion blocks in upstream's own fp32 (TF32
+    tensor cores); ``torch.bfloat16`` runs their GEMMs and attention in bf16.
+    Yields ``{part: blocks moved}``. Only the modules' ``forward`` is replaced.
+    """
+    conditioning = model.diffusion_conditioning
+    start = len(_PACKED)
+    wanted = set(DIFFUSION_PARTS if parts is None else parts)
+    table = [
+        p for p in _training_parts(conditioning, compute_dtype) if p.name in wanted
+    ]
+    names = [_PROJECTIONS[p.name.replace("token_dit", "token")] for p in table]
+    moved: dict[str, int] = {}
+    with contextlib.ExitStack() as stack:
+        moved.update(
+            stack.enter_context(
+                connector.connected(
+                    model,
+                    table,
+                    backend=backend,
+                    upstream="BoltzGen",
+                    noun="diffusion part",
+                    optional=False,
+                )
+            )
+        )
+        original = conditioning.forward
+        conditioning.forward = _conditioning_forward(conditioning, names)
+        stack.callback(setattr, conditioning, "forward", original)
+        if trunk:
+            moved.update(
+                stack.enter_context(
+                    connect(
+                        model,
+                        backend=backend,
+                        parts=[
+                            part.name
+                            for part in _PARTS
+                            if _is_pairformer(model, part)
+                        ],
+                    )
+                )
+            )
+        yield moved
+
+
+def _is_pairformer(model: torch.nn.Module, part: connector.Part) -> bool:
+    """Whether the module a trunk part names is a real Pairformer (not a Miniformer)."""
+    module = connector._walk(model, part.path, optional=True)  # noqa: SLF001
+    layers = list(getattr(module, "layers", ()))
+    return bool(layers) and hasattr(layers[0], "tri_att_start")
 
 
 #: Items of the prediction dataset from which one loader worker pays for itself. **The
@@ -1000,7 +1384,10 @@ def connected_models(
             lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
         ) as moved,
     ):
-        yield moved
+        try:
+            yield moved
+        finally:
+            del _PACKED[start:]
 
 
 # Running upstream's own CLI with these stacks connected is not BoltzGen's own

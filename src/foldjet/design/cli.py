@@ -588,20 +588,56 @@ def sample_command(
     "--model",
     default="flow",
     show_default=True,
-    type=click.Choice(["flow", "autoencoder"]),
-    help="Which of the two models to train.",
+    type=click.Choice(["flow", "autoencoder", "boltzgen"]),
+    help="Which model to train: RFD4-Proteina's flow model or autoencoder, or BoltzGen.",
 )
 @click.option(
     "--weights",
-    required=True,
+    default=None,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it).",
+    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it). "
+    "RFD4 only; BoltzGen starts from --init or from scratch.",
 )
 @click.option(
     "--data",
     required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Upstream's DATA_PATH (the tutorial reads DATA/test_dataset).",
+    help="Upstream's DATA_PATH (the RFD4 tutorial reads DATA/test_dataset); for "
+    "BoltzGen upstream's training_data directory (targets/, msa/, mols/).",
+)
+@click.option(
+    "--boltzgen-config",
+    default="small",
+    show_default=True,
+    help="BoltzGen: upstream's training configuration (small, large, inverse_folding) "
+    "or the path of a YAML.",
+)
+@click.option(
+    "--steps",
+    default=None,
+    type=click.IntRange(min=1),
+    help="BoltzGen: stop after this many optimiser updates (default: upstream's own).",
+)
+@click.option(
+    "--seed",
+    default=0,
+    show_default=True,
+    type=int,
+    help="BoltzGen: the run's seed (docs/guides/DESIGN_SEED.md).",
+)
+@click.option(
+    "--dtype",
+    default="tf32",
+    show_default=True,
+    type=click.Choice(["tf32", "bf16"]),
+    help="BoltzGen: precision of the engine's diffusion blocks: upstream's fp32 on "
+    "TF32 tensor cores, or bf16 operands.",
+)
+@click.option(
+    "--smoke-data",
+    is_flag=True,
+    help="BoltzGen: --data is a few-structure smoke set (no filters, no validation "
+    "loop); build one with `foldjet design train-smoke-data`.",
 )
 @click.option(
     "--out",
@@ -669,7 +705,12 @@ def train_command(
     *,
     gpus: int,
     nodes: int,
-    weights: Path,
+    weights: Path | None,
+    boltzgen_config: str,
+    steps: int | None,
+    seed: int,
+    dtype: str,
+    smoke_data: bool,
     data: Path,
     out: Path,
     experiment: str | None,
@@ -680,8 +721,27 @@ def train_command(
     graph: bool,
     overrides: tuple[str, ...],
 ) -> int:
-    """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU or (flow) several."""
+    """Train RFD4-Proteina's flow model or autoencoder, or BoltzGen: upstream's run on the engine."""
     try:
+        if model == "boltzgen":
+            return _boltzgen_train(
+                config=boltzgen_config,
+                data=data,
+                out=out,
+                init=init,
+                steps=steps,
+                seed=seed,
+                dtype=dtype,
+                smoke=smoke_data,
+                engine=engine == "auto",
+                graph=graph,
+                gpus=gpus,
+                nodes=nodes,
+                overrides=overrides,
+            )
+        if weights is None:
+            msg = "--weights is required for RFD4-Proteina"
+            raise ValueError(msg)
         from foldjet.design import rfd4_ae_train, rfd4_train
 
         if recipe is not None and experiment is not None:
@@ -721,6 +781,71 @@ def train_command(
             )
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
+    return 0
+
+
+def _boltzgen_train(  # noqa: PLR0913
+    *,
+    config: str,
+    data: Path,
+    out: Path,
+    init: Path | None,
+    steps: int | None,
+    seed: int,
+    dtype: str,
+    smoke: bool,
+    engine: bool,
+    graph: bool,
+    gpus: int,
+    nodes: int,
+    overrides: tuple[str, ...],
+) -> int:
+    """``design train --model boltzgen``: upstream's ``Training`` task, diffusion module on the engine."""
+    from foldjet.design import boltzgen_train
+
+    if gpus > 1 or nodes > 1:
+        msg = "BoltzGen training runs on one GPU here (--gpus 1, --nodes 1)"
+        raise ValueError(msg)
+    cfg = boltzgen_train.configure(
+        config,
+        data=data,
+        out=out,
+        seed=seed,
+        steps=steps,
+        init=init,
+        overrides=overrides,
+        smoke=smoke,
+    )
+    summary = boltzgen_train.train(cfg, engine=engine, graph=graph, dtype=dtype, seed=seed)
+    boltzgen_train.dump(summary, Path(out) / "summary.json")
+    click.echo(
+        f"BoltzGen training: {summary['micro_batches']} micro-batches, "
+        f"{summary['wall_per_batch_s']:.3f} s each; engine moved {summary['moved']}"
+    )
+    return 0
+
+
+@design.command(
+    "train-smoke-data",
+    help="Build a few-structure BoltzGen training set (upstream's parser) for smoke runs and timing.",
+)
+@click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@click.option(
+    "--mols-zip",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Upstream's mols.zip (the CCD dictionary).",
+)
+def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -> int:
+    """``foldjet design train-smoke-data a.cif b.cif --out DIR --mols-zip mols.zip``."""
+    try:
+        from foldjet.design import boltzgen_data
+
+        ids = boltzgen_data.build(cif, out, mols_zip)
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"{len(ids)} records under {out}: {', '.join(ids)}")
     return 0
 
 

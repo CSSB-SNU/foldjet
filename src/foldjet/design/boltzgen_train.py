@@ -1,0 +1,447 @@
+"""BoltzGen training: upstream's own ``Training`` task, its diffusion module on the engine.
+
+Data, model, optimiser, scheduler, EMA, losses and the Lightning loop are upstream's
+(``boltzgen.task.train.train.Training``, configured by ``resources/config/train/*.yaml``).
+What this changes is what the step runs on: with ``engine=True`` the diffusion module's
+token transformer and its atom encoder / decoder transformers, and (for the model whose
+trunk is a Pairformer) the trunk's Pairformer stacks, run on foldjet-engine's Boltz-2
+blocks and their training kernels, training upstream's own parameters
+(:func:`foldjet.design.boltzgen.connect_training`). ``--seed`` follows
+``docs/guides/DESIGN_SEED.md``.
+"""
+
+# ruff: noqa: PLC0415 - the upstream package and the engine are optional
+
+from __future__ import annotations
+
+import contextlib
+import json
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Optional
+
+from foldjet.design import seeding
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+#: Upstream's training configurations (``resources/config/train``).
+CONFIGS = {
+    "small": "boltzgen_small.yaml",
+    "large": "boltzgen.yaml",
+    "inverse_folding": "inverse_folding.yaml",
+}
+
+
+def config_path(config: str) -> Path:
+    """The YAML of a named upstream configuration, or the path given."""
+    if config in CONFIGS:
+        import boltzgen
+
+        root = Path(boltzgen.__file__).parent / "resources" / "config" / "train"
+        return root / CONFIGS[config]
+    return Path(config)
+
+
+def configure(  # noqa: PLR0913
+    config: str,
+    *,
+    data: Path,
+    out: Path,
+    seed: int = 0,
+    steps: int | None = None,
+    init: Path | None = None,
+    overrides: Sequence[str] = (),
+    smoke: bool = False,
+) -> Any:  # noqa: ANN401
+    """Upstream's config for ``config`` with this run's paths, seed and step limit.
+
+    ``data``: upstream's ``training_data`` directory (``targets/``, ``msa/``, ``mols/``).
+    ``steps``: stop after this many optimiser updates. ``smoke``: the dataset is the
+    few-structure one of :mod:`foldjet.design.boltzgen_data` -- no date / resolution
+    filters, no validation split, no validation loop.
+    ``overrides``: further ``key=value`` of upstream's own config (OmegaConf dotlist).
+    """
+    from omegaconf import OmegaConf
+
+    cfg = OmegaConf.load(config_path(config))
+    data = Path(data).resolve()
+    resources = Path(__import__("boltzgen").__file__).parent / "resources"
+    def moved(value: object) -> str:
+        """``./training_data/x`` of upstream's YAML -> ``data/x``."""
+        return str(data / Path(str(value)).relative_to("training_data"))
+
+    for dataset in cfg.data.datasets:
+        for key in ("target_dir", "msa_dir", "moldir", "manifest_path"):
+            if dataset.get(key) is not None:
+                dataset[key] = moved(dataset[key])
+        if dataset.get("split") is not None:
+            dataset.split = str(resources / "splits" / Path(str(dataset.split)).name)
+    cfg.data.moldir = moved(cfg.data.moldir)
+    for key in ("monomer_target_dir", "ligand_target_dir"):
+        if cfg.data.get(key) is not None:
+            cfg.data[key] = moved(cfg.data[key])
+    for key in ("monomer_split", "ligand_split"):
+        if cfg.data.get(key) is not None:
+            cfg.data[key] = str(resources / "splits" / Path(str(cfg.data[key])).name)
+    cfg.data.random_seed = seeding.derive(seed, "data")
+    cfg.output = str(Path(out).resolve())
+    cfg.wandb = None
+    cfg.slurm = False
+    cfg.trainer.devices = 1
+    cfg.pretrained = None if init is None else str(init)
+    if steps is not None:
+        cfg.trainer.max_steps = steps
+    if smoke:
+        cfg.disable_checkpoint = True
+        cfg.trainer.num_sanity_val_steps = 0
+        cfg.trainer.limit_val_batches = 0
+        cfg.trainer.enable_progress_bar = False
+        for dataset in cfg.data.datasets:
+            dataset.filters = None
+            dataset.split = None
+        cfg.model.validators = None
+        cfg.model.num_val_datasets = 0
+        cfg.model.refolding_validator = None
+        cfg.data.datasets = cfg.data.datasets[:1]
+        cfg.data.datasets[0].prob = 1
+        cfg.data.num_workers = min(int(cfg.data.num_workers), 2)
+    cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(list(overrides)))
+    return cfg
+
+
+def _callback_base() -> type:
+    try:
+        from lightning.pytorch import Callback
+    except ImportError:
+        from pytorch_lightning import Callback
+    return Callback
+
+
+def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
+    """A Lightning callback: per micro-batch wall time and GPU-busy time of the loop.
+
+    Wall: ``perf_counter`` at the end of every micro-batch (the loop's own cadence,
+    dataloader wait included, no synchronisation added). GPU: a CUDA event pair around
+    each batch, summed. ``summary()`` returns the numbers.
+    """
+
+    class StepTimer(_callback_base()):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ends: list[float] = []
+            self.events: list[tuple[Any, Any]] = []
+            self.loss: list[Any] = []
+            self._begin = None
+
+        def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
+            import torch
+
+            self._begin = torch.cuda.Event(enable_timing=True)
+            self._begin.record()
+
+        def on_train_batch_end(self, trainer, module, outputs, batch, batch_idx) -> None:  # noqa: ANN001
+            import torch
+
+            end = torch.cuda.Event(enable_timing=True)
+            end.record()
+            self.events.append((self._begin, end))
+            self.ends.append(time.perf_counter())
+            value = outputs.get("loss") if isinstance(outputs, dict) else outputs
+            if value is not None:
+                self.loss.append(value.detach())
+
+        def summary(self) -> dict[str, Any]:
+            import torch
+
+            torch.cuda.synchronize()
+            first = min(skip, max(len(self.ends) - 2, 0))
+            ends = self.ends[first:]
+            kept = len(ends) - 1
+            gpu = sum(a.elapsed_time(b) for a, b in self.events[first + 1 :]) / 1e3
+            times = [b - a for a, b in zip(ends[:-1], ends[1:], strict=True)]
+            return {
+                "micro_batches": len(self.ends),
+                "kept": kept,
+                "wall_per_batch_s": (ends[-1] - ends[0]) / kept if kept > 0 else None,
+                "gpu_in_batch_per_batch_s": gpu / kept if kept > 0 else None,
+                "batch_times_s": times,
+                "loss": [float(x) for x in self.loss],
+            }
+
+    return StepTimer()
+
+
+#: The tensors of ``diffusion_conditioning`` the structure module reads, in call order.
+#: Captured shapes a step keeps (each holds its own memory pool).
+MAX_GRAPHS = 2
+
+_CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
+
+
+class _Recorder(dict):
+    """A feature dict that remembers which keys were read."""
+
+    def __init__(self, source: dict) -> None:
+        super().__init__(source)
+        self.read: set[str] = set()
+
+    def __getitem__(self, key: str) -> Any:  # noqa: ANN401
+        self.read.add(key)
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
+        if key in self:
+            self.read.add(key)
+        return super().get(key, default)
+
+
+class GraphedStructure:
+    """The structure module's training forward AND backward, replayed from a CUDA graph.
+
+    Upstream's training step runs ``AtomDiffusion.forward`` (noise, augmentation, the
+    diffusion module over ``diffusion_multiplicity`` samples) eagerly. Every shape is
+    fixed by upstream's own ``pad_to_max_*`` batching, so after one eager call per shape
+    the module is captured with :func:`torch.cuda.make_graphed_callables` (forward and
+    backward each one graph; the parameter gradients are handed back to autograd, so
+    accumulation, clipping, the optimiser and the trunk's backward are untouched) and every
+    later call copies its features into the graph's static inputs and replays. A capture
+    that fails turns the graphs off for good (``off`` holds why); the step then runs
+    eagerly, upstream's own.
+    """
+
+    def __init__(self, module: Any) -> None:  # noqa: ANN401
+        self.module = module
+        self.original = module.forward
+        self.entries: dict[tuple, Any] = {}
+        self.seen: dict[tuple, _Recorder] = {}
+        self.off = ""
+        self.captures = self.replays = self.fallbacks = 0
+
+    @staticmethod
+    def _key(args: tuple, feats: dict, multiplicity: int) -> tuple:
+        # the shapes of the module's own inputs; the features it reads are checked at replay
+        del feats
+        return (multiplicity, tuple((tuple(a.shape), a.dtype) for a in args))
+
+    def __call__(self, s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity=1):  # noqa: ANN001, ANN202
+        import torch
+
+        usable = (
+            not self.off
+            and self.module.training
+            and torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+        )
+        if not usable:
+            self.fallbacks += 1
+            return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+        args = (s_inputs, s_trunk, *(diffusion_conditioning[k] for k in _CONDITIONING))
+        key = self._key(args, feats, multiplicity)
+        entry = self.entries.get(key)
+        if entry is None:
+            if key not in self.seen:
+                # the first call of a shape: upstream's own, recording what it reads
+                recorder = _Recorder(feats)
+                self.seen[key] = recorder
+                self.fallbacks += 1
+                return self.original(s_inputs, s_trunk, recorder, diffusion_conditioning, multiplicity)
+            entry = self._capture(key, args, feats, diffusion_conditioning, multiplicity)
+            if entry is None:
+                self.fallbacks += 1
+                return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+        body, static, names = entry
+        if any(feats[n].shape != b.shape or feats[n].dtype != b.dtype for n, b in static.items()):
+            self.fallbacks += 1
+            return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+        for name, buffer in static.items():
+            buffer.copy_(feats[name])
+        outputs = body(*args)
+        self.replays += 1
+        return dict(zip(names, outputs, strict=True))
+
+    def _capture(self, key, args, feats, diffusion_conditioning, multiplicity):  # noqa: ANN001, ANN202
+        import torch
+
+        read = self.seen[key].read
+        static = {name: feats[name].clone() for name in sorted(read) if hasattr(feats[name], "shape")}
+        extras = {name: feats[name] for name in read if not hasattr(feats[name], "shape")}
+        to_keys = diffusion_conditioning["to_keys"]
+        original, names_out = self.original, []
+
+        class Body(torch.nn.Module):
+            def __init__(self, net) -> None:  # noqa: ANN001
+                super().__init__()
+                self.net = net
+                self.unused: list = []
+
+            def forward(self, s_inputs, s_trunk, *conditioning):  # noqa: ANN001, ANN202
+                dc = dict(zip(_CONDITIONING, conditioning, strict=True))
+                dc["to_keys"] = to_keys
+                out = original(
+                    s_inputs, s_trunk, {**static, **extras}, dc, multiplicity
+                )
+                tensors = {k: v for k, v in out.items() if torch.is_tensor(v)}
+                names_out[:] = list(tensors)
+                if self.unused:
+                    # a parameter this configuration never reads (make_graphed_callables
+                    # differentiates every parameter): connected with a zero
+                    zero = sum(p.sum() for p in self.unused) * 0.0
+                    first = next(k for k, v in tensors.items() if v.requires_grad)
+                    tensors[first] = tensors[first] + zero
+                return tuple(tensors.values())
+
+        body = Body(self.module)
+        body.unused = []
+        sample = tuple(a.detach().clone().requires_grad_(a.requires_grad) for a in args)
+        try:
+            if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
+                torch.autograd.graph.set_override_stale_capture_stream(True)
+            torch.cuda.synchronize()
+            probe = body(*sample)
+            used = torch.autograd.grad(
+                [o.float().sum() for o in probe if o.requires_grad],
+                list(body.parameters()),
+                allow_unused=True,
+            )
+            body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
+            del probe, used
+            graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
+        except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
+            self.off = f"{type(exc).__name__}: {exc}"
+            return None
+        for parameter in self.module.parameters():
+            parameter.grad = None
+        self.captures += 1
+        if len(self.entries) >= MAX_GRAPHS:
+            self.entries.pop(next(iter(self.entries)))
+        entry = (graphed, static, list(names_out))
+        self.entries[key] = entry
+        return entry
+
+
+@contextlib.contextmanager
+def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
+    """Replay ``model.structure_module``'s training forward / backward from a CUDA graph."""
+    module = model.structure_module
+    runner = GraphedStructure(module)
+    module.forward = runner
+    try:
+        yield runner
+    finally:
+        module.forward = runner.original
+
+
+def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, state: dict) -> Any:  # noqa: ANN401
+    """A callback that connects the engine / the graph once Lightning has put the model on the device."""
+    import torch
+
+    from foldjet.design import boltzgen
+
+    class Connect(_callback_base()):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack = contextlib.ExitStack()
+
+        def on_fit_start(self, trainer, module) -> None:  # noqa: ANN001
+            if engine:
+                state["moved"] = self.stack.enter_context(
+                    boltzgen.connect_training(
+                        module,
+                        backend=backend,
+                        compute_dtype=torch.bfloat16 if dtype == "bf16" else None,
+                    )
+                )
+            if graph:
+                state["graph"] = self.stack.enter_context(graph_structure(module))
+
+        def on_after_backward(self, trainer, module) -> None:  # noqa: ANN001
+            if engine:
+                boltzgen.sync_packed_gradients()
+
+        def teardown(self, trainer, module, stage) -> None:  # noqa: ANN001
+            self.stack.close()
+
+    return Connect()
+
+
+def instantiate(cfg: Any) -> Any:  # noqa: ANN401
+    """``hydra.utils.instantiate(cfg)`` as upstream's ``main.py`` does it.
+
+    OmegaConf (2.3 here) refuses ``DatasetConfig.filters: list[DynamicFilter]`` when it wraps
+    the dataclass, whatever the value is (the annotation itself is the "unsupported value
+    type"). Upstream's pinned OmegaConf takes it; the annotation is widened to a plain list
+    for the duration of the call, which changes no value.
+    """
+    import hydra
+
+    from boltzgen.task.train import data as upstream
+
+    fields = upstream.DatasetConfig.__dataclass_fields__
+    saved = fields["filters"].type
+    fields["filters"].type = "Optional[list]"
+    annotations = upstream.DatasetConfig.__annotations__
+    old = annotations["filters"]
+    annotations["filters"] = Optional[list]
+    try:
+        return hydra.utils.instantiate(cfg)
+    finally:
+        fields["filters"].type = saved
+        annotations["filters"] = old
+
+
+def train(  # noqa: PLR0913
+    cfg: Any,  # noqa: ANN401
+    *,
+    engine: bool = True,
+    graph: bool = True,
+    backend: str = "auto",
+    dtype: str = "tf32",
+    seed: int = 0,
+    timer_skip: int = 2,
+) -> dict[str, Any]:
+    """Run upstream's ``Training`` task for ``cfg``; returns what the step timer saw."""
+    import hydra
+    import torch
+
+    seeding.seed_everything(seed)
+    state: dict[str, Any] = {}
+    timer = step_timer(skip=timer_skip)
+    callbacks = [timer]
+    if engine or graph:
+        callbacks.append(
+            _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state)
+        )
+    task = instantiate(cfg)
+    trainer = dict(task.trainer or {})
+    trainer["callbacks"] = [*(trainer.get("callbacks") or []), *callbacks]
+    task.trainer = trainer
+    torch.cuda.reset_peak_memory_stats()
+    started = time.perf_counter()
+    task.run(cfg)
+    total = time.perf_counter() - started
+    summary = timer.summary()
+    runner = state.get("graph")
+    summary.update(
+        total_s=total,
+        engine=engine,
+        graph=None
+        if runner is None
+        else {
+            "captures": runner.captures,
+            "replays": runner.replays,
+            "eager": runner.fallbacks,
+            "off": runner.off,
+        },
+        moved=state.get("moved"),
+        peak_gib=torch.cuda.max_memory_allocated() / 2**30,
+    )
+    return summary
+
+
+def dump(summary: dict[str, Any], path: Path | None) -> None:
+    """Print ``summary`` as one JSON line, and write it to ``path``."""
+    line = json.dumps(summary)
+    print("BOLTZGEN_TRAIN " + line)  # noqa: T201
+    if path is not None:
+        Path(path).write_text(line)
