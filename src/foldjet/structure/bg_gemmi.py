@@ -72,28 +72,32 @@ class HowToNameCopiedChain(enum.Enum):
 
 
 # ----------------------------------------------------------------------------- elements, residue info
+_EL = (*ELEMENTS[:119], ("D", 1, 2.0141, "D"))
+
+
 class Element:
     """``gemmi.Element``: by symbol (any case) or atomic number."""
 
     __slots__ = ("_i",)
-    _BY_NAME = {e[3]: i for i, e in enumerate(ELEMENTS[:119])}
+    _BY_NAME = {e[3]: i for i, e in enumerate(ELEMENTS[:119])} | {"D": 119}
+    _RAW: dict[str, int] = {}
 
     def __init__(self, arg=0) -> None:
         if isinstance(arg, str):
-            key = arg.strip().upper()
-            self._i = self._BY_NAME.get(key, 0)
-            if key == "D":
-                self._i = 1
+            i = Element._RAW.get(arg)
+            if i is None:
+                i = Element._RAW[arg] = Element._BY_NAME.get(arg.strip().upper(), 0)
+            self._i = i
         else:
             self._i = int(arg)
 
     @property
     def name(self) -> str:
-        return ELEMENTS[self._i][0]
-
+        return _EL[self._i][0]
+        return _EL[self._i][1]
     @property
     def atomic_number(self) -> int:
-        return self._i
+        return _EL[self._i][1]
 
     @property
     def ordinal(self) -> int:
@@ -101,10 +105,10 @@ class Element:
 
     @property
     def weight(self) -> float:
-        return ELEMENTS[self._i][2]
+        return _EL[self._i][2]
 
     def uname(self) -> str:
-        return ELEMENTS[self._i][3]
+        return _EL[self._i][3]
 
     def __eq__(self, other: object) -> bool:
         return isinstance(other, Element) and self._i == other._i
