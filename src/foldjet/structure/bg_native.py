@@ -68,9 +68,9 @@ def format_atom_site(
     """The rows of an ``_atom_site`` loop as one text block (see ``fjbg_atom_site`` for the layout)."""
     d = _dll_fmt()
     n = len(names)
-    x, y, z = (np.asarray(v, np.float64) for v in xyz)
-    o = np.asarray(occ, np.float64)
-    b = np.asarray(bfac, np.float64)
+    x, y, z = (np.ascontiguousarray(v, np.float64) for v in xyz)
+    o = np.ascontiguousarray(occ, np.float64)
+    b = np.ascontiguousarray(bfac, np.float64)
     ra = np.asarray(res_of_atom, np.int32)
     blobs = [("\x1f".join(v) + "\x1f").encode() for v in (names, elems, alts, charges, groups, mids, tails)]
     args: list = [n, len(groups), ptr(x), ptr(y), ptr(z), ptr(o), ptr(b), ptr(ra)]

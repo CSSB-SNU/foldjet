@@ -170,6 +170,9 @@ def enable(*, block_real: bool = False) -> None:
 
     install()
     os.environ["FOLDJET_BG_COMPAT"] = "1"
+    from foldjet.structure import bg_fast  # noqa: PLC0415
+
+    bg_fast.install_hooks()
     if block_real:
         os.environ["FOLDJET_BG_BLOCK"] = "1"
         block_real_packages()
