@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1300,7 +1301,8 @@ def unblocked_sampler() -> Iterator[None]:
     Between that wait and the next replay the host launches ~60 small kernels and the
     graph, and the card sits idle for all of it, every step, and the host can never
     run ahead of it. Here the schedule is read once, the branch is decided on the host
-    copy, and the rotations come up from pinned memory without waiting.
+    copy, and the rotations come up from a ring of pinned buffers without waiting; the host
+    may run two replays ahead of the card (``FOLDJET_PX_AHEAD``, 0 = unbounded).
 
     The arithmetic is upstream's: the loop is upstream's, the same expressions in the
     same order (a host copy of a scalar is the value the card would have read, and a
@@ -1368,9 +1370,27 @@ def unblocked_sampler() -> Iterator[None]:
         host = noise_schedule.cpu()
         draw = protenix_utils.uniform_random_rotation
 
+        # A fixed ring of page-locked buffers per rotation shape: a fresh pin_memory()
+        # every step registers and frees host memory ~4000 times a run, which is slow
+        # and (with the unbounded run-ahead below) is not something nsys survives. A
+        # slot is rewritten only after the copy that read it has finished.
+        rings: dict[Any, list[Any]] = {}
+        depth = 8
+
         def rotation_up(N_sample: int = 1) -> torch.Tensor:  # noqa: N803
             # the host draw is SciPy's, unchanged; the copy is the part that waited
-            return draw(N_sample).pin_memory().to(device, non_blocking=True)
+            rot = draw(N_sample)
+            ring = rings.setdefault(
+                (tuple(rot.shape), rot.dtype),
+                [0, [(torch.empty_like(rot).pin_memory(), torch.cuda.Event()) for _ in range(depth)]],
+            )
+            slot, ring[0] = ring[0], (ring[0] + 1) % depth
+            buf, done = ring[1][slot]
+            done.synchronize()
+            buf.copy_(rot)
+            up = buf.to(device, non_blocking=True)
+            done.record()
+            return up
 
         def eta_of(step_t: int, count: int) -> float:
             if isinstance(eta_spec, float):
@@ -1397,7 +1417,14 @@ def unblocked_sampler() -> Iterator[None]:
                 size=(*batch_shape, count, n_atom, 3), device=device, dtype=dtype
             )
             total = len(noise_schedule)
+            # The host runs at most `ahead` replays in front of the card (an event wait,
+            # not a stream sync): the launch of the next step overlaps the replay of
+            # this one, and nsys (node trace) dies on a deeper queue of graph launches.
+            ahead = int(os.environ.get("FOLDJET_PX_AHEAD", "2"))
+            marks: list[Any] = []
             for step_t in range(total - 1):
+                if ahead and len(marks) >= ahead:
+                    marks[-ahead].synchronize()
                 c_tau_last, c_tau = noise_schedule[step_t], noise_schedule[step_t + 1]
                 x_l = (
                     protenix_utils.centre_random_augmentation(
@@ -1431,6 +1458,10 @@ def unblocked_sampler() -> Iterator[None]:
                 )
                 delta = (x_noisy - x_denoised) / t_hat[..., None, None]
                 dt = c_tau - t_hat
+                if ahead:
+                    mark = torch.cuda.Event()
+                    mark.record()
+                    marks.append(mark)
                 x_l = x_noisy + eta_of(step_t, total) * dt[..., None, None] * delta
             return x_l
 
