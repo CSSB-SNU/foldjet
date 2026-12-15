@@ -1408,6 +1408,7 @@ def _seed_workers(loader: Any) -> None:
     if not getattr(loader, "num_workers", 0):
         return
     run_seed = torch.initial_seed()  # the driver's seed_all(derive(seed, "process"))
+    _run_seed()  # fixed here, in the parent, so no forked worker derives it from its own initial seed
     ordinal = _loaders_made[0]
     _loaders_made[0] += 1
     inner = loader.worker_init_fn
@@ -1418,6 +1419,9 @@ def _seed_workers(loader: Any) -> None:
         seeding.seed_all(seeding.derive(run_seed, "loader", ordinal, worker_id))
 
     loader.worker_init_fn = worker_init
+    # the workers' base seed is drawn from this generator when the iterator is made (torch draws it from the
+    # global stream otherwise, which depends on everything the parent drew before)
+    loader.generator = seeding.sample_generator(seeding.derive(run_seed, "loader", ordinal), 0)
 
 
 def workers_for(items: int) -> int:
@@ -2451,7 +2455,6 @@ class _SamplerNoise:
                 q_buf[:count, j] = draw[:, :4]
                 tr_chunk[:count, j] = draw[:, 4:7].reshape(count, 1, 3)
 
-
 @contextlib.contextmanager
 def seeded_sampler_noise() -> Iterator[None]:
     """The sampler's noise from per-sample generators (:class:`_SamplerNoise`), drawn once per chunk.
@@ -2509,6 +2512,7 @@ def seeded_sampler_noise() -> Iterator[None]:
         _sampler_position.update(step=-1, call=0)
 
 
+
 @contextlib.contextmanager
 def item_scoped_rng() -> Iterator[None]:
     """The featuriser's unseeded ``default_rng`` calls numbered per dataset item, not per process.
@@ -2518,6 +2522,11 @@ def item_scoped_rng() -> Iterator[None]:
     item 1 than a run of 30, so item 1 -- its binder length, its crop -- was not the same
     design. Each item's ``__getitem__`` now runs in :func:`foldjet.utils.seed.rng_scope` of
     its index, so its draws are a function of the seed and the index only.
+    Sample i is then the same design under a different design count only while it falls in the same
+    stage of upstream's own schedules: the design config's step_scale / noise_scale periods and the
+    checkpoint split are fractions of the item count (``total_samples``), so item i of 20 and of 30 meet
+    different step scales. With ``--step_scale/--noise_scale`` fixed and one checkpoint, 20 vs 30 designs
+    are byte-equal.
     ``FOLDJET_OFF=itemrng`` leaves the process-wide ordinal.
     """
     from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
@@ -2533,7 +2542,14 @@ def item_scoped_rng() -> Iterator[None]:
         inner = cls.__getitem__
 
         def getitem(self, idx, _inner=inner):  # noqa: ANN001, ANN202
-            with seeding.rng_scope("item", int(idx)):
+            import torch.utils.data as data  # noqa: PLC0415
+
+            seed = seeding.derive(_run_seed(), "item", int(idx))
+            if data.get_worker_info() is not None:  # a worker's generators are its own: seed them for this item
+                seeding.seed_all(seed)
+                with seeding.rng_scope("item", int(idx)):
+                    return _inner(self, idx)
+            with seeding.seed_context(seed), seeding.rng_scope("item", int(idx)):  # the parent's streams are put back
                 return _inner(self, idx)
 
         patched.append((cls, inner))

@@ -19,6 +19,8 @@ export PATH=$ENV/bin:$BASE/bin:$PATH LD_LIBRARY_PATH=$BASE/lib CUDA_HOME=$BASE C
 export PYTHONPATH=/home/psk6950/fj-bg4/src:$ENG:$FJDEPS FOLDJET_OFF=${3:-}
 UH="boltzgen.task.predict.predict:Predict.run=predict_run;boltzgen.task.predict.predict_solublempnn:PredictSolubleMPNN.run=mpnn_run;boltzgen.task.analyze.analyze:Analyze.run=analyze_run;boltzgen.model.models.boltz:Boltz.predict_step=compute"
 out=$O/out/iso_$2_$SLURM_JOB_ID; cp -r $1 $out
+D=$out/intermediate_designs_inverse_folded
+case $2 in folding) rm -rf $D/fold_out_npz $D/refold_cif;; design_folding) rm -rf $D/fold_out_design_npz $D/refold_design_cif;; esac
 cd $U
 nvidia-smi --query-gpu=timestamp,utilization.gpu --format=csv,noheader,nounits -lms 100 > $O/nsys/iso_$2.smi & SM=$!
 UTIL_HOOKS="$UH" nsys profile -o $O/nsys/iso_$2 --force-overwrite true -t cuda,nvtx --cuda-graph-trace=graph --cuda-event-trace=false --sample=none --cpuctxsw=none --export=sqlite python /home/psk6950/util-audit/launch.py script $O/cli_run.py run $U/example/vanilla_protein/1g13prot.yaml --output $out --cache $C --num_designs 30 --diffusion_batch_size 10 --devices 1 --budget 10 --config analysis esmfold2_metrics=false --steps $2 > $O/nsys/iso_$2.log 2>&1
