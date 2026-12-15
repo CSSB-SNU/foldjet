@@ -441,14 +441,25 @@ def residue_mask(pair_mask: torch.Tensor, *, defer: bool = False) -> torch.Tenso
         if not torch.cuda.is_current_stream_capturing():
             _note((outer != (pair_mask > 0)).any())
         return residue
-    if not torch.equal(outer, pair_mask > 0):
-    if not torch.cuda.is_current_stream_capturing() and not torch.equal(outer, pair_mask > 0):
-        msg = (
-            "the engine blocks take a [B, L] residue mask; this call's pair mask "
-            f"{tuple(pair_mask.shape)} is not the outer product of one"
-        )
-        raise ValueError(msg)
+    # the check is a host synchronisation: not inside a CUDA graph capture (the shapes were checked on the eager calls before it)
+    # one check per tensor (a recycling loop hands the same pair mask to every block of every pass)
+    seen = _CHECKED_MASKS.get(id(pair_mask))
+    verified = seen is not None and seen[0]() is pair_mask and seen[1] == pair_mask._version
+    if not verified and not torch.cuda.is_current_stream_capturing():
+        if not torch.equal(outer, pair_mask > 0):
+            msg = (
+                "the engine blocks take a [B, L] residue mask; this call's pair mask "
+                f"{tuple(pair_mask.shape)} is not the outer product of one"
+            )
+            raise ValueError(msg)
+        if len(_CHECKED_MASKS) > 64:
+            _CHECKED_MASKS.clear()
+        _CHECKED_MASKS[id(pair_mask)] = (weakref.ref(pair_mask), pair_mask._version)
     return residue
+
+
+#: id -> (weak reference, version) of the pair masks ``residue_mask`` already verified to be an outer product.
+_CHECKED_MASKS: dict[int, tuple] = {}
 
 
 # ------------------------------------------------------------------ the parts
