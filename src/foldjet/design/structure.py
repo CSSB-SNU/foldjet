@@ -261,13 +261,33 @@ def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
     )
 
 
+def ligand_neighbours(structure: Structure, count: int) -> np.ndarray:
+    """Per residue, the indices of its nearest ligand atoms (from its virtual CB), nearest first.
+
+    ``[L, min(count, atoms)]`` int16; a masked residue gets ``0 .. taken - 1``. Small enough
+    to cross a pipe, so a reader helper can do this part (:func:`nearest_ligand_atoms`
+    takes the result back).
+    """
+    taken = min(count, len(structure.ligand_types))
+    if taken == 0:
+        return np.zeros((len(structure.sequence), 0), np.int16)
+    n, ca, c = (structure.backbone[:, i] for i in range(3))
+    b, d = ca - n, c - ca
+    cb = -0.58273431 * np.cross(b, d) + 0.56802827 * b - 0.54067466 * d + ca
+    distance = ((cb[:, None, :] - structure.ligand_coordinates[None]) ** 2).sum(-1)  # [L, A]
+    nearest = np.argsort(distance, axis=1, kind="stable")[:, :taken]
+    nearest = np.where(structure.residue_mask[:, None].astype(bool), nearest, np.arange(taken)[None])
+    return nearest.astype(np.int16)
+
+
 def nearest_ligand_atoms(
-    structure: Structure, count: int
+    structure: Structure, count: int, neighbours: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Pick each residue's nearest ligand atoms from its virtual CB, nearest first.
 
     Returns ``(coordinates [L, count, 3], types [L, count], mask [L, count])``; empty
-    slots, and every slot of a masked residue, have mask 0.
+    slots, and every slot of a masked residue, have mask 0. ``neighbours`` is
+    :func:`ligand_neighbours` when it was computed elsewhere.
     """
     length = len(structure.sequence)
     coordinates = np.zeros((length, count, 3), np.float32)
@@ -275,13 +295,8 @@ def nearest_ligand_atoms(
     mask = np.zeros((length, count), np.float32)
     if len(structure.ligand_types) == 0:
         return coordinates, types, mask
-    n, ca, c = (structure.backbone[:, i] for i in range(3))
-    b, d = ca - n, c - ca
-    cb = -0.58273431 * np.cross(b, d) + 0.56802827 * b - 0.54067466 * d + ca
-    taken = min(count, len(structure.ligand_types))
-    distance = ((cb[:, None, :] - structure.ligand_coordinates[None]) ** 2).sum(-1)  # [L, A]
-    nearest = np.argsort(distance, axis=1, kind="stable")[:, :taken]
-    nearest = np.where(structure.residue_mask[:, None].astype(bool), nearest, np.arange(taken)[None])
+    nearest = (ligand_neighbours(structure, count) if neighbours is None else neighbours).astype(np.intp)
+    taken = nearest.shape[1]
     mask[:, :taken] = structure.residue_mask[:, None].astype(np.float32)
     coordinates[:, :taken] = structure.ligand_coordinates[nearest]
     types[:, :taken] = structure.ligand_types[nearest]

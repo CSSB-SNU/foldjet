@@ -108,6 +108,17 @@ _HEADER = struct.Struct("<Q")
 _PIPE_BYTES = 4 << 20
 
 
+def _pipe_bytes() -> int:
+    """The pipe size to ask for: :data:`_PIPE_BYTES`, but never above what the kernel allows an
+    unprivileged process (``fs.pipe-max-size``, 1 MB by default; asking for more fails and
+    leaves the 64 KB pipe, where a helper blocks on every structure)."""
+    try:
+        with open("/proc/sys/fs/pipe-max-size") as limit:  # noqa: PTH123
+            return min(_PIPE_BYTES, int(limit.read()))
+    except (OSError, ValueError):
+        return 1 << 20
+
+
 def _send(sink: int, message: object) -> None:
     payload = pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL)
     view = memoryview(_HEADER.pack(len(payload)) + payload)
@@ -166,7 +177,7 @@ class Readahead:
                 with contextlib.suppress(OSError, AttributeError, ImportError):
                     import fcntl
 
-                    fcntl.fcntl(write_end, getattr(fcntl, "F_SETPIPE_SZ", 1031), _PIPE_BYTES)
+                    fcntl.fcntl(write_end, getattr(fcntl, "F_SETPIPE_SZ", 1031), _pipe_bytes())
                 pid = os.fork()
                 if pid == 0:  # a helper: read its share, send, leave
                     self._helper(w, workers, read_end, write_end)

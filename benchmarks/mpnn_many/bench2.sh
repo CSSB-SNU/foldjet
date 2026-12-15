@@ -12,7 +12,7 @@ SET=$SET_PROT; CK=$W
 [ "$MODEL" = lig ] && { SET=$SET_LIG; CK=$LW; }
 OUT=$OUTROOT/$CARD-$MODEL-$MODE-$CASE-$N
 mkdir -p $OUT
-if [ "$MODEL" = lig ] && [ -n "${LIST_LIG:-}" ]; then head -n $N $LIST_LIG > $OUT/list.txt; else ls $SET/*.pdb | sort | head -n $N > $OUT/list.txt; fi
+if [ "$MODEL" = lig ] && [ -n "${LIST_LIG:-}" ]; then head -n $N $LIST_LIG > $OUT/list.txt; else find $SET -name "*.pdb" | sort | head -n $N > $OUT/list.txt; fi
 NUM=8; [ "$MODEL" = lig ] && NUM=10
 HERE=$(dirname $0)
 BF=""; case $CASE in *bf16) BF="python $HERE/bf16_run.py";; *) BF="python";; esac

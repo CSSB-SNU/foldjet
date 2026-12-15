@@ -46,10 +46,16 @@ from foldjet.design.sequence.core import (
     log_probabilities,
     negative_log_likelihood,
 )
-from foldjet.design.structure import ALPHABET, BUCKET, bucketed, nearest_ligand_atoms
+from foldjet.design.structure import (
+    ALPHABET,
+    BUCKET,
+    bucketed,
+    ligand_neighbours,
+    nearest_ligand_atoms,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
 
     from foldjet.design.structure import Structure
 
@@ -61,6 +67,8 @@ ROW_BUDGET = 65536
 GRAPHS_KEPT = 8
 #: Launched groups kept in flight: the host enqueues group k + 1 before it waits for group k.
 DEPTH = 2
+#: Groups a preparing thread may build ahead of the launching thread (score).
+PREPARED = 6
 _FIELDS = ("node_states", "edge_states", "neighbor_indices", "residue_mask", "edge_mask")
 
 
@@ -156,7 +164,7 @@ def _ligand_atoms(
     count = model.config.atom_context_num
     ready = getattr(source, "ligand_atoms_ready", None)  # chosen by a reader helper (see prepare_ligand_atoms)
     if ready is not None and ready[0] == count:
-        return ready[1]
+        return nearest_ligand_atoms(padded, count, ready[1])
     return nearest_ligand_atoms(padded, count)
 
 
@@ -169,13 +177,15 @@ def prepare_ligand_atoms(count: int) -> Callable[[Structure], None]:
 
     def prepare(structure: Structure) -> None:
         if len(structure.ligand_types):
-            atoms = nearest_ligand_atoms(bucketed(structure, BUCKET), count)
-            object.__setattr__(structure, "ligand_atoms_ready", (count, atoms))
+            neighbours = ligand_neighbours(bucketed(structure, BUCKET), count)
+            object.__setattr__(structure, "ligand_atoms_ready", (count, neighbours))
 
     return prepare
 
 
-def _up(value: object, device: torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
+def _up(
+    value: object, device: torch.device, dtype: torch.dtype | None = None, *, stage: bool = False
+) -> torch.Tensor:
     """``value`` on ``device`` without making the host wait for the card.
 
     A copy from pageable memory first waits for everything queued on the stream, which
@@ -184,8 +194,9 @@ def _up(value: object, device: torch.device, dtype: torch.dtype | None = None) -
     """
     tensor = torch.as_tensor(value, dtype=dtype)
     if device.type != "cuda":
-        return tensor.to(device)
-    return tensor.contiguous().pin_memory().to(device, non_blocking=True)
+        return tensor if stage else tensor.to(device)
+    pinned = tensor.contiguous().pin_memory()
+    return pinned if stage else pinned.to(device, non_blocking=True)
 
 
 def _encode_group(
@@ -270,36 +281,33 @@ class _Pipeline:
         seed: int,
         size: Callable[[tuple], int],
         admit: Callable[[int, str, int, Structure], _Item],
-        launch: Callable[[list[_Item], tuple], _Flight],
+        launch: Callable[..., _Flight],
         finish: Callable[[_Flight], None],
         failed: Callable[[Failure], None],
         timing: Timing,
+        prepare: Callable[[list[_Item], tuple], object] | None = None,
     ) -> None:
         self.stream, self.seed, self.size = stream, seed, size
         self.admit, self.launch, self.finish = admit, launch, finish
-        self.failed, self.timing = failed, timing
+        self.failed, self.timing, self.prepare = failed, timing, prepare
 
-    def run(self) -> None:
+    def _groups(self) -> Iterator[tuple[str, object, object, object]]:
+        """Read, admit and group the backbones: ``("fail", Failure, None, None)`` or ``("group", items, key, payload)``.
+
+        With ``prepare`` this runs in a thread of its own (see :meth:`run`), so a group's host
+        data (stacking, padding, pinned buffers) is built while the main thread launches the
+        previous one.
+        """
         from foldjet.design._prefetch import ReadError  # noqa: PLC0415
 
         timing = self.timing
         pending: dict[tuple, list[_Item]] = {}
-        flying: deque[_Flight] = deque()
 
-        def settle(keep: int) -> None:
-            while len(flying) > keep:
-                started = time.perf_counter()
-                self.finish(flying.popleft())
-                timing.finishing += time.perf_counter() - started
-
-        def go(items: list[_Item], key: tuple) -> None:
-            # the next group is enqueued before the previous one is waited for, so the
-            # card never idles while the host prepares (DEPTH groups stay in flight)
+        def ready(items: list[_Item], key: tuple) -> tuple[str, object, object, object]:
             started = time.perf_counter()
-            flying.append(self.launch(items, key))
-            timing.launching += time.perf_counter() - started
-            timing.groups += 1
-            settle(DEPTH)
+            payload = None if self.prepare is None else self.prepare(items, key)
+            timing.preparing += time.perf_counter() - started
+            return ("group", items, key, payload)
 
         iterator = iter(self.stream)
         while True:
@@ -312,26 +320,86 @@ class _Pipeline:
             timing.waiting += time.perf_counter() - started
             if isinstance(structure, ReadError):
                 timing.failed += 1
-                self.failed(Failure(index, name, str(structure)))
+                yield ("fail", Failure(index, name, str(structure)), None, None)
                 continue
             started = time.perf_counter()
             try:
-                item = self.admit(
-                    index, name, backbone_seed(self.seed, name), structure
-                )
+                item = self.admit(index, name, backbone_seed(self.seed, name), structure)
             except (ValueError, RuntimeError) as error:
                 timing.admitting += time.perf_counter() - started
                 timing.failed += 1
-                self.failed(Failure(index, name, str(error)))
+                yield ("fail", Failure(index, name, str(error)), None, None)
                 continue
             timing.admitting += time.perf_counter() - started
             group = pending.setdefault(item.key, [])
             group.append(item)
             if len(group) >= self.size(item.key):
                 pending.pop(item.key)
-                go(group, item.key)
+                yield ready(group, item.key)
         for key in sorted(pending, key=repr):
-            go(pending[key], key)
+            yield ready(pending[key], key)
+
+    def _threaded(self) -> Iterator[tuple[str, object, object, object]]:
+        """:meth:`_groups` produced by a thread, a few groups ahead of the consumer."""
+        import queue  # noqa: PLC0415
+        import threading  # noqa: PLC0415
+
+        buffer: queue.Queue = queue.Queue(maxsize=PREPARED)
+        stop = threading.Event()
+
+        def produce() -> None:
+            try:
+                for message in self._groups():
+                    while not stop.is_set():
+                        try:
+                            buffer.put(message, timeout=0.1)
+                            break
+                        except queue.Full:
+                            continue
+                    if stop.is_set():
+                        return
+                buffer.put(("end", None, None, None))
+            except BaseException as error:  # noqa: BLE001  (re-raised in the consumer)
+                buffer.put(("error", error, None, None))
+
+        thread = threading.Thread(target=produce, name="foldjet-prepare", daemon=True)
+        thread.start()
+        try:
+            while True:
+                message = buffer.get()
+                if message[0] == "end":
+                    return
+                if message[0] == "error":
+                    raise message[1]
+                yield message
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+
+    def run(self) -> None:
+        timing = self.timing
+        flying: deque[_Flight] = deque()
+
+        def settle(keep: int) -> None:
+            while len(flying) > keep:
+                started = time.perf_counter()
+                self.finish(flying.popleft())
+                timing.finishing += time.perf_counter() - started
+
+        messages = self._threaded() if self.prepare is not None else self._groups()
+        for kind, first, key, payload in messages:
+            if kind == "fail":
+                self.failed(first)
+                continue
+            # the next group is enqueued before the previous one is waited for, so the
+            # card never idles while the host prepares (DEPTH groups stay in flight)
+            started = time.perf_counter()
+            flying.append(
+                self.launch(first, key) if self.prepare is None else self.launch(first, key, payload)
+            )
+            timing.launching += time.perf_counter() - started
+            timing.groups += 1
+            settle(DEPTH)
         settle(0)
 
 
@@ -663,30 +731,47 @@ def sample_many(  # noqa: PLR0913, PLR0915
 
 
 def _score_inputs(
-    model: torch.nn.Module, full: list[_Item], padded: int, device: torch.device
+    model: torch.nn.Module,
+    full: list[_Item],
+    padded: int,
+    device: torch.device,
+    *,
+    stage: bool = False,
 ) -> dict[str, torch.Tensor]:
-    """The tensors one scoring group reads, on ``device`` (the keys a graph copies into)."""
+    """The tensors one scoring group reads (the keys a graph copies into).
+
+    ``stage`` builds them in pinned host memory (by a preparing thread); :func:`_upload`
+    then puts them on ``device`` without a host wait.
+    """
     from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
 
+    def up(value: object, dtype: torch.dtype | None = None) -> torch.Tensor:
+        return _up(value, device, dtype, stage=stage)
+
     def stacked(get: Callable[[Structure], np.ndarray], dtype: torch.dtype | None = None) -> torch.Tensor:
-        return _up(np.stack([get(i.padded) for i in full]), device, dtype)
+        return up(np.stack([get(i.padded) for i in full]), dtype)
 
     fields = {
         "backbone": stacked(lambda s: s.backbone),
         "residue_mask": stacked(lambda s: s.residue_mask, torch.float32),
         "residue_index": stacked(lambda s: s.residue_index),
         "chain_index": stacked(lambda s: s.chain_index),
-        "tokens": _up(torch.stack([encode_sequence(i.padded.sequence, padded) for i in full]), device),
-        "counted": _up(
+        "tokens": up(torch.stack([encode_sequence(i.padded.sequence, padded) for i in full])),
+        "counted": up(
             np.stack([np.pad(i.designable.astype(np.float32), (0, padded - len(i.designable))) for i in full])
-            , device),
-        "order": _up(torch.stack([i.orders for i in full]), device),
+        ),
+        "order": up(torch.stack([i.orders for i in full])),
     }
     if isinstance(model, LigandMPNN):
         atoms = [i.atoms for i in full]
         for k, name in enumerate(("ligand_coordinates", "ligand_types", "ligand_mask")):
-            fields[name] = _up(np.stack([a[k] for a in atoms]), device)
+            fields[name] = up(np.stack([a[k] for a in atoms]))
     return fields
+
+
+def _upload(fields: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
+    """Staged (pinned) tensors on ``device``, asynchronously."""
+    return {k: v.to(device, non_blocking=True) for k, v in fields.items()}
 
 
 def _score_forward(
@@ -729,7 +814,7 @@ class _ScoreStep:
             _score_forward(model, self.inputs, orders, cuda=True)  # compiles / tunes
         torch.cuda.current_stream().wait_stream(side)
         self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph):
+        with torch.cuda.graph(self.graph, capture_error_mode="thread_local"):
             self.outputs = _score_forward(model, self.inputs, orders, cuda=True)
 
     def run(self, fields: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -796,14 +881,18 @@ def score_many(  # noqa: PLR0913
             key=(len(padded.sequence), count), num=count, atoms=atoms,
         )  # fmt: skip
 
-    def launch(group: list[_Item], key: tuple) -> _Flight:
-        started = time.perf_counter()
-        padded, orders = key
-        wide = _width(size(key), len(group), (*key, size(key)) in steps)
+    def prepare(group: list[_Item], key: tuple) -> dict[str, torch.Tensor]:
+        # runs in the preparing thread: the group's host tensors, pinned
+        wide = _width(size(key), len(group), False)
         full = group + [group[0]] * (wide - len(group))
-        fields = _score_inputs(model, full, padded, device)
+        return _score_inputs(model, full, key[0], device, stage=cuda)
+
+    def launch(group: list[_Item], key: tuple, staged: dict[str, torch.Tensor]) -> _Flight:
+        started = time.perf_counter()
+        orders = key[1]
+        wide = len(staged["tokens"])
+        fields = _upload(staged, device) if cuda else staged
         begin, end = _events(device)
-        timing.preparing += time.perf_counter() - started
         if begin is not None:
             begin.record()
         step = steps.get((*key, wide))
@@ -860,5 +949,6 @@ def score_many(  # noqa: PLR0913
         finish=finish,
         failed=emit,
         timing=timing,
+        prepare=prepare,
     ).run()
     return timing
