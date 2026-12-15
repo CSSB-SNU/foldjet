@@ -1271,6 +1271,172 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
 
 
 @contextlib.contextmanager
+def connect_mini_triangular(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """Every ``MiniTriangularUpdate`` of ``model`` (the Miniformer layers of the trunk, the MSA module
+    and the token-distance stack) on the engine's :class:`~foldjet_engine.modules.mini_triangle.MiniTriangularUpdate`.
+
+    The engine module has the same leaves (``norm_in`` / ``p_in`` / ``g_in`` / ``norm_out`` / ``p_out``
+    / ``g_out``); they are upstream's own ``Parameter`` objects. A call the backend refuses runs upstream's.
+    """
+    from foldjet_engine.modules.mini_triangle import MiniTriangularUpdate  # noqa: PLC0415
+
+    leaves = {
+        "norm_in.weight": "ln_in.weight", "norm_in.bias": "ln_in.bias",
+        "p_in.weight": "to_p.weight", "g_in.weight": "to_g.weight",
+        "norm_out.weight": "ln_out.weight", "norm_out.bias": "ln_out.bias",
+        "p_out.weight": "to_out.weight", "g_out.weight": "to_out_gate.weight",
+    }
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    stats = {"modules": 0, "engine": 0, "upstream": 0}
+    patched = []
+    for module in model.modules():
+        if type(module).__name__ != "MiniTriangularUpdate":
+            continue
+        theirs = dict(module.named_parameters())
+        if set(theirs) != set(leaves):
+            msg = f"MiniTriangularUpdate leaves {sorted(theirs)} are not the ones the map names"
+            raise KeyError(msg)
+        engine = MiniTriangularUpdate(int(module.p_in.weight.shape[0]), backend=backend)
+        owner = dict(engine.named_modules())
+        for their_name, our_name in leaves.items():
+            holder, _, leaf = our_name.rpartition(".")
+            owner[holder]._parameters[leaf] = theirs[their_name]  # noqa: SLF001
+        original = module.forward
+
+        def forward(x, mask, *, use_kernels=False, engine=engine, original=original):  # noqa: ANN001, ANN202
+            if engine.unsupported(x, mask) is None:
+                stats["engine"] += 1
+                return engine(x, mask)
+            stats["upstream"] += 1
+            return original(x, mask, use_kernels=use_kernels)
+
+        module.forward = forward
+        patched.append((module, original))
+        stats["modules"] += 1
+    try:
+        yield stats
+    finally:
+        for module, original in patched:
+            module.forward = original
+
+
+@contextlib.contextmanager
+def connect_miniformer(  # noqa: C901, PLR0915
+    model: torch.nn.Module, *, backend: str = "auto", z_transition: bool = True, single_track: bool = True
+) -> Iterator[dict[str, int]]:
+    """The whole Miniformer on the engine: every ``MiniformerLayer`` / ``MiniformerNoSeqLayer`` of ``model``.
+
+    A layer is: the mini triangular update (:func:`connect_mini_triangular`), the pair transition,
+    and -- with the single track -- the single attention over the pair bias and the single transition.
+    The transitions and the attention are Boltz-2's blocks (the engine's ``Transition`` and
+    ``AttentionPairBias``, the same leaves as :data:`FULL_BLOCK`), tied to upstream's parameters. The row-wise
+    dropout is upstream's own function. A piece the backend refuses runs upstream's statements.
+    """
+    from boltzgen.model.layers.dropout import get_dropout_mask_rowise  # noqa: PLC0415
+    from foldjet_engine.modules.attention import AttentionPairBias  # noqa: PLC0415
+    from foldjet_engine.modules.transition import Transition  # noqa: PLC0415
+
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    stats = {"layers": 0, "z_engine": 0, "s_engine": 0, "s_upstream": 0}
+    patched = []
+
+    def tied(build, leaves, layer, name):  # noqa: ANN001, ANN202
+        engine = connector.on_meta(build)
+        connector.tie([engine], [layer], leaves, upstream_is=f"BoltzGen's {name}", engine_is=name, unit=name)
+        return connector.real(engine, name)
+
+    transition = connector.Leaves(
+        {"norm.weight": "ln_in.weight", "norm.bias": "ln_in.bias", "fc1.weight": "expand_a.weight",
+         "fc2.weight": "expand_b.weight", "fc3.weight": "squeeze.weight"}
+    )
+    with connect_mini_triangular(model, backend=backend) as tri_stats:
+        for layer in model.modules():
+            kind = type(layer).__name__
+            if kind not in ("MiniformerLayer", "MiniformerNoSeqLayer"):
+                continue
+            if getattr(layer, "use_s_to_z", False) or getattr(layer, "post_layer_norm", False):
+                continue
+            d_pair = int(layer.transition_z.fc1.weight.shape[1])
+            z_up = layer.transition_z
+            z_eng = tied(lambda d=d_pair: Transition(d, 4, master_weights=True, backend=backend), transition, z_up, "pair transition")
+            single = kind == "MiniformerLayer"
+            if single:
+                d_s = int(layer.pre_norm_s.weight.shape[0])
+                heads = int(layer.attention.num_heads)
+
+                class _Single(torch.nn.Module):
+                    """upstream's single-track leaves as one module, so tie() sees them under the engine's names."""
+
+                    def __init__(self, norm, attention):  # noqa: ANN001
+                        super().__init__()
+                        self.pre_norm_s, self.attention = norm, attention
+
+                attn_leaves = connector.Leaves(
+                    {k: v.removeprefix("single_attention.") for k, v in _SINGLE.items()}, absorbed=ABSORBED
+                )
+                s_up = _Single(layer.pre_norm_s, layer.attention)
+                a_eng = tied(
+                    lambda: AttentionPairBias(d_s, d_pair, heads, master_weights=True, backend=backend),
+                    attn_leaves, s_up, "single attention",
+                )
+                t_up = layer.transition_s
+                t_eng = tied(lambda: Transition(d_s, 4, master_weights=True, backend=backend), transition, t_up, "single transition")
+            original = layer.forward
+            patched.append((layer, original))
+
+            def forward(  # noqa: ANN202, PLR0913
+                *args, layer=layer, z_eng=z_eng if True else None, single=single, original=original,  # noqa: ANN002
+                a_eng=a_eng if single else None, t_eng=t_eng if single else None, **kwargs,  # noqa: ANN003
+            ):
+                if single:
+                    s, z, mask, pair_mask = args[:4]
+                    use_kernels = kwargs.get("use_kernels", args[4] if len(args) > 4 else False)
+                else:
+                    z, pair_mask = args[:2]
+                    use_kernels = kwargs.get("use_kernels", False)
+                if not z.is_cuda:
+                    return original(*args, **kwargs)
+                stats["layers"] += 1
+                if layer.training:
+                    dropout = get_dropout_mask_rowise(layer.dropout, z, layer.training)
+                    z = z + dropout * layer.triangular(z, mask=pair_mask)
+                else:
+                    tri_out = layer.triangular(z, mask=pair_mask)
+                    z = z + (tri_out.float() if tri_out.dtype in (torch.float16, torch.bfloat16) else tri_out)
+                if z_transition and z_eng.unsupported(z.to(torch.bfloat16)) is None:
+                    stats["z_engine"] += 1
+                    # bf16 kernels (fp32 with TF32 off would run the IEEE chain); the fp32 residual stream keeps its own value, only the update is bf16
+                    zb = z.to(torch.bfloat16)
+                    z = z + (z_eng(zb) - zb).float()
+                else:
+                    z = z + layer.transition_z(z)
+                if not single:
+                    return z
+                with torch.autocast("cuda", enabled=False):
+                    keep = mask > 0
+                    if layer.training and torch.is_grad_enabled():
+                        s = s + layer.attention.proj_z[0].bias.sum() * 0.0
+                    if single_track and a_eng.unsupported(s.float(), z, keep) is None and t_eng.unsupported(s.float()) is None:
+                        stats["s_engine"] += 1
+                        s = t_eng(a_eng(s.float(), z, keep))
+                    else:
+                        stats["s_upstream"] += 1
+                        s_normed = layer.pre_norm_s(s.float())
+                        s = s.float() + layer.attention(
+                            s=s_normed, z=z, mask=mask.float(), k_in=s_normed, use_kernels=use_kernels
+                        )
+                        s = s + layer.transition_s(s)
+                return s, z
+
+            layer.forward = forward
+        try:
+            yield {**tri_stats, **stats}
+        finally:
+            for layer, original in patched:
+                layer.forward = original
+
+
+@contextlib.contextmanager
 def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
     """Every fp32 ``nn.LayerNorm`` call of ``model`` on the engine's LayerNorm kernels, for the duration.
 

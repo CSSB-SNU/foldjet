@@ -542,6 +542,8 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                 skip = set(__import__("os").environ.get("BGFAST_SKIP", "").split(","))  # ablation knob for debugging
                 if hasattr(module, "msa_module") and "msa" not in skip:
                     state["msa"] = self.stack.enter_context(boltzgen.connect_msa(module, backend=backend))
+                if "mini" not in skip:
+                    state["mini"] = self.stack.enter_context(boltzgen.connect_miniformer(module, backend=backend))
                 if "ln" not in skip:
                     state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
                 if "loss" not in skip:
@@ -646,6 +648,7 @@ def train(  # noqa: PLR0913
         msa=state.get("msa"),
         loss_calls=state.get("loss"),
         layernorm=state.get("layernorm"),
+        mini_triangular=state.get("mini"),
         peak_gib=torch.cuda.max_memory_allocated() / 2**30,
     )
     return summary
