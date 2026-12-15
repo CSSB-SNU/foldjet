@@ -280,13 +280,35 @@ def diffusion_loss(
     noise: Noise,
     *,
     use_conditioning: bool = True,
+    noisy: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> dict[str, torch.Tensor]:
+    """:func:`_diffusion_loss` with the example's padding (``token_valid`` / ``atom_valid``, :mod:`pxdesign_pad`) masked out of every key."""
+    from foldjet.design import pxdesign_pad
+
+    pxdesign_pad.padding_masks(feats)
+    return _diffusion_loss(model, feats, label, cfg, losses, noise, use_conditioning=use_conditioning, noisy=noisy)
+
+
+def _diffusion_loss(
+    model: torch.nn.Module,
+    feats: dict[str, Any],
+    label: dict[str, torch.Tensor],
+    cfg: TrainConfig,
+    losses: Losses,
+    noise: Noise,
+    *,
+    use_conditioning: bool = True,
+    noisy: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> dict[str, torch.Tensor]:
     """One micro-step forward: condition embedding, noisy samples, denoise, loss (``sample_diffusion_training``)."""
     feats = with_rep_index(feats)
+    if noisy is None:
+        x_gt = augment(label["coordinate"], label["coordinate_mask"], cfg.samples)
+        sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
+        x_noisy = x_gt + torch.randn(x_gt.shape, device=x_gt.device, dtype=torch.float32).to(x_gt.dtype) * sigma[:, None, None]
+    else:  # the caller's noisy coordinates and noise levels (a padded-vs-unpadded comparison needs the same draw)
+        x_noisy, sigma = noisy
     s_inputs, s, z = model.get_condition_embedding(feats)
-    x_gt = augment(label["coordinate"], label["coordinate_mask"], cfg.samples)
-    sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
-    x_noisy = x_gt + torch.randn(x_gt.shape, device=x_gt.device, dtype=torch.float32).to(x_gt.dtype) * sigma[:, None, None]
     tokens: list[torch.Tensor] = []
     hook = model.diffusion_module.diffusion_transformer.register_forward_hook(lambda _m, _i, out: tokens.append(out))
     try:

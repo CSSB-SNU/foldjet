@@ -262,18 +262,39 @@ def build_real(cifs: Sequence[Path], out: Path, *, seed: int, crop: int = 640, w
 
 
 class ShardSet(torch.utils.data.Dataset):
-    """The shards under ``root`` as ``(features, label)`` CPU tensors (memory-mapped reads, no pinned memory)."""
+    """The shards under ``root`` as ``(features, label)`` CPU tensors (memory-mapped reads, no pinned memory).
 
-    def __init__(self, root: Path, limit: int | None = None) -> None:
+    ``pad``: every example grown to its 64-token bucket with the atom capacity of :mod:`foldjet.design.pxdesign_pad`
+    (shards whose atoms do not fit the capacity are left out, counted in ``skipped``).
+    """
+
+    def __init__(self, root: Path, limit: int | None = None, *, pad: bool = False) -> None:
+        from foldjet.design import pxdesign_pad
+
         self.root = Path(root)
-        self.names = json.loads((self.root / "index.json").read_text())[:limit]
+        self.pad = pad
+        names = json.loads((self.root / "index.json").read_text())[:limit]
+        self.skipped = 0
+        if pad:
+            kept = []
+            for name in names:
+                feats = torch.load(self.root / f"{name}.pt", mmap=True, weights_only=False)["feats"]
+                tokens = pxdesign_pad.token_bucket(int(feats["token_index"].numel()))
+                if int(feats["ref_pos"].shape[0]) < pxdesign_pad.atom_capacity(tokens):
+                    kept.append(name)
+            self.skipped, names = len(names) - len(kept), kept
+        self.names = names
 
     def __len__(self) -> int:
         return len(self.names)
 
     def __getitem__(self, i: int) -> tuple[dict, dict]:
         blob = torch.load(self.root / f"{self.names[i]}.pt", mmap=True, weights_only=False)
-        return blob["feats"], blob["label"]
+        if not self.pad:
+            return blob["feats"], blob["label"]
+        from foldjet.design import pxdesign_pad
+
+        return pxdesign_pad.pad_example(blob["feats"], blob["label"])  # type: ignore[return-value]  # fits: checked in __init__
 
 
 def epoch_order(n: int, seed: int, epoch: int) -> list[int]:
@@ -284,10 +305,10 @@ def epoch_order(n: int, seed: int, epoch: int) -> list[int]:
 
 
 def loader(
-    root: Path, *, seed: int, epochs: int, workers: int = 3, prefetch: int = 8, limit: int | None = None
+    root: Path, *, seed: int, epochs: int, workers: int = 3, prefetch: int = 8, limit: int | None = None, pad: bool = False
 ) -> Iterator[tuple[dict, dict]]:
     """``epochs`` passes over the shards through ``workers`` fork workers (``prefetch`` examples ahead each)."""
-    data = ShardSet(root, limit)
+    data = ShardSet(root, limit, pad=pad)
     order = [i for e in range(epochs) for i in epoch_order(len(data), seed, e)]
     yield from torch.utils.data.DataLoader(
         data, batch_size=None, sampler=order, num_workers=workers, prefetch_factor=prefetch if workers else None,

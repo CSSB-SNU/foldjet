@@ -137,6 +137,17 @@ BUCKET = connector.BUCKET
 #: take the bucket as it is.
 _TOKEN_TILES = {"cuda": 128}
 
+#: The real positions of a padded call: ``{"token": bool [L], "atom": bool [N]}`` (set by :func:`padding_masks`, until the next call; training buckets
+#: pad tokens to a multiple of 64 and atoms to a fixed capacity). The engine stacks take them as key masks, so a real position's
+#: output and gradient are those of the unpadded call.
+_PADDING: dict[str, torch.Tensor | None] = {"token": None, "atom": None}
+
+
+def padding_masks(token: torch.Tensor | None, atom: torch.Tensor | None) -> None:
+    """From now on the engine stacks mask every ``False`` token / atom out of the keys (sticky: a checkpointed block is recomputed inside ``backward()``)."""
+    _PADDING.update(token=token, atom=atom)
+
+
 #: What a pair holds without a leading sample axis: ``(L, L, d_pair)``.
 _PAIR_DIMS = 3
 
@@ -325,6 +336,9 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         pair = z.unsqueeze(0)
         padded = connector.pad_to(length, tile)
         mask = None
+        real = _PADDING["token"]
+        if real is not None:
+            mask = real.reshape(1, length)
         if padded:
             # the fused blocks run whole tiles: the tokens are padded up to a tile
             # (:func:`token_tile`, the design bucket where the backend tiles nothing)
@@ -332,10 +346,9 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
             single = torch.nn.functional.pad(single, (0, 0, 0, padded))
             cond = torch.nn.functional.pad(cond, (0, 0, 0, padded))
             pair = torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded))
-            mask = torch.zeros(
-                1, length + padded, dtype=torch.bool, device=single.device
-            )
-            mask[:, :length] = True
+            tail = torch.zeros(1, padded, dtype=torch.bool, device=single.device)
+            head = torch.ones(1, length, dtype=torch.bool, device=single.device) if mask is None else mask
+            mask = torch.cat([head, tail], dim=1)
         out = stack(single, cond, pair, mask)
         return out[:, 0, :length].reshape(*lead, length, width)
 
@@ -429,7 +442,8 @@ def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         single = q.reshape(-1, 1, atoms, width)  # [A=sample, B=1, N, d]
         cond = c.expand(*q.shape[:-1], c.shape[-1])
         cond = cond.reshape(-1, 1, atoms, cond.shape[-1])
-        out = stack(single, cond, pair)
+        real = _PADDING["atom"]
+        out = stack(single, cond, pair) if real is None else stack(single, cond, pair, real.reshape(1, atoms))
         return out[:, 0].reshape(*lead, atoms, width)
 
     del upstream

@@ -849,7 +849,7 @@ def _pxdesign_train(
     cfg = pxdesign_train.paper_config(steps=steps, seed=seed, engine=engine, graph=graph, overrides=overrides)
     shards = pxdesign_data.ShardSet(data)
     epochs = -(-cfg.steps * cfg.batch_size // len(shards)) + 1
-    source = pxdesign_data.loader(data, seed=seed, epochs=epochs, workers=cfg.workers, prefetch=cfg.prefetch)
+    source = pxdesign_data.loader(data, seed=seed, epochs=epochs, workers=cfg.workers, prefetch=cfg.prefetch, pad=True)
     summary = pxdesign_train.train(cfg, source)
     pxdesign_train.dump(summary, Path(out) / "summary.json")
     click.echo(
