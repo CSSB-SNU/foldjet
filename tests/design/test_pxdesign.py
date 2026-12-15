@@ -625,3 +625,67 @@ def test_ccd_by_the_block_is_the_parsed_files_answers(tmp_path, monkeypatch):
             assert ccd.get_all_ccd_code() == expected["codes"]
         assert ccd.biotite_load_ccd_cif is held
     assert len(list((tmp_path / "home" / "ccd").glob("components_index.*.npz"))) == 1
+
+
+def _toy_denoiser(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN202
+    return 0.9 * x_noisy + 0.01 * t_hat_noise_level[..., None, None] * torch.tanh(x_noisy)
+
+
+def _sampled(sampler, seed: int, sync_debug: str = "default"):  # noqa: ANN001, ANN202
+    import numpy as np  # noqa: PLC0415
+    from protenix.model.generator import InferenceNoiseScheduler  # noqa: PLC0415
+
+    torch.manual_seed(seed)
+    np.random.seed(seed)  # noqa: NPY002 -- the global generator is what SciPy draws from
+    schedule = InferenceNoiseScheduler()(N_step=24, device=torch.device("cuda"))
+    single = torch.zeros(1, 4, device="cuda")
+    features = {"atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")}
+    torch.cuda.synchronize()
+    torch.cuda.set_sync_debug_mode(sync_debug)
+    try:
+        return _run(sampler, schedule, features, single)
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
+
+
+def _run(sampler, schedule, features, single):  # noqa: ANN001, ANN202
+    return sampler(
+        denoise_net=_toy_denoiser,
+        input_feature_dict=features,
+        s_inputs=single,
+        s_trunk=single,
+        z_trunk=single,
+        noise_schedule=schedule,
+        N_sample=25,
+        diffusion_chunk_size=10,
+        step_scale_eta={"type": "const", "min": 2.5, "max": 2.5},
+    )
+
+
+def _waits(sampler) -> int:  # noqa: ANN001
+    """How many times ``sampler`` stops for the card (torch's sync debug mode, counted)."""
+    import warnings  # noqa: PLC0415
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _sampled(sampler, 5, "warn")
+    return sum("synchronizing" in str(w.message) for w in caught)
+
+
+def test_unblocked_sampler_draws_upstreams_designs_without_waiting_for_the_card():
+    """Same seed, same coordinates, bit for bit; the card is waited for once, not every step."""
+    released = pytest.importorskip("pxdesign.model.pxdesign")
+    original = released.sample_diffusion
+    expected = _sampled(original, 5)
+    upstream_waits = _waits(original)
+    with pxdesign.unblocked_sampler():
+        assert released.sample_diffusion is not original
+        got = _sampled(released.sample_diffusion, 5)
+        waits = _waits(released.sample_diffusion)
+    assert released.sample_diffusion is original
+    assert torch.equal(got, expected)
+    assert got.shape == (25, 37, 3)
+    # three chunks of 24 steps: upstream waits at least once a step; here the one read
+    # of the schedule is the only wait
+    assert upstream_waits >= 3 * 24
+    assert waits <= 1

@@ -1283,6 +1283,185 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def unblocked_sampler() -> Iterator[None]:
+    """Upstream's ``sample_diffusion`` without the two host waits it makes every step.
+
+    The sampler draws a step as: centre and randomly rotate the coordinates, add noise,
+    call the denoiser (one CUDA-graph replay here, ~7 ms of card at ten designs a
+    call), one Euler update. Everything on the card is queued ahead -- except that the
+    loop stops twice a step to wait for it:
+
+    * ``gamma = ... if c_tau > gamma_min``: the noise schedule lives on the card, and a
+      Python ``if`` on a card tensor is a device-to-host read, which returns only when
+      every kernel before it, the previous replay included, has finished;
+    * ``uniform_random_rotation`` draws the rotations with SciPy on the host and moves
+      them with ``.to(device)`` from pageable memory, which is a synchronising copy.
+
+    Between that wait and the next replay the host launches ~60 small kernels and the
+    graph, and the card sits idle for all of it, every step, and the host can never
+    run ahead of it. Here the schedule is read once, the branch is decided on the host
+    copy, and the rotations come up from pinned memory without waiting.
+
+    The arithmetic is upstream's: the loop is upstream's, the same expressions in the
+    same order (a host copy of a scalar is the value the card would have read, and a
+    ``0``-dimensional host tensor enters a kernel as the same ``float32`` scalar), the
+    rotations are SciPy's draws in the same order from the same generator, and the
+    random draws on the card are the same calls, so the designs of a seed are the
+    designs upstream's loop draws. ``FOLDJET_OFF=sampler`` keeps upstream's loop.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from protenix.model import utils as protenix_utils  # noqa: PLC0415
+    from pxdesign.model import pxdesign as released  # noqa: PLC0415
+
+    original = released.sample_diffusion
+    if switched_off("sampler"):
+        yield
+        return
+
+    def sample_diffusion(  # noqa: PLR0913, PLR0914
+        denoise_net: Any,
+        input_feature_dict: dict[str, Any],
+        s_inputs: torch.Tensor,
+        s_trunk: torch.Tensor,
+        z_trunk: torch.Tensor,
+        noise_schedule: torch.Tensor,
+        N_sample: int = 1,  # noqa: N803
+        gamma0: float = 0.8,
+        gamma_min: float = 1.0,
+        noise_scale_lambda: float = 1.003,
+        step_scale_eta: Any = None,
+        diffusion_chunk_size: int | None = None,
+        inplace_safe: bool = False,  # noqa: FBT002
+        attn_chunk_size: int | None = None,
+    ) -> torch.Tensor:
+        eta_spec = (
+            step_scale_eta
+            if step_scale_eta is not None
+            else {"type": "const", "min": 1.5, "max": 1.5}
+        )
+        if (
+            not s_inputs.is_cuda
+            or not noise_schedule.is_cuda
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return original(
+                denoise_net,
+                input_feature_dict,
+                s_inputs,
+                s_trunk,
+                z_trunk,
+                noise_schedule,
+                N_sample=N_sample,
+                gamma0=gamma0,
+                gamma_min=gamma_min,
+                noise_scale_lambda=noise_scale_lambda,
+                step_scale_eta=eta_spec,
+                diffusion_chunk_size=diffusion_chunk_size,
+                inplace_safe=inplace_safe,
+                attn_chunk_size=attn_chunk_size,
+            )
+        n_atom = input_feature_dict["atom_to_token_idx"].size(-1)
+        batch_shape = s_inputs.shape[:-2]
+        device, dtype = s_inputs.device, s_inputs.dtype
+        print("sampling eta schedule: ", eta_spec)
+        # one read of the schedule, for the branch of every step
+        host = noise_schedule.cpu()
+        draw = protenix_utils.uniform_random_rotation
+
+        def rotation_up(N_sample: int = 1) -> torch.Tensor:  # noqa: N803
+            # the host draw is SciPy's, unchanged; the copy is the part that waited
+            return draw(N_sample).pin_memory().to(device, non_blocking=True)
+
+        def eta_of(step_t: int, count: int) -> float:
+            if isinstance(eta_spec, float):
+                return eta_spec
+            kind, low, high = eta_spec["type"], eta_spec["min"], eta_spec["max"]
+            if kind == "const":
+                assert low == high
+                return low
+            share = step_t / count
+            if kind == "linear":
+                return low + (high - low) * share
+            if kind == "poly":
+                return low + (high - low) * share**2
+            if kind == "cos":
+                return low + 0.5 * (high - low) * (1 - math.cos(math.pi * share))
+            if kind in ("piecewise", "piecewise_65", "piecewise_70"):
+                cut = {"piecewise": 0.5, "piecewise_65": 0.65, "piecewise_70": 0.70}[kind]
+                return low if share < cut else high
+            msg = "Unsupported eta schedule!"
+            raise ValueError(msg)
+
+        def one_chunk(count: int) -> torch.Tensor:
+            x_l = noise_schedule[0] * torch.randn(
+                size=(*batch_shape, count, n_atom, 3), device=device, dtype=dtype
+            )
+            total = len(noise_schedule)
+            for step_t in range(total - 1):
+                c_tau_last, c_tau = noise_schedule[step_t], noise_schedule[step_t + 1]
+                x_l = (
+                    protenix_utils.centre_random_augmentation(
+                        x_input_coords=x_l, N_sample=1
+                    )
+                    .squeeze(dim=-3)
+                    .to(dtype)
+                )
+                gamma = float(gamma0) if host[step_t + 1] > gamma_min else 0
+                t_hat = c_tau_last * (gamma + 1)
+                delta_noise_level = torch.sqrt(
+                    (host[step_t] * (gamma + 1)) ** 2 - host[step_t] ** 2
+                )
+                x_noisy = x_l + noise_scale_lambda * delta_noise_level * torch.randn(
+                    size=x_l.shape, device=device, dtype=dtype
+                )
+                t_hat = (
+                    t_hat.reshape((1,) * (len(batch_shape) + 1))
+                    .expand(*batch_shape, count)
+                    .to(dtype)
+                )
+                x_denoised = denoise_net(
+                    x_noisy=x_noisy,
+                    t_hat_noise_level=t_hat,
+                    input_feature_dict=input_feature_dict,
+                    s_inputs=s_inputs,
+                    s_trunk=s_trunk,
+                    z_trunk=z_trunk,
+                    chunk_size=attn_chunk_size,
+                    inplace_safe=inplace_safe,
+                )
+                delta = (x_noisy - x_denoised) / t_hat[..., None, None]
+                dt = c_tau - t_hat
+                x_l = x_noisy + eta_of(step_t, total) * dt[..., None, None] * delta
+            return x_l
+
+        protenix_utils.uniform_random_rotation = rotation_up
+        try:
+            if diffusion_chunk_size is None:
+                return one_chunk(N_sample)
+            print("diffusion_chunk_size: ", diffusion_chunk_size)
+            pieces = []
+            chunks = N_sample // diffusion_chunk_size + (
+                N_sample % diffusion_chunk_size != 0
+            )
+            for i in range(chunks):
+                count = (
+                    diffusion_chunk_size
+                    if i < chunks - 1
+                    else N_sample - i * diffusion_chunk_size
+                )
+                pieces.append(one_chunk(count))
+            return torch.cat(pieces, -3)
+        finally:
+            protenix_utils.uniform_random_rotation = draw
+
+    released.sample_diffusion = sample_diffusion
+    try:
+        yield
+    finally:
+        released.sample_diffusion = original
+
+
+@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
@@ -1311,6 +1490,7 @@ def connected_models(
             held.enter_context(drawn_by_torch())
             held.enter_context(undrawn_weights())
         held.enter_context(parallel_structure_dump())
+        held.enter_context(unblocked_sampler())
         yield held.enter_context(
             connector.on_first_use(
                 released.ProtenixDesign,
