@@ -157,3 +157,82 @@ size_t fj_serialize_looped(const uint32_t* const* cols, const int64_t* width, in
 }
 
 }  // extern "C"
+
+// ---------------------------------------------------------------------------------------
+// Loop rows of foldjet.data.featurise.cif.write: every value is quoted by that module's
+// _quote rule, padded to the column's longest quoted value + 1 (UTF-8 bytes), the row ends
+// with '\n' (the last column is padded too).  ASCII, newline-free values only: returns
+// (size_t)-1 otherwise so the caller keeps the Python writer.
+namespace {
+inline bool word_char(unsigned char c) {
+  return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '?' || c == '-';
+}
+// 0 = no quote, 1 = '"', 2 = '\''
+inline int cif_quote(const uint32_t* s, size_t n) {
+  if (n == 0) return 1;
+  bool plain = true;
+  for (size_t i = 0; i < n; ++i)
+    if (!word_char(static_cast<unsigned char>(s[i]))) { plain = false; break; }
+  if (plain) return 0;
+  auto starts = [&](const char* p, size_t m) {
+    if (n < m) return false;
+    for (size_t i = 0; i < m; ++i) {
+      uint32_t c = s[i];
+      if (c >= 'A' && c <= 'Z') c += 32;
+      if (c != static_cast<unsigned char>(p[i])) return false;
+    }
+    return true;
+  };
+  if (starts("data_", 5) || starts("loop_", 5) || starts("save_", 5) || starts("stop_", 5) || starts("global_", 7)) return 1;
+  uint32_t f = s[0];
+  if (f == '_' || f == '#' || f == '$' || f == '[' || f == ']' || f == ';') return 1;
+  for (size_t i = 0; i < n; ++i) {
+    uint32_t c = s[i];
+    if (c == '"') return 2;
+    if (c == '\'' || c == ' ' || c == '\t') return 1;
+  }
+  return 0;
+}
+}  // namespace
+
+extern "C" {
+size_t fj_cif_loop_rows(const uint32_t* const* cols, const int64_t* width, int ncols, size_t nrows, char* out,
+                        size_t cap) {
+  std::vector<size_t> colw(ncols, 0);
+  for (int c = 0; c < ncols; ++c) {
+    size_t w = static_cast<size_t>(width[c]), mx = 0;
+    for (size_t r = 0; r < nrows; ++r) {
+      const uint32_t* s = cols[c] + r * w;
+      size_t n = w;
+      while (n && s[n - 1] == 0) --n;
+      for (size_t i = 0; i < n; ++i)
+        if (s[i] > 127 || s[i] == '\n') return static_cast<size_t>(-1);
+      size_t len = n + (cif_quote(s, n) ? 2 : 0);
+      if (len > mx) mx = len;
+    }
+    colw[c] = mx + 1;
+  }
+  size_t total = 1;
+  for (int c = 0; c < ncols; ++c) total += colw[c];
+  if (nrows * total + 16 > cap) return static_cast<size_t>(-2);
+  char* o = out;
+  for (size_t r = 0; r < nrows; ++r) {
+    for (int c = 0; c < ncols; ++c) {
+      size_t w = static_cast<size_t>(width[c]);
+      const uint32_t* s = cols[c] + r * w;
+      size_t n = w;
+      while (n && s[n - 1] == 0) --n;
+      int q = cif_quote(s, n);
+      char qc = q == 1 ? '"' : '\'';
+      char* start = o;
+      if (q) *o++ = qc;
+      for (size_t i = 0; i < n; ++i) *o++ = static_cast<char>(s[i]);
+      if (q) *o++ = qc;
+      size_t used = static_cast<size_t>(o - start);
+      while (used++ < colw[c]) *o++ = ' ';
+    }
+    *o++ = '\n';
+  }
+  return static_cast<size_t>(o - out);
+}
+}  // extern "C"

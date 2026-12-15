@@ -101,6 +101,7 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_write_pdb": (sz, [sz, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, C.c_int32, vp, sz]),
         "fj_factorize_u64": (sz, [vp, sz, vp, vp]),
         "fj_serialize_looped": (sz, [vp, vp, ci, sz, vp, sz]),
+        "fj_cif_loop_rows": (sz, [vp, vp, ci, sz, vp, sz]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)
