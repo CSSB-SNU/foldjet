@@ -489,7 +489,7 @@ def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
     in which the GPU waits for its next graph). The results are views of one device
     tensor per dtype; values, dtypes and shapes are those of a plain move. Anything that
     is not a CPU tensor stays where it is, as in Lightning's move.
-    Opt-in (``FOLDJET_PACKED_TRANSFER=1``): measured, it did not shorten the AE step (the per-leaf views cost what the copies did).
+    Opt-in (``FOLDJET_PACKED_TRANSFER=1``): A/B on node02 showed no change (75.4, 75.8 vs 74.9, 76.1 % steady), so Lightning's own move stays the default.
     """
     from lightning_utilities.core.apply_func import apply_to_collection
 
@@ -505,11 +505,35 @@ def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
         host = torch.empty(total, dtype=dtype, pin_memory=True)
         torch.cat([t.reshape(-1) for t in members], out=host)
         flat = host.to(device, non_blocking=True)
-        offset = 0
-        for t in members:
-            moved[id(t)] = flat[offset : offset + t.numel()].view(t.shape)
-            offset += t.numel()
-    return apply_to_collection(batch, torch.Tensor, lambda t: moved[id(t)] if id(t) in moved else t.to(device, non_blocking=True))
+        _KEPT.append(flat)
+        for t, piece in zip(members, flat.split([t.numel() for t in members]), strict=True):
+            moved[id(t)] = piece.view(t.shape)
+
+    def other(t: torch.Tensor) -> torch.Tensor:
+        if id(t) in moved:
+            return moved[id(t)]
+        out = t.to(device, non_blocking=True)
+        if out.is_cuda:
+            _KEPT.append(out)
+        return out
+
+    return apply_to_collection(batch, torch.Tensor, other)
+
+
+#: device tensors made by the last packed move: what the stream that uses them records
+_KEPT: list[torch.Tensor] = []
+
+
+def _hand_over_batch(moved, side: torch.cuda.Stream) -> None:  # noqa: ANN001
+    """:func:`rfd4.hand_over` for a batch: once per packed tensor, not once per view."""
+    if not _KEPT:
+        rfd4.hand_over(dict(moved.items()), side)
+        return
+    current = torch.cuda.current_stream()
+    current.wait_stream(side)
+    for tensor in _KEPT:
+        tensor.record_stream(current)
+    _KEPT.clear()
 
 
 @contextlib.contextmanager
@@ -530,6 +554,7 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
             try:
                 return _packed_to_device(data, torch.device(device))
             except (TypeError, RuntimeError, ValueError):
+                _KEPT.clear()
                 return plain(data, device)
 
         hooks.move_data_to_device = packed
@@ -553,7 +578,7 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
         with torch.cuda.stream(side):
             moved = move(self, batch, *args, **kwargs)
             extra = transfer(self, extra, *args, **kwargs) if extra else {}
-        rfd4.hand_over(dict(moved.items()), side)
+        _hand_over_batch(moved, side)
         if extra:
             rfd4.hand_over(extra, side)
             object.__setattr__(moved, _HOSTED, extra)

@@ -170,6 +170,39 @@ def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
             )
 
 
+def _log_scalars(model, examples: int, losses: dict, kl_weight: torch.Tensor) -> None:  # noqa: ANN001
+    """Upstream's per-loss logging (``log_losses``) and the counters, without a ``self.log`` per step.
+
+    Lightning clones and reduces every logged tensor on every step (about 25 calls, a
+    third of the step's host time). What reaches a logger is the same: the step value at
+    each logging step (``<name>_step``) and the example-weighted epoch mean
+    (``<name>_epoch``, logged at the epoch end from sums kept on the device).
+    """
+    names = list(losses)
+    values = torch.stack([losses[k].mean() for k in names])
+    state = model.__dict__.setdefault("_foldjet_epoch_sums", {"sum": None, "n": 0, "names": names})
+    state["sum"] = values * examples if state["sum"] is None else state["sum"] + values * examples
+    state["n"] += examples
+    model.nsamples_processed = model.nsamples_processed + examples * model.trainer.world_size
+    if not model.trainer._logger_connector.should_update_logs:  # noqa: SLF001
+        return
+    for index, name in enumerate(names):
+        model.log(f"train/loss_{name}_step", values[index], on_step=True, on_epoch=False, batch_size=examples, sync_dist=False)
+    model.log("kl_weight", kl_weight, on_step=True, on_epoch=False, sync_dist=False)
+    model.log("scaling/nsamples_processed", model.nsamples_processed * 1.0, on_step=True, on_epoch=False, batch_size=1, sync_dist=False)
+    model.log_nparams()
+
+
+def _log_epoch_sums(model) -> None:  # noqa: ANN001
+    state = model.__dict__.get("_foldjet_epoch_sums")
+    if not state or state["sum"] is None:
+        return
+    mean = state["sum"] / state["n"]
+    for index, name in enumerate(state["names"]):
+        model.log(f"train/loss_{name}_epoch", mean[index], on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
+    state.update(sum=None, n=0)
+
+
 def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Tensor, group_keys: list[str]) -> None:  # noqa: ANN001
     """Upstream's logging of one training step, from what the step left behind.
 
@@ -189,9 +222,7 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
                 mask=mask,
                 histogram_every_n=every,
             )
-    # a device tensor: a host number would be copied by a call that waits for the GPU
-    model.log("kl_weight", kl_weight, on_step=True, on_epoch=False, sync_dist=False)
-    model.log_losses(examples, read["losses"], "train")
+    _log_scalars(model, examples, read["losses"], kl_weight)
     interval = model.trainer.log_every_n_steps
     if interval > 0 and model.global_step % interval == 0:
         _log_groups(model, read["groups"], group_keys)
@@ -315,9 +346,6 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
             batch_size=examples,
             sync_dist=False,
         )
-        with aside():  # logging a host number copies it, and the host waits
-            self.update_n_log_nsamples_processed(examples)
-            self.log_nparams()
         if side is not None:
             torch.cuda.current_stream().wait_stream(side)
         if (batch_idx + 1) % accumulation == 0:
@@ -329,6 +357,14 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         return loss
 
     AutoEncoder.training_step = training_step
+    epoch_end = getattr(AutoEncoder, "on_train_epoch_end", None)
+
+    def on_train_epoch_end(self) -> None:  # noqa: ANN001
+        if epoch_end is not None:
+            epoch_end(self)
+        _log_epoch_sums(self)
+
+    AutoEncoder.on_train_epoch_end = on_train_epoch_end
     # upstream makes a tensor of this tuple in the loss; a graph cannot copy from the host
     autoencoder._RESIDUE_GROUP_IDS = torch.tensor(groups, device="cuda")
     try:
@@ -342,6 +378,10 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
             yield runners
     finally:
         AutoEncoder.training_step = upstream
+        if epoch_end is None:
+            del AutoEncoder.on_train_epoch_end
+        else:
+            AutoEncoder.on_train_epoch_end = epoch_end
         autoencoder._RESIDUE_GROUP_IDS = groups
 
 
