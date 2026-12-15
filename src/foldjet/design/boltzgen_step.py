@@ -24,6 +24,7 @@ engine's per-fold state instead of upstream's Triton packs) and ``score_model.fo
 from __future__ import annotations
 
 import contextlib
+import os
 import dataclasses
 from typing import TYPE_CHECKING
 
@@ -158,6 +159,29 @@ class Fold:
     tokens: int = 0  # the real tokens (the pair, mask and segments are padded to a whole tile; the pads are masked keys)
     prec: str = "bf16"
     expanded: dict = dataclasses.field(default_factory=dict)
+    cond32: torch.Tensor | None = None  # dc["c"][:1] as the conditioning made it
+    sources: dict = dataclasses.field(default_factory=dict)  # name -> the conditioning's un-projected pair (references, not copies)
+    f32: dict = dataclasses.field(default_factory=dict)  # the fp32 stream's operands, made once per fold on first use
+
+    def operands32(self, pad: int) -> dict:
+        """The fp32 stream's pairs and conditioning (the engine's TF32 blocks take every activation in fp32)."""
+        if not self.f32:
+
+            def pair(name: str, extra: int = 0) -> torch.Tensor:
+                source = self.sources[name].float()
+                return (F.pad(source, (0, 0, 0, extra, 0, extra)) if extra else source).clone(memory_format=torch.contiguous_format)  # a normal tensor: the engine keys its hoisted tables on version counters, which an inference tensor has not
+
+            self.f32 = {
+                "token_pair": pair("token_trans_proj_z", pad),
+                "atom_enc_pair": pair("atom_enc_proj_z"),
+                "atom_dec_pair": pair("atom_dec_proj_z"),
+                "cond": self.cond32.reshape(1, 1, -1, self.cond32.shape[-1]).clone(),
+                "tok": (tok := self.segments.tok.long()),
+                "ok": (tok >= 0).nonzero().flatten(),  # the atoms of a token, listed once (a boolean index would synchronise inside a graph capture)
+                "gate": (tok >= 0)[None, :, None],
+                "safe": tok.clamp(min=0),
+            }
+        return self.f32
 
     def cond_for(self, samples: int) -> torch.Tensor:
         """The shared conditioning as a stride-0 view over the samples (the engine reads it once per atom, not once per sample)."""
@@ -193,6 +217,7 @@ class EngineStep:
         )
         self.blocks = len(self.token.blocks) + len(self.enc.blocks) + len(self.dec.blocks)
         self.steps = 0  # observability: engine steps run
+        self.stream = "fp32" if os.environ.get("FOLDJET_BOLTZGEN_DIFFUSION") == "fp32" else "bf16"  # "fp32": the TF32 blocks with an fp32 residual stream
         self.fold: Fold | None = None
         self._pos: tuple[torch.Tensor, torch.Tensor] | None = None  # the head's folded weights, per weight version
 
@@ -224,6 +249,8 @@ class EngineStep:
             tokens=n_tok,
             q0=dc["q"][0].float().contiguous(),
             cond=dc["c"][:1].to(torch.bfloat16).reshape(1, 1, -1, dc["c"].shape[-1]).contiguous(),
+            cond32=dc["c"][:1],
+            sources={name: raw[name][1] for name in ("token_trans_proj_z", "atom_enc_proj_z", "atom_dec_proj_z")},
         )
         self.fold = fold
         self._pos = None
@@ -247,6 +274,29 @@ class EngineStep:
         )
 
     # -- the step -----------------------------------------------------------------------------------------------------
+    def _call32(self, fold: Fold, s_base, r_noisy, times, a: int, atoms: int, n_tok: int) -> torch.Tensor:
+        """The fp32 stream: the residual of every stack, the row ops between them and the conditioning in fp32 (the engine's TF32 blocks)."""
+        ops = fold.operands32(n_tok - fold.tokens)
+        score, enc, dec = self.score, self.score.atom_attention_encoder, self.score.atom_attention_decoder
+        tok, ok = ops["tok"], ops["ok"]
+        s, _ = score.single_conditioner.forward_from_base(times, s_base)
+        s_to_a = score.s_to_a_linear(s).view(n_tok, -1)
+        cond = ops["cond"].expand(a, -1, -1, -1)
+        q = fold.q0[None] + r_noisy.float() @ enc.r_to_q_trans.weight.detach().float().T
+        qo = self.enc(q.view(a, 1, atoms, -1), cond, ops["atom_enc_pair"], fold.atom_mask).view(a, atoms, -1)
+        h = F.relu(F.linear(qo, enc.atom_to_token_trans[0].weight.detach().float()))
+        acc = torch.zeros(a, n_tok, h.shape[-1], dtype=torch.float32, device=h.device)
+        acc.index_add_(1, tok.index_select(0, ok), h.index_select(1, ok))
+        x = acc * fold.segments.wtok[None, :, None] + s_to_a[None]
+        x = self.token(x.view(a, 1, n_tok, -1), s.float().view(1, 1, n_tok, -1), ops["token_pair"], fold.token_mask)
+        x = F.layer_norm(x.view(a, n_tok, -1), (x.shape[-1],), score.a_norm.weight, score.a_norm.bias, score.a_norm.eps)
+        y = F.linear(x, dec.a_to_q_trans.weight.detach().float())
+        q2 = qo + y.index_select(1, ops["safe"]) * ops["gate"]
+        q3 = self.dec(q2.view(a, 1, atoms, -1), cond, ops["atom_dec_pair"], fold.atom_mask).view(a, atoms, -1)
+        ln, lin = dec.atom_feat_to_atom_pos_update
+        self.steps += 1
+        return F.linear(F.layer_norm(q3, (q3.shape[-1],), ln.weight, ln.bias, ln.eps), lin.weight.float())
+
     def __call__(self, s_base, r_noisy, times, dit_weights, dit_pb, atom_weights, atom_pack, multiplicity: int = 1) -> torch.Tensor:
         """``DiffusionModule.forward_fast_step``'s contract: the ``r_update`` ``[multiplicity, atoms, 3]`` fp32 of one denoiser step."""
         fold = atom_pack if isinstance(atom_pack, Fold) else self.fold
@@ -255,6 +305,8 @@ class EngineStep:
         pad = n_tok - real
         if pad:  # the padded tokens' rows are conditioned on zeros; their keys are masked, nothing reads their outputs
             s_base = F.pad(s_base, (0, 0, 0, pad))
+        if self.stream == "fp32":
+            return self._call32(fold, s_base, r_noisy, times, a, atoms, n_tok)
         wr, wa2t, waq, wg, bw, an_w, an_b = self._weights()
         enc_in, pool, gather, head = self.rows
         score = self.score

@@ -502,13 +502,164 @@ _PARTS = (
         _engine_pair_forward,
     ),
     connector.Part("trunk", ("pairformer_module",), engine_pairformer, _engine_forward),
+    # the confidence head's own 4-block Pairformer (the folding steps and the design-folding step run it once a batch, over the
+    # ``multiplicity`` copies of one pair); a model without a confidence module has no such stack and the part is empty
+    connector.Part(
+        "confidence",
+        ("confidence_module", "pairformer_stack"),
+        engine_pairformer,
+        _engine_forward,
+    ),
 )
+
+#: BoltzGen's ``OuterProductMean`` leaves -> the engine's (Boltz-2's block: LayerNorm, two projections of the MSA, the product's
+#: out-projection with its bias, the product divided by the pair counts before the projection).
+_OPM = connector.Leaves(
+    {
+        "norm.weight": "ln_msa.weight",
+        "norm.bias": "ln_msa.bias",
+        "proj_a.weight": "to_left.weight",
+        "proj_b.weight": "to_right.weight",
+        "proj_o.weight": "to_out.weight",
+        "proj_o.bias": "to_out.bias",
+    }
+)
+
+#: ``PairWeightedAveraging`` -> ``MSAPairWeightedAveraging``. ``norm_z.bias`` is the offset of the LayerNorm in front of the pair-bias
+#: projection: it adds one constant to every key's logit of a head, which the softmax cancels.
+_PWA = connector.Leaves(
+    {
+        "norm_m.weight": "ln_msa.weight",
+        "norm_m.bias": "ln_msa.bias",
+        "norm_z.weight": "ln_pair.weight",
+        "proj_m.weight": "to_value.weight",
+        "proj_g.weight": "to_gate.weight",
+        "proj_z.weight": "to_bias.weight",
+        "proj_o.weight": "to_out.weight",
+    },
+    absorbed=("norm_z.bias",),
+)
+
+#: The MSA module's part: pair-weighted averaging and outer product mean of every ``MSALayer``, on the engine's ``cuda`` kernels.
+MSA = "msa"
+
+#: Token counts the connected MSA layers serve in inference (the PWA kernel's pair row of logits).
+MSA_TOKENS = 2048
+
+
+@contextlib.contextmanager
+def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """The MSA module's pair-weighted averaging and outer product mean on the engine, for the duration.
+
+    ``MSALayer`` is: pair-weighted averaging (``m += pwa(m, z)``), the MSA transition, the outer product mean (``z += opm(m)``), a
+    pair block (Miniformer or Pairformer layer). The first and third are Boltz-2's blocks, which the engine has as ``cuda`` kernels;
+    the transition and the pair block stay upstream's (the Pairformer layer of a model that has one is the ``trunk`` part's, the
+    layer's own ``forward`` is what runs). The engine blocks take bf16 activations; the MSA and the pair stay fp32 between them
+    (cast on the way in, back on the way out). Only the layer's ``forward`` is replaced. The kernels take any token count (a length
+    that is not a multiple of 128, or an odd depth, is padded to whole tiles by the engine, the padded keys masked) up to
+    :data:`MSA_TOKENS`; a call they refuse (a width they do not have, a longer pair) runs upstream's own, and ``stats`` counts both.
+    """
+    from foldjet_engine.modules.msa import MSAPairWeightedAveraging, OuterProductMean  # noqa: PLC0415
+    from foldjet_engine.modules.primitives import BackendUnsupported  # noqa: PLC0415
+
+    module = model.msa_module
+    layers = list(module.layers)
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    first = layers[0]
+    d_msa = int(first.outer_product_mean.norm.weight.shape[0])
+    d_pair = int(first.outer_product_mean.proj_o.weight.shape[0])
+    d_hidden = int(first.outer_product_mean.c_hidden)
+    pwa_up = first.pair_weighted_averaging
+    heads, head_dim = int(pwa_up.num_heads), int(pwa_up.c_h)
+
+    opms = connector.on_meta(
+        lambda: torch.nn.ModuleList(
+            OuterProductMean(d_msa, d_pair, d_hidden, master_weights=True, backend=backend) for _ in layers
+        )
+    )
+    pwas = connector.on_meta(
+        lambda: torch.nn.ModuleList(
+            MSAPairWeightedAveraging(
+                d_msa, d_pair, heads, head_dim, p_drop=float(first.msa_dropout), master_weights=True, backend=backend
+            )
+            for _ in layers
+        )
+    )
+    connector.tie(
+        opms,
+        [layer.outer_product_mean for layer in layers],
+        _OPM,
+        upstream_is="BoltzGen's outer product mean",
+        engine_is="outer product mean",
+        unit="layer",
+    )
+    connector.tie(
+        pwas,
+        [layer.pair_weighted_averaging for layer in layers],
+        _PWA,
+        upstream_is="BoltzGen's pair weighted averaging",
+        engine_is="pair weighted averaging",
+        unit="layer",
+    )
+    connector.real(opms, "outer product mean")
+    connector.real(pwas, "pair weighted averaging")
+    stats = {"engine": 0, "upstream": 0, "layers": len(layers)}
+    originals = []
+
+    def make(layer, opm, pwa):  # noqa: ANN001, ANN202
+        original = layer.forward
+        originals.append((layer, original))
+
+        def forward(  # noqa: ANN202, PLR0913
+            z, m, token_mask, msa_mask, chunk_heads_pwa=False, chunk_size_transition_z=None,  # noqa: ANN001
+            chunk_size_transition_msa=None, chunk_size_outer_product=None, chunk_size_tri_attn=None,
+            use_kernels=False,
+        ):
+            def upstream():  # noqa: ANN202
+                stats["upstream"] += 1
+                return original(
+                    z, m, token_mask, msa_mask, chunk_heads_pwa, chunk_size_transition_z,
+                    chunk_size_transition_msa, chunk_size_outer_product, chunk_size_tri_attn, use_kernels=use_kernels,
+                )
+
+            limit = 1024 if torch.is_grad_enabled() else MSA_TOKENS  # the training backward of the pair kernel holds 1024
+            if not z.is_cuda or z.shape[1] > limit:
+                return upstream()
+            for part in (opm, pwa):
+                if part.training != layer.training:
+                    part.train(layer.training)
+            key = torch.diagonal(token_mask, dim1=1, dim2=2) > 0 if token_mask.dim() == 3 else token_mask > 0
+            try:
+                mm = pwa(m.to(torch.bfloat16), z.to(torch.bfloat16), key).float()
+                if torch.is_grad_enabled():
+                    mm = mm + layer.pair_weighted_averaging.norm_z.bias.sum() * 0.0
+                mm = mm + layer.msa_transition(mm, chunk_size_transition_msa)
+                zz = z + opm(mm.to(torch.bfloat16), msa_mask > 0).float()
+            except BackendUnsupported:  # nothing of the call was written to its inputs: upstream's layer runs it whole
+                return upstream()
+            stats["engine"] += 1
+            zz = layer.pairformer_layer(zz, token_mask, chunk_size_tri_attn, use_kernels=use_kernels)
+            return zz, mm
+
+        return forward
+
+    for layer, opm, pwa in zip(layers, opms, pwas, strict=True):
+        layer.forward = make(layer, opm, pwa)
+    try:
+        yield stats
+    finally:
+        for layer, original in originals:
+            layer.forward = original
+
 
 #: The diffusion part: the sampler's denoiser step (:mod:`foldjet.design.boltzgen_step`), connected beside the Pairformer stacks.
 DIFFUSION = "diffusion"
+# Opt-in, not a default. H100, 10 samples, real 1g13 fold, CUDA-graph step, fp64 reference, rms of the update (mean of 5 noise levels):
+# upstream 4.83 ms / 5.4e-2; engine bf16 5.07 ms (0.95x) / 1.6e-1 (3x worse: bf16 residual stream); engine fp32 (TF32) 11.1 ms (0.44x) / 2.6e-2.
+# Neither is both as accurate and >= 1.05x faster, so upstream's Triton step stays the default. ``FOLDJET_BOLTZGEN_DIFFUSION=fp32`` picks the fp32 stream.
 
 #: The names :func:`connect` takes.
-PARTS = (*connector.names(_PARTS), DIFFUSION)
+PARTS = (*connector.names(_PARTS), MSA, DIFFUSION)
 
 #: ``FOLDJET_ON=diffusion`` (comma list, like ``FOLDJET_OFF``) connects the diffusion part when ``parts`` is not given.
 #: Off by default: the engine's denoiser step keeps the residual stream in bf16 and BoltzGen's structures come out about
@@ -553,7 +704,7 @@ def connect(
             connector.connected(
                 model,
                 _PARTS,
-                parts=sorted(wanted - {DIFFUSION}),
+                parts=sorted(wanted - {DIFFUSION, MSA}),
                 backend=backend,
                 upstream="BoltzGen",
                 # a release that does not build this stack has the attribute, empty
@@ -561,10 +712,13 @@ def connect(
                 graphs=graphs,
             )
         )
+        chosen = backend_for_this_gpu() if backend == "auto" else backend
+        if MSA in wanted and chosen == "cuda" and list(getattr(getattr(model, "msa_module", None), "layers", ())):
+            held.enter_context(connect_msa(model, backend=chosen))
+            moved[MSA] = len(list(model.msa_module.layers))
         if DIFFUSION in wanted:
             from foldjet.design import boltzgen_step  # noqa: PLC0415
 
-            chosen = backend_for_this_gpu() if backend == "auto" else backend
             if chosen == "cuda":
                 step = held.enter_context(boltzgen_step.connected_step(model, backend=chosen))
                 if step is not None:

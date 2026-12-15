@@ -186,10 +186,13 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
             self.pairformer_module = _trunk()
             self.token_distance_module = torch.nn.Module()
             self.token_distance_module.pairformer = _pair_only()
+            self.confidence_module = torch.nn.Module()
+            self.confidence_module.pairformer_stack = _trunk()
 
     model = Model()
     trunk = model.pairformer_module
     small = model.token_distance_module.pairformer
+    conf = model.confidence_module.pairformer_stack
     single, pair, mask, pair_mask = _inputs(torch.Generator("cuda").manual_seed(13))
     _, small_pair, _, small_mask = _inputs(
         torch.Generator("cuda").manual_seed(31), D_SMALL
@@ -197,15 +200,17 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
     with torch.no_grad():
         theirs = trunk(single, pair, mask, pair_mask)
         their_small = small(small_pair, small_mask)
+        their_conf = conf(single, pair, mask, pair_mask)
         with boltzgen.connect(model, backend="pytorch") as moved:
             # the diffusion step is only served on the H100 backend, on a model that has one
             assert moved == dict.fromkeys(
-                [part for part in boltzgen.PARTS if part != boltzgen.DIFFUSION], BLOCKS
+                [part for part in boltzgen.PARTS if part not in (boltzgen.DIFFUSION, boltzgen.MSA)], BLOCKS
             )
             ours = trunk(single, pair, mask, pair_mask)
             assert _relative(ours[0], theirs[0]) < 1e-6
             assert _relative(ours[1], theirs[1]) < 1e-6
             assert _relative(small(small_pair, small_mask), their_small) < 1e-6
+            assert _relative(conf(single, pair, mask, pair_mask)[1], their_conf[1]) < 1e-6
         assert _relative(trunk(single, pair, mask, pair_mask)[0], theirs[0]) == 0.0
         assert _relative(small(small_pair, small_mask), their_small) == 0.0
 
