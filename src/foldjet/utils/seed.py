@@ -230,12 +230,21 @@ def sample_seed(seed: int, index: int) -> int:
 
 
 def sample_generator(
-    seed: int, index: int, device: str | torch.device = "cpu"
+    seed: int,
+    index: int,
+    device: str | torch.device = "cpu",
+    stream: str | None = None,
 ) -> torch.Generator:
-    """A generator private to sample ``index``, for models that take a ``generator``."""
+    """A generator private to sample ``index``, for models that take a ``generator``.
+
+    ``stream`` names one of the sample's streams (``derive(seed, "sample", index, stream)``,
+    the one :func:`sample_noise` reads for the same name); ``None``: the sample's own seed.
+    A CUDA generator draws on the card with no host read, one launch per draw.
+    """
     import torch  # noqa: PLC0415
 
-    return torch.Generator(device=device).manual_seed(sample_seed(seed, index))
+    child = sample_seed(seed, index) if stream is None else derive(seed, "sample", int(index), stream)
+    return torch.Generator(device=device).manual_seed(child)
 
 
 def sample_noise(

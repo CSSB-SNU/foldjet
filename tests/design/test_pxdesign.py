@@ -631,24 +631,23 @@ def _toy_denoiser(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN20
     return 0.9 * x_noisy + 0.01 * t_hat_noise_level[..., None, None] * torch.tanh(x_noisy)
 
 
-def _sampled(sampler, seed: int, sync_debug: str = "default"):  # noqa: ANN001, ANN202
+def _sampled(sampler, seed: int, sync_debug: str = "default", n_sample: int = 25, chunk: int = 10):  # noqa: ANN001, ANN202, PLR0913
     import numpy as np  # noqa: PLC0415
     from protenix.model.generator import InferenceNoiseScheduler  # noqa: PLC0415
 
-    torch.manual_seed(seed)
-    np.random.seed(seed)  # noqa: NPY002 -- the global generator is what SciPy draws from
+    pxdesign._RUN["seed"] = seed  # what the runner's seed_everything records
     schedule = InferenceNoiseScheduler()(N_step=24, device=torch.device("cuda"))
     single = torch.zeros(1, 4, device="cuda")
     features = {"atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")}
     torch.cuda.synchronize()
     torch.cuda.set_sync_debug_mode(sync_debug)
     try:
-        return _run(sampler, schedule, features, single)
+        return _run(sampler, schedule, features, single, n_sample, chunk)
     finally:
         torch.cuda.set_sync_debug_mode("default")
 
 
-def _run(sampler, schedule, features, single):  # noqa: ANN001, ANN202
+def _run(sampler, schedule, features, single, n_sample=25, chunk=10):  # noqa: ANN001, ANN202, PLR0913
     return sampler(
         denoise_net=_toy_denoiser,
         input_feature_dict=features,
@@ -656,8 +655,8 @@ def _run(sampler, schedule, features, single):  # noqa: ANN001, ANN202
         s_trunk=single,
         z_trunk=single,
         noise_schedule=schedule,
-        N_sample=25,
-        diffusion_chunk_size=10,
+        N_sample=n_sample,
+        diffusion_chunk_size=chunk,
         step_scale_eta={"type": "const", "min": 2.5, "max": 2.5},
     )
 
@@ -672,20 +671,77 @@ def _waits(sampler) -> int:  # noqa: ANN001
     return sum("synchronizing" in str(w.message) for w in caught)
 
 
-def test_unblocked_sampler_draws_upstreams_designs_without_waiting_for_the_card():
-    """Same seed, same coordinates, bit for bit; the card is waited for once, not every step."""
+def test_unblocked_sampler_waits_for_the_card_once_and_each_sample_is_its_own_stream():
+    """Same seed, same coordinates; sample i does not depend on N or on the chunks; one wait."""
     released = pytest.importorskip("pxdesign.model.pxdesign")
     original = released.sample_diffusion
-    expected = _sampled(original, 5)
     upstream_waits = _waits(original)
     with pxdesign.unblocked_sampler():
         assert released.sample_diffusion is not original
         got = _sampled(released.sample_diffusion, 5)
+        again = _sampled(released.sample_diffusion, 5)
+        other = _sampled(released.sample_diffusion, 6)
+        two = _sampled(released.sample_diffusion, 5, n_sample=2, chunk=4)
+        four = _sampled(released.sample_diffusion, 5, n_sample=4, chunk=4)
+        ragged = _sampled(released.sample_diffusion, 5, n_sample=6, chunk=4)
         waits = _waits(released.sample_diffusion)
     assert released.sample_diffusion is original
-    assert torch.equal(got, expected)
+    assert torch.equal(got, again)
+    assert not torch.equal(got, other)
     assert got.shape == (25, 37, 3)
+    assert torch.equal(two, four[:2])
+    assert torch.equal(got[:4], four)
+    assert not torch.equal(got[0], got[1])
+    assert torch.equal(ragged[:4], four)
     # three chunks of 24 steps: upstream waits at least once a step; here the one read
     # of the schedule is the only wait
     assert upstream_waits >= 3 * 24
     assert waits <= 1
+
+
+def test_rotation_from_quaternion_is_a_rotation():
+    q = torch.randn(64, 4, dtype=torch.float64)
+    r = pxdesign.rotation_from_quaternion(q)
+    eye = torch.eye(3, dtype=torch.float64).expand(64, 3, 3)
+    assert torch.allclose(r @ r.transpose(-1, -2), eye, atol=1e-12)
+    assert torch.allclose(torch.linalg.det(r), torch.ones(64, dtype=torch.float64), atol=1e-12)
+    identity = pxdesign.rotation_from_quaternion(torch.tensor([[2.0, 0, 0, 0]]))
+    assert torch.allclose(identity[0], torch.eye(3))
+
+
+def test_augmentation_centres_rotates_and_translates_each_row_by_its_own_draws():
+    x = torch.randn(3, 11, 3)
+    draws = torch.randn(3, 7 + 33)
+    rotation = pxdesign.rotation_from_quaternion(draws[:, :4])
+    out = pxdesign._augmented(x, rotation, draws[:, 4:7])  # noqa: SLF001
+    centred = x - x.mean(dim=-2, keepdim=True)
+    # a rigid map: pairwise distances of the centred coordinates are kept
+    assert torch.allclose(torch.cdist(out, out), torch.cdist(centred, centred), atol=1e-5)
+    assert torch.allclose(out.mean(dim=-2), draws[:, 4:7], atol=1e-5)
+    assert torch.equal(pxdesign._augmented(x[1:2], rotation[1:2], draws[1:2, 4:7]), out[1:2])  # noqa: SLF001
+
+
+def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkeypatch):  # noqa: ANN001
+    """Every call has the chunk's width, so the rounding of a row does not depend on N."""
+    released = pytest.importorskip("pxdesign.model.pxdesign")
+
+    def by_size(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN202
+        return _toy_denoiser(x_noisy, t_hat_noise_level) * (1 + 1e-3 * x_noisy.shape[-3])
+
+    def sampled(n_sample: int):  # noqa: ANN202
+        pxdesign._RUN["seed"] = 9  # noqa: SLF001
+        from protenix.model.generator import InferenceNoiseScheduler  # noqa: PLC0415
+
+        schedule = InferenceNoiseScheduler()(N_step=8, device=torch.device("cuda"))
+        single = torch.zeros(1, 4, device="cuda")
+        features = {"atom_to_token_idx": torch.zeros(5, dtype=torch.long, device="cuda")}
+        return released.sample_diffusion(
+            denoise_net=by_size, input_feature_dict=features, s_inputs=single, s_trunk=single,
+            z_trunk=single, noise_schedule=schedule, N_sample=n_sample, diffusion_chunk_size=4,
+            step_scale_eta={"type": "const", "min": 2.5, "max": 2.5},
+        )
+
+    with pxdesign.unblocked_sampler():
+        assert torch.equal(sampled(2), sampled(4)[:2])
+        monkeypatch.setenv("FOLDJET_PX_PAD", "0")
+        assert not torch.equal(sampled(2), sampled(4)[:2])

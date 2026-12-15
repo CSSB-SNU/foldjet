@@ -84,6 +84,19 @@ salted `hash`). `sample_noise(seed, indices, shape)` draws row `i` from its own 
 same bits whether the run asked for 1 sample or 16. Where a model draws one `[N, ...]` block from one generator, that is
 a defect against this section (section 7 names them).
 
+**PXDesign** meets this section in `foldjet.design.pxdesign.unblocked_sampler`. Sample `i` of a run owns the generator
+`sample_generator(seed, i, "cuda", "noise")` (`seed` is the one upstream passes to `seed_everything`, a value of
+`--seeds`); one draw per sample per block of `NOISE_BLOCK = 16` steps hands out, for each step, a quaternion (the
+rotation of the augmentation: a normalised Gaussian quaternion is uniform on SO(3), so SciPy's host draw is gone), a
+translation and the step's noise, all on the card with no host read. A sample's coordinates are then a function of
+`(seed, i)`: not of N, and not of how the run is cut into chunks. Bit-equal *outputs* also need the denoiser to round a
+row the same way in every call, which cuBLAS and the engine's tiles do not do for a different number of rows
+(measured: the first difference is the `[4, 384]` versus `[1, 384]` fp32 Linear of the conditioning, 2e-6, and bf16
+amplifies it to 0.03 A). So every call has the width of the chunk (`--sample_diffusion_chunk_size`, default 10): a
+short last chunk, or N below the chunk, runs stand-in samples (indices below 0) whose rows are dropped, and
+sample `i` is a function of `(seed, i, chunk size)`. `FOLDJET_PX_PAD=0` runs the exact count (N-dependent bits);
+`FOLDJET_OFF=sampler` is upstream's loop (one `[N, ...]` block).
+
 ## 4. Construction never consumes the seeded stream
 
 Building a model draws random numbers (weight initialisation that is then overwritten by a checkpoint: PXDesign's
@@ -168,7 +181,8 @@ MPNN on the RTX 5090 and the A5000 (section 6).
 | RFD4 (engine, `--num 2 --seed 0`) | identical (coordinates) | identical | only `_entry.time` and absolute paths differ |
 | BoltzGen (shipped, no seed) | differs | differs | upstream featurisers call `np.random.default_rng(None)` (OS entropy) |
 | BoltzGen (patched, `--seed 3`) | identical | identical | only `design.yaml` (output path) differs |
-| PXDesign (engine and upstream) | differs (1-5 A) | differs | not isolated; upstream is also not reproducible (`seed_everything(deterministic=False)`, Python `random` in `make_random_mask`); the patch alone does not fix it |
+| PXDesign (engine, per-sample streams, `--deterministic`; chunk width fixed) | identical (sample `i` of N=2 equals sample `i` of N=4, N=6, N=1) | identical | (rare run-to-run flake, 1 of 8 runs, also in the loop before the change: an engine kernel) |
+| PXDesign (upstream, no `--deterministic`) | differs (1-5 A) | differs | not isolated; upstream is also not reproducible (`seed_everything(deterministic=False)`, Python `random` in `make_random_mask`); the patch alone does not fix it |
 | BoltzDesign1 step (fwd+bwd) | identical | identical | none |
 | ef2inv step (plain and engine) | differs (distogram rel ~1e-2) | differs | the plain arm differs too, even for a gradient taken twice from one set of logits: a non-deterministic kernel, not seeding |
 | AF2 design step | not measured | not measured | environment lacked `ml_collections` |

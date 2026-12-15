@@ -50,6 +50,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.design import connector
+from foldjet.utils import seed as seed_utils
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -1513,6 +1514,47 @@ def _start_writers(count: int) -> _Writers | None:
 # section in either breakdown (docs/guides/DESIGN.md).
 
 
+#: Steps whose draws a sample's stream hands out in one launch (a different number would be a
+#: different stream design: a draw of ``[K, ...]`` is not ``K`` draws of ``[...]`` on the card).
+NOISE_BLOCK = 16
+
+#: The seed of the run being sampled, as upstream's ``seed_everything`` last received it
+#: (set by :func:`unblocked_sampler` for the length of the block).
+_RUN: dict[str, int] = {}
+
+
+def _rows(streams: list[torch.Generator], width: int, device: torch.device) -> torch.Tensor:
+    """``[len(streams), width]`` standard normals, row ``r`` from ``streams[r]``, on the card."""
+    out = torch.empty(len(streams), width, device=device)
+    for row, stream in enumerate(streams):
+        out[row].normal_(generator=stream)
+    return out
+
+
+def rotation_from_quaternion(quaternion: torch.Tensor) -> torch.Tensor:
+    """``[..., 3, 3]`` rotations from ``[..., 4]`` Gaussian draws (normalised, uniform on SO(3))."""
+    w, x, y, z = (quaternion / quaternion.norm(dim=-1, keepdim=True)).unbind(-1)
+    return torch.stack(
+        (
+            1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+            2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+            2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
+        ),
+        dim=-1,
+    ).reshape(*quaternion.shape[:-1], 3, 3)
+
+
+def _augmented(x: torch.Tensor, rotation: torch.Tensor, translation: torch.Tensor) -> torch.Tensor:
+    """Algorithm 19 (centre, rotate, translate) of every row of ``x``, from its own draws.
+
+    ``x`` is ``[..., A, 3]`` with one row per ``rotation`` ``[R, 3, 3]`` and ``translation`` ``[R, 3]``.
+    """
+    flat = x.reshape(rotation.shape[0], *x.shape[-2:]).float()
+    flat = flat - flat.mean(dim=-2, keepdim=True)
+    moved = torch.bmm(flat, rotation.transpose(-1, -2)) + translation[:, None, :]
+    return moved.reshape(x.shape)
+
+
 @contextlib.contextmanager
 def unblocked_sampler() -> Iterator[None]:
     """Upstream's ``sample_diffusion`` without the two host waits it makes every step.
@@ -1531,18 +1573,21 @@ def unblocked_sampler() -> Iterator[None]:
     Between that wait and the next replay the host launches ~60 small kernels and the
     graph, and the card sits idle for all of it, every step, and the host can never
     run ahead of it. Here the schedule is read once, the branch is decided on the host
-    copy, and the rotations come up from a ring of pinned buffers without waiting; the host
+    copy, and the rotations are drawn on the card (no SciPy draw, no copy); the host
     may run two replays ahead of the card (``FOLDJET_PX_AHEAD``, 0 = unbounded).
 
-    The arithmetic is upstream's: the loop is upstream's, the same expressions in the
-    same order (a host copy of a scalar is the value the card would have read, and a
-    ``0``-dimensional host tensor enters a kernel as the same ``float32`` scalar), the
-    rotations are SciPy's draws in the same order from the same generator, and the
-    random draws on the card are the same calls, so the designs of a seed are the
-    designs upstream's loop draws. ``FOLDJET_OFF=sampler`` keeps upstream's loop.
+    The arithmetic is upstream's (the same expressions in the same order, a host copy of a
+    scalar is the value the card would have read). The random draws are not upstream's:
+    sample ``i`` of a run owns a generator ``sample_generator(seed, i, device, "noise")``
+    and every step draws one row from it on the card -- a rotation (a normalised Gaussian
+    quaternion is uniform on SO(3)), a translation and the step's noise -- so sample ``i``
+    is a function of ``(seed, i)`` and not of how many samples the run asked for or how
+    the chunks fall (docs/guides/DESIGN_SEED.md section 3). One launch per sample per
+    step, no host read, no host copy. ``seed`` is the one upstream passes to
+    ``seed_everything`` for the run (a seed of the command line's ``--seeds``).
+    ``FOLDJET_OFF=sampler`` keeps upstream's loop (one ``[N, ...]`` block).
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
-    from protenix.model import utils as protenix_utils  # noqa: PLC0415
     from pxdesign.model import pxdesign as released  # noqa: PLC0415
 
     original = released.sample_diffusion
@@ -1598,29 +1643,6 @@ def unblocked_sampler() -> Iterator[None]:
         print("sampling eta schedule: ", eta_spec)
         # one read of the schedule, for the branch of every step
         host = noise_schedule.cpu()
-        draw = protenix_utils.uniform_random_rotation
-
-        # A fixed ring of page-locked buffers per rotation shape: a fresh pin_memory()
-        # every step registers and frees host memory ~4000 times a run, which is slow
-        # and (with the unbounded run-ahead below) is not something nsys survives. A
-        # slot is rewritten only after the copy that read it has finished.
-        rings: dict[Any, list[Any]] = {}
-        depth = 8
-
-        def rotation_up(N_sample: int = 1) -> torch.Tensor:  # noqa: N803
-            # the host draw is SciPy's, unchanged; the copy is the part that waited
-            rot = draw(N_sample)
-            ring = rings.setdefault(
-                (tuple(rot.shape), rot.dtype),
-                [0, [(torch.empty_like(rot).pin_memory(), torch.cuda.Event()) for _ in range(depth)]],
-            )
-            slot, ring[0] = ring[0], (ring[0] + 1) % depth
-            buf, done = ring[1][slot]
-            done.synchronize()
-            buf.copy_(rot)
-            up = buf.to(device, non_blocking=True)
-            done.record()
-            return up
 
         def eta_of(step_t: int, count: int) -> float:
             if isinstance(eta_spec, float):
@@ -1642,10 +1664,26 @@ def unblocked_sampler() -> Iterator[None]:
             msg = "Unsupported eta schedule!"
             raise ValueError(msg)
 
-        def one_chunk(count: int) -> torch.Tensor:
-            x_l = noise_schedule[0] * torch.randn(
-                size=(*batch_shape, count, n_atom, 3), device=device, dtype=dtype
-            )
+        def one_chunk(count: int, first: int) -> torch.Tensor:
+            # The denoiser's kernels (cuBLAS, the engine's tiles) round differently for a
+            # different number of rows, so a design would depend on the size of the call
+            # that produced it. Every call has the same ``width`` rows: a short last chunk
+            # runs the rows of ``count`` plus stand-in samples (indices below 0, their own
+            # streams) that are dropped. ``FOLDJET_PX_PAD=0``: ``count`` rows, as upstream.
+            width = count
+            if diffusion_chunk_size and os.environ.get("FOLDJET_PX_PAD", "1") != "0":
+                width = max(count, diffusion_chunk_size)
+            rows = math.prod(batch_shape) * width
+            streams = [
+                seed_utils.sample_generator(
+                    run_seed, first + row % width if row % width < count else -1 - row, device, "noise"
+                )
+                for row in range(rows)
+            ]
+            x_l = noise_schedule[0] * _rows(streams, 3 * n_atom, device).reshape(
+                *batch_shape, width, n_atom, 3
+            ).to(dtype)
+            draws = rotation = None
             total = len(noise_schedule)
             # The host runs at most `ahead` replays in front of the card (an event wait,
             # not a stream sync): the launch of the next step overlaps the replay of
@@ -1656,24 +1694,27 @@ def unblocked_sampler() -> Iterator[None]:
                 if ahead and len(marks) >= ahead:
                     marks[-ahead].synchronize()
                 c_tau_last, c_tau = noise_schedule[step_t], noise_schedule[step_t + 1]
-                x_l = (
-                    protenix_utils.centre_random_augmentation(
-                        x_input_coords=x_l, N_sample=1
+                slot = step_t % NOISE_BLOCK
+                if slot == 0:
+                    # one launch per sample per block: [quaternion(4), translation(3), noise(3A)] a step
+                    draws = torch.empty(
+                        rows, min(NOISE_BLOCK, total - 1 - step_t), 7 + 3 * n_atom, device=device
                     )
-                    .squeeze(dim=-3)
-                    .to(dtype)
-                )
+                    for row, stream in enumerate(streams):
+                        draws[row].normal_(generator=stream)
+                    rotation = rotation_from_quaternion(draws[..., :4])
+                x_l = _augmented(x_l, rotation[:, slot], draws[:, slot, 4:7]).to(dtype)
                 gamma = float(gamma0) if host[step_t + 1] > gamma_min else 0
                 t_hat = c_tau_last * (gamma + 1)
                 delta_noise_level = torch.sqrt(
                     (host[step_t] * (gamma + 1)) ** 2 - host[step_t] ** 2
                 )
-                x_noisy = x_l + noise_scale_lambda * delta_noise_level * torch.randn(
-                    size=x_l.shape, device=device, dtype=dtype
+                x_noisy = x_l + noise_scale_lambda * delta_noise_level * (
+                    draws[:, slot, 7:].reshape(x_l.shape).to(dtype)
                 )
                 t_hat = (
                     t_hat.reshape((1,) * (len(batch_shape) + 1))
-                    .expand(*batch_shape, count)
+                    .expand(*batch_shape, width)
                     .to(dtype)
                 )
                 x_denoised = denoise_net(
@@ -1696,39 +1737,48 @@ def unblocked_sampler() -> Iterator[None]:
                 if writers is not None and step_t % 16 == 3:
                     # the previous chunk's copy finished long ago: its files start now
                     writers.flush()
-            return x_l
+            return x_l[..., :count, :, :]
 
         writers = _start_writers(N_sample)
-        protenix_utils.uniform_random_rotation = rotation_up
-        try:
-            if diffusion_chunk_size is None:
-                piece = one_chunk(N_sample)
-                if writers is not None:
-                    writers.stage(0, piece)
-                return piece
-            print("diffusion_chunk_size: ", diffusion_chunk_size)
-            pieces = []
-            chunks = N_sample // diffusion_chunk_size + (
-                N_sample % diffusion_chunk_size != 0
+        run_seed = _RUN.get("seed")
+        if run_seed is None:
+            # no runner seeded this call: a seed from torch's generator, once, on the host
+            run_seed = int(torch.randint(0, seed_utils.SEED_LIMIT, ()))
+        if diffusion_chunk_size is None:
+            piece = one_chunk(N_sample, 0)
+            if writers is not None:
+                writers.stage(0, piece)
+            return piece
+        print("diffusion_chunk_size: ", diffusion_chunk_size)
+        pieces = []
+        chunks = N_sample // diffusion_chunk_size + (N_sample % diffusion_chunk_size != 0)
+        for i in range(chunks):
+            count = (
+                diffusion_chunk_size
+                if i < chunks - 1
+                else N_sample - i * diffusion_chunk_size
             )
-            for i in range(chunks):
-                count = (
-                    diffusion_chunk_size
-                    if i < chunks - 1
-                    else N_sample - i * diffusion_chunk_size
-                )
-                pieces.append(one_chunk(count))
-                if writers is not None:
-                    writers.stage(i * diffusion_chunk_size, pieces[-1])
-            return torch.cat(pieces, -3)
-        finally:
-            protenix_utils.uniform_random_rotation = draw
+            pieces.append(one_chunk(count, i * diffusion_chunk_size))
+            if writers is not None:
+                writers.stage(i * diffusion_chunk_size, pieces[-1])
+        return torch.cat(pieces, -3)
+
+    from pxdesign.runner import inference  # noqa: PLC0415
+
+    seeded = inference.seed_everything
+
+    def seed_everything(*args: Any, **options: Any) -> Any:
+        _RUN["seed"] = int(options["seed"] if "seed" in options else args[0])
+        return seeded(*args, **options)
 
     released.sample_diffusion = sample_diffusion
+    inference.seed_everything = seed_everything
     try:
         yield
     finally:
         released.sample_diffusion = original
+        inference.seed_everything = seeded
+        _RUN.clear()
 
 
 @contextlib.contextmanager

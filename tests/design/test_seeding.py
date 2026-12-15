@@ -215,3 +215,11 @@ def test_seeded_default_rng_makes_an_entropy_call_reproducible_and_restores():
         # a call that names its own seed is left alone
         assert float(np.random.default_rng(1).random()) == float(original(1).random())
     assert float(np.random.default_rng(None).random()) != float(np.random.default_rng(None).random())
+
+
+def test_sample_generator_stream_is_the_one_sample_noise_reads():
+    g = seeding.sample_generator(4, 2, stream="noise")
+    row = seeding.sample_noise(4, [2], (5,), stream="noise")[0]
+    assert torch.equal(torch.randn(5, generator=g), row)
+    other = seeding.sample_generator(4, 2, stream="order")
+    assert not torch.equal(torch.randn(5, generator=other), row)
