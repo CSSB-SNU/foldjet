@@ -54,3 +54,27 @@ def patch_coordinate_transfer(mod: Any) -> None:  # noqa: ANN401
 
 
 PATCHES = {"rfproteina.utils.coordinate_transfer": patch_coordinate_transfer}
+
+
+def patch_metrics_pool(mod: Any) -> None:  # noqa: ANN401
+    """Upstream's metrics workers are spawned (they would import the real atomworks): give them the adapter first."""
+    import multiprocessing as mp  # noqa: PLC0415
+    from concurrent.futures import ProcessPoolExecutor  # noqa: PLC0415
+
+    from foldjet.structure.aw_compat import metrics_worker_init  # noqa: PLC0415
+
+    def start(self: Any, val_dataset_tags: Any) -> None:  # noqa: ANN401
+        if self.num_workers <= 0 or self._executor is not None:
+            return
+        self._executor = ProcessPoolExecutor(
+            max_workers=self.num_workers,
+            mp_context=mp.get_context("spawn"),
+            initializer=metrics_worker_init,
+            initargs=(self._mm_cfgs, val_dataset_tags, mod.VERBOSE.get()),
+        )
+        mod.logger.info(f"Metrics pool: started with {self.num_workers} spawn workers")
+
+    mod.MetricsPool.start = start
+
+
+PATCHES["rfproteina.metrics.utils.metrics_utils"] = patch_metrics_pool

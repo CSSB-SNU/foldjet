@@ -365,3 +365,14 @@ provide("atomworks.io.utils.query")(_query_ns("QueryExpression", "AtomSelection"
 provide("atomworks.io.utils.chain")(_query_ns("create_chain_id_generator"))
 
 provide("atomworks.ml.utils.nested_dict")(_query_ns("flatten"))
+
+
+@provide("atomworks.io.utils.sequence")
+def _sequence() -> dict[str, Any]:
+    def aa_chem_comp_3to1(standard_only: bool = False) -> dict[str, str]:  # noqa: FBT001, FBT002
+        if not standard_only:
+            message = "aa_chem_comp_3to1(standard_only=False) needs the CCD one-letter table (not built natively)"
+            raise NotImplementedError(message)
+        return dict(zip(K.STANDARD_AA, K.STANDARD_AA_ONE_LETTER, strict=True))
+
+    return {"aa_chem_comp_3to1": aa_chem_comp_3to1}

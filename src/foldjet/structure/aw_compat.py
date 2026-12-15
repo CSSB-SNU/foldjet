@@ -159,3 +159,15 @@ class _PatchFinder(importlib.abc.MetaPathFinder):
 
 
 _PATCH_FINDER = _PatchFinder()
+
+
+def metrics_worker_init(*initargs: Any) -> None:  # noqa: ANN401
+    """Initializer of upstream's spawn-context metrics workers: the adapter first, then upstream's own initializer.
+
+    A spawned process starts without the adapter's import finder, and upstream's metrics module imports
+    atomworks / biotite by name, so the finder has to be there before that module is imported.
+    """
+    install()
+    from rfproteina.metrics.utils.metrics_utils import initialize_metrics_worker  # noqa: PLC0415
+
+    initialize_metrics_worker(*initargs)
