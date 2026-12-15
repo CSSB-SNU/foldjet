@@ -36,6 +36,24 @@ computed:
   design are produced once, from the best step's sequence, by upstream's own forward
   (:func:`finish`).
 
+**What the outputs are, against upstream's cookbook (a behaviour change to know).** The
+trajectory (sequence, loss, parameters, ``summary.csv``) is the same procedure. Upstream's
+loop folds the diffusion sample and the confidence head at every step; this one does not, so:
+
+* ``design_NNNNN.npz`` ``atom_coords`` and ``plddt`` (and ``summary`` ``plddt``) are those of the
+  **best step's sequence** (lowest loss), folded once at the end with upstream's own forward
+  (that step's soft sequence, its replicate, ``num_sampling_steps=1``) -- not carried from the
+  best step as it ran;
+* the **per-step** ``ptm`` / ``iptm`` / ``plddt`` of the log rows are **0.0** (ef2inv's loss has no
+  such term). They cannot be recorded for free: ptm/iptm come from the confidence head, which
+  needs the diffusion sample, and that is the ~11 % of the step (about 25 ms) and the host
+  syncs this module removes. ``--no-graph`` runs the previous per-step path, which records them.
+
+Run-to-run reproducibility: upstream's ``scatter_reduce(mean)`` of atoms into tokens adds in bf16
+with atomics, which made two same-seed runs differ (structure by up to 3 A);
+:func:`mean_by_token` sums in a fixed order and is used in the step and (scoped, by
+:func:`deterministic_scatter`) in the final fold.
+
 The model code that runs is upstream's (``esm.models.esmfold2``, MIT): the input embedder's
 atom encoder, ``z_init``, the relative positions, the language-model shim, the MSA encoder
 where a checkpoint has one, the trunk (the engine's, through :func:`foldjet.design.ef2inv
@@ -45,13 +63,17 @@ where a checkpoint has one, the trunk (the engine's, through :func:`foldjet.desi
 
 from __future__ import annotations
 
+import contextlib
 import types
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn.functional as F
 
-__all__ = ["StaticComplex", "finish"]
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+__all__ = ["StaticComplex", "deterministic_scatter", "finish"]
 
 #: Most heavy atoms a standard residue has (TRP).
 MAX_ATOMS = 14
@@ -70,7 +92,7 @@ def _attend(self: torch.nn.Module, x: torch.Tensor, params: tuple) -> torch.Tens
     cos, sin, valid, allowed = params
     x_input = x
     q, k, v, input_dtype = self._project_qkv(x, cos, sin)
-    if q.dtype not in (torch.float16, torch.bfloat16):
+    if q.dtype == torch.float32:
         q, k, v = q.bfloat16(), k.bfloat16(), v.bfloat16()
     out = F.scaled_dot_product_attention(
         q.transpose(1, 2),
@@ -207,7 +229,6 @@ class StaticComplex:
         self.lm_mid = torch.tensor([2, 0], device=device)
         self.lm_tail = torch.tensor([2], device=device)
         _patch_attention(model.inputs_embedder.atom_attention_encoder)
-        make_deterministic()
 
     # -- features --------------------------------------------------------------
     def atoms(self, index: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -299,7 +320,9 @@ class StaticComplex:
         hs = out.hidden_states  # [layers + 1, 1, Lm, D]
         return hs[:, 0, self.lm_positions].permute(1, 0, 2)[None].detach()
 
-    def distogram(self, soft_sequence: torch.Tensor, num_loops: int = 1) -> torch.Tensor:
+    def distogram(
+        self, soft_sequence: torch.Tensor, num_loops: int = 1, *, oracle: bool = False
+    ) -> torch.Tensor:
         """``[L, 20]`` soft sequence -> ``[L, L, bins]`` distogram logits, with no host read."""
         from esm.models.esmfold2.layers import (  # noqa: PLC0415
             CHAR_VOCAB_SIZE,
@@ -312,20 +335,21 @@ class StaticComplex:
 
         model = self.model
         config = model.config
+        fp = torch.float64 if oracle else torch.float32  # oracle: the fp64 reference path
         index = soft_sequence[self.target_len :].detach().argmax(-1)
         feats = self.atoms(index)
         mask = feats["atom_attention_mask"]
-        element = F.one_hot(feats["ref_element"].long(), num_classes=MAX_ATOMIC_NUMBER).float()
+        element = F.one_hot(feats["ref_element"].long(), num_classes=MAX_ATOMIC_NUMBER).to(fp)
         chars = F.one_hot(
             feats["ref_atom_name_chars"].long(), num_classes=CHAR_VOCAB_SIZE
-        ).float()
-        mask_f = mask.float()
+        ).to(fp)
+        mask_f = mask.to(fp)
         feats["ref_element"] = element * mask_f.unsqueeze(-1)
         feats["ref_atom_name_chars"] = chars * mask_f.unsqueeze(-1).unsqueeze(-1)
         feats["atom_to_token"] = feats["atom_to_token"] * mask.long()
 
         tok_mask = self.tokens["token_attention_mask"]
-        res_type_oh = F.pad(soft_sequence, (2, 11)).unsqueeze(0).float()
+        res_type_oh = F.pad(soft_sequence, (2, 11)).unsqueeze(0).to(fp)
         profile = res_type_oh
         msa = res_type_oh.unsqueeze(1)
         msa_attention_mask = tok_mask.unsqueeze(1)
@@ -336,11 +360,11 @@ class StaticComplex:
 
         with (
             torch.set_grad_enabled(True),
-            torch.amp.autocast("cuda", enabled=True, dtype=torch.bfloat16),
+            torch.amp.autocast("cuda", enabled=not oracle, dtype=torch.bfloat16),
         ):
             a = self._encode(feats)
             x_inputs = torch.cat(
-                [a, res_type_oh, profile.float(), deletion_mean.float().unsqueeze(-1)],
+                [a, res_type_oh, profile.to(fp), deletion_mean.to(fp).unsqueeze(-1)],
                 dim=-1,
             )
             z_init = model.z_init_1(x_inputs).unsqueeze(2) + model.z_init_2(
@@ -352,9 +376,11 @@ class StaticComplex:
                 sym_id=self.tokens["sym_id"],
                 entity_id=self.tokens["entity_id"],
                 token_index=self.tokens["token_index"],
-            )
-            z_init = z_init + relative + model.token_bonds(self.token_bonds.float())
+            ).to(fp)
+            z_init = z_init + relative + model.token_bonds(self.token_bonds.to(fp))
             lm = self.lm_hidden_states(index)
+            if oracle:
+                lm = lm.to(fp)
             z_init = z_init + model.language_model(
                 lm.detach(), lm_dropout=config.lm_dropout
             ).to(z_init.dtype)
@@ -391,7 +417,9 @@ class StaticComplex:
                         deletion_value=zeros,
                         msa_attention_mask=msa_attn,
                     ).to(z.dtype)
-                z = model.folding_trunk(z, pair_attention_mask=self.pair_mask)
+                z = model.folding_trunk(
+                    z, pair_attention_mask=self.pair_mask.to(z.dtype) if oracle else self.pair_mask
+                )
             return model.distogram_head(z + z.transpose(-2, -3))
 
 
@@ -429,17 +457,29 @@ def mean_by_token(
     This is a one-hot matmul in fp32 -- the same mean, the same atoms, in a fixed order.
     """
     out_dtype = atom_features.dtype
-    hot = F.one_hot(atom_to_token, n_tokens).to(torch.float32)  # [B, A, T]
+    acc = torch.float64 if out_dtype == torch.float64 else torch.float32
+    hot = F.one_hot(atom_to_token, n_tokens).to(acc)  # [B, A, T]
     if atom_mask is not None:
-        hot = hot * atom_mask.unsqueeze(-1).to(torch.float32)
+        hot = hot * atom_mask.unsqueeze(-1).to(acc)
     with torch.amp.autocast("cuda", enabled=False):
-        total = hot.transpose(1, 2) @ atom_features.to(torch.float32)
+        total = hot.transpose(1, 2) @ atom_features.to(acc)
     count = hot.sum(1).clamp_min(1.0).unsqueeze(-1)
     return (total / count).to(out_dtype)
 
 
-def make_deterministic() -> None:
-    """Replace upstream's atomic atom-to-token mean for the process (idempotent)."""
+@contextlib.contextmanager
+def deterministic_scatter() -> Iterator[None]:
+    """Run upstream's own forward with a fixed-order atom-to-token mean, then restore it.
+
+    Scoped (not process-wide): other ESMFold2 code in the same process keeps upstream's op.
+    The one-hot matrix is ``[atoms, tokens]`` in fp32 (4 bytes each): 2112 x 228 is 2 MB,
+    16 000 x 2000 is 128 MB, so it is far below the activations of any fold that fits.
+    """
     from esm.models.esmfold2 import layers  # noqa: PLC0415
 
+    saved = layers.scatter_atom_to_token
     layers.scatter_atom_to_token = mean_by_token
+    try:
+        yield
+    finally:
+        layers.scatter_atom_to_token = saved

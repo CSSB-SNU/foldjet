@@ -559,7 +559,10 @@ def _ef2inv_graph_setup(
     per design, by upstream's whole forward, in ``judge``.
     """
     from foldjet.design import ef2inv  # noqa: PLC0415
-    from foldjet.design.ef2inv_static import StaticComplex  # noqa: PLC0415
+    from foldjet.design.ef2inv_static import (  # noqa: PLC0415
+        StaticComplex,
+        deterministic_scatter,
+    )
     from foldjet.design.hallucination.spec import AA_ALPHABET, StepValues  # noqa: PLC0415
     from foldjet.design.readout import Prediction  # noqa: PLC0415
 
@@ -618,11 +621,12 @@ def _ef2inv_graph_setup(
             seq = loop.sequence(best["params"], values)
             index = seq["pseudo"].argmax(-1)
             binder = "".join(np.array(list(AA_ALPHABET))[index.cpu().numpy()])
-            out = predictor(
-                features(binder),
-                soft_sequence=loop.full_sequence(seq["pseudo"]),
-                num_recycles=loop.num_recycles,
-            )
+            with deterministic_scatter():
+                out = predictor(
+                    features(binder),
+                    soft_sequence=loop.full_sequence(seq["pseudo"]),
+                    num_recycles=loop.num_recycles,
+                )
         trajectory.positions = out.positions
         if out.plddt is not None:
             trajectory.plddt = out.plddt
