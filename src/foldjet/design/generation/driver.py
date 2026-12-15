@@ -235,3 +235,10 @@ def generate(
     finally:
         sys.argv = held
     return moved
+
+
+def switched_off(name: str) -> bool:
+    """Whether ``FOLDJET_OFF`` (comma-separated) names this optimisation (a measurement switch, not an option)."""
+    import os  # noqa: PLC0415
+
+    return name in os.environ.get("FOLDJET_OFF", "").split(",")
