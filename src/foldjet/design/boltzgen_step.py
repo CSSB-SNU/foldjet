@@ -323,6 +323,10 @@ class EngineStep:
         self.steps += 1
         return F.linear(F.layer_norm(q3, (q3.shape[-1],), ln.weight, ln.bias, ln.eps), lin.weight.float())
 
+    def _decode(self, q2, fold, ops, a, cd, pd, tf32_atoms):
+        """The decoder stack (measured: even its first block on the bf16-operand stream doubles the error, 1.0e-1 against 4.5e-2)."""
+        return self.dec(q2, cd, pd, fold.atom_mask)
+
     def _call_mixed(self, fold: Fold, s_base, r_noisy, times, a: int, atoms: int, n_tok: int, tf32_atoms: str = "") -> torch.Tensor:
         """bf16 operands (every GEMM, the token stack's stream) with the ATOM residual stream in fp32: the two atom stacks read and write an
         fp32 stream (``sm90_atom`` SF32), the encoder skip and the position head keep it fp32. Measured on a real fold against an fp64
@@ -346,7 +350,7 @@ class EngineStep:
         x = F.layer_norm(x.view(a, n_tok, -1), (x.shape[-1],), an_w, an_b, score.a_norm.eps)
         y = F.linear(x, waq)
         q2 = gather(y, fold.segments, qo.view(a, atoms, -1))
-        q3 = self.dec(q2.view(a, 1, atoms, -1), cd, pd, fold.atom_mask)
+        q3 = self._decode(q2.view(a, 1, atoms, -1), fold, ops, a, cd, pd, tf32_atoms)
         self.steps += 1
         return head(q3.view(a, atoms, -1), wg, bw)
 
