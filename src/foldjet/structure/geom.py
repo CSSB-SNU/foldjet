@@ -1,6 +1,6 @@
 """Native geometry kernels: cell lists, neighbour search, SASA, hydrogen bonds, token-wise copy.
 
-C++ in ``_native/fjstruct_geom.cpp`` (built by ``_native/build_geom.sh`` into
+C++ in ``_native/fjstruct_geom.cpp`` (built by ``_native/build.sh`` into
 ``libfjgeom_<arch>.so``), called through ``ctypes``.  Semantics follow the documented behaviour
 of ``biotite.structure`` (``CellList``, ``sasa``, ``hbond``) and ``sklearn.neighbors.KDTree``;
 no reference library is imported here.  Every entry takes ``threads`` (default: the CPUs this
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-from foldjet.structure._lib import NativeLibraryMissingError, _flags
+from foldjet.structure._lib import load_native
 
 __all__ = [
     "CellList",
@@ -48,26 +48,9 @@ def default_threads() -> int:
 
 @lru_cache(maxsize=1)
 def _lib() -> C.CDLL:
-    names = []
-    flags = _flags()
-    if {"avx2", "bmi2", "fma", "movbe"} <= flags:
-        names.append("libfjgeom_x86-64-v3.so")
-    names.append("libfjgeom_x86-64.so")
-    errors = []
-    for name in names:
-        path = _DIR / name
-        if not path.exists():
-            errors.append(f"{name}: not built")
-            continue
-        try:
-            dll = C.CDLL(str(path))
-        except OSError as exc:
-            errors.append(f"{name}: {exc}")
-            continue
-        _prototypes(dll)
-        return dll
-    message = "no usable native geometry library in " + str(_DIR) + ": " + "; ".join(errors)
-    raise NativeLibraryMissingError(message)
+    dll = load_native("fjgeom")
+    _prototypes(dll)
+    return dll
 
 
 def _prototypes(d: C.CDLL) -> None:

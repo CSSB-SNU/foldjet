@@ -27,3 +27,4 @@ slurm-*.err
 .build-venv/
 .wheel-venv/
 wheelhouse/
+dist/

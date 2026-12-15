@@ -1,27 +1,43 @@
-"""Load the prebuilt native structure library (C ABI, ``ctypes``).
+"""Load the prebuilt native structure libraries (C ABI, ``ctypes``).
 
-The library is built per architecture by ``_native/build.sh`` and shipped in the wheel; there
-is no compile at first use.  A missing or unloadable library is an error, never a silent
-fallback to a slow Python path.
+The libraries are built per CPU level by ``_native/build.sh`` and shipped in the wheel together with
+``_native/MANIFEST.json`` (names, level, sha256); there is no compile at first use.  At load time the
+best level this CPU supports is chosen once (``x86-64-v4`` AVX-512, ``x86-64-v3`` AVX2/BMI2/FMA,
+``x86-64`` baseline), unless ``FOLDJET_NATIVE_LEVEL`` names one.  A missing, corrupt or unloadable
+library is an error that lists every path tried and the build command, never a silent fallback to a
+slow Python path.
 """
 
 from __future__ import annotations
 
 import ctypes as C
+import hashlib
+import json
+import os
+import platform
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
-__all__ = ["NativeLibraryMissingError", "lib", "ptr"]
+__all__ = ["LEVELS", "NativeLibraryMissingError", "lib", "load_native", "native_level", "ptr"]
 
 _DIR = Path(__file__).parent / "_native"
 
 SPAN = np.dtype([("off", "<u4"), ("len", "<u4")])
 
+# best first; each entry: level -> /proc/cpuinfo flags that must all be present
+LEVELS: dict[str, frozenset[str]] = {
+    "x86-64-v4": frozenset({"avx2", "bmi1", "bmi2", "fma", "movbe", "f16c", "abm", "avx512f", "avx512bw",
+                            "avx512cd", "avx512dq", "avx512vl"}),
+    "x86-64-v3": frozenset({"avx2", "bmi1", "bmi2", "fma", "movbe", "f16c", "abm"}),
+    "x86-64": frozenset(),
+}
+_BUILD_HINT = "build them in a CPU job with:  bash src/foldjet/structure/_native/build.sh  (see docs: native libraries)"
+
 
 class NativeLibraryMissingError(ImportError):
-    """The prebuilt ``libfjstruct_*.so`` for this machine is not there."""
+    """The prebuilt ``libfjstruct_*.so`` / ``libfjgeom_*.so`` for this machine is not there."""
 
 
 def _flags() -> set[str]:
@@ -35,13 +51,73 @@ def _flags() -> set[str]:
     return set()
 
 
-def _candidates() -> list[Path]:
+def _levels_for_cpu() -> list[str]:
+    """Levels this CPU can run, best first."""
     flags = _flags()
-    names = []
-    if {"avx2", "bmi2", "fma", "movbe"} <= flags:
-        names.append("libfjstruct_x86-64-v3.so")
-    names.append("libfjstruct_x86-64.so")
-    return [_DIR / n for n in names]
+    return [name for name, need in LEVELS.items() if need <= flags]
+
+
+@lru_cache(maxsize=1)
+def _manifest() -> dict[tuple[str, str], dict]:
+    """``(library, level) -> manifest entry``; empty when there is no manifest."""
+    try:
+        data = json.loads((_DIR / "MANIFEST.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {(e["library"], e["level"]): e for e in data.get("libraries", [])}
+
+
+def _order() -> tuple[list[str], bool]:
+    """(levels to try, strict).  Strict = FOLDJET_NATIVE_LEVEL was given: only that level, no fallback."""
+    forced = os.environ.get("FOLDJET_NATIVE_LEVEL", "").strip()
+    if forced:
+        if forced not in LEVELS:
+            raise NativeLibraryMissingError(f"FOLDJET_NATIVE_LEVEL={forced!r} is not one of {sorted(LEVELS)}")
+        return [forced], True
+    return _levels_for_cpu(), False
+
+
+def native_level() -> str:
+    """The level the structure library loads (``"x86-64-v4"``, ``"x86-64-v3"`` or ``"x86-64"``)."""
+    lib()
+    return _loaded["fjstruct"]
+
+
+_loaded: dict[str, str] = {}
+
+
+def load_native(stem: str) -> C.CDLL:
+    """Load ``lib<stem>_<level>.so`` for the best usable level (raw ``CDLL``, prototypes not set)."""
+    if platform.machine() not in {"x86_64", "AMD64"}:
+        raise NativeLibraryMissingError(
+            f"the prebuilt native libraries are x86-64 only; this machine is {platform.machine()}. {_BUILD_HINT}"
+        )
+    levels, strict = _order()
+    manifest = _manifest()
+    errors, tried = [], []
+    for level in levels:
+        path = _DIR / f"lib{stem}_{level}.so"
+        tried.append(str(path))
+        if not path.exists():
+            errors.append(f"{path.name}: not built")
+            continue
+        entry = manifest.get((stem, level))
+        if entry is not None and hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+            errors.append(f"{path.name}: sha256 differs from MANIFEST.json (corrupt or rebuilt without the manifest)")
+            continue
+        try:
+            dll = C.CDLL(str(path))
+        except OSError as exc:
+            errors.append(f"{path.name}: {exc}")
+            continue
+        _loaded[stem] = level
+        return dll
+    cpu = ",".join(_levels_for_cpu()) or "none"
+    raise NativeLibraryMissingError(
+        f"no usable native library lib{stem}_*.so (CPU levels supported: {cpu}"
+        + (f"; FOLDJET_NATIVE_LEVEL={levels[0]}" if strict else "")
+        + "). Tried: " + "; ".join(tried) + ". Errors: " + "; ".join(errors or ["none"]) + ". " + _BUILD_HINT
+    )
 
 
 def ptr(array: np.ndarray) -> int:
@@ -52,20 +128,9 @@ def ptr(array: np.ndarray) -> int:
 @lru_cache(maxsize=1)
 def lib() -> C.CDLL:
     """The loaded library with its prototypes set."""
-    errors = []
-    for path in _candidates():
-        if not path.exists():
-            errors.append(f"{path.name}: not built")
-            continue
-        try:
-            dll = C.CDLL(str(path))
-        except OSError as exc:
-            errors.append(f"{path.name}: {exc}")
-            continue
-        _prototypes(dll)
-        return dll
-    message = "no usable native structure library in " + str(_DIR) + ": " + "; ".join(errors)
-    raise NativeLibraryMissingError(message)
+    dll = load_native("fjstruct")
+    _prototypes(dll)
+    return dll
 
 
 def _prototypes(d: C.CDLL) -> None:
@@ -131,6 +196,29 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_dp_column_fill": (None, [vp, sz, vp]),
         "fj_cifdict_nbytes": (vp, [vp]),
         "fj_cifdict_values": (vp, [vp, C.POINTER(sz)]),
+        "fj_fast_read": (vp, [cp, vp, sz, ci, ci, ci, ci, ci, C.POINTER(ci)]),
+        "fj_fast_info": (None, [vp, vp]),
+        "fj_fast_fill": (ci, [vp, vp, ci]),
+        "fj_fast_free": (None, [vp]),
+        "fj_wr_format": (vp, [vp, ci, sz, ci, C.POINTER(ci)]),
+        "fj_wr_size": (sz, [vp]),
+        "fj_wr_copy": (None, [vp, vp, ci]),
+        "fj_wr_free": (None, [vp]),
+        "fj_fast_write_pdb": (ci, [sz, vp, vp, vp, vp, vp, ci, vp, ci, vp, ci, vp, ci, vp, ci, vp, vp, ci]),
+        "fj_cl_prepare": (vp, [vp, vp, ci, sz, ci, C.POINTER(ci)]),
+        "fj_cl_size": (sz, [vp]),
+        "fj_cl_fill": (None, [vp, vp, ci]),
+        "fj_cl_free": (None, [vp]),
+        "fj_serialize_looped_mt": (sz, [vp, vp, ci, sz, ci, vp, sz]),
+        "fj_wr_save": (ci, [vp, cp, cp, sz, cp, sz, ci]),
+        "fj_file_write": (ci, [cp, vp, vp, ci, ci]),
+        "fj_dp_parse": (vp, [vp, sz, ci, C.POINTER(ci)]),
+        "fj_dp_free": (None, [vp]),
+        "fj_dp_keys": (vp, [vp, C.POINTER(sz), C.POINTER(sz)]),
+        "fj_dp_counts": (vp, [vp]),
+        "fj_dp_column_size": (sz, [vp, sz]),
+        "fj_dp_column_fill": (None, [vp, sz, vp]),
+        "fj_cifdict_nbytes": (vp, [vp]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)
