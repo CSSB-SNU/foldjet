@@ -11,7 +11,7 @@ condition on and what they produce are fields of
     moved = generate(spec_for("pxdesign"), ["infer", "-i", "target.yaml"])
 """
 
-from foldjet.design.generation.driver import entry_point, generate
+from foldjet.design.generation.driver import entry_point, generate, leave
 from foldjet.design.generation.spec import (
     BOLTZGEN,
     MODELS,
@@ -33,6 +33,7 @@ __all__ = [
     "GenerationSpec",
     "entry_point",
     "generate",
+    "leave",
     "model_and_arguments",
     "passthrough",
     "spec_for",

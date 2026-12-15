@@ -678,7 +678,7 @@ def generate_command(
             raise click.ClickException(str(error)) from error
         for one in moved:
             click.echo(f"engine: {json.dumps(one)}", err=True)
-        return 0
+        return generation.leave(0)
 
     try:
         from foldjet.design import rfd4
@@ -710,7 +710,9 @@ def generate_command(
             f"{sum(len(r.graphs) for r in runners)} CUDA graphs",
             err=True,
         )
-    return 0
+    # the designs are written and the engine is reported: the seconds the interpreter
+    # would spend freeing a model and a CUDA context are the user's, not the run's
+    return generation.leave(0)
 
 
 @design.command("mpnn-prepare")
@@ -885,7 +887,7 @@ def binder_command(
         raise click.ClickException(str(error)) from error
     for one in moved:
         click.echo(f"engine: {json.dumps(one)}", err=True)
-    return 0
+    return generation.leave(0)
 
 
 @design.command("hallucinate")

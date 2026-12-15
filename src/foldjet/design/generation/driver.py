@@ -26,7 +26,43 @@ if TYPE_CHECKING:
 
     from foldjet.design.generation.spec import GenerationSpec
 
-__all__ = ["entry_point", "generate"]
+__all__ = ["entry_point", "generate", "leave"]
+
+#: What ``sys.argv[0]`` is when this interpreter exists to run FoldJet's own command.
+#: :func:`leave` does nothing under any other name -- a test, a notebook, a pipeline
+#: that calls the CLI in process.
+CONSOLE_SCRIPT = ("foldjet", "foldjet.exe")
+
+
+def leave(code: int = 0) -> int:
+    """End a generation command without the interpreter's own teardown.
+
+    After the program has written its last file there are still seconds left in the
+    process -- **3.3 s** for RFD4, 2.6 s for BoltzGen, 2.7 s for PXDesign, measured as
+    the gap between the command returning and the shell getting its prompt back. They
+    go on freeing a model, a caching allocator and a CUDA context that the operating
+    system is about to reclaim anyway, and on a 20-43 s command that is 7-13 %.
+
+    What a release registered still runs: ``atexit._run_exitfuncs`` is called first,
+    which is what flushes a logger, a compile cache or a temporary directory. What is
+    skipped is everything after the handlers -- the garbage collection of the model,
+    the allocator and the driver teardown.
+
+    Only when this interpreter **is** the command (:data:`CONSOLE_SCRIPT`). Called from
+    anywhere else it returns ``code`` and the caller goes on, so a test or a library
+    user never loses their process.
+    """
+    # the public atexit has no "run the handlers now", and os.exit is not os._exit
+    from atexit import _run_exitfuncs  # noqa: PLC0415 -- only this function needs them
+    from os import _exit  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    if Path(sys.argv[0]).name in CONSOLE_SCRIPT:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        _run_exitfuncs()
+        _exit(code)  # the point of this function: nothing runs after the handlers
+    return code
 
 
 def entry_point(spec: GenerationSpec) -> Any:

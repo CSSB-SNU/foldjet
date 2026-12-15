@@ -120,6 +120,29 @@ def test_what_a_release_defers_of_its_imports_is_entered_before_it_is_imported()
     ]
 
 
+def test_the_fast_exit_only_fires_when_this_process_is_the_command(monkeypatch):
+    """``leave`` is the teardown of a finished command, not of whoever imported it."""
+    import sys
+
+    from foldjet.design.generation import driver
+
+    monkeypatch.setattr(sys, "argv", ["pytest", "design", "generate"])
+    assert driver.leave(0) == 0  # a test keeps its process
+    assert driver.leave(3) == 3  # and its exit code
+
+    import atexit
+    import os
+
+    done = []
+    monkeypatch.setattr(sys, "argv", ["/usr/local/bin/foldjet", "design", "generate"])
+    monkeypatch.setattr(atexit, "_run_exitfuncs", lambda: done.append("handlers"))
+    monkeypatch.setattr(os, "_exit", lambda code: done.append(("exit", code)))
+    driver.leave(0)
+    # what a release registered runs first (the streams are flushed before it);
+    # nothing of the interpreter's own teardown runs at all
+    assert done == ["handlers", ("exit", 0)]
+
+
 def test_the_generate_command_still_refuses_a_model_it_does_not_know():
     """``generate`` defaults to rfd4, whose arguments are FoldJet's own: a first word
     that is not a model is a mistake there and is named as one."""
