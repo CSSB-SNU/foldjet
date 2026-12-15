@@ -59,6 +59,11 @@ def _blake(text: str) -> str:
 def _wl_key(colors: list[str], pairs: np.ndarray, rounds: int = 3) -> str:
     """Weisfeiler-Lehman graph key of a coloured graph with a self loop on every node."""
     n = len(colors)
+    if rounds == 3 and "".join(colors).isascii():  # noqa: PLR2004
+        from foldjet.structure.aw_native import wl_hash  # noqa: PLC0415
+
+        counts = Counter(colors)
+        return f"{wl_hash(colors, pairs)}_{n}_" + ",".join(f"{k}:{counts[k]}" for k in sorted(counts)) + f"_{len(pairs) + n}"
     nbrs: list[list[int]] = [[i] for i in range(n)]
     for a, b in pairs.tolist():
         nbrs[a].append(b)

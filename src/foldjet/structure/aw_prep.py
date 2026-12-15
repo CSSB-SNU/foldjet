@@ -743,7 +743,99 @@ def linked_ok(group: tuple[str, ...], linked_names: set[str]) -> bool:
 
 
 # --------------------------------------------------------------------------- annotations from the component
+_CCD_ANNOTS = ("charge", "stereo", "is_aromatic", "is_leaving_atom", "is_backbone_atom", "is_n_terminal_atom", "is_c_terminal_atom")
+
+
 def add_annotations_from_ccd(atoms: AtomArray) -> AtomArray:
+    """Fill ``charge`` / ``stereo`` / ``is_aromatic`` / ``is_leaving_atom`` / backbone / terminal flags where missing (native loop)."""
+    from foldjet.structure import aw_native  # noqa: PLC0415
+
+    n = len(atoms)
+    annots = _CCD_ANNOTS
+    have = set(atoms.get_annotation_categories())
+    starts = atoms.get_residue_starts()
+    if not n:
+        return atoms
+    codes, cinv = np.unique(atoms.res_name[starts], return_inverse=True)
+    unames, ninv = np.unique(atoms.atom_name, return_inverse=True)
+    name_id = {s: i for i, s in enumerate(unames.tolist())}
+    ncodes = len(codes)
+    code_slot = np.full(ncodes, -1, np.int32)
+    off = [0]
+    tids: list[np.ndarray] = []
+    tvals: list[list[np.ndarray]] = []
+    has = np.zeros((7, max(ncodes, 1)), np.uint8)
+    stereo_values: dict[str, int] = {"": 0, ".": 1, "?": 2}
+    stereo_width = 1
+    used = 0
+    for k, code in enumerate(codes.tolist()):
+        if code in K.DO_NOT_MATCH_CCD:
+            continue
+        t = _base_template(code)
+        if t is None:
+            continue
+        tn = t.atom_name.tolist()
+        pairs = sorted((name_id[x], r) for r, x in enumerate(tn) if x in name_id)
+        rows = np.array([r for _, r in pairs], np.int64)
+        tids.append(np.array([i for i, _ in pairs], np.int32))
+        cats = t.get_annotation_categories()
+        vals = []
+        for a_i, a in enumerate(annots):
+            if a in cats:
+                has[a_i, used] = 1
+                v = t.get_annotation(a)[rows]
+                if a == "stereo":
+                    stereo_width = max(stereo_width, v.dtype.itemsize // 4)
+                    v = np.array([stereo_values.setdefault(s, len(stereo_values)) for s in v.tolist()], np.int32)
+                vals.append(v.astype(np.int32))
+            else:
+                vals.append(np.zeros(len(rows), np.int32))
+        tvals.append(vals)
+        off.append(off[-1] + len(rows))
+        code_slot[k] = used
+        used += 1
+    if not used:
+        return atoms
+    created = {a for a_i, a in enumerate(annots) if has[a_i, :used].any()}
+    cols = np.zeros((7, n), np.int32)
+    fixed: dict[str, np.ndarray] = {}
+    for a_i, a in enumerate(annots):
+        if a not in have:
+            continue
+        col = atoms.get_annotation(a)
+        if a == "stereo":
+            stereo_width = max(stereo_width, col.dtype.itemsize // 4)
+            cols[a_i] = [stereo_values.setdefault(s, len(stereo_values)) for s in col.tolist()]
+        else:
+            cols[a_i] = col
+        fixed[a] = col
+    ntv = int(off[-1])
+    tv = np.zeros((7, max(ntv, 1)), np.int32)
+    for a_i in range(7):
+        if ntv:
+            tv[a_i, :ntv] = np.concatenate([v[a_i] for v in tvals])
+    stereo_miss = np.zeros(len(stereo_values), np.uint8)
+    for s in ("", ".", "?"):
+        stereo_miss[stereo_values[s]] = 1
+    rcode = np.repeat(code_slot[cinv], np.diff(atoms.get_residue_starts(add_exclusive_stop=True))).astype(np.int32)
+    tid = np.concatenate(tids) if ntv else np.zeros(1, np.int32)
+    aw_native.template_annotations(n, rcode, np.ascontiguousarray(ninv, np.int32), used, np.array(off, np.int64), tid, ntv, tv, has[:, :used].copy(),
+                                   cols, stereo_miss)
+    inv_stereo = np.array(list(stereo_values), dtype=f"U{stereo_width}")
+    for a_i, a in enumerate(annots):
+        if a not in created and a not in have:
+            continue
+        if a == "stereo":
+            out = inv_stereo[cols[a_i]]
+        elif a == "charge":
+            out = cols[a_i].astype(fixed[a].dtype if a in fixed else np.int8)
+        else:
+            out = cols[a_i].astype(bool)
+        atoms.set_annotation(a, out)
+    return atoms
+
+
+def add_annotations_from_ccd_python(atoms: AtomArray) -> AtomArray:
     """Fill ``charge`` / ``stereo`` / ``is_aromatic`` / ``is_leaving_atom`` / backbone / terminal flags where missing."""
     n = len(atoms)
     annots = ("charge", "stereo", "is_aromatic", "is_leaving_atom", "is_backbone_atom", "is_n_terminal_atom", "is_c_terminal_atom")

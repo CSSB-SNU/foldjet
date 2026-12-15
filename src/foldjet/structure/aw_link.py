@@ -696,7 +696,7 @@ def _validate_link_valence(atoms: AtomArray, impacted: np.ndarray) -> None:
         raise ValueError(message)
 
 
-def resolve_link_chemistry(atoms: AtomArray, preserve: np.ndarray | None = None) -> AtomArray:
+def resolve_link_chemistry_python(atoms: AtomArray, preserve: np.ndarray | None = None) -> AtomArray:
     """Leaving groups, bond orders, valence repair and link-product charges for every bond between residues."""
     if "nhyd" in atoms.get_annotation_categories():
         raise _unsupported("link chemistry with implicit hydrogens (nhyd)")
@@ -707,6 +707,157 @@ def resolve_link_chemistry(atoms: AtomArray, preserve: np.ndarray | None = None)
     atoms, impacted = _normalize_linked_amides(atoms, impacted)
     _validate_link_valence(atoms, impacted)
     return atoms
+
+
+@functools.lru_cache(maxsize=1)
+def _valid_dims() -> tuple[int, int, int]:
+    keys = _T["valid"]
+    charges = [int(k.split("|")[1]) for k in keys]
+    top = max((max(v) for v in keys.values() if v), default=0)
+    return min(charges), max(charges) - min(charges) + 1, top + 1
+
+
+@functools.lru_cache(maxsize=64)
+def _element_tables(elements: tuple[str, ...]) -> tuple:
+    """Per-element flags for the native code (``elements`` = the distinct element symbols, in id order)."""
+    cmin, cspan, vw = _valid_dims()
+    kinds = {"C": 1, "N": 2, "O": 3, "S": 4, "P": 5}
+    ne = len(elements)
+    hyd = np.array([e in _HYD for e in elements], np.int32)
+    kind = np.array([kinds.get(e, 0) for e in elements], np.int32)
+    defval = np.array([K.DEFAULT_VALENCE.get(e, -(2**31)) for e in elements], np.int32)
+    up_o = np.array([e.upper() == "O" for e in elements], np.int32)
+    vtab = np.zeros((max(ne, 1), cspan, vw), np.uint8)
+    for i, e in enumerate(elements):
+        for c in range(cmin, cmin + cspan):
+            for v in _T["valid"].get(f"{e.upper()}|{c}", ()):
+                vtab[i, c - cmin, v] = 1
+    rows = [(i, c, d, new) for (el, c, d), new in LINK_PRODUCT_CHARGES.items() for i, e in enumerate(elements) if e.upper() == el]
+    lpc = np.array(rows, np.int32).reshape(-1, 4) if rows else np.zeros((0, 4), np.int32)
+    return hyd, kind, defval, up_o, vtab, np.ascontiguousarray(lpc), cmin, cspan, vw
+
+
+def _end_tables(atoms: AtomArray, ends: np.ndarray, name_id: dict[str, int]) -> tuple:
+    """Leaving groups, restored-order data and polymer sites of the linked atoms, as flat arrays."""
+    n = len(atoms)
+    cats = atoms.get_annotation_categories()
+    e_res = atoms.res_name[ends].tolist()
+    e_atom = atoms.atom_name[ends].tolist()
+    e_ct = atoms.chain_type[ends].tolist() if "chain_type" in cats else [None] * len(ends)
+    pair_of = np.full(n, -1, np.int32)
+    site0 = np.full(n, -2, np.int32)
+    site1 = np.full(n, -2, np.int32)
+    pairs: dict[tuple[str, str], int] = {}
+    site_memo: dict[tuple[str, Any], tuple[int, int]] = {}
+    grp_off = [0]
+    name_off = [0]
+    names: list[int] = []
+    lost: list[int] = []
+    expected: list[int] = []
+    min_i32 = -(2**31)
+    for k, (rn, an, ct) in enumerate(zip(e_res, e_atom, e_ct, strict=True)):
+        pid = pairs.get((rn, an))
+        if pid is None:
+            pid = pairs[(rn, an)] = len(pairs)
+            for g in leaving_groups(rn).get(an, ()):
+                names.extend(name_id[x] for x in g if x in name_id)
+                name_off.append(len(names))
+            grp_off.append(len(name_off) - 1)
+            lt = leaving_bond_type(rn, an)
+            lost.append(int(_ORDER_OF_TYPE[lt]) if lt is not None else 0)
+            exp = min_i32
+            if lt is not None:
+                t = _template(rn)
+                if t is not None:
+                    exp = int(bond_degree(t)[t.atom_name == an][0])
+            expected.append(exp)
+        s = site_memo.get((rn, ct))
+        if s is None:
+            from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+
+            sites = polymerization_atoms(rn, None if ct is None else ChainType.as_enum(int(ct)))
+            s = site_memo[(rn, ct)] = tuple(-1 if x is None else name_id.get(x, -2) for x in sites)
+        i = int(ends[k])
+        pair_of[i] = pid
+        site0[i], site1[i] = s
+    i32 = np.int32
+    return (pair_of, np.array(grp_off, i32), np.array(name_off, i32), np.array(names or [0], i32), np.array(lost or [0], i32),
+            np.array(expected or [0], i32), site0, site1)
+
+
+def resolve_link_chemistry(atoms: AtomArray, preserve: np.ndarray | None = None) -> AtomArray:
+    """Leaving groups, bond orders, valence repair and link-product charges for every bond between residues (native)."""
+    from foldjet.structure import aw_native  # noqa: PLC0415
+
+    cats = atoms.get_annotation_categories()
+    if "nhyd" in cats:
+        raise _unsupported("link chemistry with implicit hydrogens (nhyd)")
+    n = len(atoms)
+    rows = np.ascontiguousarray(atoms.bonds._bonds, np.int64)  # noqa: SLF001
+    if n == 0 or not len(rows):
+        return atoms
+    starts = atoms.get_residue_starts(add_exclusive_stop=True)
+    first = starts[:-1]
+    res = np.repeat(np.arange(len(first), dtype=np.int32), np.diff(starts))
+    cols = [atoms.chain_id[first].tolist(), atoms.res_id[first].tolist(), atoms.ins_code[first].tolist()]
+    if "transformation_id" in cats:
+        cols.append(atoms.transformation_id[first].tolist())
+    seen: dict[tuple, int] = {}
+    ident_res = np.array([seen.setdefault(key, len(seen)) for key in zip(*cols, strict=True)], np.int32)
+    ident = np.ascontiguousarray(ident_res[res])
+    inter = (rows[:, 2] != _COORD) & (ident[rows[:, 0]] != ident[rows[:, 1]])
+    if not inter.any():
+        return atoms
+    ends = np.unique(rows[inter, :2])
+    uelem, einv = np.unique(atoms.element, return_inverse=True)
+    hyd, kind, defval, up_o, vtab, lpc, cmin, cspan, vw = _element_tables(tuple(uelem.tolist()))
+    unames, ninv = np.unique(atoms.atom_name, return_inverse=True)
+    name_id = {s: i for i, s in enumerate(unames.tolist())}
+    pair_of, grp_off, name_off, grp_names, lost, expected, site0, site1 = _end_tables(atoms, ends, name_id)
+    coord = atoms.coord
+    finite = np.isfinite(coord).all(axis=-1)
+    hasnan = np.isnan(coord).any(axis=-1)
+    keep = finite if preserve is None else np.asarray(preserve, bool)
+    charge = np.ascontiguousarray(atoms.charge, np.int32)
+    u8 = np.uint8
+    arrays = [rows, np.ascontiguousarray(einv, np.int32), np.ascontiguousarray(res), ident, np.ascontiguousarray(ninv, np.int32), charge,
+              np.ascontiguousarray(finite, u8), np.ascontiguousarray(hasnan, u8), np.ascontiguousarray(keep, u8), hyd, kind, defval, up_o,
+              vtab, lpc, pair_of, grp_off, name_off, grp_names, lost, expected, site0, site1]
+    status, alive, out_rows, charge, err = aw_native.link_chemistry(arrays, [n, len(uelem), cmin, cspan, vw, len(lpc)])
+    if status:
+        raise _link_error(atoms, status, err)
+    atoms.charge[:] = charge.astype(atoms.charge.dtype)
+    bonds = BondList(n)
+    bonds._bonds = out_rows  # noqa: SLF001
+    atoms.bonds = bonds
+    return atoms if alive.all() else atoms[alive]
+
+
+def _link_error(atoms: AtomArray, status: int, err: np.ndarray) -> ValueError:
+    i, b, c = int(err[0]), int(err[1]), int(err[2])
+    rn, an = atoms.res_name, atoms.atom_name
+    if status == 1:
+        li, oi = i, b
+        message = (f"Leaving atom '{an[li]}' in residue {rn[li]} (index {li}) is bonded to '{an[oi]}' "
+                   f"(index {oi}), which is neither a parent atom making inter-residue bonds nor another leaving atom. Cannot safely remove.")
+    elif status == 2:  # noqa: PLR2004
+        message = f"Failed to load the template of {rn[i]}"
+    elif status == 3:  # noqa: PLR2004
+        message = f"Unsupported bond-order rearrangement at {rn[i]}/{an[i]}"
+    elif status == 4:  # noqa: PLR2004
+        message = f"Ambiguous bond-order rearrangement at {rn[i]}/{an[i]}"
+    elif status == 5:  # noqa: PLR2004
+        message = (f"Unsupported bond-order rearrangement at {rn[i]}/{an[i]}: provide explicit product bond orders instead of inferring a replacement double bond")
+    elif status == 6:  # noqa: PLR2004
+        message = (f"Atom {b} ({atoms.element[i]}, atom_name={an[i]}, res_name={rn[i]}, chain_id={atoms.chain_id[i]}, "
+                   f"res_id={atoms.res_id[i]}) has inter-residue bonds but no intra-residue bonds — usually a missing CCD template. "
+                   "Ensure the residue is not an unknown ligand (UNL) or otherwise lacking bonding information.")
+    elif status == 7:  # noqa: PLR2004
+        message = f"Cannot neutralize amide nitrogen {b}: no removable hydrogen"
+    else:
+        message = (f"Unresolved link valence at {atoms.chain_id[i]}/{atoms.res_id[i]}/{rn[i]}/{an[i]} "
+                   f"(element={atoms.element[i]}, charge={c}, bond-order sum={float(b):g})")
+    return ValueError(message)
 
 
 def validate_polymer_bond_batch(atoms: AtomArray, pairs: np.ndarray) -> None:
