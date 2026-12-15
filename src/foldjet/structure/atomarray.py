@@ -67,16 +67,15 @@ class BondList:
             self._canonicalise()
 
     def _canonicalise(self) -> None:
-        """Pairs as ``(low, high)``, duplicate pairs keep the last type, sorted by pair."""
+        """Pairs as ``(low, high)`` in insertion order; a repeated pair keeps its first row (biotite)."""
         b = self._bonds
         if len(b) == 0:
             return
         low, high = np.minimum(b[:, 0], b[:, 1]), np.maximum(b[:, 0], b[:, 1])
-        order = np.lexsort((np.arange(len(b)), high, low))  # stable within a pair
-        low, high, kind = low[order], high[order], b[order, 2]
-        last = np.ones(len(low), bool)
-        last[:-1] = (low[1:] != low[:-1]) | (high[1:] != high[:-1])
-        self._bonds = np.stack([low[last], high[last], kind[last]], axis=1)
+        key = low * (self._atom_count + 1) + high
+        _, first = np.unique(key, return_index=True)
+        first.sort()
+        self._bonds = np.stack([low[first], high[first], b[first, 2]], axis=1)
 
     # -- biotite API subset
     def as_array(self) -> np.ndarray:
@@ -101,8 +100,12 @@ class BondList:
         if max(i, j) >= self._atom_count or min(i, j) < 0:
             message = "Index exceeds the number of atoms"
             raise IndexError(message)
-        self._bonds = np.concatenate([self._bonds, np.array([[i, j, int(bond_type)]], np.int64)])
-        self._canonicalise()
+        low, high = min(i, j), max(i, j)
+        hit = np.flatnonzero((self._bonds[:, 0] == low) & (self._bonds[:, 1] == high))
+        if len(hit):  # an existing pair is re-typed in place
+            self._bonds[hit[0], 2] = int(bond_type)
+        else:
+            self._bonds = np.concatenate([self._bonds, np.array([[low, high, int(bond_type)]], np.int64)])
 
     def remove_bond(self, i: int, j: int) -> None:
         """Remove the bond between ``i`` and ``j`` (either order)."""
@@ -120,12 +123,12 @@ class BondList:
         return partners.astype(np.uint32), b[hit, 2].astype(np.uint8)
 
     def merge(self, other: BondList) -> BondList:
-        """Union of both lists; the later list's type wins for a shared pair."""
+        """Union of both lists, ``other``'s bonds first (biotite): its type wins for a shared pair."""
         if other._atom_count != self._atom_count:  # noqa: SLF001
             message = "Both bond lists must be defined over the same atom count"
             raise ValueError(message)
         out = BondList(self._atom_count)
-        out._bonds = np.concatenate([self._bonds, other._bonds])  # noqa: SLF001
+        out._bonds = np.concatenate([other._bonds, self._bonds])  # noqa: SLF001
         out._canonicalise()  # noqa: SLF001
         return out
 
@@ -277,14 +280,17 @@ class AtomArray:
     __hash__ = None  # type: ignore[assignment]
 
     # -- structure helpers
-    def get_residue_starts(self, *, add_exclusive_stop: bool = False) -> np.ndarray:
-        """Indices where ``(chain_id, res_id, ins_code, res_name)`` changes (biotite's residue rule)."""
+    def get_residue_starts(self, *, add_exclusive_stop: bool = False, include_res_name: bool = True) -> np.ndarray:
+        """Indices where ``(chain_id, res_id, ins_code, res_name)`` changes (biotite 1.0.1 rule).
+
+        ``include_res_name=False`` is the biotite 1.6 rule: ``(chain_id, res_id, ins_code)`` only.
+        """
         n = self._n
         if n == 0:
             return np.zeros(1 if add_exclusive_stop else 0, np.int64)
         change = np.zeros(n, bool)
         change[0] = True
-        for name in ("chain_id", "res_id", "ins_code", "res_name"):
+        for name in ("chain_id", "res_id", "ins_code") + (("res_name",) if include_res_name else ()):
             col = self._annot[name]
             change[1:] |= col[1:] != col[:-1]
         out = np.flatnonzero(change)

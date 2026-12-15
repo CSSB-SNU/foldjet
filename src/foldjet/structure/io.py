@@ -208,8 +208,87 @@ _ATOM_SITE = (
 )
 
 
-def read_cif(path: str | Path, *, model: int = 1, altloc: str = "first", use_author_fields: bool = True) -> AtomTable:
-    """The ``atom_site`` rows of one model (author fields; first altloc of each residue)."""
+def _threads(threads: int | None) -> int:
+    if threads is None:
+        threads = _DEFAULT_THREADS
+    return max(int(threads), 1)
+
+
+def _default_threads() -> int:
+    import os  # noqa: PLC0415
+
+    env = os.environ.get("FOLDJET_IO_THREADS")
+    if env:
+        return max(int(env), 1)
+    try:
+        return max(min(len(os.sched_getaffinity(0)), 16), 1)
+    except (AttributeError, OSError):
+        return 1
+
+
+_DEFAULT_THREADS = _default_threads()
+
+
+def _fast_read(
+    kind: int, path: str | None, raw: bytes | None, threads: int | None, model: int, author: bool, first: bool
+) -> AtomTable | None:
+    """One native scan + one native fill into numpy-owned columns; None when the general path is needed."""
+    d = lib()
+    status = C.c_int(1)
+    handle = d.fj_fast_read(
+        None if path is None else path.encode(), raw, 0 if raw is None else len(raw), kind, _threads(threads),
+        model, int(author), int(first), C.byref(status),
+    )
+    if status.value or not handle:
+        if handle:
+            d.fj_fast_free(handle)
+        return None
+    try:
+        info = np.empty(8, np.int64)
+        d.fj_fast_info(handle, info.ctypes.data)
+        n, we, wa, wr, wc, wi = (int(v) for v in info[:6])
+        coord = np.empty((n, 3), np.float32)
+        elem = np.empty(n, f"<U{we}")
+        atom = np.empty(n, f"<U{wa}")
+        resn = np.empty(n, f"<U{wr}")
+        chain = np.empty(n, f"<U{wc}")
+        ins = np.empty(n, f"<U{wi}")
+        resid = np.empty(n, np.int32)
+        hetero = np.empty(n, np.bool_)
+        occ = np.empty(n, np.float64)
+        bfac = np.empty(n, np.float64)
+        outs = np.array(
+            [a.ctypes.data for a in (coord, elem, atom, resn, chain, ins, resid, hetero, occ, bfac)], np.uintp
+        )
+        if d.fj_fast_fill(handle, outs.ctypes.data, _threads(threads)):
+            return None
+    finally:
+        d.fj_fast_free(handle)
+    return AtomTable(
+        coord=coord, chain_id=chain, res_id=resid, ins_code=ins, res_name=resn, atom_name=atom, element=elem,
+        hetero=hetero, occupancy=occ, b_factor=bfac,
+    )
+
+
+def read_cif(
+    path: str | Path, *, model: int = 1, altloc: str = "first", use_author_fields: bool = True, threads: int | None = None
+) -> AtomTable:
+    """The ``atom_site`` rows of one model (author fields; first altloc of each residue).
+
+    One native call scans the file with ``threads`` workers and one fills the numpy columns; a
+    file the fast path does not take (``.gz``, text fields, odd rows, non-ASCII) goes through
+    :func:`_read_cif_general`, which returns the same table.
+    """
+    if altloc in ("first", "all") and not str(path).endswith(".gz"):
+        table = _fast_read(0, str(path), None, threads, model, use_author_fields, altloc == "first")
+        if table is not None:
+            return table
+    return _read_cif_general(path, model=model, altloc=altloc, use_author_fields=use_author_fields)
+
+
+def _read_cif_general(
+    path: str | Path, *, model: int = 1, altloc: str = "first", use_author_fields: bool = True
+) -> AtomTable:
     blk = read_cif_block(path, f"atom_site:{_ATOM_SITE}")
     buf = blk._buf  # noqa: SLF001
     if "atom_site" not in blk:
@@ -308,8 +387,16 @@ def _assemble(buf: _Buffer, sp: dict, n: int, *, altloc: str, hetero_from_len: b
     return table[keep] if keep is not None and not keep.all() else table
 
 
-def read_pdb(path: str | Path, *, altloc: str = "first") -> AtomTable:
-    """The ATOM / HETATM records of the first model."""
+def read_pdb(path: str | Path, *, altloc: str = "first", threads: int | None = None) -> AtomTable:
+    """The ATOM / HETATM records of the first model (same one-call path as :func:`read_cif`)."""
+    if altloc in ("first", "all") and not str(path).endswith(".gz"):
+        table = _fast_read(1, str(path), None, threads, 1, True, altloc == "first")
+        if table is not None:
+            return table
+    return _read_pdb_general(path, altloc=altloc)
+
+
+def _read_pdb_general(path: str | Path, *, altloc: str = "first") -> AtomTable:
     buf = _Buffer(path)
     handle = lib().fj_pdb_read(buf.address, buf.size, 0)
     try:
