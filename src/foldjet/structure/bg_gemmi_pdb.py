@@ -466,16 +466,19 @@ def structure_from_block(block: StructureBlock) -> Structure:
     out.cell = st.cell
     out.spacegroup_hm = st.spacegroup_hm
     by_sub = {s: e for e in out.entities for s in e.subchains}
+    mk_atom, mk_pos = Atom._make, Position._make
     for model in st.models:
         nm = Model(model.num)
         for ch in model.chains:
             nc = Chain(ch.name)
             for r in ch.residues:
-                nr = copy.copy(r)
+                nr = Residue()
+                nr.name, nr.seqid, nr.label_seq, nr.subchain = r.name, r.seqid, r.label_seq, r.subchain
+                nr.het_flag, nr.segment, nr.flag = r.het_flag, r.segment, r.flag
                 e = by_sub.get(r.subchain)
                 nr.entity_id = e.name if e is not None else ""
                 nr.entity_type = e.entity_type if e is not None else EntityType.Unknown
-                nr.atoms = [copy.copy(a) for a in r.atoms]
+                nr.atoms = [mk_atom(a.name, a.altloc, a.element, mk_pos(a.pos.x, a.pos.y, a.pos.z), a.occ, a.b_iso, a.charge, a.serial) for a in r.atoms]
                 nc.residues.append(nr)
             nm.chains.append(nc)
         out.models.append(nm)
