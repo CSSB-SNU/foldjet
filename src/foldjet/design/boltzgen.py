@@ -1634,16 +1634,52 @@ def cached_artifacts() -> Iterator[None]:
 #: Writer processes the design step forks per writer. One writer is 0.9-1.1 s of host
 #: work per ten designs against 2.8 s of GPU for the same ten, so one would keep up; two
 #: leave room for a longer design (more atoms, a slower filesystem).
-WRITER_PROCS = int(__import__("os").environ.get("FOLDJET_WRITERS", "2"))
+WRITER_PROCS = int(__import__("os").environ.get("FOLDJET_WRITERS", "3"))
 
 #: Batches a writer may be behind by, per process, before the loop waits for it.
 WRITER_BACKLOG = 2
 
 
+class _Array:
+    """A host tensor on its way to a writer process: pickled as a NumPy array, not as a torch storage."""
+
+    __slots__ = ("array",)
+
+    def __init__(self, array: Any) -> None:
+        self.array = array
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (torch.from_numpy, (self.array,))
+
+
+def _memoised_slotnames() -> None:
+    """``copyreg._slotnames`` remembers its answer for the classes it cannot store it on.
+
+    ``pickle`` asks for a class's ``__slots__`` once per object; for builtin and extension
+    classes (no ``__slotnames__`` can be set) the answer was recomputed every time.
+    """
+    import copyreg  # noqa: PLC0415
+
+    if getattr(copyreg._slotnames, "memoised", False):
+        return
+    inner, seen = copyreg._slotnames, {}
+
+    def slotnames(cls: type) -> list[str]:
+        try:
+            return seen[cls]
+        except KeyError:
+            seen[cls] = names = inner(cls)
+            return names
+
+    slotnames.memoised = True  # type: ignore[attr-defined]
+    copyreg._slotnames = slotnames  # type: ignore[assignment]
+
+
 def _host_copy(value: Any) -> Any:
-    """``value`` with every tensor in it moved to the host (dicts, lists, tuples walked)."""
+    """``value`` with every tensor in it moved to the host (dicts, lists, tuples walked); NumPy-backed where it can be."""
     if isinstance(value, torch.Tensor):
-        return value.detach().cpu()
+        host = value.detach().cpu()
+        return host if host.dtype == torch.bfloat16 or host.requires_grad else _Array(host.numpy())
     if isinstance(value, dict):
         return {k: _host_copy(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -1655,6 +1691,7 @@ def _serve_writes(
     connection: Any, write: Any, writer: Any, trainer: Any, inherited: Any = ()
 ) -> None:
     """A writer process: run upstream's own ``write_on_batch_end`` on what arrives."""
+    import os  # noqa: PLC0415
     import pickle  # noqa: PLC0415
     import traceback  # noqa: PLC0415
 
@@ -1666,7 +1703,10 @@ def _serve_writes(
         if not payload:
             break
         try:
-            arguments = pickle.loads(payload)  # noqa: S301 -- our own parent's bytes
+            path = payload.decode()  # a file in /dev/shm the parent wrote for this one batch
+            with open(path, "rb") as handle:
+                arguments = pickle.load(handle)  # noqa: S301 -- our own parent's file
+            os.unlink(path)
             write(writer, trainer, None, **arguments)
             connection.send_bytes(b"ok")
         except BaseException:  # noqa: BLE001 -- reported to the parent, which raises
@@ -1760,9 +1800,22 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     if processes < 1 or switched_off("writers"):
         yield
         return
+    import itertools  # noqa: PLC0415
+    import os  # noqa: PLC0415
     import pickle  # noqa: PLC0415
 
     from boltzgen.task.predict import writer as released  # noqa: PLC0415
+
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    counter = itertools.count()
+    handing: dict[int, list[Any]] = {}
+    executor: list[ThreadPoolExecutor] = []
+
+    def pool() -> ThreadPoolExecutor:  # one thread: the batches reach the writers in order
+        if not executor:
+            executor.append(ThreadPoolExecutor(max_workers=1, thread_name_prefix="foldjet-writer-handover"))
+        return executor[0]
 
     owners: dict[int, _WriterProcesses] = {}
     patched: list[tuple[type, str, Any]] = []
@@ -1796,21 +1849,36 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                 "dataloader_idx": dataloader_idx,
                 "sample_id": sample_id,
             }
-            try:
-                payload = pickle.dumps(arguments, protocol=pickle.HIGHEST_PROTOCOL)
-            except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
-                return write(
-                    self, trainer, pl_module, prediction=prediction,
-                    batch_indices=batch_indices, batch=batch, batch_idx=batch_idx,
-                    dataloader_idx=dataloader_idx, sample_id=sample_id,
-                )
-            owner = owners.get(id(self))
-            if owner is None:
-                owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
-            owner.submit(payload)
+            _memoised_slotnames()
+
+            def hand_over() -> None:
+                # on the hand-over thread: the host copy is already made, what is left is the
+                # file in /dev/shm (its large writes release the GIL) and the pipe
+                path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
+                try:
+                    with open(path, "wb") as handle:
+                        pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
+                    payload = path.encode()
+                except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                    write(
+                        self, trainer, pl_module, prediction=prediction,
+                        batch_indices=batch_indices, batch=batch, batch_idx=batch_idx,
+                        dataloader_idx=dataloader_idx, sample_id=sample_id,
+                    )
+                    return
+                owner = owners.get(id(self))
+                if owner is None:
+                    owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
+                owner.submit(payload)
+
+            handing.setdefault(id(self), []).append(pool().submit(hand_over))
             return None
 
         def on_predict_epoch_end(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN001
+            for future in handing.pop(id(self), []):
+                future.result()  # a failed hand-over raises here
             owner = owners.pop(id(self), None)
             if owner is not None:
                 owner.close()
@@ -1827,6 +1895,8 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     finally:
         for cls, name, original in patched:
             setattr(cls, name, original)
+        for pool_ in executor:
+            pool_.shutdown(wait=True)
         left = list(owners.values())
         owners.clear()
         for owner in left:
@@ -1842,7 +1912,10 @@ IF_GROUP = 16
 
 #: Loader workers of the inverse-folding step (the step config asks for one). Forked, like
 #: every loader here (:data:`FORK`); ``FOLDJET_IF_WORKERS`` overrides.
-IF_WORKERS = int(__import__("os").environ.get("FOLDJET_IF_WORKERS", "4"))
+IF_WORKERS = int(__import__("os").environ.get("FOLDJET_IF_WORKERS", "6"))
+
+#: Groups the inverse-folding loader's thread keeps ready on the device (0: none, on the main thread).
+FOLDJET_IF_PREFETCH = int(__import__("os").environ.get("FOLDJET_IF_PREFETCH", "2"))
 
 #: ``FOLDJET_IF_CHECK=1``: once per run, compare :func:`_decode` against upstream's ``sample``
 #: on the first group, one backbone at a time under one seed (they draw alike at B = 1).
@@ -2012,12 +2085,31 @@ class _DecodeGraphs:
         torch.cuda.current_stream().wait_stream(side)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
+        with torch.cuda.graph(graph, capture_error_mode="thread_local"):  # the loader thread copies meanwhile
             body()
         return static, graph, counter
 
 
 _GRAPHS = _DecodeGraphs()
+
+
+def _gumbel(rows: list[int], length: int, device: Any) -> torch.Tensor:
+    """The decode's Gumbel noise for design positions ``rows`` (:func:`foldjet.utils.seed.sample_gumbel`).
+
+    Rows are independent, so four threads draw a quarter of them each (torch's CPU ops release the
+    GIL), and the result goes to the device pinned and non-blocking: no wait for the replays queued
+    in front of it.
+    """
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    seed = seeding.derive(_run_seed(), "inverse_folding")
+    parts = [rows[k::4] for k in range(4) if rows[k::4]]
+    with ThreadPoolExecutor(max_workers=len(parts)) as pool:
+        drawn = list(pool.map(lambda r: seeding.sample_gumbel(seed, r, (length, 20), device="cpu", stream="decode"), parts))
+    out = torch.empty((len(rows), length, 20))
+    for k, part in enumerate(drawn):
+        out[k::4] = part
+    return out.pin_memory().to(device, non_blocking=True)
 
 
 def _grouped_sample(
@@ -2063,10 +2155,7 @@ def _grouped_sample(
             "R_idx": torch.cat([_pad_to(f["R_idx"], length, 0) for f in fs]),
             "bias": torch.cat([_pad_to(f["bias"], length, 0.0) for f in fs]),
             "randn": torch.cat([_pad_to(f["randn"], length, 0.0) for f in fs]),
-            "gumbel": seeding.sample_gumbel(
-                seeding.derive(_run_seed(), "inverse_folding"), rows, (length, 20),
-                device=fs[0]["S"].device, stream="decode",
-            ),
+            "gumbel": _gumbel(rows, length, fs[0]["S"].device),  # no wait for the replays queued before it
             "batch_size": 1,
             "temperature": fs[0]["temperature"],
             "symmetry_residues": [[]],
@@ -2175,7 +2264,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
         def __len__(self) -> int:
             return -(-len(self.loader) // group)
 
-        def __iter__(self) -> Iterator[dict[str, Any]]:
+        def _groups(self) -> Iterator[dict[str, Any]]:
             held: list[Any] = []
             for item in self.loader:
                 held.append(item)
@@ -2184,6 +2273,44 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                     held = []
             if held:
                 yield {"_group": held}
+
+        def __iter__(self) -> Iterator[dict[str, Any]]:
+            """Groups, each already on the device: a thread takes the loader's items (the workers'
+            tensors are rebuilt here, 4-5 s of a 100-design step on the main thread), assembles the
+            group and copies it to the device on its own stream, two groups ahead of the decode."""
+            import queue  # noqa: PLC0415
+            import threading  # noqa: PLC0415
+
+            if FOLDJET_IF_PREFETCH < 1:
+                yield from self._groups()
+                return
+            device = torch.device("cuda", torch.cuda.current_device())
+            ready: queue.Queue = queue.Queue(maxsize=FOLDJET_IF_PREFETCH)
+            end = object()
+
+            def produce() -> None:
+                try:
+                    stream = torch.cuda.Stream(device)
+                    for g in self._groups():
+                        with torch.cuda.stream(stream):
+                            moved = {"_group": [inner_transfer(None, b, device) for b in g["_group"]]}
+                        stream.synchronize()
+                        moved["_on_device"] = True
+                        ready.put(moved)
+                    ready.put(end)
+                except BaseException as error:  # noqa: BLE001 -- re-raised in the consumer
+                    ready.put(error)
+
+            thread = threading.Thread(target=produce, daemon=True, name="foldjet-if-prefetch")
+            thread.start()
+            while True:
+                got = ready.get()
+                if got is end:
+                    break
+                if isinstance(got, BaseException):
+                    raise got
+                yield got
+            thread.join()
 
     def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
         _if_next[0] = 0
@@ -2204,6 +2331,8 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
     def transfer(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
         if isinstance(batch, dict) and "_group" in batch:
+            if batch.get("_on_device"):  # the loader's prefetch thread has done it
+                return batch
             return {"_group": [inner_transfer(self, b, device, dataloader_idx) for b in batch["_group"]]}
         return inner_transfer(self, batch, device, dataloader_idx)
 

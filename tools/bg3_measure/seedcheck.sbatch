@@ -4,7 +4,6 @@
 #SBATCH --partition=h100
 #SBATCH --qos=cssb_h100
 #SBATCH --gres=gpu:h100:1
-#SBATCH -w node01
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=96G
 #SBATCH --time=00:25:00
