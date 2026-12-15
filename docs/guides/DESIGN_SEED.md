@@ -249,3 +249,15 @@ BoltzGen was run through `generation.generate` (the driver `design generate bolt
 disturbed by anything else that draws from NumPy's global generator), 05 its test, 06 `mpnn_generate.py`, 07
 `sequence/core.py`, 08 `tests/design/test_seed_contract.py` (new file, goes with them). Applying them is the owners' (or the
 user's) step: none of the owner files has been edited.
+
+## 9. BoltzGen: sample i versus the number of designs (the only exception)
+
+BoltzGen's design step draws sample `i` from `(--seed, i)` only: the sampler noise
+(`sample_generator` per row), the featuriser's `default_rng` and the numpy/torch streams per dataset
+item (`rng_scope`, per-item reseed) and the inverse-folding Gumbel draws (`sample_gumbel`, per design
+position) do not depend on the number of designs. The one exception is upstream's own meaning of the
+design config: `step_scale_schedule`, `noise_scale_schedule` and the checkpoint split are fractions of
+the item count (`Boltz.total_samples`), so item `i` of a 20-design run meets a different step scale than
+item `i` of a 30-design run. This is kept as upstream defines it. With one checkpoint and
+`--step_scale` / `--noise_scale` fixed the schedules are constant and design `i` is byte-identical for
+any number of designs (20 vs 30: 0 of 20 CIFs differ, job 89083).
