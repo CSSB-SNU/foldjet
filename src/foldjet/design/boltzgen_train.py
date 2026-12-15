@@ -320,6 +320,189 @@ class GraphedStructure:
         return entry
 
 
+class GraphedNoGrad:
+    """A module's forward replayed from a CUDA graph whenever it runs without gradients.
+
+    A training step with ``recycling_steps = R`` runs the trunk ``R`` times under
+    ``no_grad`` before the one pass that is differentiated (upstream's recycling).
+    Those passes are forward only, of fixed shapes (upstream pads every batch to
+    ``max_tokens`` / ``max_atoms`` / ``max_seqs``), and made of thousands of small
+    kernels: eagerly the GPU waits for the host between them. After one eager call per
+    shape (which records which keys of the ``feats`` dict the module reads) the next call
+    is captured, and later calls copy their tensors into the graph's static inputs and
+    replay. Dropout draws are in the graph (the CUDA generator's offset advances on every
+    replay). A capture that fails turns this module's graphs off for good (``off``).
+    A call with gradients enabled is upstream's own, untouched.
+    """
+
+    def __init__(self, module: Any, name: str) -> None:  # noqa: ANN401
+        self.module, self.name = module, name
+        self.original = module.forward
+        self.entries: dict[tuple, Any] = {}
+        self.seen: dict[tuple, list] = {}
+        self.off = ""
+        self.captures = self.replays = self.fallbacks = 0
+        self.stream: Any = None
+
+    @staticmethod
+    def _split(args: tuple, kwargs: dict) -> tuple[list, tuple]:
+        """The tensors a call hands over (dict values by key), and the rest as a hashable key."""
+        import torch
+
+        tensors: list[tuple[Any, ...]] = []
+        shape: list[Any] = []
+        for where, value in [*enumerate(args), *sorted(kwargs.items())]:
+            if torch.is_tensor(value):
+                tensors.append((where, None, value))
+                shape.append((where, tuple(value.shape), value.dtype))
+            elif isinstance(value, dict):
+                shape.append((where, "dict", tuple(sorted(value))))
+            elif isinstance(value, (tuple, list)):
+                items = [v for v in value if torch.is_tensor(v)]
+                for i, v in enumerate(value):
+                    if torch.is_tensor(v):
+                        tensors.append((where, i, v))
+                shape.append((where, "seq", tuple(tuple(v.shape) if torch.is_tensor(v) else v for v in value)))
+                del items
+            else:
+                shape.append((where, repr(value)))
+        return tensors, tuple(shape)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        import torch
+
+        if self.off or torch.is_grad_enabled() or torch.cuda.is_current_stream_capturing() or not self.module.training:
+            self.fallbacks += 1
+            return self.original(*args, **kwargs)
+        _, shape = self._split(args, kwargs)
+        key = (shape, torch.is_autocast_enabled(), torch.get_autocast_dtype("cuda"))
+        entry = self.entries.get(key)
+        if entry is None:
+            if key not in self.seen:
+                recorders = {}
+                wrapped = []
+                for i, a in enumerate(args):
+                    if isinstance(a, dict):
+                        recorders[i] = _Recorder(a)
+                        wrapped.append(recorders[i])
+                    else:
+                        wrapped.append(a)
+                wkw = {}
+                for k, v in kwargs.items():
+                    if isinstance(v, dict):
+                        recorders[k] = _Recorder(v)
+                        wkw[k] = recorders[k]
+                    else:
+                        wkw[k] = v
+                self.seen[key] = recorders
+                self.fallbacks += 1
+                return self.original(*wrapped, **wkw)
+            entry = self._capture(key, args, kwargs)
+            if entry is None:
+                self.fallbacks += 1
+                return self.original(*args, **kwargs)
+        graph, static_args, static_kwargs, bindings, out = entry
+        for source, target in bindings(args, kwargs):
+            target.copy_(source)
+        graph.replay()
+        self.replays += 1
+        return _clone_tree(out)
+
+    def _capture(self, key: tuple, args: tuple, kwargs: dict) -> Any:  # noqa: ANN401
+        import torch
+
+        recorders = self.seen[key]
+
+        def static_of(where: Any, value: Any) -> Any:  # noqa: ANN401
+            if torch.is_tensor(value):
+                return value.clone()
+            if isinstance(value, dict):
+                read = recorders[where].read
+                return {k: (v.clone() if torch.is_tensor(v) else v) for k, v in value.items() if k in read}
+            if isinstance(value, (tuple, list)):
+                return type(value)(v.clone() if torch.is_tensor(v) else v for v in value)
+            return value
+
+        static_args = [static_of(i, a) for i, a in enumerate(args)]
+        static_kwargs = {k: static_of(k, v) for k, v in kwargs.items()}
+
+        def bindings(live_args: tuple, live_kwargs: dict) -> Iterator[tuple[Any, Any]]:
+            for where, live in [*enumerate(live_args), *live_kwargs.items()]:
+                target = static_args[where] if isinstance(where, int) else static_kwargs[where]
+                if torch.is_tensor(live):
+                    yield live, target
+                elif isinstance(live, dict):
+                    for k, t in target.items():
+                        if torch.is_tensor(t):
+                            yield live[k], t
+                elif isinstance(live, (tuple, list)):
+                    for lv, t in zip(live, target, strict=True):
+                        if torch.is_tensor(t):
+                            yield lv, t
+
+        try:
+            if self.stream is None:
+                self.stream = torch.cuda.Stream()
+            torch.cuda.synchronize()
+            self.stream.wait_stream(torch.cuda.current_stream())
+            ac_on = torch.is_autocast_enabled()
+            ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
+            # autocast without its weight-cast cache: a cast made during the capture would live in the graph pool and be cached by the enclosing eager autocast
+            ac = lambda: torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False)  # noqa: E731
+            with torch.cuda.stream(self.stream), torch.no_grad(), ac():
+                for _ in range(3):
+                    self.original(*static_args, **static_kwargs)
+            torch.cuda.current_stream().wait_stream(self.stream)
+            torch.cuda.synchronize()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=self.stream, capture_error_mode="thread_local"), torch.no_grad(), ac():
+                out = self.original(*static_args, **static_kwargs)
+        except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
+            self.off = f"{type(exc).__name__}: {exc}"
+            return None
+        self.captures += 1
+        if len(self.entries) >= MAX_GRAPHS:
+            self.entries.pop(next(iter(self.entries)))
+        entry = (graph, static_args, static_kwargs, bindings, out)
+        self.entries[key] = entry
+        return entry
+
+
+def _clone_tree(value: Any) -> Any:  # noqa: ANN401
+    import torch
+
+    if torch.is_tensor(value):
+        return value.clone()
+    if isinstance(value, tuple):
+        return tuple(_clone_tree(v) for v in value)
+    if isinstance(value, list):
+        return [_clone_tree(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _clone_tree(v) for k, v in value.items()}
+    return value
+
+
+#: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
+TRUNK_MODULES = ("token_distance_module", "template_module", "msa_module", "pairformer_module")
+
+
+@contextlib.contextmanager
+def graph_recycles(model: Any, names: Sequence[str] = TRUNK_MODULES) -> Iterator[dict[str, GraphedNoGrad]]:  # noqa: ANN401
+    """Replay the trunk modules' no-gradient (recycling) passes from CUDA graphs."""
+    runners: dict[str, GraphedNoGrad] = {}
+    try:
+        for name in names:
+            module = getattr(model, name, None)
+            if module is None:
+                continue
+            runners[name] = GraphedNoGrad(module, name)
+            module.forward = runners[name]
+        yield runners
+    finally:
+        for runner in runners.values():
+            runner.module.forward = runner.original
+
+
 @contextlib.contextmanager
 def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
     """Replay ``model.structure_module``'s training forward / backward from a CUDA graph."""

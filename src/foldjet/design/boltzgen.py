@@ -421,6 +421,31 @@ def _runner(stack: torch.nn.Module, *, graphs: bool):  # noqa: ANN202
     return stack
 
 
+def _checkpointed(stack, upstream, run, *args):  # noqa: ANN001, ANN202
+    """``run(*args)``, or -- for a training stack whose upstream module has
+    ``activation_checkpointing`` set (``boltzgen.yaml``: the 64-block trunk, the MSA module,
+    the diffusion transformer) -- every block recomputed in the backward, as upstream does it.
+
+    The engine's training blocks keep their activations for the backward; at 64 blocks and a
+    512-token pair that is tens of GiB, which is what upstream's flag is there to avoid.
+    """
+    if not (
+        getattr(upstream, "activation_checkpointing", False)
+        and stack.training
+        and torch.is_grad_enabled()
+    ):
+        return run(*args)
+    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+
+    pair, mask, *single = args
+    for block in stack.pairformer_blocks:
+        if single:
+            pair, single[0] = checkpoint(block, pair, mask, single[0], use_reentrant=False)
+        else:
+            pair = checkpoint(block, pair, mask, use_reentrant=False)
+    return (pair, single[0]) if single else pair
+
+
 def _engine_pair_forward(
     stack: torch.nn.Module, upstream: torch.nn.Module, *, graphs: bool = True
 ):
@@ -431,9 +456,8 @@ def _engine_pair_forward(
         del args, kwargs  # the chunk size and the kernel flag are the torch path's
         length, dtype = z.shape[1], z.dtype
         ready = _prepare(stack, z, connector.residue_mask(pair_mask))
-        return run(ready.pair, ready.mask)[:, :length, :length].to(dtype)
+        return _checkpointed(stack, upstream, run, ready.pair, ready.mask)[:, :length, :length].to(dtype)
 
-    del upstream
     forward.engine_stack, forward.engine_runner = stack, run
     return forward
 
@@ -457,11 +481,13 @@ def _engine_forward(
             msg = "the single mask and the pair mask disagree"
             raise ValueError(msg)
         length, dtype = z.shape[1], z.dtype
+        if torch.is_grad_enabled() and stack.training:
+            # the single attention's pair-norm offset: absorbed by the softmax, its gradient is exactly zero (see ABSORBED); routed so the leaf has one
+            s = s + sum(layer.attention.proj_z[0].bias.sum() for layer in upstream.layers) * 0.0
         ready = _prepare(stack, z, residue, s)
-        pair, single = run(ready.pair, ready.mask, ready.single)
+        pair, single = _checkpointed(stack, upstream, run, ready.pair, ready.mask, ready.single)
         return single[:, :length].float(), pair[:, :length, :length].to(dtype)
 
-    del upstream
     # the stack and its graph cache, for a caller that wants to look at them
     forward.engine_stack, forward.engine_runner = stack, run
     return forward
@@ -915,6 +941,233 @@ def _is_pairformer(model: torch.nn.Module, part: connector.Part) -> bool:
     module = connector._walk(model, part.path, optional=True)  # noqa: SLF001
     layers = list(getattr(module, "layers", ()))
     return bool(layers) and hasattr(layers[0], "tri_att_start")
+
+
+#: BoltzGen's ``OuterProductMean`` leaves -> the engine's (Boltz-2's block: LayerNorm, two
+#: projections of the MSA, the product's out-projection with its bias, the product divided
+#: by the pair counts before the projection).
+_OPM = connector.Leaves(
+    {
+        "norm.weight": "ln_msa.weight",
+        "norm.bias": "ln_msa.bias",
+        "proj_a.weight": "to_left.weight",
+        "proj_b.weight": "to_right.weight",
+        "proj_o.weight": "to_out.weight",
+        "proj_o.bias": "to_out.bias",
+    }
+)
+
+#: ``PairWeightedAveraging`` -> ``MSAPairWeightedAveraging``. ``norm_z.bias`` is the offset
+#: of the LayerNorm in front of the pair-bias projection: it adds one constant to every
+#: key's logit of a head, which the softmax cancels (the same leaf :data:`ABSORBED` names for
+#: the single attention); its gradient is exactly zero.
+_PWA = connector.Leaves(
+    {
+        "norm_m.weight": "ln_msa.weight",
+        "norm_m.bias": "ln_msa.bias",
+        "norm_z.weight": "ln_pair.weight",
+        "proj_m.weight": "to_value.weight",
+        "proj_g.weight": "to_gate.weight",
+        "proj_z.weight": "to_bias.weight",
+        "proj_o.weight": "to_out.weight",
+    },
+    absorbed=("norm_z.bias",),
+)
+
+
+@contextlib.contextmanager
+def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """The MSA module's pair-weighted averaging and outer product mean on the engine, for the duration.
+
+    ``MSALayer`` is: pair-weighted averaging (``m += dropout * pwa(m, z)``), the MSA
+    transition, the outer product mean (``z += opm(m)``), a pair block (Miniformer or
+    Pairformer layer). The first and third are Boltz-2's blocks, which the engine has with
+    training kernels (``opm_train`` / ``pwa_train``); the transition and the pair block
+    stay upstream's. The engine blocks take bf16 activations; the MSA and the pair stay
+    fp32 between them (cast on the way in, back on the way out). Only the layer's
+    ``forward`` is replaced; a call the kernels refuse (token count not a multiple of 128,
+    odd MSA depth, a width they do not have) runs upstream's own.
+    """
+    from foldjet_engine.modules.msa import MSAPairWeightedAveraging, OuterProductMean  # noqa: PLC0415
+
+    module = model.msa_module
+    layers = list(module.layers)
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    first = layers[0]
+    d_msa = int(first.outer_product_mean.norm.weight.shape[0])
+    d_pair = int(first.outer_product_mean.proj_o.weight.shape[0])
+    d_hidden = int(first.outer_product_mean.c_hidden)
+    pwa_up = first.pair_weighted_averaging
+    heads, head_dim = int(pwa_up.num_heads), int(pwa_up.c_h)
+
+    opms = connector.on_meta(
+        lambda: torch.nn.ModuleList(
+            OuterProductMean(d_msa, d_pair, d_hidden, master_weights=True, backend=backend) for _ in layers
+        )
+    )
+    pwas = connector.on_meta(
+        lambda: torch.nn.ModuleList(
+            MSAPairWeightedAveraging(
+                d_msa, d_pair, heads, head_dim, p_drop=float(first.msa_dropout), master_weights=True, backend=backend
+            )
+            for _ in layers
+        )
+    )
+    connector.tie(opms, [layer.outer_product_mean for layer in layers], _OPM, upstream_is="BoltzGen's outer product mean", engine_is="outer product mean", unit="layer")
+    connector.tie(pwas, [layer.pair_weighted_averaging for layer in layers], _PWA, upstream_is="BoltzGen's pair weighted averaging", engine_is="pair weighted averaging", unit="layer")
+    connector.real(opms, "outer product mean")
+    connector.real(pwas, "pair weighted averaging")
+    stats = {"engine": 0, "upstream": 0}
+    originals = []
+
+    def make(layer, opm, pwa):  # noqa: ANN001, ANN202
+        original = layer.forward
+        originals.append((layer, original))
+
+        def forward(  # noqa: ANN202, PLR0913
+            z, m, token_mask, msa_mask, chunk_heads_pwa=False, chunk_size_transition_z=None,  # noqa: ANN001
+            chunk_size_transition_msa=None, chunk_size_outer_product=None, chunk_size_tri_attn=None,
+            use_kernels=False,
+        ):
+            n_tok, depth = z.shape[1], m.shape[1]
+            if not z.is_cuda or n_tok % 128 or depth % 2 or n_tok > 1024:
+                stats["upstream"] += 1
+                return original(
+                    z, m, token_mask, msa_mask, chunk_heads_pwa, chunk_size_transition_z,
+                    chunk_size_transition_msa, chunk_size_outer_product, chunk_size_tri_attn, use_kernels=use_kernels,
+                )
+            stats["engine"] += 1
+            for part in (opm, pwa):
+                if part.training != layer.training:
+                    part.train(layer.training)
+            key = torch.diagonal(token_mask, dim1=1, dim2=2) > 0
+            m = pwa(m.to(torch.bfloat16), z.to(torch.bfloat16), key).float()
+            m = m + layer.pair_weighted_averaging.norm_z.bias.sum() * 0.0
+            m = m + layer.msa_transition(m, chunk_size_transition_msa)
+            z = z + opm(m.to(torch.bfloat16), msa_mask > 0).float()
+            z = layer.pairformer_layer(z, token_mask, chunk_size_tri_attn, use_kernels=use_kernels)
+            return z, m
+
+        return forward
+
+    for layer, opm, pwa in zip(layers, opms, pwas, strict=True):
+        layer.forward = make(layer, opm, pwa)
+    try:
+        yield stats
+    finally:
+        for layer, original in originals:
+            layer.forward = original
+
+
+@contextlib.contextmanager
+def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """Upstream's ``smooth_lddt_loss`` on the engine's ``SmoothLddtLoss`` kernels, for the duration.
+
+    Upstream loops over the ``batch * multiplicity`` rows in Python; every row builds a dense
+    ``[N, N]`` distance matrix, a pair mask and a ``nonzero`` (a host synchronisation per row).
+    The engine's loss takes all rows at once (``[A, B, N, 3]``: the ``A = multiplicity``
+    augments of ``B`` structures share one ground-truth pair set) and has an analytic
+    backward. The semantics are upstream's (cutoffs 30 A for a nucleotide atom, 15 A
+    otherwise; ``t`` in 0.5, 1, 2, 4); the two differ in the ``1e-5`` upstream adds to the
+    pair count. A call this does not understand (other cutoffs, a ground truth that is not
+    the same for every row of one structure, the ensemble case) runs upstream's own.
+    """
+    import boltzgen.model.modules.diffusion as diffusion  # noqa: PLC0415
+    from foldjet_engine.modules.smooth_lddt import SmoothLddtLoss  # noqa: PLC0415
+
+    module = SmoothLddtLoss(backend=backend_for_this_gpu() if backend == "auto" else backend)
+    original = diffusion.smooth_lddt_loss
+    calls = {"engine": 0, "upstream": 0}
+
+    def smooth_lddt_loss(  # noqa: ANN202, PLR0913
+        pred_coords,  # noqa: ANN001
+        true_coords,  # noqa: ANN001
+        is_nucleotide,  # noqa: ANN001
+        coords_mask,  # noqa: ANN001
+        nucleic_acid_cutoff: float = 30.0,
+        other_cutoff: float = 15.0,
+        multiplicity: int = 1,
+    ):
+        rows, atoms = pred_coords.shape[:2]
+        batch = rows // multiplicity
+        same = (
+            (nucleic_acid_cutoff, other_cutoff) == (30.0, 15.0)
+            and pred_coords.is_cuda
+            and batch * multiplicity == rows
+            and is_nucleotide.shape[0] == batch
+        )
+        if same:
+            gt = true_coords.view(batch, multiplicity, atoms, 3)
+            same = bool(torch.equal(gt, gt[:, :1].expand_as(gt)))
+        if not same:
+            calls["upstream"] += 1
+            return original(
+                pred_coords, true_coords, is_nucleotide, coords_mask,
+                nucleic_acid_cutoff, other_cutoff, multiplicity,
+            )
+        calls["engine"] += 1
+        pred = pred_coords.view(batch, multiplicity, atoms, 3).transpose(0, 1).contiguous()
+        return module(
+            pred,
+            true_coords.view(batch, multiplicity, atoms, 3)[:, 0].contiguous(),
+            is_nucleotide > 0,
+            coords_mask > 0,
+        )
+
+    diffusion.smooth_lddt_loss = smooth_lddt_loss
+    try:
+        yield calls
+    finally:
+        diffusion.smooth_lddt_loss = original
+
+
+def fast_ema(callback: Any) -> None:  # noqa: ANN401
+    """Upstream's ``EMA.apply_ema`` as two ``torch._foreach`` launches over every tensor.
+
+    Upstream walks ``state_dict()`` in Python and launches ``sub / mul_ / sub_`` three
+    times per tensor, every optimiser step (about 1.2k tensors). ``ema -= (ema - w) * (1 -
+    decay)`` is ``lerp_(ema, w, 1 - decay)``; the weights are the state dict's own tensors,
+    so the list is built once and stays valid while the model's parameters are not
+    replaced.
+    """
+    state: dict[str, Any] = {}
+
+    def apply_ema(pl_module: torch.nn.Module) -> None:
+        decay = callback.decay
+        if callback.warm_start:
+            decay = min(decay, (1 + callback._cur_step) / (10 + callback._cur_step))  # noqa: SLF001
+        if "lists" not in state:
+            pairs = [
+                (callback._ema_weights[k], w)  # noqa: SLF001
+                for k, w in pl_module.state_dict().items()
+                if w.dtype != torch.long and callback._ema_weights[k].dtype != torch.long  # noqa: SLF001
+            ]
+            state["lists"] = ([e.data for e, _ in pairs], [w.data for _, w in pairs])
+        ema, weights = state["lists"]
+        torch._foreach_lerp_(ema, weights, 1.0 - decay)  # noqa: SLF001
+
+    callback.apply_ema = apply_ema
+
+
+def fast_optimizer(optimizer: torch.optim.Optimizer) -> None:
+    """Upstream's AdamW on torch's fused kernel (one launch for all parameters, same update rule)."""
+    _optimizer_mode(optimizer, fused=True)
+
+
+def plain_optimizer(optimizer: torch.optim.Optimizer) -> None:
+    """Back to the default (foreach) AdamW, for a caller that compares the two on one optimiser."""
+    _optimizer_mode(optimizer, fused=False)
+
+
+def _optimizer_mode(optimizer: torch.optim.Optimizer, *, fused: bool) -> None:
+    for group in optimizer.param_groups:
+        group["fused"] = fused
+        group["foreach"] = None
+    # the fused kernel keeps the step count on the device, the foreach one on the host
+    for state in optimizer.state.values():
+        if "step" in state:
+            step = state["step"]
+            state["step"] = step.to(next(iter(optimizer.param_groups[0]["params"])).device if fused else "cpu")
 
 
 #: Items of the prediction dataset from which one loader worker pays for itself. **The
