@@ -33,3 +33,49 @@ def test_ema_lerp():
         p.fill_(1.0)
     ema.update()
     assert torch.allclose(ema.shadow[0], torch.full((3,), 0.1))
+
+
+protenix_loss = pytest.importorskip("protenix.model.loss", reason="Protenix's losses are upstream's")
+
+
+#: smooth LDDT of a perfect prediction is not 0: the sigmoids at delta 0 are 0.62 .. 0.98 (AF3 algorithm 27)
+PERFECT_LDDT = 1 - (0.6225 + 0.7311 + 0.8808 + 0.9820) / 4
+
+
+def _batch(n_atom=24, samples=4):
+    g = torch.Generator().manual_seed(0)
+    coord = torch.randn(n_atom, 3, generator=g) * 8
+    label = {"coordinate": coord, "coordinate_mask": torch.ones(n_atom)}
+    rep = torch.zeros(n_atom, dtype=torch.long)
+    rep[::2] = 1
+    feats = {"distogram_rep_atom_mask": rep}
+    return feats, label, coord.expand(samples, -1, -1).clone()
+
+
+def test_losses_perfect_prediction():
+    cfg = pxdesign_train.TrainConfig(samples=4)
+    feats, label, pred = _batch()
+    sigma = torch.tensor([1.0, 2.0, 8.0, 16.0])
+    out = pxdesign_train.Losses(cfg)(pred, sigma, feats, label)
+    assert out["mse"] < 1e-6
+    assert out["smooth_lddt"] == pytest.approx(PERFECT_LDDT, abs=0.02)
+    assert torch.isfinite(out["loss"])
+
+
+def test_sigma_below_4_is_masked_from_lddt_and_distogram():
+    cfg = pxdesign_train.TrainConfig(samples=2)
+    feats, label, pred = _batch(samples=2)
+    pred = pred.clone()
+    pred[0] += torch.randn_like(pred[0]) * 5  # the bad sample has sigma 1 < 4: must not count
+    sigma = torch.tensor([1.0, 8.0])
+    out = pxdesign_train.Losses(cfg)(pred, sigma, feats, label)
+    assert out["smooth_lddt"] == pytest.approx(PERFECT_LDDT, abs=0.02)
+    n_tok = int(feats["distogram_rep_atom_mask"].sum())
+    logits = torch.zeros(2, n_tok, n_tok, 64)
+    out = pxdesign_train.Losses(cfg)(pred, sigma, feats, label, token_logits=logits)
+    assert out["distogram_token"] == pytest.approx(torch.log(torch.tensor(64.0)).item(), rel=1e-3)
+
+
+def test_token_distogram_shape():
+    head = pxdesign_train.TokenDistogram(c_z=16, no_bins=64)
+    assert head(torch.randn(3, 7, 16)).shape == (3, 7, 7, 64)

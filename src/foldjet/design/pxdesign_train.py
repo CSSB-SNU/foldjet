@@ -358,6 +358,8 @@ class GraphedMicroStep:
 
 def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: Path | None = None) -> dict[str, Any]:
     """Train on ``items`` ((features, label) pairs, cycled); returns the step timing and the loss trace."""
+    stream = None if hasattr(items, "__len__") else iter(items)  # a DataLoader yields (feats, label) on the device
+    stamps: list[tuple[float, float]] = []
     from foldjet.design import rfd4_optim
 
     random.seed(cfg.seed)
@@ -393,7 +395,7 @@ def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: P
             torch.cuda.synchronize()
             start = time.perf_counter()
             for b in range(cfg.batch_size):
-                feats, label = items[(step * cfg.batch_size + b) % len(items)]
+                feats, label = next(stream) if stream is not None else items[(step * cfg.batch_size + b) % len(items)]
                 drop = random.random() < cfg.condition_drop_rate
                 if micro is not None:
                     out = micro(feats, label, not drop)
@@ -416,6 +418,7 @@ def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: P
                 opt_graph()
             torch.cuda.synchronize()
             times.append(time.perf_counter() - start)
+            stamps.append((time.time() - times[-1], time.time()))
             trace.append({k: float(v) for k, v in out.items()})
     timed = times[cfg.timer_skip :] or times
     return {
@@ -427,6 +430,7 @@ def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: P
         "loss": trace,
         "graph": None if micro is None else {"captures": micro.captures, "replays": micro.replays},
         "peak_gib": torch.cuda.max_memory_allocated() / 2**30,
+        "stamps": stamps,
     }
 
 
