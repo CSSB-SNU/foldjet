@@ -2,13 +2,15 @@
 
 The data loader workers, not the GPU, set the pace of a graph training step: one
 batch of four crops takes about half a second of one CPU core. Two upstream steps
-take most of it, and both are replaced here by ones with the same results:
+take most of it, and these are replaced here by ones with the same results:
 
 * the structure parse: upstream's file loaders carry a parse ``cache_dir`` but leave
   ``save_to_cache`` / ``load_from_cache`` off, so every example parses its mmCIF again
   (about half the time). With a cache directory configured, both are switched on
   (``FOLDJET_PARSE_CACHE=0``: upstream's setting). The cache holds the parse result
   only; cropping, noise and every later transform still run per example.
+* hydra's target policy walks every loaded module for each transform result (a sixth of
+  the time with the full environment imported); the namespaces are collected once.
 * the batch invariant checks: one ``np.unique`` per residue and annotation (about
   200 000 calls per batch, a fifth of the time). The same test, every value of a
   segment equal to its first, is one comparison over the whole array.
@@ -84,6 +86,30 @@ def _fast_segment_wise(upstream: Callable, one_value: Callable) -> Callable:
     return apply_segment_wise
 
 
+def _cached_namespaces(upstream: Callable) -> Callable:
+    """Hydra's "is this dict a loaded module's namespace" without a walk over ``sys.modules``.
+
+    Hydra's target policy asks it of every result of every transform call (three times
+    each, ~2 ms per call with thousands of modules loaded: a sixth of a worker's time).
+    The namespaces are collected once per set of loaded modules; the dicts are kept alive
+    so that an id cannot be reused. The answer is the same as the walk's.
+    """
+    import sys
+
+    state: list = [-1, frozenset(), []]
+
+    def is_loaded_module_namespace(value) -> bool:  # noqa: ANN001
+        if type(value) is not dict:
+            return False
+        modules = tuple(sys.modules.values())
+        if state[0] != len(modules):
+            spaces = [vars(m) for m in modules if hasattr(m, "__dict__")]
+            state[:] = [len(modules), frozenset(map(id, spaces)), spaces]
+        return id(value) in state[1] and upstream(value)
+
+    return is_loaded_module_namespace
+
+
 def _cached_parse(resolve: Callable) -> Callable:
     def resolve_parse_config(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
         config = resolve(*args, **kwargs)
@@ -128,6 +154,14 @@ def fast_data_pipeline() -> Iterator[None]:
         if cif is not None and hasattr(cif, "_resolve_parse_config"):
             restore.append((cif, "_resolve_parse_config", cif._resolve_parse_config))  # noqa: SLF001
             cif._resolve_parse_config = _cached_parse(cif._resolve_parse_config)  # noqa: SLF001
+    if os.environ.get("FOLDJET_HYDRA_POLICY_CACHE") != "0":
+        try:
+            from hydra._internal import target_policy
+        except ImportError:
+            target_policy = None
+        if target_policy is not None and hasattr(target_policy, "_is_loaded_module_namespace"):
+            restore.append((target_policy, "_is_loaded_module_namespace", target_policy._is_loaded_module_namespace))  # noqa: SLF001
+            target_policy._is_loaded_module_namespace = _cached_namespaces(target_policy._is_loaded_module_namespace)  # noqa: SLF001
     try:
         yield
     finally:

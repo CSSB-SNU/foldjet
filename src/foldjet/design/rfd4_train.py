@@ -189,6 +189,34 @@ def _runner(
     return runner
 
 
+def _precapture(module, runner: rfd4.TrainStepRunner, batch: dict) -> None:  # noqa: ANN001
+    """Capture every graph the recycle schedule can ask for, with the first batch's layout.
+
+    One graph per recycle depth, and per depth above one per draw of "condition on the
+    recycles left" (17 for depths up to 9). Left to the first time each is drawn, the
+    captures (1-3 s of GPU idle each) come spread over the first few hundred steps;
+    here they are made together, at the start, where the start-up cost is counted.
+    A capture runs no kernel and changes no parameter. ``FOLDJET_PRECAPTURE=0`` skips it.
+    """
+    from torch.utils._pytree import tree_flatten
+
+    network = module.nn
+    if os.environ.get("FOLDJET_PRECAPTURE") == "0" or not getattr(network, "recycle_enabled", False):
+        return
+    maximum = max(1, int(module.cfg_exp.training.get("n_recycle_max", 1)))
+    conditioned = getattr(network, "condition_on_recycle_remaining", False)
+    for depth in range(1, maximum + 1):
+        for condition in (None,) if depth == 1 or not conditioned else (False, True):
+            variant = {k: v for k, v in batch.items() if k not in _METADATA and k != rfd4._CONDITION}  # noqa: SLF001
+            variant["n_recycle"] = depth
+            if condition is not None:
+                variant[rfd4._CONDITION] = condition  # noqa: SLF001
+            leaves, spec = tree_flatten(variant)
+            key = (*rfd4.NetworkRunner._layout(leaves, spec), module.training)  # noqa: SLF001
+            if key not in runner.graphs and key not in runner.failed:
+                runner._try_capture(key, leaves, spec)  # noqa: SLF001
+
+
 def _has_nan(grads: list[torch.Tensor]) -> bool:
     """Whether any gradient holds a NaN: one fused norm, one wait for the GPU.
 
@@ -685,6 +713,9 @@ def graph_training_step(
         runner.prepare_stream = side
         with counts:
             scaled, losses = runner(inputs)
+        if graph and not self.__dict__.get("_foldjet_precaptured"):
+            self.__dict__["_foldjet_precaptured"] = True
+            _precapture(self, runner, batch)
         loss = scaled * accumulation
         # upstream's callbacks hear of the backward from manual_backward, which the
         # graph does not go through

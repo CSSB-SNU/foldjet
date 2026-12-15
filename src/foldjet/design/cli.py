@@ -787,6 +787,14 @@ def train_command(
         if weights is None:
             msg = "--weights is required for RFD4-Proteina"
             raise ValueError(msg)
+        # the checkpoints are read into the page cache while the imports below run
+        from foldjet.design.prefetch import prefetch
+
+        read_ahead = prefetch(
+            weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt",
+            *([] if model == "autoencoder" else [weights / "flow_checkpoints" / "rfd4_proteina_flow-ema.ckpt"]),
+            *([init] if init is not None else []),
+        )
         from foldjet.design import rfd4_ae_train, rfd4_train
         from foldjet.utils import seed as seeding
 

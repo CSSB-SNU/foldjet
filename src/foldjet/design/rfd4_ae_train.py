@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from foldjet.design import rfd4, rfd4_train
+from foldjet.design import rfd4, rfd4_data, rfd4_train
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -335,6 +335,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         with (
             warnings.catch_warnings(),
             rfd4_train._cheap_callbacks(),
+            rfd4_train._deferred_logging(),
             rfd4_train._side_transfer(side),
         ):
             warnings.filterwarnings("ignore", message="To copy construct from a tensor")
@@ -390,7 +391,7 @@ def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRun
     previous = sys.argv
     sys.argv = argv
     try:
-        with graph_training_step(graph=graph) as runners:
+        with rfd4_data.fast_data_pipeline(), graph_training_step(graph=graph) as runners:
             upstream()
     finally:
         sys.argv = previous
