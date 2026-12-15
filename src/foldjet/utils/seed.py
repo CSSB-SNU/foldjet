@@ -37,6 +37,7 @@ import hashlib
 import os
 import random
 import struct
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -317,6 +318,27 @@ def legacy_random_state(seed: int | None) -> Any:  # noqa: ANN401
     return np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand  # noqa: SLF001
 
 
+_RNG_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def rng_scope(*keys: object) -> Iterator[None]:
+    """Inside :func:`seeded_default_rng`, number the unseeded ``default_rng`` calls from this scope.
+
+    A call gets ``derive(seed, "default_rng", *keys, k)`` for ``k`` its ordinal *within the scope*
+    instead of its ordinal in the process, so what an item (a dataset index) draws does not depend
+    on how many calls other items, or the size of the run, made before it. Per thread.
+    """
+    import itertools  # noqa: PLC0415
+
+    previous = getattr(_RNG_SCOPE, "state", None)
+    _RNG_SCOPE.state = (keys, itertools.count())
+    try:
+        yield
+    finally:
+        _RNG_SCOPE.state = previous
+
+
 @contextlib.contextmanager
 def seeded_default_rng(seed: int) -> Iterator[None]:
     """Make ``numpy.random.default_rng(None)`` a function of ``seed`` inside the block.
@@ -339,6 +361,11 @@ def seeded_default_rng(seed: int) -> Iterator[None]:
     def default_rng(seed_arg: Any = None) -> np.random.Generator:  # noqa: ANN401
         if seed_arg is not None:
             return original(seed_arg)
+        scope = getattr(_RNG_SCOPE, "state", None)
+        if scope is not None:  # inside rng_scope: a function of the scope key and the call within it
+            keys, calls = scope
+            ordinal = next(calls)
+            return original(derive(seed, "default_rng", *keys, ordinal))
         with lock:
             ordinal = next(counter)
         return original(derive(seed, "default_rng", ordinal))

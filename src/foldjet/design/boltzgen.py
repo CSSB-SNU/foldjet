@@ -2510,6 +2510,42 @@ def seeded_sampler_noise() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def item_scoped_rng() -> Iterator[None]:
+    """The featuriser's unseeded ``default_rng`` calls numbered per dataset item, not per process.
+
+    The driver makes ``np.random.default_rng(None)`` a function of the seed by the call's
+    ordinal in the process, and a run of 20 designs makes a different number of calls before
+    item 1 than a run of 30, so item 1 -- its binder length, its crop -- was not the same
+    design. Each item's ``__getitem__`` now runs in :func:`foldjet.utils.seed.rng_scope` of
+    its index, so its draws are a function of the seed and the index only.
+    ``FOLDJET_OFF=itemrng`` leaves the process-wide ordinal.
+    """
+    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_yaml as yaml_data  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if switched_off("itemrng"):
+        yield
+        return
+    patched = []
+    for cls in (yaml_data.PredictionDataset, generated.FromGeneratedDataset):
+        inner = cls.__getitem__
+
+        def getitem(self, idx, _inner=inner):  # noqa: ANN001, ANN202
+            with seeding.rng_scope("item", int(idx)):
+                return _inner(self, idx)
+
+        patched.append((cls, inner))
+        cls.__getitem__ = getitem
+    try:
+        yield
+    finally:
+        for cls, inner in patched:
+            cls.__getitem__ = inner
+
+
+@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
@@ -2540,6 +2576,7 @@ def connected_models(
         warmed_imports(),
         chosen_workers(workers),
         background_writers(),
+        item_scoped_rng(),
         early_analysis(),
         seeded_sampler_noise(),
         batched_inverse_folding(),
