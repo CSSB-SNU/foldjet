@@ -11,6 +11,8 @@ import traceback
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import numpy as np
+
 logger = logging.getLogger("atomworks.ml")
 
 
@@ -104,7 +106,9 @@ def filter_bonds_by_distance(
 
 
 def _coord(x: Any) -> Any:  # noqa: ANN401
-    return x.coord if hasattr(x, "coord") else x
+    if hasattr(x, "coord"):
+        return x.coord
+    return np.asarray(x).astype(np.float32, copy=False) if isinstance(x, np.ndarray) else np.array(x, dtype=np.float32)
 
 
 def vector_dot(v1: Any, v2: Any) -> Any:  # noqa: ANN401
