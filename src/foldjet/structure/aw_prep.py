@@ -890,15 +890,17 @@ def _read_bytes(path: Path) -> bytes:
 def _category(block: Any, name: str) -> dict[str, np.ndarray] | None:  # noqa: ANN401
     if name not in block:
         return None
-    out = {}
-    for item in block.items(name):
-        out[item] = block.strings(name, item)
-    return out
+    memo = block.__dict__.setdefault("_category_memo", {})  # a file's models share one block: its columns are read once
+    if name not in memo:
+        memo[name] = {item: block.strings(name, item) for item in block.items(name)}
+    return {item: col.copy() for item, col in memo[name].items()}
 
 
 def _chem_comp_bond_overrides(block: Any) -> dict | None:  # noqa: ANN401
     if "chem_comp_bond" not in block:
         return None
+    if "_bond_overrides_memo" in block.__dict__:
+        return block.__dict__["_bond_overrides_memo"]
     from foldjet.structure.aw_funcs import _BOND_ORDER  # noqa: PLC0415
 
     out: dict[str, dict] = {}
@@ -906,6 +908,7 @@ def _chem_comp_bond_overrides(block: Any) -> dict | None:  # noqa: ANN401
     for code, a, b, o, f in zip(block.strings(c, "comp_id"), block.strings(c, "atom_id_1"), block.strings(c, "atom_id_2"),
                                 block.strings(c, "value_order"), block.strings(c, "pdbx_aromatic_flag"), strict=True):
         out.setdefault(code, {})[tuple(sorted((a, b)))] = _BOND_ORDER.get((o.upper(), f), 0)
+    block.__dict__["_bond_overrides_memo"] = out
     return out
 
 

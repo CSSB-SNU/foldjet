@@ -175,8 +175,17 @@ class CifBlock:
 
     def strings(self, category: str, item: str, *, null_to: str | None = None) -> np.ndarray:
         """The column as a numpy ``U`` array (``?`` / ``.`` kept unless ``null_to``)."""
-        ids, table = _intern(self._buf, self.spans(category, item))
-        return _strings(ids, table, null_to=null_to)
+        if category == "atom_site":  # the atom columns become the annotations of the atoms (writable): never shared
+            ids, table = _intern(self._buf, self.spans(category, item))
+            return _strings(ids, table, null_to=null_to)
+        memo = self.__dict__.setdefault("_strings_memo", {})  # the other categories are read by several steps: read once, read-only
+        key = (category, item, null_to)
+        out = memo.get(key)
+        if out is None:
+            ids, table = _intern(self._buf, self.spans(category, item))
+            out = memo[key] = _strings(ids, table, null_to=null_to)
+            out.flags.writeable = False
+        return out
 
     def floats(self, category: str, item: str) -> np.ndarray:
         """The column as float64 (``?`` / ``.`` are NaN)."""
