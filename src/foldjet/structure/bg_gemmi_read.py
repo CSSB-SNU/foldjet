@@ -13,6 +13,7 @@ import numpy as np
 from foldjet.structure import bg_cif
 from foldjet.structure.bg_gemmi import (
     Asu,
+    AtomCols,
     Atom,
     AtomAddress,
     Chain,
@@ -254,6 +255,18 @@ def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
     else:
         charge = [0] * n
 
+    ent_type = {k: e.entity_type for k, e in entities.items()}
+    _populate(
+        st, ent_type, n, g_ids, g_tbl, e_ids, e_tbl, n_ids, n_tbl, a_ids, a_tbl, c_ids, c_tbl, s_ids, s_tbl, t_ids, t_tbl, i_ids, i_tbl,
+        ch_ids, ch_tbl, m_ids, m_tbl, null_int, label_seq, auth_seq, serial, xs, ys, zs, occ, bf, charge,
+    )
+
+
+def _populate(
+    st, ent_type, n, g_ids, g_tbl, e_ids, e_tbl, n_ids, n_tbl, a_ids, a_tbl, c_ids, c_tbl, s_ids, s_tbl, t_ids, t_tbl, i_ids, i_tbl,
+    ch_ids, ch_tbl, m_ids, m_tbl, null_int, label_seq, auth_seq, serial, xs, ys, zs, occ, bf, charge,
+) -> None:
+    """Chains, residues and (lazy) atoms from per-atom columns: ids into string tables plus numeric lists."""
     # per-atom Python values, one numpy take each
     elem_objs = np.array([Element(s) for s in e_tbl.tolist()], dtype=object)
     elements = elem_objs[e_ids].tolist()
@@ -279,15 +292,19 @@ def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
     ends = starts[1:] + [n]
     chain_first = new_chain[starts].tolist()
     model_first = new_model[starts].tolist()
-    ent_type = {k: e.entity_type for k, e in entities.items()}
     icode_l = np.array([" " if s in ("?", ".") else s for s in i_tbl.tolist()], dtype=object)[i_ids[starts]].tolist()
     c_names = c_tbl[c_ids[starts]].tolist()
     sub_names = s_tbl[s_ids[starts]].tolist()
     ent_ids = t_tbl[t_ids[starts]].tolist()
     chain_names = ch_tbl[ch_ids[starts]].tolist()
     model_names = m_tbl[m_ids[starts]].tolist()
-    P = Position._make
-    A = Atom._make
+    cols = AtomCols()
+    cols.names, cols.altlocs, cols.elements = names, altlocs, elements
+    cols.xs, cols.ys, cols.zs, cols.occ, cols.bf, cols.charge, cols.serial = xs, ys, zs, occ, bf, charge, serial_l
+    is_h = np.array([Element(s).atomic_number == 1 for s in e_tbl.tolist()], bool)[e_ids]
+    cols.h_prefix = np.concatenate(([0], np.cumsum(is_h))).tolist()
+    has_alt = np.array([s not in (".", "?") for s in a_tbl.tolist()], bool)[a_ids]
+    cols.alt_prefix = np.concatenate(([0], np.cumsum(has_alt))).tolist()
     model = None
     chain = None
     for k, (s, e) in enumerate(zip(starts, ends, strict=True)):
@@ -306,9 +323,8 @@ def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
         res.entity_id = ent_ids[k]
         res.het_flag = "H" if het[s] else "A"
         res.entity_type = ent_type.get(ent_ids[k], EntityType.Unknown)
-        res.atoms = [
-            A(names[i], altlocs[i], elements[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], charge[i], serial_l[i]) for i in range(s, e)
-        ]
+        res._atoms = None
+        res._src = (cols, s, e)
         chain.residues.append(res)
 
 
@@ -378,6 +394,10 @@ def remove_hydrogens(self: Structure) -> None:
     for model in self.models:
         for ch in model.chains:
             for r in ch.residues:
+                if r._atoms is None:
+                    c, s, e = r._src
+                    if c.h_prefix[e] == c.h_prefix[s]:
+                        continue
                 r.atoms = [a for a in r.atoms if a.element.atomic_number != 1]
 
 
@@ -398,6 +418,10 @@ def remove_alternative_conformations(self: Structure) -> None:
                     j += 1
                 # microheterogeneity: keep the first residue of a group of equal seqid
                 r = rs[i]
+                if r._atoms is None and r._src[0].alt_prefix[r._src[2]] == r._src[0].alt_prefix[r._src[1]]:
+                    kept.append(r)
+                    i = j
+                    continue
                 first_alt = None
                 out = []
                 for a in r.atoms:
@@ -559,6 +583,10 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
     serial = 0
     for ch in new_model.chains:
         for r in ch.residues:
+            if r._atoms is None:
+                r._serial_base = serial + 1
+                serial += len(r)
+                continue
             for a in r.atoms:
                 serial += 1
                 a.serial = serial

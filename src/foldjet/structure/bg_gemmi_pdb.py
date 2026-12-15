@@ -92,66 +92,62 @@ def _iso_date(s: str) -> str:
     return f"{year:04d}-{_MONTH[m.group(2)]:02d}-{int(m.group(1)):02d}"
 
 
+_REC = re.compile(r"^(?:SEQRES|HEADER|EXPDTA|LINK  |SSBOND|CRYST1|REMARK 350).*$", re.M)
+
+
+def _pdb_columns(data: bytes):
+    """ATOM / HETATM columns of every model from the native reader: ``(n, dict of arrays and tables)``."""
+    import ctypes as C  # noqa: PLC0415
+
+    from foldjet.structure._lib import lib  # noqa: PLC0415
+    from foldjet.structure.bg_native import intern_spans  # noqa: PLC0415
+    from foldjet.structure.io import _Buffer, _f64, _i32, _view_spans  # noqa: PLC0415
+
+    buf = _Buffer(data)
+    d = lib()
+    handle = d.fj_pdb_read(buf.address, buf.size, 1)
+    try:
+        n = int(d.fj_pdb_rows(handle))
+        sp = [_view_spans(d.fj_pdb_col(handle, i), n) for i in range(16)]
+    finally:
+        d.fj_free(handle)
+    _ = C
+    def interned(i):
+        ids, table = intern_spans(buf.address, sp[i])
+        return ids, np.array(table, dtype=object)
+    cols = {"n": n}
+    cols["g"] = interned(0)
+    cols["name"] = interned(2)
+    cols["alt"] = interned(3)
+    cols["res"] = interned(4)
+    cols["chain"] = interned(5)
+    cols["icode"] = interned(7)
+    cols["elem"] = interned(13)
+    cols["charge"] = interned(14)
+    cols["serial"] = interned(1)
+    cols["seq"] = _i32(buf, sp[6], null=-(2**31))
+    cols["x"] = _f64(buf, sp[8]) + 0.0
+    cols["y"] = _f64(buf, sp[9]) + 0.0
+    cols["z"] = _f64(buf, sp[10]) + 0.0
+    cols["occ"] = _f64(buf, sp[11], null=1.0, bad=1.0)
+    cols["bf"] = _f64(buf, sp[12], null=0.0, bad=0.0)
+    cols["model"] = sp[15]["off"].astype(np.int64)
+    return n, cols
+
+
 def read_pdb_string(text: str, name: str) -> Structure:
     """``gemmi.read_structure`` of PDB text (chain parts merged, subchains assigned)."""
+    from foldjet.structure.bg_gemmi_read import _populate  # noqa: PLC0415
+
     st = Structure()
     st.name = name
     raw = _Raw()
     st._pdb = raw  # noqa: SLF001
-    model: Model | None = None
-    models: list[Model] = []
-    chain: Chain | None = None
-    res: Residue | None = None
-    ter_pending = False
-    serial_counter = 0
-    for line in text.splitlines():
+    data = text if isinstance(text, bytes) else text.encode()
+    for m in _REC.finditer(text if isinstance(text, str) else text.decode()):
+        line = m.group(0)
         rec = line[:6]
-        if rec in ("ATOM  ", "HETATM"):
-            if model is None:
-                model = Model(len(models) + 1)
-                models.append(model)
-                chain = None
-                res = None
-            cname = line[20:22].strip()
-            if chain is None or chain.name != cname or ter_pending:
-                chain = Chain(cname)
-                model.chains.append(chain)
-                res = None
-                ter_pending = False
-            rname = line[17:21].strip()
-            seq = line[22:26].strip()
-            ic = _icode(line[26:27])
-            num = int(seq) if seq else None
-            if res is None or res.name != rname or res.seqid.num != num or res.seqid.icode != ic:
-                res = Residue()
-                res.name = rname
-                res.seqid = SeqId(num, ic)
-                res.het_flag = "H" if rec == "HETATM" else "A"
-                chain.residues.append(res)
-            a = Atom()
-            a.name = line[12:16].strip()
-            alt = line[16:17]
-            a.altloc = "\0" if alt in (" ", "") else alt
-            a.pos = Position._make(float(line[30:38]), float(line[38:46]), float(line[46:54]))
-            occ = line[54:60].strip()
-            bf = line[60:66].strip()
-            a.occ = float(np.float32(float(occ))) if occ else 1.0
-            a.b_iso = float(np.float32(float(bf))) if bf else 0.0
-            el = line[76:78].strip()
-            a.element = Element(el if el else _guess_element(line[12:16]))
-            ch = line[78:80].strip()
-            a.charge = 0
-            if len(ch) == 2 and ch[0] in "0123456789" and ch[1] in "+-":
-                a.charge = int(ch[0]) * (1 if ch[1] == "+" else -1)
-            serial_counter += 1
-            s = line[6:11].strip()
-            a.serial = int(s) if s.isdigit() else serial_counter
-            res.atoms.append(a)
-        elif rec == "ENDMDL":
-            model = None
-        elif rec == "TER   ":
-            ter_pending = True
-        elif rec == "SEQRES":
+        if rec == "SEQRES":
             cn = line[11:12].strip()
             if cn not in raw.seqres:
                 raw.seqres[cn] = []
@@ -168,7 +164,46 @@ def read_pdb_string(text: str, name: str) -> Structure:
             raw.cryst1 = line
         elif line.startswith("REMARK 350"):
             _remark350(raw, line)
-    st.models = models
+    n, c = _pdb_columns(data)
+    if n:
+        g_ids, g_tbl = c["g"]
+        nm_ids, nm_tbl = c["name"]
+        a_ids, a_tbl = c["alt"]
+        a_tbl = np.array(["." if s in ("", " ") else s for s in a_tbl.tolist()], dtype=object)
+        e_ids, e_tbl = c["elem"]
+        e_names = e_tbl.tolist()
+        if "" in e_names:
+            # blank element column: guess from the atom name
+            el_l = [e_names[i] for i in e_ids.tolist()]
+            nm_l = nm_tbl[nm_ids].tolist()
+            el_l = [e if e else _guess_element(nm) for e, nm in zip(el_l, nm_l, strict=True)]
+            uniq = sorted(set(el_l))
+            e_tbl = np.array(uniq, dtype=object)
+            lut = {u: i for i, u in enumerate(uniq)}
+            e_ids = np.array([lut[e] for e in el_l], np.int32)
+        ch_ids, ch_tbl = c["charge"]
+        charge = [0] * n
+        if any(ch_tbl.tolist()):
+            for i, s in enumerate(ch_tbl[ch_ids].tolist()):
+                if len(s) == 2 and s[0] in "0123456789" and s[1] in "+-":
+                    charge[i] = int(s[0]) * (1 if s[1] == "+" else -1)
+        sr_ids, sr_tbl = c["serial"]
+        serial = np.array([int(s) if s.isdigit() else i + 1 for i, s in enumerate(sr_tbl[sr_ids].tolist())], np.int32)
+        i_ids, i_tbl = c["icode"]
+        i_tbl = np.array(["?" if s in ("", " ") else s for s in i_tbl.tolist()], dtype=object)
+        model_ids = c["model"]
+        m_uniq = np.unique(model_ids)
+        m_tbl = np.array([str(int(k)) for k in m_uniq], dtype=object)
+        m_ids = np.searchsorted(m_uniq, model_ids).astype(np.int32)
+        z0 = np.zeros(n, np.int32)
+        null_int = -(2**31)
+        _populate(
+            st, {}, n, g_ids, g_tbl, e_ids, e_tbl, nm_ids, nm_tbl, a_ids, a_tbl, *c["res"], z0, np.array([""], dtype=object), z0,
+            np.array([""], dtype=object), i_ids, i_tbl, *c["chain"], m_ids, m_tbl, null_int, np.full(n, null_int, np.int32), c["seq"],
+            serial, c["x"].tolist(), c["y"].tolist(), c["z"].tolist(), c["occ"].astype(np.float32).tolist(),
+            c["bf"].astype(np.float32).tolist(), charge,
+        )
+    _ = 0
     _cell_from_cryst1(st, raw)
     st.entities = _entities_from_seqres(raw)
     _merge_chain_parts(st)
@@ -478,7 +513,7 @@ def structure_from_block(block: StructureBlock) -> Structure:
                 e = by_sub.get(r.subchain)
                 nr.entity_id = e.name if e is not None else ""
                 nr.entity_type = e.entity_type if e is not None else EntityType.Unknown
-                nr.atoms = [mk_atom(a.name, a.altloc, a.element, mk_pos(a.pos.x, a.pos.y, a.pos.z), a.occ, a.b_iso, a.charge, a.serial) for a in r.atoms]
+                nr._atoms, nr._src, nr._serial_base = r._atoms, r._src, r._serial_base
                 nc.residues.append(nr)
             nm.chains.append(nc)
         out.models.append(nm)

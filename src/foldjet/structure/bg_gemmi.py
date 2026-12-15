@@ -275,9 +275,17 @@ class Atom:
         return self.altloc != "\0"
 
 
+class AtomCols:
+    """Per-atom columns shared by the residues of one parsed file; residues build their Atom objects on first use."""
+
+    __slots__ = ("alt_prefix", "altlocs", "bf", "charge", "elements", "h_prefix", "names", "occ", "serial", "xs", "ys", "zs")
+
+
 class Residue:
     __slots__ = (
-        "atoms",
+        "_atoms",
+        "_serial_base",
+        "_src",
         "entity_id",
         "entity_type",
         "flag",
@@ -299,14 +307,43 @@ class Residue:
         self.het_flag = "\0"
         self.segment = ""
         self.flag = "\0"
-        self.atoms: list[Atom] = []
+        self._atoms: list[Atom] | None = []
+        self._src = None
+        self._serial_base = None
+
+    @property
+    def atoms(self) -> list[Atom]:
+        a = self._atoms
+        if a is None:
+            a = self._materialize()
+        return a
+
+    @atoms.setter
+    def atoms(self, value: list[Atom]) -> None:
+        self._atoms = value
+        self._src = None
+
+    def _materialize(self) -> list[Atom]:
+        c, s, e = self._src
+        base = self._serial_base
+        P, A = Position._make, Atom._make
+        names, alts, els, xs, ys, zs, occ, bf, ch = c.names, c.altlocs, c.elements, c.xs, c.ys, c.zs, c.occ, c.bf, c.charge
+        if base is None:
+            ser = c.serial
+            out = [A(names[i], alts[i], els[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], ch[i], ser[i]) for i in range(s, e)]
+        else:
+            out = [A(names[i], alts[i], els[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], ch[i], base + i - s) for i in range(s, e)]
+        self._atoms = out
+        return out
 
     def add_atom(self, atom: Atom, pos: int = -1) -> Atom:
         self.atoms.append(atom)
         return atom
 
     def __len__(self) -> int:
-        return len(self.atoms)
+        if self._atoms is None:
+            return self._src[2] - self._src[1]
+        return len(self._atoms)
 
     def __iter__(self):
         return iter(self.atoms)
