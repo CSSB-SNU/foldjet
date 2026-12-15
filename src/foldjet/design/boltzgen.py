@@ -477,18 +477,22 @@ _PARTS = (
     connector.Part("trunk", ("pairformer_module",), engine_pairformer, _engine_forward),
 )
 
+#: The diffusion part: the sampler's denoiser step (:mod:`foldjet.design.boltzgen_step`), connected beside the Pairformer stacks.
+DIFFUSION = "diffusion"
+
 #: The names :func:`connect` takes.
-PARTS = connector.names(_PARTS)
+PARTS = (*connector.names(_PARTS), DIFFUSION)
 
 
+@contextlib.contextmanager
 def connect(
     model: torch.nn.Module,
     *,
     backend: str = "auto",
     parts: Sequence[str] | None = None,
     graphs: bool = True,
-) -> contextlib.AbstractContextManager[dict[str, int]]:
-    """Run ``model``'s Pairformer stacks on the engine for the duration.
+) -> Iterator[dict[str, int]]:
+    """Run ``model``'s Pairformer stacks and its diffusion step on the engine for the duration.
 
     ``model``: BoltzGen's ``Boltz`` LightningModule. ``parts``: which of :data:`PARTS`
     to move (all of them by default). ``graphs``: replay a kernel backend's stack from
@@ -496,18 +500,37 @@ def connect(
     Yields ``{part: blocks moved}``. The module objects stay upstream's (their
     parameters, their place in the model): only the ``forward`` the trunk calls is the
     engine's, so upstream's embedder, MSA module, recycling and diffusion sampler are
-    untouched.
+    untouched. ``"diffusion"`` (:data:`DIFFUSION`) is the sampler's denoiser step, 
+    :mod:`foldjet.design.boltzgen_step`: the three DiT stacks and the row ops between them (the number moved is its blocks; it is
+    only served on the H100 backend, and a model whose decoder predicts residue types keeps upstream's step).
     """
-    return connector.connected(
-        model,
-        _PARTS,
-        parts=parts,
-        backend=backend,
-        upstream="BoltzGen",
-        # a release that does not build this stack has the attribute, empty
-        holds=lambda module: bool(list(getattr(module, "layers", ()))),
-        graphs=graphs,
-    )
+    wanted = set(PARTS) if parts is None else set(parts)
+    unknown = sorted(wanted - set(PARTS))
+    if unknown:
+        msg = f"BoltzGen has no part {unknown}; known: {list(PARTS)}"
+        raise ValueError(msg)
+    with contextlib.ExitStack() as held:
+        moved = held.enter_context(
+            connector.connected(
+                model,
+                _PARTS,
+                parts=sorted(wanted - {DIFFUSION}),
+                backend=backend,
+                upstream="BoltzGen",
+                # a release that does not build this stack has the attribute, empty
+                holds=lambda module: bool(list(getattr(module, "layers", ()))),
+                graphs=graphs,
+            )
+        )
+        if DIFFUSION in wanted:
+            from foldjet.design import boltzgen_step  # noqa: PLC0415
+
+            chosen = backend_for_this_gpu() if backend == "auto" else backend
+            if chosen == "cuda":
+                step = held.enter_context(boltzgen_step.connected_step(model, backend=chosen))
+                if step is not None:
+                    moved[DIFFUSION] = step.blocks
+        yield moved
 
 
 #: Items of the prediction dataset from which one loader worker pays for itself. **The

@@ -198,7 +198,10 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
         theirs = trunk(single, pair, mask, pair_mask)
         their_small = small(small_pair, small_mask)
         with boltzgen.connect(model, backend="pytorch") as moved:
-            assert moved == dict.fromkeys(boltzgen.PARTS, BLOCKS)
+            # the diffusion step is only served on the H100 backend, on a model that has one
+            assert moved == dict.fromkeys(
+                [part for part in boltzgen.PARTS if part != boltzgen.DIFFUSION], BLOCKS
+            )
             ours = trunk(single, pair, mask, pair_mask)
             assert _relative(ours[0], theirs[0]) < 1e-6
             assert _relative(ours[1], theirs[1]) < 1e-6
@@ -219,7 +222,7 @@ def test_only_the_parts_asked_for_are_moved():
     with boltzgen.connect(model, backend="pytorch", parts=["trunk"]) as moved:
         assert moved == {"trunk": BLOCKS}
     with pytest.raises(ValueError, match="no part"), boltzgen.connect(
-        model, backend="pytorch", parts=["diffusion"]
+        model, backend="pytorch", parts=["sampler"]
     ):
         pass
 
@@ -424,3 +427,87 @@ def test_the_backend_table_is_the_measured_cards():
     assert boltzgen.backend_for_this_gpu() == boltzgen._BACKENDS[
         torch.cuda.get_device_capability()
     ]
+
+
+def _diffusion_modules():
+    """BoltzGen's score model and diffusion conditioning at the release's widths, one block each (the leaf maps do not depend on depth)."""
+    diffusion = pytest.importorskip("boltzgen.model.modules.diffusion")
+    conditioning = pytest.importorskip("boltzgen.model.modules.diffusion_conditioning")
+    score = diffusion.DiffusionModule(
+        token_s=384,
+        atom_s=128,
+        atom_encoder_depth=3,
+        atom_encoder_heads=4,
+        token_transformer_depth=2,
+        token_transformer_heads=16,
+        atom_decoder_depth=3,
+        atom_decoder_heads=4,
+    ).cuda().eval()
+    cond = conditioning.DiffusionConditioning(
+        token_s=384,
+        token_z=128,
+        atom_s=128,
+        atom_z=16,
+        atom_encoder_depth=3,
+        atom_encoder_heads=4,
+        token_transformer_depth=2,
+        token_transformer_heads=16,
+        atom_decoder_depth=3,
+        atom_decoder_heads=4,
+    ).cuda().eval()
+    return score, cond
+
+
+def test_the_diffusion_blocks_are_upstreams_own_parameters():
+    """Every leaf of the engine's token / atom DiT blocks IS an upstream parameter (or a row view of ``swish_gate``), and the one
+    upstream leaf with no engine slot is the pair LayerNorm's offset."""
+    from foldjet.design import boltzgen_step
+
+    score, cond = _diffusion_modules()
+    token = boltzgen_step.engine_token_stack(
+        score.token_transformer, cond.token_trans_proj_z, backend="pytorch"
+    )
+    atom = boltzgen_step.engine_atom_stack(
+        score.atom_attention_encoder.atom_encoder,
+        cond.atom_enc_proj_z,
+        backend="pytorch",
+    )
+    layer, block = score.token_transformer.layers[1], token.blocks[1]
+    assert block.attention.to_query.weight is layer.pair_bias_attn.proj_q.weight
+    assert block.attention.to_scale.bias is layer.output_projection_linear.bias
+    assert block.attention.to_bias.weight is cond.token_trans_proj_z[1][1].weight
+    assert block.transition.up.weight is layer.transition.a_to_b.weight
+    gate = layer.transition.swish_gate[0].weight  # [x | gates]: silu(gates) * x
+    rows = gate.shape[0] // 2
+    assert block.transition.expand_b.weight.data_ptr() == gate.data_ptr()
+    assert block.transition.expand_a.weight.data_ptr() == gate[rows:].data_ptr()
+    assert len(atom.blocks) == 3
+    assert (
+        atom.blocks[2].attention.to_bias.weight is cond.atom_enc_proj_z[2][1].weight
+    )
+
+
+def test_the_engine_blocks_compute_the_upstream_layer():
+    """With the leaves tied, the engine's reference (``pytorch``) block equals upstream's own ``DiffusionTransformerLayer``."""
+    from foldjet.design import boltzgen_step
+
+    score, cond = _diffusion_modules()
+    token = boltzgen_step.engine_token_stack(
+        score.token_transformer, cond.token_trans_proj_z, backend="pytorch"
+    ).cuda()
+    g = torch.Generator("cuda").manual_seed(5)
+    n = 24
+    a = torch.randn(1, n, 768, device="cuda", generator=g)
+    s = torch.randn(1, n, 768, device="cuda", generator=g)
+    z = torch.randn(1, n, n, 128, device="cuda", generator=g)
+    mask = torch.ones(1, n, device="cuda")
+    bias = torch.cat([layer(z) for layer in cond.token_trans_proj_z], -1)
+    with torch.no_grad():
+        want = score.token_transformer(a, s=s, bias=bias, mask=mask)
+        got = token(
+            a[None].transpose(0, 1),
+            s[None].transpose(0, 1),
+            z,
+            mask.bool(),
+        )[:, 0]
+    assert _relative(got, want) < 1e-4
