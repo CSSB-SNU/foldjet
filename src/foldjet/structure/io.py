@@ -562,7 +562,7 @@ def _category_text(name: str, columns: dict[str, list[str]]) -> str:
     return head + body + "#\n"
 
 
-def cif_bytes(
+def _cif_bytes_general(
     table: AtomTable,
     *,
     block: str = "structure",
@@ -620,20 +620,183 @@ def cif_bytes(
     return b"".join(parts)
 
 
+_WCOL = np.dtype([("kind", "<i4"), ("dec", "<i4"), ("width", "<i4"), ("toklen", "<i4"), ("data", "<u8"), ("tok", "<u8")])
+_ATOM_SITE_ITEMS = (
+    "group_PDB", "id", "type_symbol", "label_atom_id", "label_alt_id", "label_comp_id", "label_asym_id",
+    "label_entity_id", "label_seq_id", "pdbx_PDB_ins_code", "Cartn_x", "Cartn_y", "Cartn_z", "occupancy",
+    "B_iso_or_equiv", "auth_seq_id", "auth_comp_id", "auth_asym_id", "auth_atom_id", "pdbx_PDB_model_num",
+)
+
+
+def _ustr(values: np.ndarray) -> np.ndarray:
+    values = np.asarray(values)
+    if values.dtype.kind != "U":
+        values = values.astype(str)
+    return np.ascontiguousarray(values)
+
+
+def _format_rows(spec: list[tuple], n: int, threads: int | None) -> np.ndarray | None:
+    """Rows of the columns in ``spec`` as CIF text, formatted natively (None: use the general path).
+
+    Column specs: ``("s", U-array, null_token)``, ``("i", int32)``, ``("f", float32, decimals)``,
+    ``("d", float64, decimals)``, ``("c", text)``, ``("id",)``, ``("entity", chain U-array)``,
+    ``("het", bool)``.
+    """
+    d = lib()
+    cols = np.zeros(len(spec), _WCOL)
+    keep: list[object] = []
+    for k, s in enumerate(spec):
+        kind = s[0]
+        row = cols[k]
+        if kind == "s" or kind == "entity":
+            arr = _ustr(s[1])
+            keep.append(arr)
+            row["kind"], row["width"], row["data"] = (0 if kind == "s" else 6), arr.dtype.itemsize // 4, arr.ctypes.data
+            if kind == "s":
+                tok = s[2].encode()
+                keep.append(tok)
+                row["toklen"], row["tok"] = len(tok), C.cast(C.c_char_p(tok), C.c_void_p).value
+        elif kind == "i":
+            arr = np.ascontiguousarray(s[1], np.int32)
+            keep.append(arr)
+            row["kind"], row["data"] = 1, arr.ctypes.data
+        elif kind in ("f", "d"):
+            arr = np.ascontiguousarray(s[1], np.float32 if kind == "f" else np.float64)
+            keep.append(arr)
+            row["kind"], row["dec"], row["data"] = (2 if kind == "f" else 4), s[2], arr.ctypes.data
+        elif kind == "c":
+            tok = s[1].encode()
+            keep.append(tok)
+            row["kind"], row["toklen"], row["tok"] = 3, len(tok), C.cast(C.c_char_p(tok), C.c_void_p).value
+        elif kind == "id":
+            row["kind"] = 5
+        else:  # "het"
+            arr = np.ascontiguousarray(s[1]).view(np.uint8)
+            keep.append(arr)
+            row["kind"], row["data"] = 7, arr.ctypes.data
+    status = C.c_int(0)
+    nt = _threads(threads)
+    handle = d.fj_wr_format(cols.ctypes.data, len(cols), n, nt, C.byref(status))
+    if status.value or not handle:
+        return None
+    try:
+        out = np.empty(d.fj_wr_size(handle), np.uint8)
+        d.fj_wr_copy(handle, out.ctypes.data, nt)
+    finally:
+        d.fj_wr_free(handle)
+    del keep
+    return out
+
+
+def cif_parts(
+    table: AtomTable,
+    *,
+    block: str = "structure",
+    extra_columns: tuple[str, ...] = (),
+    categories: dict[str, dict[str, list]] | None = None,
+    entity_id: np.ndarray | None = None,
+    model_num: int = 1,
+    threads: int | None = None,
+) -> list:
+    """The CIF text of ``table`` as pieces to write in order (bytes and one numpy byte array of rows).
+
+    ``atom_site`` rows are formatted by one native call over the table's own buffers;
+    :func:`cif_bytes` joins the pieces.  See :func:`cif_bytes` for the arguments.
+    """
+    n = len(table)
+    items = list(_ATOM_SITE_ITEMS) + list(extra_columns)
+    entity = ("entity", table.chain_id) if entity_id is None else ("i", entity_id)
+    res_id = table.res_id
+    xyz = table.coord
+    if xyz.dtype != np.float32 or not xyz.flags.c_contiguous:
+        xyz = np.ascontiguousarray(xyz, np.float32)
+    spec: list[tuple] = [
+        ("het", table.hetero), ("id",), ("s", table.element, "?"), ("s", table.atom_name, "?"), ("c", "."),
+        ("s", table.res_name, "?"), ("s", table.chain_id, "?"), entity, ("i", res_id), ("s", table.ins_code, "?"),
+        ("f", xyz[:, 0], 3), ("f", xyz[:, 1], 3), ("f", xyz[:, 2], 3), ("d", table.occupancy, 2),
+        ("d", table.b_factor, 2), ("i", res_id), ("s", table.res_name, "?"), ("s", table.chain_id, "?"),
+        ("s", table.atom_name, "?"), ("c", str(model_num)),
+    ]
+    for name in extra_columns:
+        values = np.asarray(table.get_annotation(name))
+        if values.dtype.kind in "iub":
+            spec.append(("i", values.astype(np.int32)))
+        elif values.dtype.kind == "f":
+            spec.append(("f", values.astype(np.float32), 3))
+        else:
+            spec.append(("s", values, "?"))
+    rows = _format_rows(spec, n, threads)
+    if rows is None:
+        return [_cif_bytes_general(
+            table, block=block, extra_columns=extra_columns, categories=categories, entity_id=entity_id,
+            model_num=model_num,
+        )]
+    head = [f"data_{block}\n#\n".encode()]
+    for cat, cols in (categories or {}).items():
+        head.append(_category_text(cat, cols).encode())
+    head.append(("loop_\n" + "".join(f"_atom_site.{i}\n" for i in items)).encode())
+    return [*head, rows, b"#\n"]
+
+
+def cif_bytes(table: AtomTable, **kwargs: object) -> bytes:
+    """The CIF text of ``table`` (``atom_site`` with the author numbering written twice).
+
+    ``extra_columns`` names annotation columns (``table.extra``) to append as further
+    ``atom_site`` items; ``categories`` adds small categories before ``atom_site``.
+    """
+    return b"".join(p if isinstance(p, bytes) else memoryview(p) for p in cif_parts(table, **kwargs))  # type: ignore[arg-type]
+
+
 def write_cif(path: str | Path, table: AtomTable, **kwargs: object) -> Path:
     """Write ``table`` as an mmCIF file (``.gz`` gzip-compresses).  See :func:`cif_bytes`."""
     path = Path(path)
     kwargs.setdefault("block", path.name.split(".")[0] or "structure")
-    data = cif_bytes(table, **kwargs)  # type: ignore[arg-type]
-    if path.suffix == ".gz":
-        with gzip.open(path, "wb", compresslevel=3) as handle:
-            handle.write(data)
-    else:
-        path.write_bytes(data)
+    parts = cif_parts(table, **kwargs)  # type: ignore[arg-type]
+    opener = (lambda: gzip.open(path, "wb", compresslevel=3)) if path.suffix == ".gz" else (lambda: open(path, "wb"))  # noqa: SIM115
+    with opener() as handle:
+        for p in parts:
+            handle.write(p if isinstance(p, bytes) else memoryview(p))
     return path
 
 
+def pdb_buffer(table: AtomTable, *, threads: int | None = None) -> np.ndarray:
+    """PDB text of ``table`` as a uint8 array (one-character chain ids; serial and residue numbers wrap)."""
+    n = len(table)
+    name, resn, chain, ins, elem = (_ustr(table.atom_name), _ustr(table.res_name), _ustr(table.chain_id),
+                                    _ustr(table.ins_code), _ustr(table.element))
+    xyz = np.ascontiguousarray(table.coord, np.float32)
+    occ = np.ascontiguousarray(table.occupancy, np.float64)
+    bfac = np.ascontiguousarray(table.b_factor, np.float64)
+    resid = np.ascontiguousarray(table.res_id, np.int32)
+    hetero = np.ascontiguousarray(table.hetero).view(np.uint8)
+    out = np.empty(n * 81 + 4, np.uint8)
+    w = lambda a: a.dtype.itemsize // 4  # noqa: E731
+    status = lib().fj_fast_write_pdb(
+        n, ptr(xyz), ptr(occ), ptr(bfac), ptr(resid), ptr(name), w(name), ptr(resn), w(resn), ptr(chain), w(chain),
+        ptr(ins), w(ins), ptr(elem), w(elem), ptr(hetero), ptr(out), _threads(threads),
+    )
+    if status == 2:
+        message = "Some chain IDs exceed 1 character"
+        raise ValueError(message)
+    if status:
+        return np.frombuffer(_pdb_bytes_general(table), np.uint8)
+    out[n * 81 :] = np.frombuffer(b"END\n", np.uint8)
+    return out
+
+
 def pdb_bytes(table: AtomTable) -> bytes:
+    """PDB text of ``table`` (see :func:`pdb_buffer`)."""
+    return pdb_buffer(table).tobytes()
+
+
+def write_pdb(path: str | Path, table: AtomTable) -> Path:
+    """Write ``table`` as a PDB file."""
+    path = Path(path)
+    path.write_bytes(memoryview(pdb_buffer(table)))
+    return path
+
+
+def _pdb_bytes_general(table: AtomTable) -> bytes:
     """PDB text of ``table`` (one-character chain ids; serial and residue numbers wrap)."""
     n = len(table)
     if n and max(len(c) for c in set(table.chain_id.tolist())) > 1:
@@ -666,10 +829,3 @@ def pdb_bytes(table: AtomTable) -> bytes:
         ptr(tab.blob), 1, ptr(out), cap,
     )
     return out[:written].tobytes() + b"END\n"
-
-
-def write_pdb(path: str | Path, table: AtomTable) -> Path:
-    """Write ``table`` as a PDB file."""
-    path = Path(path)
-    path.write_bytes(pdb_bytes(table))
-    return path
