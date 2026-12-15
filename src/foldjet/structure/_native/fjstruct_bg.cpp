@@ -76,16 +76,20 @@ namespace {
 // ``%.{digits}g`` with exact ties away from zero.
 inline void put_g(std::string& out, double v, int digits) {
   char buf[64];
+  static const double P10[28] = {1e0,1e1,1e2,1e3,1e4,1e5,1e6,1e7,1e8,1e9,1e10,1e11,1e12,1e13,1e14,1e15,1e16,1e17,1e18,1e19,1e20,1e21,1e22,1e23,1e24,1e25,1e26,1e27};
   if (v != 0.0 && std::isfinite(v)) {
     int e10 = static_cast<int>(std::floor(std::log10(std::fabs(v))));
     int m = digits - 1 - e10;  // scale so that the digit after the last kept one is the first fractional digit
     if (m >= 0 && m <= 27) {
-      long double w = static_cast<long double>(std::fabs(v));
-      long double p = 1.0L;
-      for (int i = 0; i < m; ++i) p *= 10.0L;
-      w *= p;
-      long double fl = std::floor(w);
-      if (w - fl == 0.5L) {
+      double wd = std::fabs(v) * P10[m];
+      double fr = wd - std::floor(wd);
+      if (fr > 0.4999 && fr < 0.5001) {
+        long double w = static_cast<long double>(std::fabs(v));
+        long double p = 1.0L;
+        for (int i = 0; i < m; ++i) p *= 10.0L;
+        w *= p;
+        long double fl = std::floor(w);
+        if (w - fl == 0.5L) {
         char chk[96];
         std::snprintf(chk, sizeof chk, "%.40e", v);
         // mantissa digits: d.dddd...; position digits (0-based) must be '5' and everything after '0'
@@ -96,11 +100,12 @@ inline void put_g(std::string& out, double v, int digits) {
         bool tie = static_cast<int>(mant.size()) > digits && mant[digits] == '5';
         for (size_t i = digits + 1; tie && i < mant.size(); ++i) tie = mant[i] == '0';
         if (tie) v = std::nextafter(v, v > 0 ? INFINITY : -INFINITY);
+        }
       }
     }
   }
-  int n = std::snprintf(buf, sizeof buf, "%.*g", digits, v);
-  out.append(buf, n);
+  auto r = std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general, digits);
+  out.append(buf, r.ptr - buf);
 }
 
 inline const char* next_field(const char* p, const char* end, size_t* len) {

@@ -78,6 +78,14 @@ def make_fast_to_mmcif(orig, mod):
     )
     ptype = {const.chain_type_ids["DNA"]: ("polydeoxyribonucleotide", bg_gemmi.ResidueKind.DNA), const.chain_type_ids["RNA"]: ("polyribonucleotide", bg_gemmi.ResidueKind.RNA), const.chain_type_ids["PROTEIN"]: ("polypeptide(L)", bg_gemmi.ResidueKind.AA)}
     std_cache: dict[str, bool] = {}
+    qcache: dict[str, str] = {}
+
+    def _qc(s):
+        r = qcache.get(s)
+        if r is None:
+            r = qcache[s] = _q(s)
+        return r
+
     fake_cache: dict[tuple, bool] = {}
     elem_cache: dict[tuple, str] = {}
     unames: dict[str, str] = {}
@@ -180,8 +188,8 @@ def make_fast_to_mmcif(orig, mod):
                 st = std_cache[rn] = bg_gemmi.find_tabulated_residue(rn).is_standard()
             groups.append("ATOM" if st else "HETATM")
             seq = ri + 1
-            mids.append(f"{_q(rn)} {_q(cid)} {entity_of[cid]} {seq} ?")
-            tails.append(f"{seq} {_q(cid)} 1")
+            mids.append(f"{_qc(rn)} {_qc(cid)} {entity_of[cid]} {seq} ?")
+            tails.append(f"{seq} {_qc(cid)} 1")
         site = format_atom_site((co[:, 0], co[:, 1], co[:, 2]), np.ones(n_kept), bfac.astype(np.float32).astype(np.float64), res_of_atom, names_q, elems, ["."] * n_kept, ["?"] * n_kept, groups, mids, tails)
         # ---- entities text
         ent_loop = [f"{e} {'non-polymer' if t == nonpoly else 'polymer'}\n" for e, t, _ in ent_rows]
