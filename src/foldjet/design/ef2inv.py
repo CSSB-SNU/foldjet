@@ -489,7 +489,7 @@ def pseudo_perplexity_gradient(
     import torch.nn.functional as F  # noqa: PLC0415
 
     vocab = esmc_model.config.vocab_size
-    mask_id = esmc_model.config.mask_token_id
+    mask_id = int(esmc_model.config.mask_token_id)
     esmc = esmc_model.esmc
 
     def term(
@@ -516,8 +516,7 @@ def pseudo_perplexity_gradient(
         # which is a host-to-device copy and the one thing a CUDA graph capture of
         # this term refuses by name; the source of the scatter is on the device
         masked.scatter_(-1, cols, torch.ones_like(cols, dtype=torch.bool))
-        mask_token = torch.zeros(vocab, dtype=dtype, device=device)
-        mask_token[mask_id] = 1
+        mask_token = (torch.arange(vocab, device=device) == mask_id).to(dtype)
         copies = ids.repeat(passes, 1, 1)
         copies = torch.where(F.pad(masked, (1, 1))[:, :, None], mask_token, copies)
 

@@ -1626,7 +1626,7 @@ def _hallucinate_designs(
         else:
             setup = targets.ef2inv_setup(
                 target=target, chain=chain, binder_length=binder_length,
-                models=list(weights), esmc=esmc, ccd=ccd, seed=seed, device=device,
+                models=list(weights), esmc=esmc, ccd=ccd, seed=seed, device=device, graph=graph,
             )
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         writer.close()

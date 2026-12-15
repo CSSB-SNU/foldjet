@@ -412,6 +412,7 @@ def ef2inv_setup(
     ccd: Path,
     seed: int,
     device: torch.device,
+    graph: bool = True,
 ) -> Setup:
     """ef2inv over the Biohub ``esm`` package's ESMFold2-Experimental, the engine trunk.
 
@@ -472,19 +473,23 @@ def ef2inv_setup(
     state = {"model": 0}
     cache: dict[str, dict[str, torch.Tensor]] = {}
 
+    def raw_features(target_part: str, binder: str) -> dict[str, torch.Tensor]:
+        """Upstream's featuriser on the host: ``[target, binder]`` (an empty one is left out)."""
+        parts = [s for s in (target_part, binder) if s]
+        request = StructurePredictionInput(
+            sequences=[
+                ProteinInput(id=str(i), sequence=s, msa=None) for i, s in enumerate(parts)
+            ]
+        )
+        raw, _ = prepare_esmfold2_input(request, seed=None)
+        raw.pop("disto_cond", None)
+        raw.pop("disto_cond_mask", None)
+        return raw
+
     def features(binder: str) -> dict[str, torch.Tensor]:
         got = cache.get(binder)
         if got is None:
-            sequences = {s: [str(i)] for i, s in enumerate([target_sequence, binder])}
-            request = StructurePredictionInput(
-                sequences=[
-                    ProteinInput(id=ids, sequence=s, msa=None)
-                    for s, ids in sequences.items()
-                ]
-            )
-            raw, _ = prepare_esmfold2_input(request, seed=None)
-            raw.pop("disto_cond", None)
-            raw.pop("disto_cond_mask", None)
+            raw = raw_features(target_sequence, binder)
             got = {k: v.unsqueeze(0).to(device) for k, v in raw.items()}
             if len(cache) > 4096:
                 cache.clear()
@@ -492,6 +497,13 @@ def ef2inv_setup(
         return got
 
     letters = np.array(list(AA_ALPHABET))
+
+    if graph:
+        return _ef2inv_graph_setup(
+            nets=nets, lm=lm, target_sequence=target_sequence, chain_data=chain_data,
+            binder_length=binder_length, seed=seed, device=device, notes=notes,
+            raw_features=raw_features, features=features,
+        )
 
     def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:
         del feats  # the features follow the sequence
@@ -524,6 +536,120 @@ def ef2inv_setup(
         loop, list(spec.stages), None, None, target_sequence, False, notes,
         keep=[nets, lm, contexts],
     )
+
+
+def _ef2inv_graph_setup(
+    *,
+    nets: list[torch.nn.Module],
+    lm: torch.nn.Module,
+    target_sequence: str,
+    chain_data: dict[str, Any],
+    binder_length: int,
+    seed: int,
+    device: torch.device,
+    notes: list[str],
+    raw_features: Callable[[str, str], dict[str, torch.Tensor]],
+    features: Callable[[str], dict[str, torch.Tensor]],
+) -> Setup:
+    """ef2inv's whole step as one CUDA graph: features built on the device, distogram only.
+
+    See :mod:`foldjet.design.ef2inv_static`. The replicates share one live model: the
+    drawn replicate's weights are copied into the first one's storage before the replay
+    (``swap_models``), and the structure + confidences of the best step are produced once
+    per design, by upstream's whole forward, in ``judge``.
+    """
+    from foldjet.design import ef2inv  # noqa: PLC0415
+    from foldjet.design.ef2inv_static import StaticComplex  # noqa: PLC0415
+    from foldjet.design.hallucination.spec import AA_ALPHABET, StepValues  # noqa: PLC0415
+    from foldjet.design.readout import Prediction  # noqa: PLC0415
+
+    live_net = nets[0]
+    complex_ = StaticComplex(
+        live_net,
+        target_sequence=target_sequence,
+        binder_length=binder_length,
+        letters=AA_ALPHABET,
+        featurize=raw_features,
+        device=device,
+    )
+    _mark("ef2.static_tables")
+
+    # the replicates' weights, held next to the live model and copied into it
+    live_params = _own_tensors(live_net)
+    stash = [[tensors[name] for name in live_params] for tensors in map(_own_tensors, nets)]
+    live_list = [live_params[name] for name in live_params]
+    held = {"index": 0}
+
+    def select(chosen: list[int]) -> None:
+        index = chosen[0]
+        if index != held["index"]:
+            with torch.no_grad():
+                torch._foreach_copy_(live_list, stash[index])  # noqa: SLF001
+            held["index"] = index
+
+    def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:
+        del feats
+        logits = complex_.distogram(soft_sequence, num_recycles)
+        return Prediction(distogram_logits=logits[0].float())
+
+    spec = dataclasses.replace(
+        spec_for("ef2inv"), model_count=len(nets), num_models=1,
+        sample_models=len(nets) > 1,
+    )
+    loop = Hallucination(
+        fold, {}, spec=spec,
+        target_aatype=torch.as_tensor(chain_data["aatype"], device=device),
+        binder_len=binder_length, seed=seed, device=device, dtype=torch.float32,
+        extra_gradients=ef2inv.pseudo_perplexity_gradient(lm),
+        select_models=select if len(nets) > 1 else None,
+        swap_models=len(nets) > 1,
+    )
+    predictor = ef2inv.predictor(live_net, num_sampling_steps=1, seed=seed)
+
+    def judge(trajectory: Trajectory) -> Trajectory:
+        """The best step's structure and confidences: upstream's whole forward, once."""
+        best = loop.best or loop.last
+        step = int(best["step"])
+        row = trajectory.log[step]
+        select(row.models)
+        values = StepValues(step=float(step), soft=row.soft, temp=row.temp,
+                            hard=row.hard, lr_scale=1.0)
+        with torch.no_grad():
+            seq = loop.sequence(best["params"], values)
+            index = seq["pseudo"].argmax(-1)
+            binder = "".join(np.array(list(AA_ALPHABET))[index.cpu().numpy()])
+            out = predictor(
+                features(binder),
+                soft_sequence=loop.full_sequence(seq["pseudo"]),
+                num_recycles=loop.num_recycles,
+            )
+        trajectory.positions = out.positions
+        if out.plddt is not None:
+            trajectory.plddt = out.plddt
+            trajectory.final_plddt = round(float(out.plddt[-binder_length:].mean()), 2)
+        return trajectory
+
+    def connect() -> Any:
+        return ef2inv.connect(live_net, backend="auto")
+
+    notes.append(
+        "whole step is one CUDA graph: binder atoms and ESM-C input built on the device, "
+        "distogram only; structure + confidences of the best step once per design"
+    )
+    _mark("ef2.graph_ready")
+    return Setup(
+        loop, list(spec.stages), connect, judge, target_sequence, True, notes,
+        keep=[nets, lm, complex_],
+    )
+
+
+def _own_tensors(net: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """A replicate's own parameters and buffers (the shared ESM-C is not one of them)."""
+    return {
+        name: tensor
+        for name, tensor in (*net.named_parameters(), *net.named_buffers())
+        if not name.startswith("esmc.")
+    }
 
 
 def _unwrap_checkpoints(model: torch.nn.Module) -> int:
