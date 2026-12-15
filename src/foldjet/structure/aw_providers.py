@@ -314,3 +314,19 @@ def _parser() -> dict[str, Any]:
     from foldjet.structure import aw_prep as M  # noqa: PLC0415
 
     return {"parse": M.parse, "parse_atom_array": M.parse_atom_array}
+
+
+def _transform_ns(*names: str):  # noqa: ANN202
+    def ns() -> dict[str, Any]:
+        from foldjet.structure import aw_transforms as M  # noqa: PLC0415
+
+        return {n: getattr(M, n) for n in names}
+
+    return ns
+
+
+provide("atomworks.ml.transforms.base")(_transform_ns("Transform", "Compose", "TransformedDict", "TransformPipelineError", "convert_to_torch"))
+provide("atomworks.ml.transforms._checks")(_transform_ns("check_atom_array_annotation", "check_contains_keys", "check_is_instance",
+                                                         "check_nonzero_length", "check_atom_array_has_bonds"))
+provide("atomworks.ml.utils.geometry")(_transform_ns("random_rigid_augmentation", "get_random_rots"))
+provide("atomworks.ml.transforms.dssp")(_transform_ns("SSEnum"))

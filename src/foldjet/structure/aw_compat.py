@@ -20,6 +20,7 @@ import importlib.abc
 import importlib.machinery
 import sys
 import types
+import typing
 from collections.abc import Callable
 from typing import Any
 
@@ -59,8 +60,8 @@ class _StubMeta(abc.ABCMeta):
             raise AttributeError(name)
         return make_stub(f"{cls.__stub_name__}.{name}")
 
-    def __or__(cls, other: Any) -> Any:  # noqa: ANN401 - annotations like ``X | None``
-        return Any
+    def __or__(cls, other: Any) -> Any:  # noqa: ANN401 - annotations like ``X | None``, isinstance checks
+        return typing.Union[cls, other]  # noqa: UP007
 
     __ror__ = __or__
 
