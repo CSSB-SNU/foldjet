@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -84,6 +85,20 @@ def _warm_the_card(device: str) -> threading.Thread | None:
     thread = threading.Thread(target=warm, name="foldjet-warm", daemon=True)
     thread.start()
     return thread
+
+
+#: Per model: is `--deterministic` on without being asked (docs/guides/DESIGN_SEED.md section 7.1).
+_DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
+    # pxdesign: run-to-run identical only with it (0 of 4 repeats without, 4 of 4 with), but +17 %
+    # whole-command at N=64; rfd4, bindcraft, boltzdesign1, boltzgen: identical without it,
+    # +10 to +17 % with it (boltzgen: 0 %); ef2inv: see DESIGN_SEED.md section 7.1.
+    "pxdesign": False,
+    "boltzgen": False,
+    "rfd4": False,
+    "bindcraft": False,
+    "boltzdesign1": False,
+    "ef2inv": False,
+}
 
 
 @click.group("design")
@@ -885,11 +900,13 @@ def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -
 )
 @click.option("--seed", default=0, show_default=True, type=int)
 @click.option(
-    "--deterministic",
-    is_flag=True,
+    "--deterministic/--no-deterministic",
+    default=None,
+    show_default=True,
+    envvar="FOLDJET_DETERMINISTIC",
     help=(
         "torch deterministic algorithms + the cuBLAS workspace setting: the same "
-        "--seed gives the same designs bit for bit in bf16 too (slower; off by default)."
+        "--seed gives the same designs bit for bit in bf16 too (see docs/guides/DESIGN_SEED.md for the cost)."
     ),
 )
 @click.option(
@@ -944,7 +961,7 @@ def generate_command(
     out: Path | None,
     num: int,
     seed: int,
-    deterministic: bool,
+    deterministic: bool | None,
     engine: str,
     backend: str,
     graph: bool,
@@ -971,6 +988,8 @@ def generate_command(
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
     from foldjet.design import generation
+    if deterministic is None:
+        deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
     try:
         row = generation.spec_for(model)
@@ -1280,8 +1299,16 @@ def binder_command(
     "--dry-run", is_flag=True, help="Print the procedure even when --target is given."
 )
 @click.option("--json", "as_json", is_flag=True, help="Print the procedure as JSON.")
+@click.option(
+    "--deterministic/--no-deterministic",
+    default=None,
+    show_default=True,
+    envvar="FOLDJET_DETERMINISTIC",
+    help="torch deterministic algorithms + the cuBLAS workspace setting for the run.",
+)
 def hallucinate_command(
     *,
+    deterministic: bool | None,
     model: str,
     settings: Path | None,
     binder_length: int,
@@ -1321,9 +1348,12 @@ def hallucinate_command(
     :func:`foldjet.design.ef2inv.predictor`, :func:`foldjet.design.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
+    if deterministic is None:
+        deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
     if target is not None and not dry_run:
         return _hallucinate_designs(
             model=model,
+            deterministic=deterministic,
             target=target,
             chain=chain,
             weights=weights,
@@ -1445,6 +1475,7 @@ def _hallucinate_designs(
     settings: Path | None,
     binder_length: int,
     seed: int,
+    deterministic: bool,
     num_designs: int,
     graph: bool,
     recycles: int,
@@ -1469,6 +1500,12 @@ def _hallucinate_designs(
     if model == "boltzdesign1" and (len(weights) != 1 or ccd is None):
         message = "boltzdesign1 needs --weights (Boltz-1 .ckpt) and --ccd (ccd.pkl)"
         raise click.UsageError(message)
+
+    from foldjet.utils import seed as seeding
+
+    held = contextlib.ExitStack()
+    held.enter_context(seeding.seed_context(None, deterministic=deterministic))
+    click.get_current_context().call_on_close(held.close)
 
     marks = {"entry": time.time()}
     from foldjet.design.hallucination.designs import DesignWriter, run_designs

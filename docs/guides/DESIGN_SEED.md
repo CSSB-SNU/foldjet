@@ -191,7 +191,7 @@ MPNN on the RTX 5090 and the A5000 (section 6).
 | MPNN sample (patched 06+07) | identical | identical | none |
 
 
-### 7.1 `--deterministic` (opt-in)
+### 7.1 `--deterministic` (opt-in per model; every default is currently off)
 
 Without it, a same-seed run in bf16 is not bit-reproducible on a GPU, upstream included:
 PXDesign's `seed_everything(seed, deterministic=False)` seeds every stream, and the
@@ -216,6 +216,29 @@ ESMFold2, plain and engine) is bit-identical in the same process and in two proc
 0.04-0.26, even for two gradients from the same logits). No op warned under `warn_only`, so
 the difference is cuBLAS's own scheduling, not an engine kernel. The AF2 design step
 (port arm) is bit-identical without the flag, same process and two processes.
+
+#### Default decision (measured 2026-12-15, H100, `seed-unify2`)
+
+`--deterministic/--no-deterministic` (and `FOLDJET_DETERMINISTIC=0|1`) is on `design generate` and
+`design hallucinate`; the default per model is the table `_DETERMINISTIC_BY_DEFAULT` in `design/cli.py`. The rule: on only
+if the cost is at most 3 % and it makes a same-seed rerun identical where it was not. Whole-command wall time,
+5 interleaved off/on repeats each, same seed; "identical" = the 4 reruns are byte-identical to the first (structure files,
+`.npz`; `_entry.time`/paths/`seconds` ignored).
+
+| command | off: median s (spread) | on: median s (spread) | cost | identical off | identical on | default |
+|---|---|---|---|---|---|---|
+| pxdesign, N=64, 200 steps | 17.55 (14 %) | 20.48 (3 %) | +16.7 % | 0 of 4 | 4 of 4 | off |
+| rfd4, `--num 8` | 51.65 (3.5 %) | 56.89 (18 %) | +10 % | 4 of 4 | 4 of 4 | off |
+| boltzgen, design step, 4 designs | 18.38 (6 %) | 18.26 (7 %) | -0.7 % | 4 of 4 | 4 of 4 | off (no gain) |
+| bindcraft, N=1 | 32.87 (5 %) | 37.45 (1 %) | +13.9 % | 4 of 4 | 4 of 4 | off |
+| boltzdesign1, N=1 | 152 (2 %) | 180 (2 %) | +17 % (4 + 3 runs; job hit its time limit) | 3 of 3 | 3 of 3 | off |
+| ef2inv, N=1 | 113.4 (11 %) | 119.1 (13 %) | +5.0 % (min to min +9 %) | 0 of 4 | 4 of 4 | off (borderline) |
+| MPNN sample / score | not measured: ProteinMPNN/LigandMPNN run on the 5090/A5000 only; already bit-identical without the flag (section 6), and `design sample`/`score` have no such flag | | | | | n/a |
+
+Notes: PXDesign's flag also fixes the order of the host `torch.cdist` (the cause of its run-to-run flake); one early rfd4
+first run lost CIFs to a serialization warning, the reruns did not. ef2inv is the one command that gains reproducibility at a
+cost near the limit (+5 % with 11-13 % spread, so 3 % cannot be resolved); flipping any default is one entry in the table.
+BoltzGen was run through `generation.generate` (the driver `design generate boltzgen` calls) because the boltzgen env has no `click`.
 
 ## 8. Patches that apply the contract
 

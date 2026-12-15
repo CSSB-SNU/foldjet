@@ -55,3 +55,16 @@ def test_temporarily_allowed_files_are_clean():
 
 def test_the_old_module_is_gone():
     assert not (DESIGN / "seeding.py").exists()
+
+
+def test_deterministic_is_a_switch_with_a_per_model_default():
+    from foldjet.design import cli
+
+    assert set(cli._DETERMINISTIC_BY_DEFAULT) >= {  # noqa: SLF001
+        "pxdesign", "boltzgen", "rfd4", "bindcraft", "boltzdesign1", "ef2inv"
+    }
+    for name in ("generate", "hallucinate"):
+        option = next(p for p in cli.design.commands[name].params if p.name == "deterministic")
+        assert option.secondary_opts == ["--no-deterministic"]
+        assert option.envvar == "FOLDJET_DETERMINISTIC"
+        assert option.default is None
