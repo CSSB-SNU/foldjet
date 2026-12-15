@@ -49,7 +49,7 @@ class ConnectionType(enum.Enum):
     Covale = 1
     Disulf = 2
     Hydrog = 3
-    Metalc = 4
+    MetalC = 4
 
 
 class Asu(enum.Enum):
@@ -442,15 +442,11 @@ class Connection:
 
 # ----------------------------------------------------------------------------- one-letter codes
 def one_letter_code(names) -> str:
-    """``gemmi.one_letter_code``: tabulated letters, ``(NAME)`` for non-standard residues."""
+    """``gemmi.one_letter_code``: the tabulated letter of a standard residue, ``X`` for anything else."""
     out = []
     for n in names:
         info = find_tabulated_residue(n)
-        c = info.one_letter_code
-        if info.found() and c != " ":
-            out.append(c.upper() if (info.is_standard() or True) else c)
-        else:
-            out.append(f"({n})")
+        out.append(info.one_letter_code if info.found() and info.is_standard() else "X")
     return "".join(out)
 
 

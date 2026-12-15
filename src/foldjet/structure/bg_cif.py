@@ -435,8 +435,8 @@ class NativeBlock(Block):
         return names, cached
 
     def _decode(self, category: str, item: str) -> list[str]:
-        strings = self._native.strings(category, item)
-        return [_raw(s) for s in strings.tolist()]
+        strings = column_strings(self._native, category, item)
+        return [_raw(s) for s in strings]
 
     def _split(self, tag: str) -> tuple[str, str]:
         cat, _, item = tag.lstrip("_").partition(".")
@@ -500,3 +500,15 @@ def read_string(text: str) -> Document:
     doc = Document()
     doc.blocks.append(NativeBlock(native, native.name))
     return doc
+
+
+def column_strings(native, category: str, item: str):
+    """Decoded text of one column of a native block, interned correctly (see ``fjstruct_bg.cpp``)."""
+    from foldjet.structure.bg_native import intern_spans  # noqa: PLC0415
+
+    ids, table = intern_spans(native._buf.address, native.spans(category, item))
+    if not table:
+        return []
+    import numpy as np  # noqa: PLC0415
+
+    return np.array(table, dtype=object)[ids].tolist()
