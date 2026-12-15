@@ -191,6 +191,24 @@ class Fold:
         return one
 
 
+def _normalise(fold: "Fold") -> None:
+    """Every tensor of ``fold`` as a normal tensor: Lightning predicts under ``inference_mode`` and the engine keys its hoisted tables on version
+    counters, which an inference tensor has not ("Inference tensors do not track version counter" made upstream disable its fast sampler for the
+    rest of the run and fall back to the stock one: the whole of the diffusion-ON pipeline slowdown)."""
+
+    def fix(t):
+        return t.clone() if torch.is_tensor(t) and t.is_inference() else t
+
+    for field in dataclasses.fields(fold):
+        value = getattr(fold, field.name)
+        if torch.is_tensor(value):
+            setattr(fold, field.name, fix(value))
+        elif field.name == "segments":
+            setattr(fold, field.name, type(value)(*(fix(t) for t in value)))
+        elif field.name == "sources":
+            fold.sources = {k: fix(v) for k, v in value.items()}
+
+
 class EngineStep:
     """The engine's ``forward_fast_step`` for one ``DiffusionModule`` and the conditioning that feeds it."""
 
@@ -225,6 +243,9 @@ class EngineStep:
     # -- the per-fold state -------------------------------------------------------------------------------------------
     def prepare(self, raw: dict, feats: dict, dc: dict) -> Fold:
         """The :class:`Fold` of one sampling call: ``raw`` the conditioning's un-projected pairs (``{name: (bias, pair)}``)."""
+        import time
+
+        t0 = time.perf_counter()
         from foldjet_engine.modules.boltz_step_rows import token_segments
 
         def pair(name: str, bias: torch.Tensor, pad: int = 0) -> torch.Tensor:
@@ -253,8 +274,12 @@ class EngineStep:
             cond32=dc["c"][:1],
             sources={name: raw[name][1] for name in ("token_trans_proj_z", "atom_enc_proj_z", "atom_dec_proj_z")},
         )
+        _normalise(fold)
         self.fold = fold
         self._pos = None
+        if os.environ.get("FOLDJET_BG_TRACE"):
+            torch.cuda.synchronize()
+            print(f"BGTRACE prepare tokens={n_tok} atoms={int(feats['atom_pad_mask'].shape[-1])} {time.perf_counter() - t0:.3f}s", flush=True)
         return fold
 
     def _weights(self):
@@ -427,7 +452,14 @@ def connected_step(model, *, backend: str) -> Iterator[EngineStep | None]:
         # sampling call runs outside that mode (still without grad, as upstream's fast path requires)
         with torch.inference_mode(False), torch.no_grad(), _capture.static_weights(), _capture.static_inputs():
             try:
-                return sample_fast(*args, **kwargs)
+                import time as _t
+
+                t0 = _t.perf_counter()
+                out = sample_fast(*args, **kwargs)
+                if os.environ.get("FOLDJET_BG_TRACE"):
+                    torch.cuda.synchronize()
+                    print(f"BGTRACE sample steps={step.steps} {_t.perf_counter() - t0:.3f}s", flush=True)
+                return out
             except Exception:  # upstream falls back to its stock sampler on this; say why
                 import traceback  # noqa: PLC0415
 
