@@ -498,7 +498,8 @@ def _engine_forward(
     def forward(s, z, mask, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs
         residue = connector.residue_mask(pair_mask, defer=True)
-        connector._note((residue != (mask > 0)).any())  # noqa: SLF001  (read by check_masks when the connection ends: no host wait here)
+        if not torch.cuda.is_current_stream_capturing():
+            connector._note((residue != (mask > 0)).any())  # noqa: SLF001  (read by check_masks when the connection ends: no host wait here)
         length, dtype = z.shape[1], z.dtype
         if torch.is_grad_enabled() and stack.training:
             # the single attention's pair-norm offset: absorbed by the softmax, its gradient is exactly zero (see ABSORBED); routed so the leaf has one
@@ -1004,7 +1005,8 @@ def _conditioning_forward(upstream: torch.nn.Module, names: Sequence[str]):  # n
         return inner(x, name, use_kernels=use_kernels)
 
     def forward(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
-        if not _engaged(upstream):
+        # not tied to grad mode: boltzgen.yaml checkpoints the conditioning, whose first forward runs under no_grad
+        if not (upstream.training and not torch.compiler.is_compiling()):
             return original(*args, **kwargs)
         upstream._run_proj_list = passthrough  # noqa: SLF001
         try:
@@ -1094,6 +1096,11 @@ def connect_training(  # noqa: C901
     conditioning = model.diffusion_conditioning
     start = len(_PACKED)
     wanted = set(DIFFUSION_PARTS if parts is None else parts)
+    # the H100 atom blocks take a 16-wide atom pair (the small model's atom_z); a model with another width
+    # (boltzgen.yaml: 12) keeps its atom encoder / decoder on upstream's own
+    atom_z = int(conditioning.atom_enc_proj_z[0][1].weight.shape[1])
+    if atom_z != 16:
+        wanted -= {"atom_encoder", "atom_decoder"}
     table = [
         p for p in _training_parts(conditioning, compute_dtype) if p.name in wanted
     ]
@@ -1253,6 +1260,56 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
     finally:
         for layer, original in originals:
             layer.forward = original
+
+
+@contextlib.contextmanager
+def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """Every fp32 ``nn.LayerNorm`` call of ``model`` on the engine's LayerNorm kernels, for the duration.
+
+    The trunk's pair stack (Miniformer layers, the transitions, the token-distance and
+    template modules) normalises the fp32 ``[N, N, 128]`` pair many times a step; torch's
+    kernel takes 80 us a call forward and 180 us for the affine gradients, a third of the
+    step's GPU time on the small configuration. The engine's LayerNorm (fp32 statistics,
+    forward and backward, the affine gradients without atomics) takes the same input and
+    returns the same dtype. Its ``weight`` / ``bias`` ARE the module's own ``Parameter``
+    objects. A bf16 input (which autocast would normalise to an fp32 output) and a
+    non-CUDA input run torch's own.
+    """
+    from foldjet_engine.modules.norm import LayerNorm as EngineLayerNorm  # noqa: PLC0415
+
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    patched: list[tuple[torch.nn.Module, Any]] = []
+    stats = {"modules": 0, "engine": 0, "upstream": 0}
+    for module in model.modules():
+        if (
+            type(module) is not torch.nn.LayerNorm
+            or len(module.normalized_shape) != 1
+            or module.weight is None
+        ):
+            continue
+        engine = EngineLayerNorm(
+            module.normalized_shape, eps=module.eps, bias=module.bias is not None, backend=backend
+        )
+        engine._parameters["weight"] = module.weight  # noqa: SLF001
+        if module.bias is not None:
+            engine._parameters["bias"] = module.bias  # noqa: SLF001
+        original = module.forward
+
+        def forward(x, engine=engine, original=original):  # noqa: ANN001, ANN202
+            if x.is_cuda and x.dtype == torch.float32:
+                stats["engine"] += 1
+                return engine(x)
+            stats["upstream"] += 1
+            return original(x)
+
+        module.forward = forward
+        patched.append((module, original))
+        stats["modules"] += 1
+    try:
+        yield stats
+    finally:
+        for module, original in patched:
+            module.forward = original
 
 
 @contextlib.contextmanager

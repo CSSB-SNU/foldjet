@@ -515,7 +515,7 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
         module.forward = runner.original
 
 
-def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, state: dict) -> Any:  # noqa: ANN401
+def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, state: dict, fast: bool = False) -> Any:  # noqa: ANN401, PLR0913
     """A callback that connects the engine / the graph once Lightning has put the model on the device."""
     import torch
 
@@ -535,8 +535,24 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                         compute_dtype=torch.bfloat16 if dtype == "bf16" else None,
                     )
                 )
+            if engine and fast:
+                # the rest of the step: the MSA module's OPM / pair-weighted averaging, the pair stack's LayerNorms,
+                # smooth-LDDT, the recycling passes from CUDA graphs
+                if hasattr(module, "msa_module"):
+                    state["msa"] = self.stack.enter_context(boltzgen.connect_msa(module, backend=backend))
+                state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
+                state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
+                state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
+
+        def on_train_start(self, trainer, module) -> None:  # noqa: ANN001
+            if engine and fast:
+                # after Lightning has built the optimiser and the EMA callback has its weights
+                boltzgen.fast_optimizer(trainer.optimizers[0])
+                for callback in trainer.callbacks:
+                    if type(callback).__name__ == "EMA":
+                        boltzgen.fast_ema(callback)
 
         def on_after_backward(self, trainer, module) -> None:  # noqa: ANN001
             if engine:
@@ -582,6 +598,7 @@ def train(  # noqa: PLR0913
     dtype: str = "tf32",
     seed: int = 0,
     timer_skip: int = 2,
+    fast: bool = True,
 ) -> dict[str, Any]:
     """Run upstream's ``Training`` task for ``cfg``; returns what the step timer saw."""
     import hydra
@@ -593,7 +610,7 @@ def train(  # noqa: PLR0913
     callbacks = [timer]
     if engine or graph:
         callbacks.append(
-            _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state)
+            _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state, fast=fast)
         )
     task = instantiate(cfg)
     trainer = dict(task.trainer or {})
@@ -617,6 +634,13 @@ def train(  # noqa: PLR0913
             "off": runner.off,
         },
         moved=state.get("moved"),
+        recycle_graphs={
+            k: {"captures": v.captures, "replays": v.replays, "eager": v.fallbacks, "off": v.off}
+            for k, v in (state.get("recycle_graphs") or {}).items()
+        },
+        msa=state.get("msa"),
+        loss_calls=state.get("loss"),
+        layernorm=state.get("layernorm"),
         peak_gib=torch.cuda.max_memory_allocated() / 2**30,
     )
     return summary

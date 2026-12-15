@@ -436,9 +436,11 @@ def residue_mask(pair_mask: torch.Tensor, *, defer: bool = False) -> torch.Tenso
     residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
     outer = residue[:, :, None] & residue[:, None, :]
     if defer:
-        _note((outer != (pair_mask > 0)).any())
+        if not torch.cuda.is_current_stream_capturing():
+            _note((outer != (pair_mask > 0)).any())
         return residue
     if not torch.equal(outer, pair_mask > 0):
+    if not torch.cuda.is_current_stream_capturing() and not torch.equal(outer, pair_mask > 0):
         msg = (
             "the engine blocks take a [B, L] residue mask; this call's pair mask "
             f"{tuple(pair_mask.shape)} is not the outer product of one"
