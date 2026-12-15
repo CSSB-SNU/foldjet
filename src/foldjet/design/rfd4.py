@@ -114,6 +114,11 @@ def lengths_for_this_gpu() -> tuple[int, ...]:
 #: that graph instead of capturing (or replaying) one of its own.
 _INSIDE_STEP_GRAPH = False
 
+#: Set by a sampling loop (rfd4_sampler): the ``id``s of the batch tensors it edits in place;
+#: every other tensor it hands to the network runner twice is not copied twice.
+#: ``None``: copy everything at every call.
+CHANGING_LEAVES: frozenset[int] | None = None
+
 #: True while the sampling network call is replayed from a graph (``engine_trunk``).
 NETWORK_GRAPHS = False
 
@@ -193,6 +198,7 @@ class NetworkRunner:
         self.graphs: dict = {}
         self.calls = 0
         self._pool = None
+        self._last: dict = {}
 
     @staticmethod
     def _layout(leaves: list, spec: object) -> tuple:
@@ -229,7 +235,21 @@ class NetworkRunner:
             self.graphs[key] = self._capture(leaves, spec)
         graph, buffers, outputs, hosted = self.graphs[key]
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
-        copy_into(buffers, tensors)
+        volatile = CHANGING_LEAVES
+        if volatile is None:
+            copy_into(buffers, tensors)
+        else:
+            # a sampling loop that replaces, never edits in place, the tensors of a design's
+            # batch (the ones it does edit are named): a tensor this graph already holds a
+            # copy of is not copied again
+            last = self._last.get(key)
+            todo = [
+                i
+                for i, tensor in enumerate(tensors)
+                if last is None or last[i] is not tensor or id(tensor) in volatile
+            ]
+            copy_into([buffers[i] for i in todo], [tensors[i] for i in todo])
+            self._last[key] = tensors
         # the features no graph can hold, as upstream draws them
         for module, held in hosted:
             held.copy_(module(batch))

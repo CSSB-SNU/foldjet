@@ -227,6 +227,7 @@ def fused_sampler() -> Iterator[None]:
                             bundle = _BUNDLES[key] = _Bundle(self, x, nn_out, flow_emit_masks)
                         bundle.fm = self
                         bundle.load(x, flow_emit_masks)
+                        rfd4.CHANGING_LEAVES = frozenset(id(v) for v in (*bundle.x.values(), *bundle.t.values()))
                     bundle.take(nn_out)
                     for i, dm in enumerate(modes):
                         bundle.t[dm].copy_(t[dm])
@@ -238,6 +239,7 @@ def fused_sampler() -> Iterator[None]:
                     # the network read ``batch['x_t']`` (the bundle's) before this replay
             finally:
                 RAW_OUTPUTS = False
+                rfd4.CHANGING_LEAVES = None
             x_final = {dm: v.clone() for dm, v in bundle.x.items()}
             insertion = nn_out["insertion"]["logits"].detach() if "insertion" in nn_out and "logits" in nn_out["insertion"] else None
             sequence = nn_out["sequence"]["logits"].detach() if "sequence" in nn_out and "logits" in nn_out["sequence"] else None
