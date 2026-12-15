@@ -163,7 +163,7 @@ class Fold:
     sources: dict = dataclasses.field(default_factory=dict)  # name -> the conditioning's un-projected pair (references, not copies)
     f32: dict = dataclasses.field(default_factory=dict)  # the fp32 stream's operands, made once per fold on first use
 
-    def operands32(self, pad: int) -> dict:
+    def operands32(self, pad: int, rows: bool = False) -> dict:
         """The fp32 stream's pairs and conditioning (the engine's TF32 blocks take every activation in fp32)."""
         if not self.f32:
 
@@ -176,11 +176,12 @@ class Fold:
                 "atom_enc_pair": pair("atom_enc_proj_z"),
                 "atom_dec_pair": pair("atom_dec_proj_z"),
                 "cond": self.cond32.reshape(1, 1, -1, self.cond32.shape[-1]).clone(),
-                "tok": (tok := self.segments.tok.long()),
-                "ok": (tok >= 0).nonzero().flatten(),  # the atoms of a token, listed once (a boolean index would synchronise inside a graph capture)
-                "gate": (tok >= 0)[None, :, None],
-                "safe": tok.clamp(min=0),
             }
+        if rows and "ok" not in self.f32:  # only the all-fp32 step reads these; ``nonzero`` is a host read, kept out of the mixed step's first call
+            self.f32["tok"] = (tok := self.segments.tok.long())
+            self.f32["ok"] = (tok >= 0).nonzero().flatten()  # the atoms of a token, listed once (a boolean index would synchronise inside a graph capture)
+            self.f32["gate"] = (tok >= 0)[None, :, None]
+            self.f32["safe"] = tok.clamp(min=0)
         return self.f32
 
     def cond_for(self, samples: int) -> torch.Tensor:
@@ -246,6 +247,15 @@ class EngineStep:
         import time
 
         t0 = time.perf_counter()
+        _tr = bool(os.environ.get("FOLDJET_BG_TRACE"))
+        _lap: list = []
+
+        def lap(name):
+            if _tr:
+                torch.cuda.synchronize()
+                _lap.append((name, time.perf_counter()))
+
+        lap("start")
         from foldjet_engine.modules.boltz_step_rows import token_segments
 
         def pair(name: str, bias: torch.Tensor, pad: int = 0) -> torch.Tensor:
@@ -261,25 +271,31 @@ class EngineStep:
         pad = connector.pad_to(n_tok, self.tile)
         has = a2t.sum(-1) > 0.5
         tok = torch.where(has, a2t.argmax(-1), torch.full_like(has, -1, dtype=torch.long))
+        lap("prep")
+        _seg = token_segments(tok, n_tok + pad)
+        lap("segments")
         fold = Fold(
             token_pair=pair("token_trans_proj_z", dc["token_trans_bias"], pad),
             atom_enc_pair=pair("atom_enc_proj_z", dc["atom_enc_bias"]),
             atom_dec_pair=pair("atom_dec_proj_z", dc["atom_dec_bias"]),
             token_mask=F.pad(feats["token_pad_mask"].bool(), (0, pad)).contiguous(),
             atom_mask=feats["atom_pad_mask"].bool().contiguous(),
-            segments=token_segments(tok, n_tok + pad),
+            segments=_seg,
             tokens=n_tok,
             q0=dc["q"][0].float().contiguous(),
             cond=dc["c"][:1].to(torch.bfloat16).reshape(1, 1, -1, dc["c"].shape[-1]).contiguous(),
             cond32=dc["c"][:1],
             sources={name: raw[name][1] for name in ("token_trans_proj_z", "atom_enc_proj_z", "atom_dec_proj_z")},
         )
+        lap("build")
         _normalise(fold)
+        lap("normalise")
         self.fold = fold
         self._pos = None
         if os.environ.get("FOLDJET_BG_TRACE"):
             torch.cuda.synchronize()
             print(f"BGTRACE prepare tokens={n_tok} atoms={int(feats['atom_pad_mask'].shape[-1])} {time.perf_counter() - t0:.3f}s", flush=True)
+            print("BGTRACE sections " + " ".join(f"{b[0]}={b[1]-a[1]:.4f}" for a, b in zip(_lap, _lap[1:])), flush=True)
         return fold
 
     def _weights(self):
@@ -302,7 +318,7 @@ class EngineStep:
     # -- the step -----------------------------------------------------------------------------------------------------
     def _call32(self, fold: Fold, s_base, r_noisy, times, a: int, atoms: int, n_tok: int) -> torch.Tensor:
         """The fp32 stream: the residual of every stack, the row ops between them and the conditioning in fp32 (the engine's TF32 blocks)."""
-        ops = fold.operands32(n_tok - fold.tokens)
+        ops = fold.operands32(n_tok - fold.tokens, rows=True)
         score, enc, dec = self.score, self.score.atom_attention_encoder, self.score.atom_attention_decoder
         tok, ok = ops["tok"], ops["ok"]
         s, _ = score.single_conditioner.forward_from_base(times, s_base)
@@ -346,13 +362,33 @@ class EngineStep:
         qo = self.enc(q.view(a, 1, atoms, -1), ce, pe, fold.atom_mask)
         h = F.linear(qo.view(a, atoms, -1).to(torch.bfloat16), wa2t)
         x = pool(h, fold.segments, s_to_a.view(n_tok, -1).contiguous())
-        x = self.token(x.view(a, 1, n_tok, -1), s.to(torch.bfloat16).view(1, 1, n_tok, -1), fold.token_pair, fold.token_mask)
+        hyb = os.environ.get("FJ_TOK_FP32")
+        if hyb:  # experiment: the listed token blocks (``a-b`` or ``i,j``) on the TF32 blocks with an fp32 stream, the rest bf16
+            x = self._token_hybrid(x.view(a, 1, n_tok, -1), s, fold, n_tok, hyb)
+        else:
+            x = self.token(x.view(a, 1, n_tok, -1), s.to(torch.bfloat16).view(1, 1, n_tok, -1), fold.token_pair, fold.token_mask)
         x = F.layer_norm(x.view(a, n_tok, -1), (x.shape[-1],), an_w, an_b, score.a_norm.eps)
         y = F.linear(x, waq)
         q2 = gather(y, fold.segments, qo.view(a, atoms, -1))
         q3 = self._decode(q2.view(a, 1, atoms, -1), fold, ops, a, cd, pd, tf32_atoms)
         self.steps += 1
         return head(q3.view(a, atoms, -1), wg, bw)
+
+    def _token_hybrid(self, x, s, fold: Fold, n_tok: int, spec: str) -> torch.Tensor:
+        """Experiment (``FJ_TOK_FP32``): blocks named in ``spec`` run on the TF32 blocks with an fp32 stream, the others bf16."""
+        pick: set[int] = set()
+        for part in spec.split(","):
+            lo, _, hi = part.partition("-")
+            pick.update(range(int(lo), int(hi or lo) + 1))
+        ops = fold.operands32(n_tok - fold.tokens)
+        s16, s32 = s.to(torch.bfloat16).view(1, 1, n_tok, -1), s.float().view(1, 1, n_tok, -1)
+        x = x.to(torch.bfloat16)
+        for i, block in enumerate(self.token.blocks):
+            if i in pick:
+                x = block(x.float(), s32, ops["token_pair"], fold.token_mask)
+            else:
+                x = block(x.to(torch.bfloat16), s16, fold.token_pair, fold.token_mask)
+        return x.to(torch.bfloat16)
 
     def __call__(self, s_base, r_noisy, times, dit_weights, dit_pb, atom_weights, atom_pack, multiplicity: int = 1) -> torch.Tensor:
         """``DiffusionModule.forward_fast_step``'s contract: the ``r_update`` ``[multiplicity, atoms, 3]`` fp32 of one denoiser step."""
