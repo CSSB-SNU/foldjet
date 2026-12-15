@@ -89,3 +89,20 @@ def test_augment_is_a_rigid_motion_of_the_centred_input():
     d0 = torch.cdist(coords, coords)
     for k in range(3):
         assert torch.allclose(torch.cdist(out[k], out[k]), d0, atol=1e-2)
+
+
+def test_rigid_align_matches_protenix_kabsch():
+    from protenix.metrics.rmsd import weighted_rigid_align
+
+    g = torch.Generator().manual_seed(2)
+    x = torch.randn(3, 40, 3, generator=g) * 6
+    target = torch.randn(3, 40, 3, generator=g) * 6 + 2
+    weight = torch.rand(40, generator=g) + 0.1
+    theirs = weighted_rigid_align(x=x, x_target=target, atom_weight=weight, stop_gradient=True)
+    ours = pxdesign_train.rigid_align(x, target, weight)
+    assert torch.allclose(ours, theirs, atol=1e-3)
+    exact = torch.randn(40, 3, generator=g)
+    angle = torch.tensor(0.7)
+    rot = torch.tensor([[angle.cos(), -angle.sin(), 0], [angle.sin(), angle.cos(), 0], [0, 0, 1.0]])
+    moved = exact @ rot.T + torch.tensor([1.0, -2.0, 3.0])
+    assert torch.allclose(pxdesign_train.rigid_align(exact[None], moved[None], torch.ones(40))[0], moved, atol=1e-4)

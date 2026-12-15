@@ -322,6 +322,49 @@ def _tree_copy(dst: Any, src: Any) -> None:  # noqa: ANN401
             _tree_copy(v, src[k])
 
 
+def rigid_align(x: torch.Tensor, x_target: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Weighted Kabsch alignment of ``x`` onto ``x_target`` (Protenix's ``weighted_rigid_align``), without a host read.
+
+    Upstream's ``torch.svd`` + ``det`` path reads a status back to the host and builds a CPU mask, neither of which a
+    CUDA graph can capture. This is Horn's closed form: the rotation is the quaternion of the largest eigenvector of a
+    4 x 4 symmetric matrix, found by repeated squaring of the shifted matrix (pure matmuls, float64, always a proper
+    rotation). ``x``, ``x_target`` ``[..., N, 3]``, ``weight`` ``[N]`` or ``[..., N]``.
+    """
+    dtype = x.dtype
+    a, b = x.double(), x_target.double()
+    w = weight.double().expand(a.shape[:-1])[..., None]
+    total = w.sum(-2, keepdim=True)
+    a = a - (a * w).sum(-2, keepdim=True) / total
+    centre_b = (b * w).sum(-2, keepdim=True) / total
+    b = b - centre_b
+    s = torch.einsum("...ni,...nj->...ij", a * w, b)
+    sxx, sxy, sxz = s[..., 0, 0], s[..., 0, 1], s[..., 0, 2]
+    syx, syy, syz = s[..., 1, 0], s[..., 1, 1], s[..., 1, 2]
+    szx, szy, szz = s[..., 2, 0], s[..., 2, 1], s[..., 2, 2]
+    rows = [
+        [sxx + syy + szz, syz - szy, szx - sxz, sxy - syx],
+        [syz - szy, sxx - syy - szz, sxy + syx, szx + sxz],
+        [szx - sxz, sxy + syx, -sxx + syy - szz, syz + szy],
+        [sxy - syx, szx + sxz, syz + szy, -sxx - syy + szz],
+    ]
+    n = torch.stack([torch.stack(r, dim=-1) for r in rows], dim=-2)
+    scale = n.flatten(-2).norm(dim=-1)[..., None, None].clamp(min=1e-30)
+    m = n / scale + torch.eye(4, dtype=n.dtype, device=n.device)  # PSD: eigenvalues of n / scale lie in [-1, 1]
+    for _ in range(24):
+        m = m @ m
+        m = m / m.flatten(-2).norm(dim=-1)[..., None, None]
+    column = m.norm(dim=-2).argmax(-1)
+    q = torch.gather(m, -1, column[..., None, None].expand(*m.shape[:-2], 4, 1))[..., 0]
+    q = q / q.norm(dim=-1, keepdim=True).clamp(min=1e-30)
+    qw, qx, qy, qz = q.unbind(-1)
+    rot = torch.stack(
+        [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw),
+         2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw),
+         2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)], dim=-1,
+    ).reshape(*q.shape[:-1], 3, 3)
+    return (a @ rot.transpose(-1, -2) + centre_b).to(dtype)
+
+
 @contextlib.contextmanager
 def capturable_scatter() -> Iterator[None]:
     """Protenix's ``scatter_sum`` sizes its output with ``int(index.max())`` (a host read a CUDA graph cannot capture).
@@ -345,11 +388,22 @@ def capturable_scatter() -> Iterator[None]:
             dim_size = seen[key]
         return original(src, index, dim, out, dim_size)
 
+    from protenix.model import loss as protenix_loss
+
+    held = protenix_loss.weighted_rigid_align
+
+    def align(x, x_target, atom_weight, stop_gradient=True):  # noqa: ANN001, ANN202
+        del stop_gradient  # always detached: the aligned label is a constant
+        with torch.no_grad():
+            return rigid_align(x, x_target, atom_weight).detach()
+
     scatter_utils.scatter_sum = scatter_sum
+    protenix_loss.weighted_rigid_align = align
     try:
         yield
     finally:
         scatter_utils.scatter_sum = original
+        protenix_loss.weighted_rigid_align = held
 
 
 class GraphedMicroStep:
