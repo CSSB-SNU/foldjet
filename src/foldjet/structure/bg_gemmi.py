@@ -699,9 +699,26 @@ class Structure:
                 "pdbx_PDB_model_num",
             ],
         )
-        vals = loop.values
-        ent_type = {e.name: e.entity_type for e in self.entities}
-        serial = 0
+        from foldjet.structure.bg_native import format_atom_site  # noqa: PLC0415
+
+        ent_type = {e.name: e.entity_type for e in self.entities}  # noqa: F841
+        names: list[str] = []
+        elems: list[str] = []
+        alts: list[str] = []
+        charges: list[str] = []
+        xs: list[float] = []
+        ys: list[float] = []
+        zs: list[float] = []
+        occ: list[float] = []
+        bfac: list[float] = []
+        res_of_atom: list[int] = []
+        groups: list[str] = []
+        mids: list[str] = []
+        tails: list[str] = []
+        unames: dict[int, str] = {}
+        quoted: dict[str, str] = {}
+        std = {}
+        nres = 0
         for model in self.models:
             mnum = str(model.num)
             for ch in model.chains:
@@ -709,35 +726,44 @@ class Structure:
                 for r in ch.residues:
                     het = r.het_flag
                     if het == "\0":
-                        het = "A" if find_tabulated_residue(r.name).is_standard() else "H"
-                    group = "HETATM" if het == "H" else "ATOM"
-                    rname = q(r.name)
+                        std_r = std.get(r.name)
+                        if std_r is None:
+                            std_r = std[r.name] = find_tabulated_residue(r.name).is_standard()
+                        het = "A" if std_r else "H"
+                    groups.append("HETATM" if het == "H" else "ATOM")
                     asym = q(r.subchain) if r.subchain else "?"
                     ent = q(r.entity_id) if r.entity_id else "?"
                     lseq = "." if r.label_seq is None else str(r.label_seq)
                     ins = "?" if r.seqid.icode == " " else q(r.seqid.icode)
                     aseq = "?" if r.seqid.num is None else str(r.seqid.num)
-                    for a in r.atoms:
-                        serial += 1
+                    mids.append(f"{q(r.name)} {asym} {ent} {lseq} {ins}")
+                    tails.append(f"{aseq} {cname} {mnum}")
+                    atoms = r.atoms
+                    k = len(atoms)
+                    res_of_atom.extend([nres] * k)
+                    nres += 1
+                    for a in atoms:
+                        nm = a.name
+                        qn = quoted.get(nm)
+                        if qn is None:
+                            qn = quoted[nm] = q(nm)
+                        names.append(qn)
+                        el = a.element
+                        u = unames.get(id(el))
+                        if u is None:
+                            u = unames[id(el)] = el.uname()
+                        elems.append(u)
+                        al = a.altloc
+                        alts.append("." if al == "\0" else q(al))
+                        c = a.charge
+                        charges.append("?" if c == 0 else str(c))
                         p = a.pos
-                        vals += [
-                            group,
-                            str(serial),
-                            a.element.uname(),
-                            q(a.name),
-                            "." if a.altloc == "\0" else q(a.altloc),
-                            rname,
-                            asym,
-                            ent,
-                            lseq,
-                            ins,
-                            _fmt_double(p.x),
-                            _fmt_double(p.y),
-                            _fmt_double(p.z),
-                            _fmt_float32(a.occ),
-                            _fmt_float32(a.b_iso),
-                            "?" if a.charge == 0 else str(a.charge),
-                            aseq,
-                            cname,
-                            mnum,
-                        ]
+                        xs.append(p.x)
+                        ys.append(p.y)
+                        zs.append(p.z)
+                        occ.append(a.occ)
+                        bfac.append(a.b_iso)
+        if names:
+            occ32 = np.asarray(occ, np.float32).astype(np.float64)
+            b32 = np.asarray(bfac, np.float32).astype(np.float64)
+            loop.set_raw(format_atom_site((xs, ys, zs), occ32, b32, res_of_atom, names, elems, alts, charges, groups, mids, tails))

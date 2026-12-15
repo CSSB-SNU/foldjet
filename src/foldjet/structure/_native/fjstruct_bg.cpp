@@ -60,3 +60,129 @@ const char* fjbg_intern_str(void* h, size_t i, size_t* len) {
 void fjbg_intern_free(void* h) { delete static_cast<Intern*>(h); }
 
 }  // extern "C"
+
+// ------------------------------------------------------------------------------------------------
+//   fjbg_atom_site: the rows of gemmi's _atom_site loop, formatted the way gemmi 0.7.5 writes them.
+//   coordinates %.9g (double), occupancy / B %g of the float32 value (6 digits); exact decimal ties round away from
+//   zero (glibc rounds them to even, gemmi does not).
+// ------------------------------------------------------------------------------------------------
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+// ``%.{digits}g`` with exact ties away from zero.
+inline void put_g(std::string& out, double v, int digits) {
+  char buf[64];
+  if (v != 0.0 && std::isfinite(v)) {
+    int e10 = static_cast<int>(std::floor(std::log10(std::fabs(v))));
+    int m = digits - 1 - e10;  // scale so that the digit after the last kept one is the first fractional digit
+    if (m >= 0 && m <= 27) {
+      long double w = static_cast<long double>(std::fabs(v));
+      long double p = 1.0L;
+      for (int i = 0; i < m; ++i) p *= 10.0L;
+      w *= p;
+      long double fl = std::floor(w);
+      if (w - fl == 0.5L) {
+        char chk[96];
+        std::snprintf(chk, sizeof chk, "%.40e", v);
+        // mantissa digits: d.dddd...; position digits (0-based) must be '5' and everything after '0'
+        const char* q = chk + (chk[0] == '-' ? 1 : 0);
+        std::string mant;
+        for (; *q && *q != 'e'; ++q)
+          if (*q != '.') mant.push_back(*q);
+        bool tie = static_cast<int>(mant.size()) > digits && mant[digits] == '5';
+        for (size_t i = digits + 1; tie && i < mant.size(); ++i) tie = mant[i] == '0';
+        if (tie) v = std::nextafter(v, v > 0 ? INFINITY : -INFINITY);
+      }
+    }
+  }
+  int n = std::snprintf(buf, sizeof buf, "%.*g", digits, v);
+  out.append(buf, n);
+}
+
+inline const char* next_field(const char* p, const char* end, size_t* len) {
+  const char* s = p;
+  while (p < end && *p != '\x1f') ++p;
+  *len = static_cast<size_t>(p - s);
+  return s;
+}
+
+}  // namespace
+
+extern "C" {
+
+// Blobs hold one field per entry separated by 0x1f.  Per atom: names, elems, alts, charges (n entries each).
+// Per residue: groups ("ATOM"/"HETATM"), mids, tails (nres entries each); res_of_atom gives the residue index.
+// Returns the number of bytes written, or the required size (> cap) when ``out`` is too small.
+size_t fjbg_atom_site(size_t n, size_t nres, const double* x, const double* y, const double* z, const double* occ, const double* b,
+                      const int32_t* res_of_atom, const char* names, size_t names_len, const char* elems, size_t elems_len,
+                      const char* alts, size_t alts_len, const char* charges, size_t charges_len, const char* groups,
+                      size_t groups_len, const char* mids, size_t mids_len, const char* tails, size_t tails_len, int64_t serial0,
+                      char* out, size_t cap) {
+  // split residue fields
+  std::vector<std::pair<const char*, size_t>> g(nres), mid(nres), tail(nres);
+  {
+    const char *pg = groups, *pm = mids, *pt = tails;
+    for (size_t i = 0; i < nres; ++i) {
+      size_t l;
+      const char* s = next_field(pg, groups + groups_len, &l);
+      g[i] = {s, l};
+      pg = s + l + 1;
+      s = next_field(pm, mids + mids_len, &l);
+      mid[i] = {s, l};
+      pm = s + l + 1;
+      s = next_field(pt, tails + tails_len, &l);
+      tail[i] = {s, l};
+      pt = s + l + 1;
+    }
+  }
+  std::string res;
+  res.reserve(n * 120);
+  const char *pn = names, *pe = elems, *pa = alts, *pc = charges;
+  char num[32];
+  for (size_t i = 0; i < n; ++i) {
+    size_t ln, le, la, lc;
+    const char* sn = next_field(pn, names + names_len, &ln);
+    pn = sn + ln + 1;
+    const char* se = next_field(pe, elems + elems_len, &le);
+    pe = se + le + 1;
+    const char* sa = next_field(pa, alts + alts_len, &la);
+    pa = sa + la + 1;
+    const char* sc = next_field(pc, charges + charges_len, &lc);
+    pc = sc + lc + 1;
+    int32_t r = res_of_atom[i];
+    res.append(g[r].first, g[r].second);
+    res.push_back(' ');
+    auto tc = std::to_chars(num, num + sizeof num, serial0 + static_cast<int64_t>(i));
+    res.append(num, tc.ptr - num);
+    res.push_back(' ');
+    res.append(se, le);
+    res.push_back(' ');
+    res.append(sn, ln);
+    res.push_back(' ');
+    res.append(sa, la);
+    res.push_back(' ');
+    res.append(mid[r].first, mid[r].second);
+    res.push_back(' ');
+    put_g(res, x[i], 9);
+    res.push_back(' ');
+    put_g(res, y[i], 9);
+    res.push_back(' ');
+    put_g(res, z[i], 9);
+    res.push_back(' ');
+    put_g(res, occ[i], 6);
+    res.push_back(' ');
+    put_g(res, b[i], 6);
+    res.push_back(' ');
+    res.append(sc, lc);
+    res.push_back(' ');
+    res.append(tail[r].first, tail[r].second);
+    res.push_back('\n');
+  }
+  if (res.size() <= cap) std::memcpy(out, res.data(), res.size());
+  return res.size();
+}
+
+}  // extern "C"

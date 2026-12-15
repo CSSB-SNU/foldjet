@@ -51,20 +51,51 @@ class Pair:
         self.value = value
 
 
-class Loop:
-    """A ``loop_``: ``tags`` and a flat row-major ``values`` list."""
+_TOKEN = re.compile(r"""'[^']*'(?=\s)|"[^"]*"(?=\s)|\S+""")
 
-    __slots__ = ("tags", "values")
+
+class Loop:
+    """A ``loop_``: ``tags`` and a flat row-major ``values`` list.
+
+    A loop built by the native formatter keeps its rows as one preformatted text block (``raw``) and only splits it
+    into ``values`` if someone reads or edits the values.
+    """
+
+    __slots__ = ("_raw", "_values", "tags")
 
     def __init__(self, tags: list[str] | None = None) -> None:
         self.tags: list[str] = list(tags or [])
-        self.values: list[str] = []
+        self._values: list[str] = []
+        self._raw: str | None = None
+
+    @property
+    def values(self) -> list[str]:
+        if self._raw is not None:
+            self._values = _TOKEN.findall(self._raw.replace("\n", " \n ").replace(" \n ", " "))
+            self._raw = None
+        return self._values
+
+    @values.setter
+    def values(self, v: list[str]) -> None:
+        self._raw = None
+        self._values = v
+
+    def set_raw(self, text: str) -> None:
+        """Rows as preformatted text, one row per line, values separated by one space."""
+        self._raw = text
+        self._values = []
+
+    @property
+    def is_empty(self) -> bool:
+        return self._raw is None and not self._values
 
     def width(self) -> int:
         return len(self.tags)
 
     def length(self) -> int:
-        return len(self.values) // len(self.tags) if self.tags else 0
+        if self._raw is not None:
+            return self._raw.count("\n")
+        return len(self._values) // len(self.tags) if self.tags else 0
 
     def val(self, row: int, col: int) -> str:
         return self.values[row * len(self.tags) + col]
@@ -99,7 +130,8 @@ class Loop:
     def add_columns(self, new_tags: list[str], value: str = ".") -> None:
         n = self.length()
         w = len(self.tags)
-        rows = [self.values[r * w : (r + 1) * w] + [value] * len(new_tags) for r in range(n)]
+        vals = self.values
+        rows = [vals[r * w : (r + 1) * w] + [value] * len(new_tags) for r in range(n)]
         self.tags += list(new_tags)
         self.values = [v for r in rows for v in r]
 
@@ -335,17 +367,20 @@ def _write_items(items: list[Item], out: list[str]) -> None:
             prev_cat, prev_was_pair = cat, True
         else:
             loop = it.loop
-            if not loop.values:
+            if loop.is_empty:
                 out.append("\n")
                 prev_cat, prev_was_pair = None, False
                 continue
             out.append("\nloop_\n")
             for t in loop.tags:
                 out.append(t + "\n")
-            w = len(loop.tags)
-            vals = loop.values
-            for r in range(0, len(vals), w):
-                out.append(" ".join(vals[r : r + w]) + "\n")
+            if loop._raw is not None:
+                out.append(loop._raw)
+            else:
+                w = len(loop.tags)
+                vals = loop._values
+                for r in range(0, len(vals), w):
+                    out.append(" ".join(vals[r : r + w]) + "\n")
             prev_cat, prev_was_pair = None, False
 
 
