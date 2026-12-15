@@ -246,6 +246,35 @@ class _Decode:
         self.position = torch.zeros((1,), dtype=torch.int64, device=device)
         self.graph: torch.cuda.CUDAGraph | None = None
 
+    def load(
+        self,
+        encoded: EncodedMPNN,
+        *,
+        native: torch.Tensor,
+        designable: torch.Tensor,
+        bias: torch.Tensor,
+    ) -> None:
+        """Put other backbones' tensors into the buffers a captured graph reads.
+
+        Every tensor a step touches keeps its address, so a graph captured for one set of
+        backbones replays for the next of the same padded length and width. Row ``r`` of
+        each argument is the data of the backbone sequence ``r`` belongs to.
+        """
+        for name in (
+            "node_states",
+            "edge_states",
+            "neighbor_indices",
+            "residue_mask",
+            "edge_mask",
+        ):
+            getattr(self.encoded, name).copy_(getattr(encoded, name))
+        self.native.copy_(native)
+        self.designable.copy_(designable)
+        self.bias.copy_(bias)
+        nodes = self.encoded.node_states.float()
+        for table, step in zip(self.encoder_table, self.projection, strict=True):
+            table.copy_(step.encoder_term(nodes))
+
     def restart(
         self, order: torch.Tensor, gumbel: torch.Tensor | None = None
     ) -> None:

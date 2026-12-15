@@ -21,18 +21,31 @@ from __future__ import annotations
 import contextlib
 import os
 import pickle
+import signal
+import struct
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-    from pathlib import Path
+    from collections.abc import Callable, Iterator, Sequence
 
     from foldjet.design.structure import Structure
 
 
+def read_backbone(path: str | Path) -> Structure:
+    """THE function every backbone is read through (single call, helpers, fallbacks).
+
+    Kept as the one place the structure reader is named, so a native reader can replace
+    ``read_structure`` here without touching the batching or the commands.
+    """
+    from foldjet.design.structure import read_structure
+
+    return read_structure(path)
+
+
 def start(path: str | Path) -> Callable[[], Structure]:
     """Begin reading ``path``; the returned callable yields the Structure (waiting for the helper if needed)."""
-    from foldjet.design.structure import read_structure
+    read_structure = read_backbone
 
     def in_process() -> Structure:
         return read_structure(path)
@@ -79,3 +92,141 @@ def start(path: str | Path) -> Callable[[], Structure]:
             return in_process()
 
     return collect
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Many backbones: the same fork, a few helpers, the reads running ahead of the card.
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+class ReadError(Exception):
+    """A backbone that could not be read; the message is the reader's own."""
+
+
+_HEADER = struct.Struct("<Q")
+#: Bytes a helper's pipe may hold before the helper waits for the parent (Linux only).
+_PIPE_BYTES = 4 << 20
+
+
+def _send(sink: int, message: object) -> None:
+    payload = pickle.dumps(message, protocol=pickle.HIGHEST_PROTOCOL)
+    view = memoryview(_HEADER.pack(len(payload)) + payload)
+    while view:
+        view = view[os.write(sink, view) :]
+
+
+def _receive(source: int) -> object | None:
+    def exactly(count: int) -> bytes | None:
+        chunks: list[bytes] = []
+        while count:
+            piece = os.read(source, min(count, 1 << 20))
+            if not piece:
+                return None
+            chunks.append(piece)
+            count -= len(piece)
+        return b"".join(chunks)
+
+    head = exactly(_HEADER.size)
+    if head is None:
+        return None
+    body = exactly(_HEADER.unpack(head)[0])
+    return None if body is None else pickle.loads(body)  # noqa: S301  (our own child's bytes)
+
+
+class Readahead:
+    """Read ``paths`` in order through forked helpers that run ahead of the consumer.
+
+    Helper ``w`` of ``workers`` reads ``paths[w::workers]`` and writes each Structure into
+    its own pipe, so up to ``workers`` reads proceed while the parent works on the card
+    and the pipes (a few MB each) hold the finished ones: a bounded read-ahead without a
+    thread in the parent. Iterating yields ``(index, structure_or_ReadError)`` in input
+    order; a file that does not parse is a ReadError for that file and the rest go on.
+
+    The helpers are forked only while no CUDA context and no thread exists (construct this
+    first, as :func:`start` does); otherwise, and without ``fork``, the same iteration
+    reads each file in the parent when it is asked for.
+    """
+
+    def __init__(self, paths: Sequence[str | Path], workers: int = 2) -> None:
+        self.paths = [Path(p) for p in paths]
+        self._pipes: list[int] = []
+        self._pids: list[int] = []
+        workers = max(1, min(workers, len(self.paths)))
+        if not self.paths or not self._can_fork():
+            return
+        try:
+            for w in range(workers):
+                read_end, write_end = os.pipe()
+                with contextlib.suppress(OSError, AttributeError, ImportError):
+                    import fcntl
+
+                    fcntl.fcntl(write_end, getattr(fcntl, "F_SETPIPE_SZ", 1031), _PIPE_BYTES)
+                pid = os.fork()
+                if pid == 0:  # a helper: read its share, send, leave
+                    self._helper(w, workers, read_end, write_end)
+                os.close(write_end)
+                self._pipes.append(read_end)
+                self._pids.append(pid)
+        except OSError:
+            self.close()
+
+    def _helper(self, w: int, workers: int, read_end: int, write_end: int) -> None:
+        status = 1
+        try:
+            for fd in (*self._pipes, read_end):
+                os.close(fd)
+            for index in range(w, len(self.paths), workers):
+                try:
+                    _send(write_end, ("ok", read_backbone(self.paths[index])))
+                except Exception as error:  # noqa: BLE001  (reported per file)
+                    _send(write_end, ("error", f"{type(error).__name__}: {error}"))
+            status = 0
+        except BaseException:  # noqa: BLE001, S110  (the parent notices a short pipe)
+            pass
+        finally:
+            os._exit(status)
+
+    @staticmethod
+    def _can_fork() -> bool:
+        if not hasattr(os, "fork"):
+            return False
+        import threading
+
+        import torch
+
+        return threading.active_count() == 1 and not torch.cuda.is_initialized()
+
+    @property
+    def forked(self) -> bool:
+        """True while helpers do the reading."""
+        return bool(self._pids)
+
+    def __iter__(self) -> Iterator[tuple[int, Structure | ReadError]]:
+        try:
+            for index, path in enumerate(self.paths):
+                message = None
+                if self._pipes:
+                    message = _receive(self._pipes[index % len(self._pipes)])
+                if message is None:  # no helper, or a helper that died: read it here
+                    try:
+                        yield index, read_backbone(path)
+                    except Exception as error:  # noqa: BLE001
+                        yield index, ReadError(f"{type(error).__name__}: {error}")
+                elif message[0] == "ok":
+                    yield index, message[1]
+                else:
+                    yield index, ReadError(message[1])
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        """End the helpers (idempotent)."""
+        for fd in self._pipes:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        for pid in self._pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+            with contextlib.suppress(ChildProcessError, OSError):
+                os.waitpid(pid, 0)
+        self._pipes, self._pids = [], []

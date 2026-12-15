@@ -95,10 +95,108 @@ def design() -> None:
     """
 
 
+def _many_options(function):  # noqa: ANN001, ANN202
+    """The options both commands take for a run over many backbones."""
+    for option in reversed(
+        (
+            click.option(
+                "--input",
+                "inputs",
+                multiple=True,
+                help="A structure, directory or glob; repeatable. "
+                "Adds to the STRUCTURE arguments.",
+            ),
+            click.option(
+                "--list",
+                "listings",
+                multiple=True,
+                type=click.Path(exists=True, dir_okay=False, path_type=Path),
+                help="Text file, one structure path per line ('#' starts a comment).",
+            ),
+            click.option(
+                "--out-dir",
+                type=click.Path(file_okay=False, path_type=Path),
+                help="Write every backbone's files here (<name>.fa, summary.tsv). "
+                "Required for more than one structure.",
+            ),
+            click.option(
+                "--tables-dir",
+                type=click.Path(file_okay=False, path_type=Path),
+                help="Also write each backbone's per-position tables (<name>.npz) here.",
+            ),
+            click.option(
+                "--summary",
+                type=click.Path(dir_okay=False, path_type=Path),
+                help="The summary table (default OUT_DIR/summary.tsv).",
+            ),
+            click.option(
+                "--batch-size",
+                default=0,
+                show_default=True,
+                type=click.IntRange(min=0),
+                help="Backbones of one 64-residue length bucket run together "
+                "(0: about 256 sequences' worth).",
+            ),
+            click.option(
+                "--read-workers",
+                default=2,
+                show_default=True,
+                type=click.IntRange(min=1),
+                help="Forked helpers reading structures ahead of the card.",
+            ),
+            click.option(
+                "--skip-existing/--no-skip-existing",
+                default=False,
+                show_default=True,
+                help="Resume: leave out the backbones whose output already exists.",
+            ),
+        )
+    ):
+        function = option(function)
+    return function
+
+
+def _backbones(
+    structures: tuple[Path, ...],
+    inputs: tuple[str, ...],
+    listings: tuple[Path, ...],
+    out_dir: Path | None,
+) -> list[Path] | None:
+    """The files of a run over many backbones, or None for the single-structure call."""
+    from foldjet.design import inputs as selection
+
+    single = (
+        len(structures) == 1
+        and not inputs
+        and not listings
+        and structures[0].is_file()
+    )
+    if single and out_dir is None:
+        return None
+    if (
+        out_dir is None
+        and len(structures) == 1
+        and not inputs
+        and not listings
+        and not structures[0].exists()
+        and not set("*?[") & set(str(structures[0]))
+    ):
+        message = f"{structures[0]}: no such file"
+        raise click.ClickException(message)
+    if not structures and not inputs and not listings:
+        message = "give a structure, or --input / --list"
+        raise click.UsageError(message)
+    if out_dir is None:
+        message = "more than one structure (or a directory / glob / list): give --out-dir"
+        raise click.UsageError(message)
+    try:
+        return selection.expand([*map(str, structures), *inputs], listings)
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+
+
 @design.command("score")
-@click.argument(
-    "structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)
-)
+@click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--checkpoint",
     required=True,
@@ -137,9 +235,10 @@ def design() -> None:
     type=click.Path(dir_okay=False, path_type=Path),
     help="Also write per-residue log-probabilities (.npz).",
 )
+@_many_options
 def score_command(
     *,
-    structure: Path,
+    structures: tuple[Path, ...],
     checkpoint: Path,
     sequences: tuple[str, ...],
     chains: tuple[str, ...],
@@ -148,11 +247,53 @@ def score_command(
     backend: str,
     device: str,
     out: Path | None,
+    inputs: tuple[str, ...],
+    listings: tuple[Path, ...],
+    out_dir: Path | None,
+    tables_dir: Path | None,
+    summary: Path | None,
+    batch_size: int,
+    read_workers: int,
+    skip_existing: bool,
 ) -> int:
     """Score sequences on the backbone (and ligand) of STRUCTURE (.pdb / .cif).
 
     Prints the negative log-likelihoods as JSON.
+
+    With several structures (a directory, a glob, --list or repeated --input) and
+    --out-dir, one process scores every backbone's own sequence: backbones of one
+    64-residue length bucket run together, one model load for all, a summary table at
+    OUT_DIR/summary.tsv, and each backbone seeded from --seed and its file name
+    (`foldjet.design.inputs.backbone_seed`).
     """
+    paths = _backbones(structures, inputs, listings, out_dir)
+    if paths is not None:
+        if sequences or out:
+            message = "--sequence and --out are for one structure; use --tables-dir"
+            raise click.UsageError(message)
+        from foldjet.design import mpnn_run
+
+        try:
+            report = mpnn_run.run_score(
+                paths,
+                checkpoint=checkpoint,
+                out_dir=out_dir,
+                tables_dir=tables_dir,
+                summary=summary,
+                skip_existing=skip_existing,
+                read_workers=read_workers,
+                items=batch_size,
+                backend=backend,
+                device=device,
+                seed=seed,
+                chains=chains,
+                orders=orders,
+            )
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(mpnn_run.dumps(report))
+        return 0
+    structure = structures[0]
     try:
         import numpy as np
 
@@ -205,9 +346,7 @@ def score_command(
 
 
 @design.command("sample")
-@click.argument(
-    "structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)
-)
+@click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--checkpoint",
     required=True,
@@ -288,9 +427,18 @@ def score_command(
     type=click.Path(dir_okay=False, path_type=Path),
     help="Also write the per-position probabilities (.npz).",
 )
+@_many_options
 def sample_command(
     *,
-    structure: Path,
+    structures: tuple[Path, ...],
+    inputs: tuple[str, ...],
+    listings: tuple[Path, ...],
+    out_dir: Path | None,
+    tables_dir: Path | None,
+    summary: Path | None,
+    batch_size: int,
+    read_workers: int,
+    skip_existing: bool,
     checkpoint: Path,
     num: int,
     temperature: float,
@@ -324,6 +472,43 @@ def sample_command(
             amino_acids[letter] = float(value)
         except ValueError as error:
             raise click.ClickException(message) from error
+    paths = _backbones(structures, inputs, listings, out_dir)
+    if paths is not None:
+        if out or probs:
+            message = "--out and --probs are for one structure; use --out-dir / --tables-dir"
+            raise click.UsageError(message)
+        from foldjet.design import mpnn_run
+
+        try:
+            report = mpnn_run.run_sample(
+                paths,
+                checkpoint=checkpoint,
+                out_dir=out_dir,
+                tables_dir=tables_dir,
+                summary=summary,
+                skip_existing=skip_existing,
+                read_workers=read_workers,
+                items=batch_size,
+                backend=backend,
+                device=device,
+                seed=seed,
+                num=num,
+                temperature=temperature,
+                chains=chains,
+                fixed=fixed,
+                omit=omit,
+                amino_acids=amino_acids,
+                batch=batch,
+                argmax=argmax,
+                graph=graph,
+                precision=precision,
+                warm=_warm_the_card,
+            )
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(mpnn_run.dumps(report))
+        return 0
+    structure = structures[0]
     try:
         import numpy as np
 

@@ -1,0 +1,340 @@
+"""``design sample`` / ``design score`` over many backbones: the files and the summary table.
+
+What :mod:`foldjet.design.mpnn_batch` computes, written the way the single-structure
+commands write it, one set of files per backbone in ``out_dir``:
+
+``sample``  ``<name>.fa`` (the FASTA ``design sample --out`` writes), ``<name>.npz`` under
+            ``tables_dir`` (what ``--probs`` writes);
+``score``   ``<name>.npz`` under ``tables_dir`` (what ``--out`` writes);
+
+and ``summary.tsv`` (one row per backbone, appended as backbones finish).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+SAMPLE_COLUMNS = (
+    "index", "name", "path", "status", "residues", "bucket", "designed_residues",
+    "ligand_atoms", "seed", "sequences", "nll_min", "nll_mean", "recovery_mean",
+    "fasta", "error",
+)  # fmt: skip
+SCORE_COLUMNS = (
+    "index", "name", "path", "status", "residues", "bucket", "scored_residues",
+    "ligand_atoms", "seed", "nll", "npz", "error",
+)  # fmt: skip
+
+
+class _Table:
+    """``summary.tsv``, written row by row so an interrupted run leaves what it finished."""
+
+    def __init__(self, path: Path, columns: tuple[str, ...], *, append: bool) -> None:
+        fresh = not (append and path.exists() and path.stat().st_size)
+        self.file = path.open("a" if append else "w", newline="")
+        self.writer = csv.DictWriter(
+            self.file, columns, delimiter="\t", restval="", extrasaction="ignore"
+        )
+        if fresh:
+            self.writer.writeheader()
+        self.rows = 0
+
+    def add(self, row: dict[str, object]) -> None:
+        self.writer.writerow(row)
+        self.file.flush()
+        self.rows += 1
+
+    def close(self) -> None:
+        self.file.close()
+
+
+def _pending(paths: list[Path], skip: Callable[[str], bool]) -> tuple[list[Path], int]:
+    keep = [p for p in paths if not skip(p.stem)]
+    return keep, len(paths) - len(keep)
+
+
+def _bucket(structure: object) -> int:
+    from foldjet.design.structure import BUCKET  # noqa: PLC0415
+
+    length = len(structure.sequence)
+    return -(-length // BUCKET) * BUCKET
+
+
+def run_sample(  # noqa: PLR0913, PLR0915
+    paths: list[Path],
+    *,
+    checkpoint: Path,
+    out_dir: Path,
+    tables_dir: Path | None,
+    summary: Path | None,
+    skip_existing: bool,
+    read_workers: int,
+    items: int,
+    backend: str,
+    device: str,
+    seed: int,
+    num: int,
+    temperature: float,
+    chains: tuple[str, ...],
+    fixed: tuple[str, ...],
+    omit: str,
+    amino_acids: dict[str, float],
+    batch: int,
+    argmax: bool,
+    graph: bool,
+    precision: str,
+    warm: Callable[[str], object] | None = None,
+) -> dict[str, object]:
+    """Sample every backbone of ``paths`` and write the files; returns the run's own summary."""
+    from foldjet.design import mpnn, mpnn_batch, mpnn_generate  # noqa: PLC0415
+    from foldjet.design._prefetch import Readahead  # noqa: PLC0415
+    from foldjet.design.structure import ALPHABET  # noqa: PLC0415
+
+    started = time.perf_counter()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if tables_dir:
+        tables_dir.mkdir(parents=True, exist_ok=True)
+    paths, skipped = _pending(
+        paths, (lambda name: (out_dir / f"{name}.fa").exists()) if skip_existing else (lambda _: False)
+    )
+    table = _Table(summary or out_dir / "summary.tsv", SAMPLE_COLUMNS, append=skip_existing)
+    where = {i: p for i, p in enumerate(paths)}
+    reading = Readahead(paths, workers=read_workers)  # before any thread or CUDA context
+    warming = warm(device) if warm else None
+    model = mpnn.load_model(checkpoint, backend=backend, device=device)
+    if warming is not None:
+        warming.join(timeout=60)  # type: ignore[attr-defined]
+    writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
+    futures = []
+    ok = 0
+    failures = 0
+
+    def write(target: Path, text: str) -> None:
+        target.write_text(text)
+
+    def emit(result: object) -> None:
+        nonlocal ok, failures
+        row: dict[str, object] = {
+            "index": result.index, "name": result.name, "path": where[result.index],
+        }  # fmt: skip
+        if isinstance(result, mpnn_batch.Failure):
+            failures += 1
+            table.add(row | {"status": "error", "error": result.reason})
+            return
+        ok += 1
+        structure, designs = result.structure, result.designs
+        fasta = out_dir / f"{result.name}.fa"
+        futures.append(
+            writer.submit(
+                write,
+                fasta,
+                mpnn_generate.fasta(
+                    structure, designs, name=result.name, temperature=temperature
+                ),
+            )
+        )
+        if tables_dir:
+            futures.append(
+                writer.submit(
+                    np.savez,
+                    tables_dir / f"{result.name}.npz",
+                    probabilities=np.stack([d.probabilities for d in designs]),
+                    log_probabilities=np.stack([d.log_probabilities for d in designs]),
+                    decoding_order=np.stack([d.decoding_order for d in designs]),
+                    designed=designs[0].designed,
+                    alphabet=np.array(list(ALPHABET)),
+                    chain_id=structure.chain_id,
+                    residue_index=structure.residue_index,
+                )
+            )
+        scores = [d.negative_log_likelihood for d in designs]
+        table.add(
+            row
+            | {
+                "status": "ok",
+                "residues": len(structure.sequence),
+                "bucket": _bucket(structure),
+                "designed_residues": int(designs[0].designed.sum()),
+                "ligand_atoms": len(structure.ligand_types),
+                "seed": result.seed,
+                "sequences": len(designs),
+                "nll_min": f"{min(scores):.4f}",
+                "nll_mean": f"{sum(scores) / len(scores):.4f}",
+                "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}",
+                "fasta": fasta,
+            }
+        )
+
+    try:
+        stream = ((i, paths[i].stem, s) for i, s in reading)
+        timing = mpnn_batch.sample_many(
+            model,
+            stream,
+            emit,
+            seed=seed,
+            sequences=num,
+            temperature=temperature,
+            designed_chains=chains,
+            fixed=fixed,
+            omit=omit,
+            amino_acids=amino_acids or None,
+            batch=batch,
+            items=items,
+            argmax=argmax,
+            graph=graph,
+            precision=precision,
+            probabilities=tables_dir is not None,
+        )
+        for future in futures:
+            future.result()
+    finally:
+        reading.close()
+        writer.shutdown(wait=True)
+        table.close()
+    wall = time.perf_counter() - started
+    return {
+        "model": type(model).__name__,
+        "backend": backend,
+        "backbones": len(paths) + skipped,
+        "done": ok,
+        "failed": failures,
+        "skipped": skipped,
+        "sequences_per_backbone": num,
+        "temperature": temperature,
+        "out_dir": str(out_dir),
+        "summary": str(table.file.name),
+        "seconds": round(wall, 3),
+        "seconds_per_backbone": round(wall / max(1, ok + failures), 4),
+        "timing": timing.as_dict(),
+    }
+
+
+def run_score(  # noqa: PLR0913
+    paths: list[Path],
+    *,
+    checkpoint: Path,
+    out_dir: Path,
+    tables_dir: Path | None,
+    summary: Path | None,
+    skip_existing: bool,
+    read_workers: int,
+    items: int,
+    backend: str,
+    device: str,
+    seed: int,
+    chains: tuple[str, ...],
+    orders: int,
+) -> dict[str, object]:
+    """Score every backbone's own sequence; ``summary.tsv`` holds the negative log-likelihoods."""
+    from foldjet.design import mpnn, mpnn_batch  # noqa: PLC0415
+    from foldjet.design._prefetch import Readahead  # noqa: PLC0415
+    from foldjet.design.structure import ALPHABET  # noqa: PLC0415
+
+    started = time.perf_counter()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if tables_dir:
+        tables_dir.mkdir(parents=True, exist_ok=True)
+    done_before = (tables_dir or out_dir) / "{}.npz"
+    done_names: set[str] = set()
+    summary_path = summary or out_dir / "summary.tsv"
+    if skip_existing and summary_path.exists():
+        with summary_path.open(newline="") as handle:
+            done_names = {
+                row["name"] for row in csv.DictReader(handle, delimiter="\t") if row["status"] == "ok"
+            }
+    paths, skipped = _pending(paths, (lambda name: name in done_names) if skip_existing else (lambda _: False))
+    del done_before
+    table = _Table(summary_path, SCORE_COLUMNS, append=skip_existing)
+    where = dict(enumerate(paths))
+    reading = Readahead(paths, workers=read_workers)
+    model = mpnn.load_model(checkpoint, backend=backend, device=device)
+    writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
+    futures = []
+    ok = 0
+    failures = 0
+
+    def emit(result: object) -> None:
+        nonlocal ok, failures
+        row: dict[str, object] = {
+            "index": result.index, "name": result.name, "path": where[result.index],
+        }  # fmt: skip
+        if isinstance(result, mpnn_batch.Failure):
+            failures += 1
+            table.add(row | {"status": "error", "error": result.reason})
+            return
+        ok += 1
+        structure = result.structure
+        npz = ""
+        if tables_dir:
+            npz = str(tables_dir / f"{result.name}.npz")
+            futures.append(
+                writer.submit(
+                    np.savez,
+                    npz,
+                    log_probabilities=result.log_probabilities[None],
+                    scored=result.scored,
+                    alphabet=np.array(list(ALPHABET)),
+                    chain_id=structure.chain_id,
+                    residue_index=structure.residue_index,
+                )
+            )
+        table.add(
+            row
+            | {
+                "status": "ok",
+                "residues": len(structure.sequence),
+                "bucket": _bucket(structure),
+                "scored_residues": int(result.scored.sum()),
+                "ligand_atoms": len(structure.ligand_types),
+                "seed": result.seed,
+                "nll": f"{result.negative_log_likelihood:.6f}",
+                "npz": npz,
+            }
+        )
+
+    try:
+        stream = ((i, paths[i].stem, s) for i, s in reading)
+        timing = mpnn_batch.score_many(
+            model,
+            stream,
+            emit,
+            seed=seed,
+            scored_chains=chains,
+            orders=orders,
+            items=items,
+            probabilities=tables_dir is not None,
+        )
+        for future in futures:
+            future.result()
+    finally:
+        reading.close()
+        writer.shutdown(wait=True)
+        table.close()
+    wall = time.perf_counter() - started
+    return {
+        "model": type(model).__name__,
+        "backend": backend,
+        "backbones": len(paths) + skipped,
+        "done": ok,
+        "failed": failures,
+        "skipped": skipped,
+        "out_dir": str(out_dir),
+        "summary": str(table.file.name),
+        "seconds": round(wall, 3),
+        "seconds_per_backbone": round(wall / max(1, ok + failures), 4),
+        "timing": timing.as_dict(),
+    }
+
+
+def dumps(report: dict[str, object]) -> str:
+    """The run summary as the JSON the command prints."""
+    return json.dumps(report, indent=2, default=str)
