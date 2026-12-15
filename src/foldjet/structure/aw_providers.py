@@ -1,0 +1,219 @@
+"""Namespaces :mod:`foldjet.structure.aw_compat` serves for the atomworks / biotite names RFD4 reaches.
+
+Each ``@provide("module")`` function returns the attributes of that module name; everything else
+under the two packages is a stub (raises when called). Implementations live in the structure core
+(atomarray, tokens, plus, ...), not here.
+"""
+
+from __future__ import annotations
+
+from enum import IntEnum
+from typing import Any
+
+import numpy as np
+
+from foldjet.structure import _aw_constants as K
+from foldjet.structure.aw_compat import provide
+from foldjet.structure.tokens import (
+    apply_and_spread_token_wise,
+    apply_residue_wise,
+    apply_segment_wise,
+    apply_token_wise,
+    get_token_count,
+    get_token_starts,
+    spread_residue_wise,
+    spread_segment_wise,
+    spread_token_wise,
+)
+
+
+ChainType = IntEnum("ChainType", K.CHAINTYPE_MEMBERS)
+ChainType.__module__ = "atomworks.enums"
+
+
+def _chain_group(name: str):  # noqa: ANN202
+    return classmethod(lambda cls: list(ChainTypeInfo.groups[name]))
+
+
+class ChainTypeInfo:
+    """Groups of chain types (``PROTEINS``, ``NUCLEIC_ACIDS``, ...)."""
+
+    for _k, _names in K.CHAIN_TYPE_INFO.items():
+        if _names and all(n in ChainType.__members__ for n in _names):
+            locals()[_k] = [ChainType[n] for n in _names]
+        else:
+            locals()[_k] = _names
+    del _k, _names
+
+
+class ChiralType(IntEnum):
+    """Coordination geometry of a stereogenic centre (values are RDKit's chiral tags)."""
+
+    NOT_CHIRAL = 0
+    TETRAHEDRAL_CW = 1
+    TETRAHEDRAL_CCW = 2
+    OTHER = 3
+    TETRAHEDRAL = 4
+    ALLENE = 5
+    SQUARE_PLANAR = 6
+    TRIGONAL_BIPYRAMIDAL = 7
+    OCTAHEDRAL = 8
+
+    def to_geometry(self) -> str:
+        return {1: "tetrahedral", 2: "tetrahedral", 4: "tetrahedral", 6: "square_planar",
+                7: "trigonal_bipyramidal", 8: "octahedral"}.get(int(self), "")
+
+    def is_tetrahedral(self) -> bool:
+        return int(self) in (1, 2, 4)
+
+    def is_stereogenic(self) -> bool:
+        return int(self) in (1, 2, 6, 7, 8)
+
+
+@provide("atomworks.common")
+def _common() -> dict[str, Any]:
+    return {"exists": lambda x: x is not None}
+
+
+@provide("atomworks.enums")
+def _enums() -> dict[str, Any]:
+    return {"ChainType": ChainType, "ChainTypeInfo": ChainTypeInfo, "ChiralType": ChiralType}
+
+
+@provide("atomworks.constants")
+def _constants() -> dict[str, Any]:
+    from foldjet.structure.atomarray import BondType  # noqa: PLC0415
+
+    ns = {k: v for k, v in vars(K).items() if k.isupper() and not k.endswith("_MEMBERS")}
+    ns["BIOTITE_BOND_TYPE_TO_BOND_ORDER"] = {BondType[n]: o for n, o in K.BIOTITE_BOND_TYPE_TO_BOND_ORDER.items()}
+    return ns
+
+
+def _token_ns() -> dict[str, Any]:
+    return {
+        "get_token_starts": get_token_starts,
+        "get_token_count": get_token_count,
+        "apply_token_wise": apply_token_wise,
+        "spread_token_wise": spread_token_wise,
+        "apply_and_spread_token_wise": apply_and_spread_token_wise,
+    }
+
+
+provide("atomworks.ml.utils.token")(_token_ns)
+
+
+def get_residue_starts(array: Any, add_exclusive_stop: bool = False) -> np.ndarray:  # noqa: ANN401, FBT001, FBT002
+    return array.get_residue_starts(add_exclusive_stop=add_exclusive_stop)
+
+
+def get_segments(array: Any) -> np.ndarray:  # noqa: ANN401
+    return array.get_residue_starts(add_exclusive_stop=True)
+
+
+@provide("atomworks.io.utils.selection")
+def _selection() -> dict[str, Any]:
+    return {"get_residue_starts": get_residue_starts, "get_segments": get_segments,
+            "get_annotation_categories": lambda a: a.get_annotation_categories()}
+
+
+@provide("atomworks.io.utils.scatter")
+def _scatter() -> dict[str, Any]:
+    return {"apply_segment_wise": apply_segment_wise}
+
+
+def _structure_ns() -> dict[str, Any]:
+    from foldjet.structure import atomarray as A  # noqa: PLC0415
+
+    return {
+        "AtomArray": A.AtomArray,
+        "BondList": A.BondList,
+        "BondType": A.BondType,
+        "concatenate": A.concatenate,
+        "get_residue_starts": get_residue_starts,
+        "spread_residue_wise": spread_residue_wise,
+        "apply_residue_wise": apply_residue_wise,
+        "get_residue_count": lambda a: len(a.get_residue_starts()),
+    }
+
+
+for _m in ("biotite.structure", "biotite.structure.atoms", "biotite.structure.bonds", "biotite.structure.residues"):
+    provide(_m)(_structure_ns)
+
+
+# --- ChainType group accessors (``ChainType.get_proteins()`` ...)
+ChainTypeInfo.groups = {k: v for k, v in vars(ChainTypeInfo).items() if k.isupper() and isinstance(v, list)}
+for _meth, _grp in (("get_proteins", "PROTEINS"), ("get_nucleic_acids", "NUCLEIC_ACIDS"),
+                    ("get_polymers", "POLYMERS"), ("get_non_polymers", "NON_POLYMERS")):
+    setattr(ChainType, _meth, _chain_group(_grp))
+
+
+# --- annotator / standard annotations / conditions / atom_array_plus
+def _annotator_ns() -> dict[str, Any]:
+    from foldjet.structure import aw_annotator as M  # noqa: PLC0415
+
+    return {n: getattr(M, n) for n in ("ANNOTATOR_REGISTRY", "_register_lazy_annotator", "_requires_annotations",
+                                       "ensure_annotations", "remove_annotations", "clear_generated_annotations")}
+
+
+for _m in ("atomworks.io.utils.annotator", "atomworks.ml.utils.annotator", "atomworks.ml.conditions.annotator"):
+    provide(_m)(_annotator_ns)
+
+
+def _plus_ns() -> dict[str, Any]:
+    from foldjet.structure import plus as P  # noqa: PLC0415
+
+    return {n: getattr(P, n) for n in ("Level", "StandardAnnotationBase", "STANDARD_ANNOTATIONS", "S_SEGMIN",
+                                       "S_SEGMAX", "S_ATM", "AtomArrayPlus", "as_atom_array_plus")}
+
+
+provide("atomworks.io.utils.standard_annotations.base")(_plus_ns)
+provide("atomworks.io.utils.standard_annotations")(_plus_ns)
+
+
+@provide("atomworks.io.utils.atom_array_plus")
+def _aap() -> dict[str, Any]:
+    from foldjet.structure import plus as P  # noqa: PLC0415
+
+    return {"AtomArrayPlus": P.AtomArrayPlus, "as_atom_array_plus": P.as_atom_array_plus,
+            "has_annotation": P.has_annotation}
+
+
+def _conditions_ns() -> dict[str, Any]:
+    from foldjet.structure import plus as P  # noqa: PLC0415
+
+    return {"C_SEQ": P.C_SEQ, "C_CRD": P.C_CRD, "C_IDX": P.C_IDX, "C_NTR": P.C_NTR, "C_CTR": P.C_CTR,
+            "ConditionBase": P.ConditionBase, "CONDITIONS": P.CONDITIONS}
+
+
+provide("atomworks.ml.conditions")(_conditions_ns)
+provide("atomworks.ml.conditions.base")(_conditions_ns)
+
+
+@provide("atomworks.ml.encoding_definitions")
+def _encdef() -> dict[str, Any]:
+    from foldjet.structure.aw_encoding import TokenEncoding  # noqa: PLC0415
+
+    return {"TokenEncoding": TokenEncoding}
+
+
+@provide("atomworks.io.utils.ccd")
+def _ccd() -> dict[str, Any]:
+    from foldjet.structure import aw_ccd  # noqa: PLC0415
+
+    return {"get_chem_comp_type": aw_ccd.get_chem_comp_type}
+
+
+@provide("atomworks.io.config")
+def _config() -> dict[str, Any]:
+    from foldjet.structure import aw_parse as M  # noqa: PLC0415
+
+    return {"ParseConfig": M.ParseConfig, "PrepareConfig": M.PrepareConfig}
+
+
+@provide("atomworks.io.utils.io_utils")
+def _io_utils() -> dict[str, Any]:
+    from foldjet.structure import aw_parse as M  # noqa: PLC0415
+    from foldjet.structure import cif_out as W  # noqa: PLC0415
+
+    return {"CIF_LIKE_EXTENSIONS": M.CIF_LIKE_EXTENSIONS, "CIFWriteConfig": M.CIFWriteConfig,
+            "to_cif_file": W.to_cif_file, "to_cif_string": lambda *a, **k: W.to_cif_text(*a, **k).decode()}

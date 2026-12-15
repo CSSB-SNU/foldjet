@@ -1,0 +1,125 @@
+"""Module-name adapter: ``atomworks.*`` / ``biotite.*`` imports resolve to FoldJet's native structure core.
+
+RFD4's upstream code imports atomworks and biotite by name (97 of its 195 files at module level, most of
+it training-time surface that a generation run never calls). :func:`install` puts a finder on
+``sys.meta_path`` that serves those names without loading the real packages:
+
+* a name with an implementation (:data:`PROVIDERS`) resolves to it;
+* every other name under the two packages resolves to a stub that *raises a clear error when called*
+  (or instantiated, or used as a decorator factory), so an import never fails but a call that has no
+  native implementation never silently does something else. Stubs can be subclassed.
+
+The real packages are never imported; :func:`real_packages_loaded` reports it (checked by the end-to-end test).
+"""
+
+from __future__ import annotations
+
+import abc
+import importlib
+import importlib.abc
+import importlib.machinery
+import sys
+import types
+from collections.abc import Callable
+from typing import Any
+
+PREFIXES = ("atomworks", "biotite")
+# module name -> callable returning {attribute: object}; filled by ``provide`` (see aw_providers).
+PROVIDERS: dict[str, Callable[[], dict[str, Any]]] = {}
+
+
+def provide(module: str) -> Callable[[Callable[[], dict[str, Any]]], Callable[[], dict[str, Any]]]:
+    """Register ``fn`` as the namespace of ``module``."""
+
+    def deco(fn: Callable[[], dict[str, Any]]) -> Callable[[], dict[str, Any]]:
+        PROVIDERS[module] = fn
+        return fn
+
+    return deco
+
+
+class StubError(NotImplementedError):
+    """A stubbed atomworks/biotite name was called."""
+
+
+class _StubMeta(abc.ABCMeta):
+    def _fail(cls) -> StubError:
+        return StubError(
+            f"{cls.__stub_name__} is not part of FoldJet's native structure core (atomworks/biotite are not "
+            "loaded at runtime); this call has no native implementation yet"
+        )
+
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if any(c.__dict__.get("__is_stub__") for c in cls.__mro__):
+            raise cls._fail()
+        return super().__call__(*args, **kwargs)
+
+    def __getattr__(cls, name: str) -> Any:  # noqa: ANN401
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return make_stub(f"{cls.__stub_name__}.{name}")
+
+    def __or__(cls, other: Any) -> Any:  # noqa: ANN401 - annotations like ``X | None``
+        return Any
+
+    __ror__ = __or__
+
+    def __getitem__(cls, item: Any) -> Any:  # noqa: ANN401 - ``Foo[...]`` in annotations
+        return cls
+
+
+def make_stub(name: str) -> type:
+    """A subclassable stand-in for ``name`` whose call raises :class:`StubError`."""
+    return _StubMeta(name.rsplit(".", 1)[-1], (), {"__stub_name__": name, "__is_stub__": True, "__module__": name.rpartition(".")[0]})
+
+
+class _Module(types.ModuleType):
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        obj = make_stub(f"{self.__name__}.{name}")
+        setattr(self, name, obj)
+        return obj
+
+
+class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def find_spec(self, name: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:  # noqa: ANN401
+        if name.split(".")[0] not in PREFIXES:
+            return None
+        return importlib.machinery.ModuleSpec(name, self, is_package=True)
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType:
+        mod = _Module(spec.name)
+        mod.__path__ = []  # type: ignore[attr-defined]  # a package: any submodule import reaches this finder
+        mod.__fj_native__ = True  # type: ignore[attr-defined]
+        return mod
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        provider = PROVIDERS.get(module.__name__)
+        if provider is not None:
+            for key, value in provider().items():
+                setattr(module, key, value)
+
+
+_FINDER = _Finder()
+
+
+def install() -> None:
+    """Serve ``atomworks.*`` and ``biotite.*`` from the native core (idempotent)."""
+    for prefix in PREFIXES:
+        real = sys.modules.get(prefix)
+        if real is not None and not getattr(real, "__fj_native__", False):
+            message = f"the real {prefix} is already imported; install the adapter before it"
+            raise RuntimeError(message)
+    if _FINDER not in sys.meta_path:
+        sys.meta_path.insert(0, _FINDER)
+    importlib.import_module("foldjet.structure.aw_providers")
+
+
+def real_packages_loaded() -> list[str]:
+    """Modules of the real atomworks / biotite that are loaded (empty when the adapter does its job)."""
+    return sorted(
+        n
+        for n, m in sys.modules.items()
+        if n.split(".")[0] in PREFIXES and m is not None and not getattr(m, "__fj_native__", False)
+    )

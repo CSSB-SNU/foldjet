@@ -172,8 +172,10 @@ def get_annotation(array: AtomArray, name: str, n_body: int = 1) -> np.ndarray |
     return array._annot.get(name)  # noqa: SLF001
 
 
-def has_annotation(array: AtomArray, name: str, n_body: int = 1) -> bool:
-    """Whether the annotation is present."""
+def has_annotation(array: AtomArray, name: str, n_body: int | str = 1) -> bool:
+    """Whether the annotation is present (``n_body="all"``: at any order)."""
+    if n_body == "all":
+        return any(get_annotation(array, name, n) is not None for n in (0, 1))
     return get_annotation(array, name, n_body) is not None
 
 
@@ -398,21 +400,99 @@ class Index(_ConditionBase):
     default_value = True
 
 
+class Atomize(StandardAnnotationBase):
+    """Per-atom flag: treated atomistically (non-polymers and non-canonical polymer residues)."""
+
+    name = "atomize"
+    n_body = 1
+    level = Level.ATOM
+    dtype = bool
+    aliases = ("S_ATM",)
+
+    @classmethod
+    def get_full_name(cls) -> str:
+        return "atomize"
+
+    @classmethod
+    def default_annotation(cls, array: AtomArray) -> np.ndarray:
+        from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+
+        ensure_annotations(array, "is_polymer", "is_standard_aa", "is_standard_rna", "is_standard_dna")
+        standard = array.is_polymer & (
+            array.is_standard_aa
+            | array.is_standard_rna
+            | array.is_standard_dna
+            | ExpandableSegmentMinLength.mask(array, default="generate")
+        )
+        return ~standard
+
+
+class NTerminus(_ConditionBase):
+    name = "n-terminus"
+    n_body = 1
+    level = Level.RESIDUE
+    dtype = bool
+    aliases = ("mask_n-terminus_1_residue", "C_NTR")
+
+    @classmethod
+    def default_annotation(cls, array: AtomArray) -> np.ndarray:
+        from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+
+        ensure_annotations(array, "is_polymer", "is_chain_start", "is_res_start", "within_chain_res_idx")
+        hit = array.is_polymer & (array.within_chain_res_idx == 0) & array.is_chain_start
+        seg = array.get_residue_starts(add_exclusive_stop=True)
+        return spread_segment_wise(seg, apply_segment_wise(seg, hit, np.any))
+
+
+class CTerminus(_ConditionBase):
+    name = "c-terminus"
+    n_body = 1
+    level = Level.RESIDUE
+    dtype = bool
+    aliases = ("mask_c-terminus_1_residue", "C_CTR")
+
+    @classmethod
+    def default_annotation(cls, array: AtomArray) -> np.ndarray:
+        from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+
+        ensure_annotations(array, "is_polymer", "is_chain_start", "is_res_start", "within_chain_res_idx")
+        chains = array.chain_iid if "chain_iid" in array.get_annotation_categories() else array.chain_id
+        idx = array.get_annotation("within_chain_res_idx")
+        last = np.zeros(len(array), bool)
+        for chain in np.unique(chains):
+            in_chain = chains == chain
+            last |= in_chain & (idx == idx[in_chain].max())
+        seg = array.get_residue_starts(add_exclusive_stop=True)
+        return spread_segment_wise(seg, apply_segment_wise(seg, last & array.is_polymer, np.any))
+
+
 class _Registry2:
-    """``STANDARD_ANNOTATIONS`` / ``C_*`` access to the registry."""
+    """``STANDARD_ANNOTATIONS`` / ``CONDITIONS`` access to the registry (``a-b`` is also reachable as ``a_b``)."""
+
+    def __init__(self, prefix: str | None = None) -> None:
+        self._prefix = prefix
+
+    def _find(self, name: str) -> type[StandardAnnotationBase]:
+        reg = _Registry.registry
+        cls = reg.get(name) or reg.get(name.replace("_", "-"))
+        if cls is None or (self._prefix is not None and cls._prefix != self._prefix):  # noqa: SLF001
+            raise KeyError(name)
+        return cls
 
     def __getitem__(self, name: str) -> type[StandardAnnotationBase]:
-        return _Registry.registry[name]
+        return self._find(name)
 
     def __getattr__(self, name: str) -> type[StandardAnnotationBase]:
+        if name.startswith("__"):
+            raise AttributeError(name)
         try:
-            return _Registry.registry[name]
+            return self._find(name)
         except KeyError:
             message = f"no StandardAnnotation named {name!r} is implemented"
             raise AttributeError(message) from None
 
     def __iter__(self):  # noqa: ANN204
-        return iter(_Registry.registry.values())
+        return iter(c for c in _Registry.registry.values() if self._prefix in (None, c._prefix))  # noqa: SLF001
 
     def get_field_names(self, n_body: int | str = "all", *, include_aliases: bool = False) -> list[str]:
         """Canonical (and alias) stored names."""
@@ -426,5 +506,9 @@ class _Registry2:
 
 
 STANDARD_ANNOTATIONS = _Registry2()
+CONDITIONS = _Registry2("condition")
+ConditionBase = _ConditionBase
 S_SEGMIN, S_SEGMAX = ExpandableSegmentMinLength, ExpandableSegmentMaxLength
+S_ATM = Atomize
 C_SEQ, C_CRD, C_IDX = Sequence, Coordinate, Index
+C_NTR, C_CTR = NTerminus, CTerminus
