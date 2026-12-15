@@ -8,7 +8,7 @@ import numpy as np
 
 
 def _coord(x: Any) -> np.ndarray:  # noqa: ANN401
-    return x if isinstance(x, np.ndarray) else x.coord
+    return x.astype(np.float32, copy=False) if isinstance(x, np.ndarray) else x.coord
 
 
 def _to_3d(c: np.ndarray) -> np.ndarray:
