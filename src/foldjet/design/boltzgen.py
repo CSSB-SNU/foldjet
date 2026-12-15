@@ -2202,38 +2202,6 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def all_cpus_for_analysis() -> Iterator[None]:
-    """Let the analysis step's pool use every CPU the job has.
-
-    The step is host-only (the device is idle for all of it, 5 % of a 300-design
-    command) and its per-design metrics are independent, written one file per design
-    and aggregated afterwards, so the pool's size changes the time and nothing it
-    writes. Upstream's config asks for four processes; this raises that to the CPUs the
-    process may run on (``FOLDJET_OFF=analysiscpus`` leaves it).
-    """
-    import os  # noqa: PLC0415
-
-    from boltzgen.task.analyze import analyze as released  # noqa: PLC0415
-
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
-
-    if switched_off("analysiscpus"):
-        yield
-        return
-    inner = released.Analyze.distribute_tasks
-
-    def distribute_tasks(self):  # noqa: ANN001, ANN202
-        self.num_processes = max(int(self.num_processes), len(os.sched_getaffinity(0)))
-        return inner(self)
-
-    released.Analyze.distribute_tasks = distribute_tasks
-    try:
-        yield
-    finally:
-        released.Analyze.distribute_tasks = inner
-
-
-@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
@@ -2263,7 +2231,6 @@ def connected_models(
         warmed_imports(),
         chosen_workers(workers),
         background_writers(),
-        all_cpus_for_analysis(),
         batched_inverse_folding(),
         connector.on_first_use(
             released.Boltz,
