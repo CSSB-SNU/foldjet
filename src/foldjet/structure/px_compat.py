@@ -1702,3 +1702,185 @@ def get_component(pdbx_file: object, data_block: str | None = None, use_ideal_co
     return array
 
 
+# ---------------------------------------------------------------------------------------------
+# 4. CCD-backed bonds (biotite.structure.info) and connect_via_residue_names
+# ---------------------------------------------------------------------------------------------
+
+_BOND_TYPES = {
+    ("SING", "N"): BondType.SINGLE,
+    ("DOUB", "N"): BondType.DOUBLE,
+    ("TRIP", "N"): BondType.TRIPLE,
+    ("QUAD", "N"): BondType.QUADRUPLE,
+    ("SING", "Y"): BondType.AROMATIC_SINGLE,
+    ("DOUB", "Y"): BondType.AROMATIC_DOUBLE,
+    ("TRIP", "Y"): BondType.AROMATIC_TRIPLE,
+}
+_CCD: dict[str, object] = {"index": None, "path": None}
+_INTRA_BONDS: dict[str, dict] = {}
+
+
+def set_ccd(source: object) -> None:
+    """The Chemical Component Dictionary ``bonds_in_residue`` / ``link_type`` read: a path to ``components.cif``
+    or a ``foldjet.structure.ccd.CcdIndex``."""
+    _INTRA_BONDS.clear()
+    if isinstance(source, (str, bytes)) or hasattr(source, "__fspath__"):
+        _CCD["path"], _CCD["index"] = str(source), None
+    else:
+        _CCD["path"], _CCD["index"] = None, source
+
+
+def _ccd_index() -> object:
+    if _CCD["index"] is None:
+        if _CCD["path"] is None:
+            message = (
+                "px_compat: no Chemical Component Dictionary is set (the reference package bundles one); "
+                "call foldjet.structure.px_compat.set_ccd(<components.cif>) or install(ccd=...)"
+            )
+            raise RuntimeError(message)
+        from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
+
+        _CCD["index"] = CcdIndex(_CCD["path"])
+    return _CCD["index"]
+
+
+def bonds_in_residue(res_name: str) -> dict:
+    """``{(atom_name_1, atom_name_2): bond type}`` of a residue, in the file's order (``{}`` for unknown residues)."""
+    if res_name not in _INTRA_BONDS:
+        index = _ccd_index()
+        out: dict = {}
+        if res_name in index and "chem_comp_bond" in (block := index.block(res_name)):
+            c = "chem_comp_bond"
+            for a1, a2, order, flag in zip(
+                _native_strings(block, c, "atom_id_1").tolist(),
+                _native_strings(block, c, "atom_id_2").tolist(),
+                _native_strings(block, c, "value_order").tolist(),
+                _native_strings(block, c, "pdbx_aromatic_flag").tolist(),
+                strict=True,
+            ):
+                out[a1, a2] = _BOND_TYPES[order, flag]
+        _INTRA_BONDS[res_name] = out
+    return _INTRA_BONDS[res_name]
+
+
+def bond_type(res_name: str, atom_name1: str, atom_name2: str) -> BondType | None:
+    bonds = bonds_in_residue(res_name)
+    kind = bonds.get((atom_name1, atom_name2))
+    if kind is None:
+        kind = bonds.get((atom_name2, atom_name1))
+    return None if kind is None else BondType(kind)
+
+
+def link_type(res_name: str) -> str | None:
+    index = _ccd_index()
+    code = res_name.upper()
+    if code not in index:
+        return None
+    return str(index.chem_comp(code, "type"))
+
+
+_PEPTIDE_LINKS = ["PEPTIDE LINKING", "L-PEPTIDE LINKING", "D-PEPTIDE LINKING"]
+_NUCLEIC_LINKS = ["RNA LINKING", "DNA LINKING"]
+
+
+def _connect_inter_residue(atoms: AtomArray, residue_starts: np.ndarray) -> BondList:
+    bonds = []
+    atom_names, res_names, res_ids, chain_ids = atoms.atom_name, atoms.res_name, atoms.res_id, atoms.chain_id
+    for i in range(len(residue_starts) - 2):
+        curr, nxt, after = residue_starts[i], residue_starts[i + 1], residue_starts[i + 2]
+        if chain_ids[nxt] != chain_ids[curr]:
+            continue
+        if res_ids[nxt] - res_ids[curr] > 1:
+            continue
+        curr_link, next_link = link_type(res_names[curr]), link_type(res_names[nxt])
+        if curr_link in _PEPTIDE_LINKS and next_link in _PEPTIDE_LINKS:
+            c_name, n_name = "C", "N"
+        elif curr_link in _NUCLEIC_LINKS and next_link in _NUCLEIC_LINKS:
+            c_name, n_name = "O3'", "P"
+        else:
+            continue
+        ci = curr + np.where(atom_names[curr:nxt] == c_name)[0]
+        ni = nxt + np.where(atom_names[nxt:after] == n_name)[0]
+        if len(ci) == 0 or len(ni) == 0:
+            continue
+        bonds.append((ci[0], ni[0], BondType.SINGLE))
+    return BondList(atoms.array_length(), np.array(bonds, dtype=np.uint32))
+
+
+def connect_via_residue_names(atoms: AtomArray, inter_residue: bool = True, custom_bond_dict: dict | None = None) -> BondList:
+    starts = get_residue_starts(atoms, add_exclusive_stop=True)
+    atom_names, res_names = atoms.atom_name, atoms.res_name
+    rows: list[tuple[int, int, int]] = []
+    for r in range(len(starts) - 1):
+        a, b = int(starts[r]), int(starts[r + 1])
+        res = res_names[a]
+        table = bonds_in_residue(res) if custom_bond_dict is None else custom_bond_dict.get(res, {})
+        if not table:
+            continue
+        where: dict[str, list[int]] = {}
+        for k, name in enumerate(atom_names[a:b].tolist()):
+            where.setdefault(name, []).append(a + k)
+        for (n1, n2), kind in table.items():
+            i1, i2 = where.get(n1), where.get(n2)
+            if i1 and i2:
+                rows.extend((i, j, kind) for i in i1 for j in i2)
+    bond_list = BondList(atoms.array_length(), np.array(rows))
+    if inter_residue:
+        return bond_list.merge(_connect_inter_residue(atoms, starts))
+    return bond_list
+
+
+# ---------------------------------------------------------------------------------------------
+# CellList: geometry kernels belong to ``structure/geom.py`` (the fjstruct_geom.cpp owner); this adapter
+# uses it when it exists and otherwise a plain chunked float32 search.  TEMPORARY: remove the fallback
+# once geom.py has landed on this branch.
+# ---------------------------------------------------------------------------------------------
+
+
+class CellList:
+    """``biotite.structure.CellList`` for the non-periodic case: atoms within a radius of query points."""
+
+    def __init__(self, atom_array: object, cell_size: float, periodic: bool = False, box: np.ndarray | None = None, selection: np.ndarray | None = None) -> None:
+        coord = getattr(atom_array, "coord", atom_array)
+        coord = np.asarray(coord, np.float32)
+        if periodic:
+            message = "px_compat.CellList: periodic cell lists are not implemented"
+            raise NotImplementedError(message)
+        self._geom = None
+        try:
+            from foldjet.structure import geom  # type: ignore[attr-defined]  # noqa: PLC0415
+
+            self._geom = geom.CellList(atom_array, cell_size, periodic, box, selection)
+        except ImportError:  # TEMPORARY adapter, see the section comment
+            self._coord = coord
+            self._selection = np.ones(len(coord), bool) if selection is None else np.asarray(selection, bool)
+            self._ids = np.flatnonzero(self._selection)
+            self._pts = coord[self._ids]
+
+    def get_atoms(self, coord: np.ndarray, radius: float | np.ndarray, as_mask: bool = False) -> np.ndarray:
+        if self._geom is not None:
+            return self._geom.get_atoms(coord, radius, as_mask)
+        coord = np.asarray(coord, np.float32)
+        single = coord.ndim == 1
+        q = coord.reshape(-1, 3)
+        radii = np.broadcast_to(np.asarray(radius, np.float32), (len(q),)).astype(np.float32)
+        sq_r = radii * radii
+        n_total = len(self._coord)
+        hits = []
+        step = max(1, 4_000_000 // max(1, len(self._pts)))
+        for a in range(0, len(q), step):
+            d = q[a : a + step, None, :] - self._pts[None, :, :]
+            sq = d[..., 0] * d[..., 0] + d[..., 1] * d[..., 1] + d[..., 2] * d[..., 2]
+            ok = sq <= sq_r[a : a + step, None]
+            hits.extend(self._ids[row] for row in ok)
+        if as_mask:
+            out = np.zeros((len(q), n_total), bool)
+            for i, h in enumerate(hits):
+                out[i, h] = True
+            return out[0] if single else out
+        width = max((len(h) for h in hits), default=0)
+        out = np.full((len(q), width), -1, np.int32)
+        for i, h in enumerate(hits):
+            out[i, : len(h)] = h
+        return out[0] if single else out
+
+
