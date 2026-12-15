@@ -647,7 +647,7 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
         yield runner
     finally:
         module.forward = runner.original
-        print("structure graph keys (count, shapes of s_inputs/s_trunk):", sorted(((c, k[1][0][0], k[1][1][0]) for k, c in runner.key_counts.items()), reverse=True)[:12], flush=True)
+        print("structure graph keys (count, shapes of s_inputs/s_trunk):", sorted(((c, k[0], [s[0][1:2] + s[0][-1:] if len(s[0]) < 3 else s[0][1:] for s in k[1][2:]]) for k, c in runner.key_counts.items()), reverse=True)[:12], flush=True)
         print(f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}", flush=True)
 
 
