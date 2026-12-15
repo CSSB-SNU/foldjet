@@ -722,6 +722,208 @@ def cached_artifacts() -> Iterator[None]:
 # (docs/guides/DESIGN.md).
 
 
+#: Writer processes the design step forks per writer. One writer is 0.9-1.1 s of host
+#: work per ten designs against 2.8 s of GPU for the same ten, so one would keep up; two
+#: leave room for a longer design (more atoms, a slower filesystem).
+WRITER_PROCS = 2
+
+#: Batches a writer may be behind by, per process, before the loop waits for it.
+WRITER_BACKLOG = 2
+
+
+def _host_copy(value: Any) -> Any:
+    """``value`` with every tensor in it moved to the host (dicts, lists, tuples walked)."""
+    if isinstance(value, torch.Tensor):
+        return value.detach().cpu()
+    if isinstance(value, dict):
+        return {k: _host_copy(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_host_copy(v) for v in value)
+    return value
+
+
+def _serve_writes(
+    connection: Any, write: Any, writer: Any, trainer: Any, inherited: Any = ()
+) -> None:
+    """A writer process: run upstream's own ``write_on_batch_end`` on what arrives."""
+    import pickle  # noqa: PLC0415
+    import traceback  # noqa: PLC0415
+
+    for end in inherited:  # the parent's ends: with them open here, a dead parent is never EOF
+        end.close()
+    torch.set_num_threads(1)
+    while True:
+        payload = connection.recv_bytes()
+        if not payload:
+            break
+        try:
+            arguments = pickle.loads(payload)  # noqa: S301 -- our own parent's bytes
+            write(writer, trainer, None, **arguments)
+            connection.send_bytes(b"ok")
+        except BaseException:  # noqa: BLE001 -- reported to the parent, which raises
+            connection.send_bytes(traceback.format_exc().encode())
+    connection.close()
+
+
+class _WriterProcesses:
+    """The processes one writer instance's ``write_on_batch_end`` is handed to.
+
+    Forked at the writer's first batch, out of a CUDA-initialised interpreter -- which
+    is safe for the reason PXDesign's writers and the loader's worker are: the child
+    only ever holds host tensors and never touches the device. The batch's tensors are
+    moved to the host **once** in the parent (one wait for the step that produced
+    them, which the writer would have made anyway) and pickled over a pipe; upstream's
+    own writer then runs on them, unchanged, in the child. The loop does not wait for
+    the files; :meth:`close` waits for all of them and raises if one writer failed.
+    """
+
+    def __init__(self, write: Any, writer: Any, trainer: Any, processes: int) -> None:
+        import multiprocessing  # noqa: PLC0415
+
+        context = multiprocessing.get_context("fork")
+        self.pipes: list[Any] = []
+        self.children: list[Any] = []
+        self.pending: list[int] = []
+        for _ in range(processes):
+            parent, child = context.Pipe()
+            process = context.Process(
+                target=_serve_writes,
+                args=(child, write, writer, trainer, [parent, *self.pipes]),
+                name="foldjet-boltzgen-writer",
+                daemon=True,
+            )
+            process.start()
+            child.close()
+            self.pipes.append(parent)
+            self.children.append(process)
+            self.pending.append(0)
+        self.sent = 0
+        self.errors: list[str] = []
+
+    def _collect(self, index: int) -> None:
+        reply = self.pipes[index].recv_bytes()
+        self.pending[index] -= 1
+        if reply != b"ok":
+            self.errors.append(reply.decode())
+
+    def submit(self, payload: bytes) -> None:
+        index = self.sent % len(self.pipes)
+        self.sent += 1
+        while self.pending[index] >= WRITER_BACKLOG:
+            self._collect(index)
+        self.pipes[index].send_bytes(payload)
+        self.pending[index] += 1
+
+    def close(self) -> None:
+        for index, pipe in enumerate(self.pipes):
+            while self.pending[index]:
+                self._collect(index)
+            pipe.send_bytes(b"")
+        for process in self.children:
+            process.join(timeout=60.0)
+            if process.is_alive():
+                process.kill()
+        if self.errors:
+            msg = "a BoltzGen writer process failed:\n" + "\n".join(self.errors)
+            raise RuntimeError(msg)
+
+
+@contextlib.contextmanager
+def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
+    """Write a batch's files while the next batch is on the GPU.
+
+    Upstream's ``DesignWriter.write_on_batch_end`` runs in the main process, between two
+    ``predict_step`` calls, and takes **0.9-1.1 s per ten designs** while the GPU holds
+    0.16 s of work in it (``nsys``, 600-1,500 designs on an H100: the batch's 2.8 s of
+    graph replays are 96 % busy, this is the other quarter of the command's time). It
+    builds a ``Structure`` per sample out of device tensors -- tens of thousands of tiny
+    launches and copies, each a host wait -- and then writes two mmCIFs and an ``npz``
+    in pure Python. Nothing in it needs the next batch not to start.
+
+    So for the duration the writer's method moves its batch to the host in the parent
+    and hands it to a forked process (:class:`_WriterProcesses`) that runs upstream's
+    method on it, unchanged; ``on_predict_epoch_end`` waits for every file first, so a
+    step is still finished when its epoch is, and a writer that raised makes the command
+    fail. ``processes`` of 0, or ``FOLDJET_OFF=writers``, leaves upstream's.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if processes < 1 or switched_off("writers"):
+        yield
+        return
+    import pickle  # noqa: PLC0415
+
+    from boltzgen.task.predict import writer as released  # noqa: PLC0415
+
+    owners: dict[int, _WriterProcesses] = {}
+    patched: list[tuple[type, str, Any]] = []
+
+    def patch(cls: type) -> None:
+        write = cls.write_on_batch_end
+        epoch_end = cls.on_predict_epoch_end
+
+        def write_on_batch_end(  # noqa: ANN202, PLR0913
+            self,  # noqa: ANN001
+            trainer=None,  # noqa: ANN001
+            pl_module=None,  # noqa: ANN001
+            prediction=None,  # noqa: ANN001
+            batch_indices=None,  # noqa: ANN001
+            batch=None,  # noqa: ANN001
+            batch_idx=None,  # noqa: ANN001
+            dataloader_idx=0,  # noqa: ANN001
+            sample_id=None,  # noqa: ANN001
+        ):
+            exception = prediction.get("exception", False)
+            if isinstance(exception, list):
+                exception = exception[0]
+            if exception:  # upstream counts it and returns: so do we, here
+                self.failed += 1
+                return None
+            arguments = {
+                "prediction": _host_copy(prediction),
+                "batch_indices": batch_indices,
+                "batch": _host_copy(batch),
+                "batch_idx": batch_idx,
+                "dataloader_idx": dataloader_idx,
+                "sample_id": sample_id,
+            }
+            try:
+                payload = pickle.dumps(arguments, protocol=pickle.HIGHEST_PROTOCOL)
+            except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
+                return write(
+                    self, trainer, pl_module, prediction=prediction,
+                    batch_indices=batch_indices, batch=batch, batch_idx=batch_idx,
+                    dataloader_idx=dataloader_idx, sample_id=sample_id,
+                )
+            owner = owners.get(id(self))
+            if owner is None:
+                owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
+            owner.submit(payload)
+            return None
+
+        def on_predict_epoch_end(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN001
+            owner = owners.pop(id(self), None)
+            if owner is not None:
+                owner.close()
+            epoch_end(self, *args, **kwargs)
+
+        patched.append((cls, "write_on_batch_end", write))
+        patched.append((cls, "on_predict_epoch_end", epoch_end))
+        cls.write_on_batch_end = write_on_batch_end
+        cls.on_predict_epoch_end = on_predict_epoch_end
+
+    patch(released.DesignWriter)
+    try:
+        yield
+    finally:
+        for cls, name, original in patched:
+            setattr(cls, name, original)
+        left = list(owners.values())
+        owners.clear()
+        for owner in left:
+            owner.close()
+
+
 @contextlib.contextmanager
 def connected_models(
     *,
@@ -746,6 +948,7 @@ def connected_models(
         cached_artifacts(),
         warmed_imports(),
         chosen_workers(workers),
+        background_writers(),
         connector.on_first_use(
             released.Boltz,
             lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
