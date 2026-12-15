@@ -123,7 +123,7 @@ class Noise:
         self.cfg = cfg
 
     def __call__(self, size: tuple[int, ...], device: torch.device) -> torch.Tensor:
-        z = torch.randn(size, device=device)
+        z = torch.randn(size, device=device, dtype=torch.float32)
         return (z * self.cfg.p_std + self.cfg.p_mean).exp() * self.cfg.sigma_data
 
 
@@ -236,14 +236,14 @@ def augment(coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: fl
     """
     centre = (coords * mask[..., None]).sum(-2) / (mask.sum(-1) + 1e-12)
     x = (coords - centre[..., None, :])[None].expand(n_sample, -1, -1)
-    q = torch.nn.functional.normalize(torch.randn(n_sample, 4, device=coords.device).to(coords.dtype), dim=-1)  # drawn in fp32: same stream for any dtype
+    q = torch.nn.functional.normalize(torch.randn(n_sample, 4, device=coords.device, dtype=torch.float32).to(coords.dtype), dim=-1)  # drawn in fp32: same stream for any dtype
     w, a, b, c = q.unbind(-1)
     rot = torch.stack(
         [1 - 2 * (b * b + c * c), 2 * (a * b - c * w), 2 * (a * c + b * w),
          2 * (a * b + c * w), 1 - 2 * (a * a + c * c), 2 * (b * c - a * w),
          2 * (a * c - b * w), 2 * (b * c + a * w), 1 - 2 * (a * a + b * b)], dim=-1,
     ).reshape(n_sample, 3, 3)
-    trans = s_trans * torch.randn(n_sample, 1, 3, device=coords.device).to(coords.dtype)
+    trans = s_trans * torch.randn(n_sample, 1, 3, device=coords.device, dtype=torch.float32).to(coords.dtype)
     return x @ rot.transpose(-1, -2) + trans
 
 
@@ -262,7 +262,7 @@ def diffusion_loss(
     s_inputs, s, z = model.get_condition_embedding(feats)
     x_gt = augment(label["coordinate"], label["coordinate_mask"], cfg.samples)
     sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
-    x_noisy = x_gt + torch.randn(x_gt.shape, device=x_gt.device).to(x_gt.dtype) * sigma[:, None, None]
+    x_noisy = x_gt + torch.randn(x_gt.shape, device=x_gt.device, dtype=torch.float32).to(x_gt.dtype) * sigma[:, None, None]
     tokens: list[torch.Tensor] = []
     hook = model.diffusion_module.diffusion_transformer.register_forward_hook(lambda _m, _i, out: tokens.append(out))
     try:
@@ -333,7 +333,8 @@ def _tree_copy(dst: Any, src: Any) -> None:  # noqa: ANN401
         dst.copy_(src)
     elif isinstance(dst, dict):
         for k, v in dst.items():
-            _tree_copy(v, src[k])
+            if k in src:  # keys the embedder added to the captured dict are made inside the graph
+                _tree_copy(v, src[k])
 
 
 def rigid_align(x: torch.Tensor, x_target: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
