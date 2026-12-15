@@ -279,6 +279,39 @@ def _realized_stubs(template: Any, sentinel: int, n: int) -> Any:  # noqa: ANN40
     return stubs
 
 
+_DEFAULT_SEED: int | None = None
+_CALLS = 0
+
+
+def set_default_seed(seed: int | None) -> None:
+    """The run's ``--seed``: the draws of a ``realize_expandable_segments`` call without ``rng`` derive from it."""
+    global _DEFAULT_SEED, _CALLS  # noqa: PLW0603
+    _DEFAULT_SEED, _CALLS = seed, 0
+
+
+def _default_rng() -> np.random.Generator:
+    """A private generator derived (``foldjet.utils.seed``) from the run's seed and the number of earlier calls.
+
+    The seed is the one given to :func:`set_default_seed`, else the ``seed=N`` override of the generation driver's argv.
+    NumPy's global stream is never read.
+    """
+    global _CALLS  # noqa: PLW0603
+    import re  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    from foldjet.utils.seed import numpy_rng  # noqa: PLC0415
+
+    seed = _DEFAULT_SEED
+    if seed is None:
+        hit = [m.group(1) for a in sys.argv if (m := re.fullmatch(r"\+?seed=(\d+)", a))]
+        if not hit:
+            message = "realize_expandable_segments needs rng=, or the run's seed: call aw_expseg.set_default_seed(seed) (or pass seed=N to the driver)"
+            raise ValueError(message)
+        seed = int(hit[-1])
+    _CALLS += 1
+    return numpy_rng(seed, "expandable_segments", _CALLS)
+
+
 def realize_expandable_segments(array: Any, rng: np.random.Generator | None = None) -> Any:  # noqa: ANN401
     """Replace every expandable-segment sentinel by a drawn number of masked residues (0 removes the sentinel)."""
     array = as_atom_array_plus(array)
@@ -292,7 +325,7 @@ def realize_expandable_segments(array: Any, rng: np.random.Generator | None = No
         return array
     _ensure_seg_uids(array, is_sentinel)
     if rng is None:
-        rng = np.random.default_rng(np.random.randint(0, 2**32))
+        rng = _default_rng()
     lo, hi = S_SEGMIN.annotation(array), S_SEGMAX.annotation(array)
     n_real = {int(i): int(rng.integers(int(lo[i]), int(hi[i]) + 1)) for i in np.flatnonzero(is_sentinel)}
     result = array

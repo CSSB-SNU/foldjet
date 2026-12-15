@@ -485,7 +485,35 @@ def _common_concat(parts: list[AtomArray]) -> AtomArray:
     return concatenate(trimmed)
 
 
-def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str = "keep") -> AtomArray:
+def _residue_starts(chain: np.ndarray, res_id: np.ndarray, ins: np.ndarray, name: np.ndarray) -> np.ndarray:
+    """Residue starts (and the exclusive end) of a chain's columns, as ``AtomArray.get_residue_starts``."""
+    n = len(chain)
+    change = np.zeros(n, bool)
+    change[0] = True
+    for col in (chain, res_id, ins, name):
+        change[1:] |= col[1:] != col[:-1]
+    return np.append(np.flatnonzero(change), n)
+
+
+@functools.lru_cache(maxsize=8192)
+def _missing_of(code: str, hydrogen_policy: str, have: frozenset) -> tuple | None:
+    """``(template annotations of the missing atoms, their number)`` for a residue holding the atoms ``have``; ``None``: nothing to add."""
+    t = get_template(code, hydrogen_policy)
+    if t is None:
+        return None
+    if have is None:
+        sel = np.arange(len(t))
+    else:
+        tn = t.atom_name.tolist()
+        if not have <= set(tn):
+            return None
+        sel = np.flatnonzero(~np.isin(t.atom_name, list(have)))
+        if not len(sel):
+            return None
+    return {n: t.get_annotation(n)[sel] for n in t.get_annotation_categories()}, len(sel)
+
+
+def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str = "keep") -> AtomArray:  # noqa: C901, PLR0912, PLR0915
     from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
 
     cats = atoms.get_annotation_categories()
@@ -498,11 +526,11 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
     key = "chain_iid" if "chain_iid" in cats else "chain_id"
     ids = atoms.get_annotation(key)
     first = np.unique(ids, return_index=True)[1]
-    pieces: list[AtomArray] = []
+    specs: list[tuple[dict, int, dict]] = []  # (template columns, atoms, scalar annotations) per inserted piece
     positions: list[int] = []
+    alt_dtype = atoms.label_alt_id.dtype if "label_alt_id" in cats else None
     for ident in ids[np.sort(first)]:
-        mask = ids == ident
-        idx = np.flatnonzero(mask)
+        idx = np.flatnonzero(ids == ident)
         chain = str(atoms.chain_id[idx[0]])
         if chain not in chain_info:
             message = f"Chain ID {chain} (from chain_identifier {ident}) not found in chain_info_dict!"
@@ -510,70 +538,80 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
         ci = chain_info[chain]
         seq, res_ids = ci["res_name"], ci["res_id"]
         chain_type = ChainType.as_enum(ci["chain_type"])
-        sub = atoms[idx]
-        rs = sub.get_residue_starts(add_exclusive_stop=True)
+        s_chain, s_rid, s_ins, s_name, s_atom = (atoms.get_annotation(n)[idx] for n in ("chain_id", "res_id", "ins_code", "res_name", "atom_name"))
+        rs = _residue_starts(s_chain, s_rid, s_ins, s_name)
         keys: dict[tuple[int, int], tuple[int, int]] = {}
         seen: dict[int, int] = {}
-        for s, e in zip(rs[:-1].tolist(), rs[1:].tolist(), strict=True):
-            r = int(sub.res_id[s])
+        for s, e, r in zip(rs[:-1].tolist(), rs[1:].tolist(), s_rid[rs[:-1]].tolist(), strict=True):
             keys[(r, seen.get(r, 0))] = (s, e)
             seen[r] = seen.get(r, 0) + 1
         sorted_keys = sorted(keys)
         rank = {k: i for i, k in enumerate(sorted_keys)}
-        level = {n: sub.get_annotation(n)[0] for n in (*K.CHAIN_LEVEL_ANNOTATIONS, *K.PN_UNIT_LEVEL_ANNOTATIONS, *K.MOLECULE_LEVEL_ANNOTATIONS,
-                                                       *K.TRANSFORMATION_LEVEL_ANNOTATIONS) if n in cats}
+        level = {n: atoms.get_annotation(n)[idx[0]] for n in (*K.CHAIN_LEVEL_ANNOTATIONS, *K.PN_UNIT_LEVEL_ANNOTATIONS, *K.MOLECULE_LEVEL_ANNOTATIONS,
+                                                              *K.TRANSFORMATION_LEVEL_ANNOTATIONS) if n in cats}
         level["chain_type"], level["is_polymer"] = np.int8(chain_type), chain_type.is_polymer()
+        res_level = {n: atoms.get_annotation(n)[idx[rs[:-1]]] for n in K.RESIDUE_LEVEL_ANNOTATIONS if n in cats}
+        alt_scalar = np.array(".", dtype=alt_dtype)[()] if alt_dtype is not None else np.str_(".")
+        nan, zero = np.float64("nan"), np.float64(0.0)
         seen_res: dict[int, int] = {}
-        for k, (code, rid) in enumerate(zip(seq, res_ids, strict=True)):
+        for code, rid in zip(seq, res_ids, strict=True):
             rid = int(rid)
             rk = (rid, seen_res.get(rid, 0))
             seen_res[rid] = rk[1] + 1
-            if rk not in keys:
-                t = get_template(code, hydrogen_policy)
-                if t is None:
+            hit = keys.get(rk)
+            if hit is None:
+                got = _missing_of(code, hydrogen_policy, None)
+                if got is None:
                     message = f"Cannot add completely missing residue {code} (res_id={rid}, chain={chain}): no CCD template available."
                     raise ValueError(message)
-                piece = t
-                for n, v in {**level, "res_id": rid, "occupancy": 0.0, "b_factor": np.nan, "label_alt_id": "."}.items():
-                    piece.set_annotation(n, np.full(len(piece), v))
-                piece.set_annotation("label_alt_id", np.full(len(piece), ".", dtype=sub.label_alt_id.dtype)) if "label_alt_id" in cats else None
+                scal = {**level, "res_id": np.int64(rid), "occupancy": zero, "b_factor": nan, "label_alt_id": alt_scalar}
             else:
-                s, e = keys[rk]
-                if str(sub.res_name[s]) != code:
-                    message = f"Mismatch: residue ID {rid} in chain {chain} has name {sub.res_name[s]} instead of {code}"
+                s, e = hit
+                if str(s_name[s]) != code:
+                    message = f"Mismatch: residue ID {rid} in chain {chain} has name {s_name[s]} instead of {code}"
                     raise AssertionError(message)
-                t = get_template(code, hydrogen_policy)
-                if t is None:
+                got = _missing_of(code, hydrogen_policy, frozenset(s_atom[s:e].tolist()))
+                if got is None:
                     continue
-                have = set(sub.atom_name[s:e].tolist())
-                if not have <= set(t.atom_name.tolist()):
-                    continue
-                miss = ~np.isin(t.atom_name, list(have))
-                if not miss.any():
-                    continue
-                piece = t[miss]
-                for n, v in level.items():
-                    piece.set_annotation(n, np.full(len(piece), v))
-                piece.set_annotation("occupancy", np.zeros(len(piece)))
-                piece.set_annotation("b_factor", np.full(len(piece), np.nan))
-                for n in K.RESIDUE_LEVEL_ANNOTATIONS:
-                    if n in cats:
-                        piece.set_annotation(n, np.full(len(piece), sub.get_annotation(n)[s]))
-                if "label_alt_id" in cats:  # atoms the reference adds carry the extra-field default, not the residue's conformer
-                    piece.set_annotation("label_alt_id", np.full(len(piece), ".", dtype=sub.label_alt_id.dtype))
+                r_index = int(np.searchsorted(rs[:-1], s))
+                scal = {**level, "occupancy": zero, "b_factor": nan, **{n: v[r_index] for n, v in res_level.items()}}
+                if alt_dtype is not None:
+                    scal["label_alt_id"] = alt_scalar
             nxt = rank.get(rk)
             nxt = (nxt + 1) if nxt is not None else bisect.bisect_left(sorted_keys, rk)
-            if nxt >= len(sorted_keys):
-                pos = int(idx[-1]) + 1
-            else:
-                pos = int(idx[keys[sorted_keys[nxt]][0]])
-            pieces.append(piece)
+            pos = int(idx[-1]) + 1 if nxt >= len(sorted_keys) else int(idx[keys[sorted_keys[nxt]][0]])
+            specs.append((got[0], got[1], scal))
             positions.append(pos)
-    if not pieces:
+    if not specs:
         return atoms
-    from foldjet.structure.aw_funcs import _insert_common  # noqa: PLC0415
-
-    return _insert_common(atoms, pieces, positions)
+    n_old, lens = len(atoms), np.array([g for _, g, _ in specs])
+    n_new = int(lens.sum())
+    # the annotations every part carries survive (biotite's rule for differing sets), in the order of the existing array
+    piece_keys = [set(t) | set(s) for t, _, s in specs]
+    common = [n for n in cats if all(n in pk for pk in piece_keys)]
+    out = AtomArray(n_old + n_new, _defaults=False)
+    pos_arr = np.repeat(np.asarray(positions, np.intp), lens)
+    order = np.argsort(np.concatenate((2 * np.arange(n_old) + 1, 2 * pos_arr)), kind="stable")
+    for n in common:
+        parts = []
+        if all(n in s for _, _, s in specs):
+            vals = [s[n] for _, _, s in specs]
+            dt = np.result_type(*[np.asarray(v).dtype for v in vals])
+            parts = np.repeat(np.array(vals, dtype=dt), lens)
+        else:
+            parts = np.concatenate([np.full(g, s[n]) if n in s else t[n] for t, g, s in specs])
+        out._annot[n] = np.concatenate([atoms.get_annotation(n), parts])[order]  # noqa: SLF001
+    coord = np.full((n_old + n_new, 3), np.nan, np.float32)
+    coord[:n_old] = atoms.coord
+    object.__setattr__(out, "coord", coord[order])
+    object.__setattr__(out, "box", atoms.box)
+    inverse = np.empty(len(order), np.int64)
+    inverse[order] = np.arange(len(order))
+    rows = atoms.bonds.as_array() if atoms.bonds is not None and len(atoms.bonds) else np.zeros((0, 3), np.int64)
+    rows = rows.copy()
+    rows[:, :2] = inverse[rows[:, :2]]
+    object.__setattr__(out, "bonds", BondList(len(order), rows))
+    return out
 
 
 def _bond_degree(atoms: AtomArray) -> np.ndarray:

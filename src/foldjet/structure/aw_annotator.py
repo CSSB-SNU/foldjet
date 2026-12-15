@@ -289,19 +289,48 @@ def within_chain_res_idx(a: Any) -> np.ndarray:  # noqa: ANN401
     return _within_group_index(a, group)
 
 
-# --- stereochemistry (per-CCD-code reference data, ``aw_stereo.json``)
-_STEREO_UNAVAILABLE = frozenset({"50-120", "<A>", "<G>", "<M>"})  # codes with no CCD entry: skipped, as upstream does
+# --- stereochemistry (per-CCD-code reference data, ``aw_stereo.bin`` + ``aw_stereo.idx``)
+_STEREO_UNAVAILABLE = frozenset({"<A>", "<G>", "<M>"})  # placeholder codes with no CCD entry: skipped, as upstream does
+_PLACEHOLDER = __import__("re").compile(r"\d+-\d+")  # an expandable-segment length range ("50-120"), also a one-atom placeholder
 
 
 _NO_STEREO = {"chiral_centers": [], "double_bonds": []}
 
 
-@functools.lru_cache(maxsize=1)
-def _stereo_table() -> dict[str, dict]:
-    import json  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+class _StereoTable:
+    """Per-component stereo reference: an index (code, offset, length) and a memory-mapped blob, read per code on first use."""
 
-    return json.loads((Path(__file__).with_name("aw_stereo.json")).read_text())
+    def __init__(self) -> None:
+        import json  # noqa: PLC0415
+        import mmap  # noqa: PLC0415
+        import os  # noqa: PLC0415
+        from pathlib import Path  # noqa: PLC0415
+
+        here = Path(__file__).parent
+        self.index = np.fromfile(here / "aw_stereo.idx", dtype=[("code", "S8"), ("off", "<u4"), ("len", "<u4")])
+        with (here / "aw_stereo.bin").open("rb") as f:
+            self.blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        self.unsupported = frozenset(json.loads((here / "aw_stereo_meta.json").read_text())["unsupported"])
+        self.extra: dict[str, dict] = {}
+        path = os.environ.get("FOLDJET_STEREO_EXTRA")
+        if path:  # components the input file defines itself: their stereo reference, given by the user
+            self.extra = json.loads(Path(path).read_text())
+        self._json = json
+
+    def get(self, code: str) -> dict | None:
+        if code in self.extra:
+            return self.extra[code]
+        key = code.encode()
+        i = int(np.searchsorted(self.index["code"], key))
+        if i >= len(self.index) or self.index["code"][i] != key:
+            return None
+        off, n = int(self.index["off"][i]), int(self.index["len"][i])
+        return self._json.loads(self.blob[off : off + n])
+
+
+@functools.lru_cache(maxsize=1)
+def _stereo_table() -> _StereoTable:
+    return _StereoTable()
 
 
 def _iter_residue_stereo(a: Any):  # noqa: ANN202, ANN401
@@ -309,16 +338,19 @@ def _iter_residue_stereo(a: Any):  # noqa: ANN202, ANN401
     table = _stereo_table()
     for start, stop in zip(starts[:-1], starts[1:], strict=True):
         res = str(a.res_name[start])
-        if res == K.MASKED or res in _STEREO_UNAVAILABLE:
+        if res == K.MASKED or res in _STEREO_UNAVAILABLE or _PLACEHOLDER.fullmatch(res):
             continue
-        entry = table["stereo"].get(res)
+        entry = table.get(res)
         if entry is None:
             from foldjet.structure.aw_ccd import CUSTOM, ccd_index  # noqa: PLC0415
 
             # a dictionary code without stereo centers has no entry; codes the reference could not perceive, and components
             # defined by the input file itself (their chirality needs RDKit), are named
-            if res in table["unsupported"] or res in CUSTOM or res not in ccd_index():
-                message = f"no stereochemistry reference for residue {res!r} (foldjet/structure/aw_stereo.json covers the dictionary components)"
+            if res in table.unsupported or res in CUSTOM or res not in ccd_index():
+                message = (f"no stereochemistry reference for residue {res!r}: it is not a dictionary component (or the reference could not perceive it) and "
+                           "RDKit is not used here. Give the ligand a dictionary (CCD) code, or supply its reference in a JSON file named by FOLDJET_STEREO_EXTRA: "
+                           f'{{"{res}": {{"chiral_centers": [{{"chiral_center_atom_name": "C1", "chiral_type": 1}}], "double_bonds": []}}}}; '
+                           f'a ligand without stereocenters or stereo double bonds is {{"{res}": {{"chiral_centers": [], "double_bonds": []}}}}')
                 raise NotImplementedError(message)
             entry = _NO_STEREO
         yield int(start), int(stop), entry

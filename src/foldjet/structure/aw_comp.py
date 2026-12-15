@@ -166,7 +166,7 @@ def custom_component_blocks(block: Any) -> dict[str, bytes]:  # noqa: ANN401, C9
 
 
 _CACHED = (("aw_ccd", "get_chem_comp_type"), ("aw_funcs", "_ccd_atom_order"), ("aw_funcs", "_bonds_in_residue"), ("aw_link", "polymerization_atoms"),
-           ("aw_link", "leaving_bond_type"), ("aw_prep", "_base_template"), ("aw_prep", "leaving_groups"), ("aw_prep", "_atom_names"), ("aw_prep", "_comp_info"))
+           ("aw_link", "leaving_bond_type"), ("aw_prep", "_base_template"), ("aw_prep", "leaving_groups"), ("aw_prep", "_atom_names"), ("aw_prep", "_comp_info"), ("aw_prep", "_missing_of"))
 
 
 def _clear_component_caches() -> None:
