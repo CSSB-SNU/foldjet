@@ -272,3 +272,28 @@ def test_the_single_structure_call_is_unchanged(folder):
     assert [p.name for p in _backbones((folder,), (), (), folder / "out")] == [
         f"{n}.pdb" for n in "abcde"
     ]
+
+
+def test_a_replayed_graph_serves_every_group_of_its_bucket(folder):
+    """GPU: the one captured graph of a bucket, refilled with each group's backbones, gives the eager result."""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA GPU")
+    from foldjet.design import mpnn_batch
+
+    paths = inputs.expand([str(folder)])
+    model = _model(ligand=False).cuda()
+
+    def run(graph):
+        got = {}
+        timing = mpnn_batch.sample_many(
+            model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=1,
+            sequences=2, items=2, graph=graph,
+        )  # fmt: skip
+        return {n: [d.sequence for d in r.designs] for n, r in got.items()}, timing
+
+    eager, _ = run(False)
+    graphed, timing = run(True)
+    assert timing.captures == 2  # one per bucket (64, 128), however many groups
+    assert timing.groups > timing.captures
+    assert eager == graphed

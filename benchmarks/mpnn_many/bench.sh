@@ -32,9 +32,9 @@ one_original() {  # one structure per process, the original's own runner
     fi
   else
     if [ "$MODE" = sample ]; then
-      python $LIGMPNN/run.py --model_type ligand_mpnn --checkpoint_ligand_mpnn $LW --pdb_path $f --out_folder $OUT/o --number_of_batches 1 --batch_size $NUM --temperature 0.1 --seed 37 > /dev/null 2>&1
+      PYTHONPATH=$PYTHONPATH:${LIGDEPS:-/nonexistent} python $LIGMPNN/run.py --model_type ligand_mpnn --checkpoint_ligand_mpnn $LW --pdb_path $f --out_folder $OUT/o --number_of_batches 1 --batch_size $NUM --temperature 0.1 --seed 37 > /dev/null 2>&1
     else
-      python $LIGMPNN/score.py --model_type ligand_mpnn --checkpoint_ligand_mpnn $LW --pdb_path $f --out_folder $OUT/o --autoregressive_score 0 --single_aa_score 0 --seed 37 > /dev/null 2>&1
+      PYTHONPATH=$PYTHONPATH:${LIGDEPS:-/nonexistent} python $LIGMPNN/score.py --model_type ligand_mpnn --checkpoint_ligand_mpnn $LW --pdb_path $f --out_folder $OUT/o --autoregressive_score 1 --single_aa_score 0 --seed 37 > /dev/null 2>&1
     fi
   fi
 }
@@ -60,21 +60,22 @@ for rep in $(seq 1 $REPS); do
       while read -r f; do one_original $f; done < $OUT/list.txt ;;
     origmulti)  # the original's own many-backbone mode (one process, no batching across backbones)
       if [ "$MODEL" = prot ]; then
-        python $MPNN/helper_scripts/parse_multiple_chains.py --input_path $SET --output_path $OUT/parsed.jsonl > /dev/null 2>&1
+        rm -rf $OUT/sub; mkdir -p $OUT/sub; while read -r f; do ln -s $f $OUT/sub/; done < $OUT/list.txt
+        python $MPNN/helper_scripts/parse_multiple_chains.py --input_path $OUT/sub --output_path $OUT/parsed.jsonl > /dev/null 2>&1
         python $MPNN/protein_mpnn_run.py --jsonl_path $OUT/parsed.jsonl --out_folder $OUT/o --num_seq_per_target $NUM --batch_size $NUM --sampling_temp 0.1 --seed 37 --path_to_model_weights $MPNN/vanilla_model_weights --suppress_print 1 > /dev/null 2>&1
       else
         python - "$OUT/list.txt" "$OUT/multi.json" <<'PY'
 import json, sys
 json.dump({l.strip(): "" for l in open(sys.argv[1])}, open(sys.argv[2], "w"))
 PY
-        python $LIGMPNN/run.py --model_type ligand_mpnn --checkpoint_ligand_mpnn $LW --pdb_path_multi $OUT/multi.json --out_folder $OUT/o --number_of_batches 1 --batch_size $NUM --temperature 0.1 --seed 37 > /dev/null 2>&1
+        PYTHONPATH=$PYTHONPATH:${LIGDEPS:-/nonexistent} python $LIGMPNN/run.py --model_type ligand_mpnn --checkpoint_ligand_mpnn $LW --pdb_path_multi $OUT/multi.json --out_folder $OUT/o --number_of_batches 1 --batch_size $NUM --temperature 0.1 --seed 37 > /dev/null 2>&1
       fi ;;
   esac
   t1=$(date +%s.%N)
   util=$(util_stop)
   wall=$(awk -v a=$t1 -v b=$t0 'BEGIN{printf "%.3f", a-b}')
   files=$(find $OUT/b $OUT/o -type f \( -name '*.fa' -o -name '*.npz' -o -name '*.pt' \) 2>/dev/null | wc -l)
-  echo "RESULT $CARD $MODEL $MODE $CASE $N $rep $wall $(awk -v w=$wall -v n=$N 'BEGIN{printf "%.4f", w/n}') $util $files"
+  echo "RESULT $CARD $MODEL $MODE $CASE $N $rep $wall $(awk -v w=$wall -v n=$N 'BEGIN{printf "%.4f", w/n}') $util $files" | tee -a $OUTROOT/results.txt
   if [ $CASE = batched ] && [ -s $OUT/run.json ]; then
     echo "EVENTS $CARD $MODEL $MODE $N $rep $(tr -d '\n ' < $OUT/run.json | grep -o '"timing":{[^}]*}')"
   fi
