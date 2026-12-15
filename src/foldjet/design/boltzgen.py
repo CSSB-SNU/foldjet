@@ -665,9 +665,10 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
 
 #: The diffusion part: the sampler's denoiser step (:mod:`foldjet.design.boltzgen_step`), connected beside the Pairformer stacks.
 DIFFUSION = "diffusion"
-# Opt-in, not a default. H100, 10 samples, real 1g13 fold, CUDA-graph step, fp64 reference, rms of the update (mean of 5 noise levels):
-# upstream 4.83 ms / 5.4e-2; engine bf16 5.07 ms (0.95x) / 1.6e-1 (3x worse: bf16 residual stream); engine fp32 (TF32) 11.1 ms (0.44x) / 2.6e-2.
-# Neither is both as accurate and >= 1.05x faster, so upstream's Triton step stays the default. ``FOLDJET_BOLTZGEN_DIFFUSION=fp32`` picks the fp32 stream.
+# Opt-in, not a default. H100, 10 samples, real 1g13 fold, CUDA-graph step, fp64 reference, rms of the update (mean of 5 noise levels; median of 7 warm replays):
+# upstream 4.85 ms / 5.4e-2; engine bf16 5.08 ms (0.95x) / 1.6e-1; engine fp32 (TF32) 11.1 ms (0.44x) / 2.6e-2; engine "mixed" (bf16 token stack, atom encoder on the
+# fp32-stream bf16-operand kernels, decoder on TF32) 5.27 ms (0.92x) / 4.5e-2 (max 1.34 vs 1.20). Accurate as upstream, not >= 1.05x faster, so upstream's Triton step stays
+# the default. ``FOLDJET_BOLTZGEN_DIFFUSION`` = mixed (default of the part) / bf16 / fp32 / mixed32.
 
 #: The names :func:`connect` takes.
 PARTS = (*connector.names(_PARTS), MSA, DIFFUSION)

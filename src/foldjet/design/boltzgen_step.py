@@ -215,9 +215,10 @@ class EngineStep:
             AtomGatherAdd(backend="cuda"),
             AtomPositionHead(eps=float(dec.atom_feat_to_atom_pos_update[0].eps), backend="cuda"),
         )
+        self.enc_in32 = AtomEncoderIn(stream="fp32", backend="cuda")  # the fp32 atom stream of the "mixed" step
         self.blocks = len(self.token.blocks) + len(self.enc.blocks) + len(self.dec.blocks)
         self.steps = 0  # observability: engine steps run
-        self.stream = "fp32" if os.environ.get("FOLDJET_BOLTZGEN_DIFFUSION") == "fp32" else "bf16"  # "fp32": the TF32 blocks with an fp32 residual stream
+        self.stream = os.environ.get("FOLDJET_BOLTZGEN_DIFFUSION", "mixed")  # "mixed": bf16 operands, fp32 atom stream; "bf16": all bf16; "fp32": TF32 blocks
         self.fold: Fold | None = None
         self._pos: tuple[torch.Tensor, torch.Tensor] | None = None  # the head's folded weights, per weight version
 
@@ -297,6 +298,33 @@ class EngineStep:
         self.steps += 1
         return F.linear(F.layer_norm(q3, (q3.shape[-1],), ln.weight, ln.bias, ln.eps), lin.weight.float())
 
+    def _call_mixed(self, fold: Fold, s_base, r_noisy, times, a: int, atoms: int, n_tok: int, tf32_atoms: str = "") -> torch.Tensor:
+        """bf16 operands (every GEMM, the token stack's stream) with the ATOM residual stream in fp32: the two atom stacks read and write an
+        fp32 stream (``sm90_atom`` SF32), the encoder skip and the position head keep it fp32. Measured on a real fold against an fp64
+        reference: the atom stacks' bf16 stream was the whole of the bf16 step's excess error (rms 1.5e-1 against 4.7e-2 with them in fp32); of the two,
+        the decoder needs TF32 operands too (encoder SF32 + decoder TF32: 4.5e-2; both SF32: 1.0e-1)."""
+        wr, wa2t, waq, wg, bw, an_w, an_b = self._weights()
+        _, pool, gather, head = self.rows
+        score = self.score
+        s, _ = score.single_conditioner.forward_from_base(times, s_base)
+        s_to_a = score.s_to_a_linear(s)
+        ops = fold.operands32(n_tok - fold.tokens) if tf32_atoms else None
+        c32 = ops["cond"].expand(a, -1, -1, -1) if tf32_atoms else None
+        ce, cd = (c32, c32) if tf32_atoms == "both" else (c32 if tf32_atoms == "enc" else fold.cond_for(a), c32 if tf32_atoms == "dec" else fold.cond_for(a))
+        pe = ops["atom_enc_pair"] if tf32_atoms in ("both", "enc") else fold.atom_enc_pair
+        pd = ops["atom_dec_pair"] if tf32_atoms in ("both", "dec") else fold.atom_dec_pair
+        q = self.enc_in32(r_noisy, fold.q0, wr)
+        qo = self.enc(q.view(a, 1, atoms, -1), ce, pe, fold.atom_mask)
+        h = F.linear(qo.view(a, atoms, -1).to(torch.bfloat16), wa2t)
+        x = pool(h, fold.segments, s_to_a.view(n_tok, -1).contiguous())
+        x = self.token(x.view(a, 1, n_tok, -1), s.to(torch.bfloat16).view(1, 1, n_tok, -1), fold.token_pair, fold.token_mask)
+        x = F.layer_norm(x.view(a, n_tok, -1), (x.shape[-1],), an_w, an_b, score.a_norm.eps)
+        y = F.linear(x, waq)
+        q2 = gather(y, fold.segments, qo.view(a, atoms, -1))
+        q3 = self.dec(q2.view(a, 1, atoms, -1), cd, pd, fold.atom_mask)
+        self.steps += 1
+        return head(q3.view(a, atoms, -1), wg, bw)
+
     def __call__(self, s_base, r_noisy, times, dit_weights, dit_pb, atom_weights, atom_pack, multiplicity: int = 1) -> torch.Tensor:
         """``DiffusionModule.forward_fast_step``'s contract: the ``r_update`` ``[multiplicity, atoms, 3]`` fp32 of one denoiser step."""
         fold = atom_pack if isinstance(atom_pack, Fold) else self.fold
@@ -307,6 +335,10 @@ class EngineStep:
             s_base = F.pad(s_base, (0, 0, 0, pad))
         if self.stream == "fp32":
             return self._call32(fold, s_base, r_noisy, times, a, atoms, n_tok)
+        if self.stream == "mixed":  # the decoder on the TF32 blocks, the encoder on the bf16-operand fp32 stream (measured: the decoder needs the TF32 operands)
+            return self._call_mixed(fold, s_base, r_noisy, times, a, atoms, n_tok, tf32_atoms="dec")
+        if self.stream == "mixed32":  # both atom stacks on the TF32 blocks
+            return self._call_mixed(fold, s_base, r_noisy, times, a, atoms, n_tok, tf32_atoms="both")
         wr, wa2t, waq, wg, bw, an_w, an_b = self._weights()
         enc_in, pool, gather, head = self.rows
         score = self.score
