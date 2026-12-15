@@ -207,6 +207,7 @@ class StaticComplex:
         self.lm_mid = torch.tensor([2, 0], device=device)
         self.lm_tail = torch.tensor([2], device=device)
         _patch_attention(model.inputs_embedder.atom_attention_encoder)
+        make_deterministic()
 
     # -- features --------------------------------------------------------------
     def atoms(self, index: torch.Tensor) -> dict[str, torch.Tensor]:
@@ -276,11 +277,7 @@ class StaticComplex:
             q_l=c_base, c_l=c_base, attention_params=params, inference_cache=None
         )
         q_to_a = F.relu(encoder.atom_to_token_linear(q))
-        from esm.models.esmfold2.layers import scatter_atom_to_token  # noqa: PLC0415
-
-        return scatter_atom_to_token(
-            q_to_a, feats["atom_to_token"], self.n_tokens, atom_mask=mask
-        )
+        return mean_by_token(q_to_a, feats["atom_to_token"], self.n_tokens, atom_mask=mask)
 
     def lm_hidden_states(self, index: torch.Tensor) -> torch.Tensor:
         """``compute_lm_hidden_states`` for this complex: static positions, no ``unique``."""
@@ -417,3 +414,32 @@ def finish(
             num_loops=num_loops,
             seed=seed,
         )
+
+
+def mean_by_token(
+    atom_features: torch.Tensor,
+    atom_to_token: torch.Tensor,
+    n_tokens: int,
+    atom_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """``scatter_atom_to_token`` (mean of each token's atoms) with a fixed summation order.
+
+    Upstream's ``scatter_reduce_(reduce="mean")`` adds with atomics in the feature dtype
+    (bf16 under autocast), so the sum depends on thread arrival: two identical runs differ.
+    This is a one-hot matmul in fp32 -- the same mean, the same atoms, in a fixed order.
+    """
+    out_dtype = atom_features.dtype
+    hot = F.one_hot(atom_to_token, n_tokens).to(torch.float32)  # [B, A, T]
+    if atom_mask is not None:
+        hot = hot * atom_mask.unsqueeze(-1).to(torch.float32)
+    with torch.amp.autocast("cuda", enabled=False):
+        total = hot.transpose(1, 2) @ atom_features.to(torch.float32)
+    count = hot.sum(1).clamp_min(1.0).unsqueeze(-1)
+    return (total / count).to(out_dtype)
+
+
+def make_deterministic() -> None:
+    """Replace upstream's atomic atom-to-token mean for the process (idempotent)."""
+    from esm.models.esmfold2 import layers  # noqa: PLC0415
+
+    layers.scatter_atom_to_token = mean_by_token
