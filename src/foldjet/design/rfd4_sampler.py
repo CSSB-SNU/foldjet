@@ -266,3 +266,86 @@ def fused_sampler() -> Iterator[None]:
         yield
     finally:
         cls.full_simulation = upstream
+
+
+# ---------------------------------------------------------------------------------------
+# The two features upstream recomputes on the host at every step with host reads
+# ---------------------------------------------------------------------------------------
+
+
+def coord_group_forward(upstream: Any) -> Any:
+    """``CoordGroupSeqFeat.forward`` without its per-step host reads.
+
+    Upstream relabels the coordinate groups by ``torch.randperm`` at every step, and gets
+    the groups with ``unique`` and two boolean-mask index operations, each of which waits
+    for the card. The groups are the design's, not the step's: the positions, the ranks
+    (``unique``'s inverse) and the count are read once per design, and each step draws
+    ``torch.randperm(count)`` -- the same call, so the same random stream -- and gathers.
+    """
+    from rfproteina.nn import feature_factory as ff
+
+    unknown = ff.C_CRDGRP.UNKNOWN_COORDS
+    memo: dict = {}
+
+    def forward(self: Any, batch: dict) -> torch.Tensor:
+        groups = batch[ff.C_CRDGRP.full_name]
+        held = memo.get("held")
+        if held is None or held[0] is not groups:  # kept alive here, so its identity is its own
+            base = groups.long()
+            known = base != unknown
+            positions = known.reshape(-1).nonzero().squeeze(1)
+            unique, inverse = torch.unique(base.reshape(-1)[positions], return_inverse=True)
+            held = memo["held"] = (groups, base, positions, inverse, int(unique.numel()))
+        _, base, positions, inverse, count = held
+        out = base.clone()
+        if positions.numel():
+            permuted = torch.randperm(count, device=base.device)
+            out.view(-1)[positions] = permuted[inverse]
+        else:
+            torch.randperm(0, device=base.device)
+        return out.float()
+
+    forward.upstream = upstream  # type: ignore[attr-defined]
+    return forward
+
+
+@contextlib.contextmanager
+def host_free_features() -> Iterator[None]:
+    """Run ``CoordGroupSeqFeat`` without its host reads (see :func:`coord_group_forward`)."""
+    from rfproteina.nn import feature_factory as ff
+
+    cls = ff.CoordGroupSeqFeat
+    upstream = cls.forward
+    cls.forward = coord_group_forward(upstream)
+    try:
+        yield
+    finally:
+        cls.forward = upstream
+
+
+def route_chirality(network: torch.nn.Module, batch: dict) -> None:
+    """Put ``ChiralitySeqFeat`` on the engine's ``align_chirality`` kernel while the batch is one the
+    kernel serves (it then runs inside the graph, with no host reads), else back on upstream's code
+    (computed on the host before every replay). Called before each capture."""
+    from foldjet_engine.modules import rfd4_seqfeat as seqfeat
+
+    def get(mapping: Any, key: str) -> Any:
+        return mapping[key] if mapping is not None and key in mapping else None
+
+    chir, frames, owners = get(batch, "chirality"), get(batch, "chiral_frame_atoms"), get(batch, "chiral_slot_owner")
+    valid, xt = get(batch, "padding_mask"), get(get(batch, "x_t"), "bb_ca")
+    served = not (
+        chir is None or frames is None or owners is None or valid is None or xt is None
+        or not chir.is_cuda or seqfeat._ops().supported(chir.device)  # noqa: SLF001
+        or frames.dtype != torch.int64 or owners.dtype != torch.int64 or valid.dtype != torch.bool
+        or frames.dim() != 4 or frames.shape[-1] > 8 or chir.dim() != 3 or chir.shape[-1] != 3 * frames.shape[2]
+    )
+    for module in network.modules():
+        if type(module).__name__ != "ChiralitySeqFeat":
+            continue
+        if served:
+            seqfeat._connect_chirality(module)  # noqa: SLF001
+        elif getattr(module, "_foldjet_upstream_forward", None) is not None:
+            module.forward = module._foldjet_upstream_forward  # noqa: SLF001
+            del module._foldjet_upstream_forward  # noqa: SLF001
+            module._foldjet_graph_safe = False  # noqa: SLF001

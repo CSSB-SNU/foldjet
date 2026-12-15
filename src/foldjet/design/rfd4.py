@@ -117,6 +117,9 @@ _INSIDE_STEP_GRAPH = False
 #: True while the sampling network call is replayed from a graph (``engine_trunk``).
 NETWORK_GRAPHS = False
 
+#: True while the per-step features without host reads are on (``fused``).
+HOST_FREE_FEATURES = False
+
 #: Upstream features whose tensor shapes depend on the data; they run before the replay.
 _OUTSIDE_THE_GRAPH = frozenset(
     {
@@ -264,6 +267,10 @@ class NetworkRunner:
                 else:
                     static.append(leaf)
             batch = tree_unflatten(static, spec)
+            if HOST_FREE_FEATURES:
+                from foldjet.design.rfd4_sampler import route_chirality  # noqa: PLC0415
+
+                route_chirality(self.model.nn, batch)
             context = (
                 torch.autocast("cuda", dtype=amp, cache_enabled=False)
                 if amp
@@ -1496,18 +1503,26 @@ def generation_context(
         yield runners
 
 
-def fused() -> contextlib.AbstractContextManager:
-    """The sampler's step arithmetic as one graph replay (:mod:`rfd4_sampler`).
-
-    Off with ``FOLDJET_OFF=sampler``.
-    """
+@contextlib.contextmanager
+def fused() -> Iterator[None]:
+    """The sampler's step arithmetic as one graph replay and the per-step features without
+    host reads (:mod:`rfd4_sampler`). Off with ``FOLDJET_OFF=sampler`` / ``hostfree``."""
+    global HOST_FREE_FEATURES  # noqa: PLW0603
     from foldjet.design.generation.driver import switched_off
 
-    if switched_off("sampler"):
-        return contextlib.nullcontext()
-    from foldjet.design.rfd4_sampler import fused_sampler  # noqa: PLC0415
+    with contextlib.ExitStack() as stack:
+        if not switched_off("sampler") or not switched_off("hostfree"):
+            from foldjet.design import rfd4_sampler  # noqa: PLC0415
 
-    return fused_sampler()
+            if not switched_off("sampler"):
+                stack.enter_context(rfd4_sampler.fused_sampler())
+            if not switched_off("hostfree"):
+                stack.enter_context(rfd4_sampler.host_free_features())
+                HOST_FREE_FEATURES = True
+        try:
+            yield
+        finally:
+            HOST_FREE_FEATURES = False
 
 
 def overlapped() -> contextlib.AbstractContextManager:
