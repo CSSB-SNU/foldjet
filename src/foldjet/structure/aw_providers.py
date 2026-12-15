@@ -363,3 +363,5 @@ def _query_ns(*names: str):  # noqa: ANN202
 
 provide("atomworks.io.utils.query")(_query_ns("QueryExpression", "AtomSelection", "AtomSelectionStack", "query", "mask", "idxs"))
 provide("atomworks.io.utils.chain")(_query_ns("create_chain_id_generator"))
+
+provide("atomworks.ml.utils.nested_dict")(_query_ns("flatten"))

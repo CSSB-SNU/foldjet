@@ -283,3 +283,23 @@ def mask(a: Any, expr: str) -> np.ndarray:  # noqa: ANN401
 
 def idxs(a: Any, expr: str) -> np.ndarray:  # noqa: ANN401
     return QueryExpression(expr).idxs(a)
+
+
+def flatten(d: dict, *, fuse_keys: str | None = None) -> dict:
+    """Nested dict -> ``{(k1, k2, ...): leaf}`` (keys joined by ``fuse_keys`` when given)."""
+    if not isinstance(d, dict):
+        message = f"Expected a dict, got {type(d)}"
+        raise TypeError(message)
+
+    def walk(node: dict, parent: tuple = ()) -> dict:
+        out: dict = {}
+        for k, v in node.items():
+            key = (*parent, str(k))
+            if isinstance(v, dict):
+                out.update(walk(v, key))
+            else:
+                out[key] = v
+        return out
+
+    flat = walk(d)
+    return {fuse_keys.join(k): v for k, v in flat.items()} if fuse_keys is not None else flat
