@@ -590,6 +590,8 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     """
     from boltzgen.task.predict import data_from_yaml as upstream  # noqa: PLC0415
 
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
     if workers == "upstream":
         yield
         return
@@ -621,10 +623,31 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         return loader
 
     upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
+
+    # The later steps (inverse folding, the two refolds) read the designs back through
+    # ``FromGeneratedDataModule``, whose loader is the same ``spawn`` (4.9 s a step, the
+    # worker's interpreter importing torch and boltzgen) and, with ``pin_memory: true``
+    # in every one of those step configs, the same pinned-batch-next-to-a-capture crash
+    # (``design_folding`` raised it at its 7th design of 30). The count is the step
+    # config's own; only the start method and the pinning change.
+    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
+
+    inner_generated = generated.FromGeneratedDataModule.predict_dataloader
+
+    def predict_dataloader_generated(self):  # noqa: ANN001, ANN202
+        loader = inner_generated(self)
+        if getattr(loader, "num_workers", 0):
+            loader.multiprocessing_context = FORK
+            loader.pin_memory = False  # see UNPINNED
+        return loader
+
+    if not switched_off("genloader"):
+        generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader_generated
     try:
         yield
     finally:
         upstream.FromYamlDataModule.predict_dataloader = inner
+        generated.FromGeneratedDataModule.predict_dataloader = inner_generated
 
 
 #: What the first design step imports from inside itself, in the order it needs them.
