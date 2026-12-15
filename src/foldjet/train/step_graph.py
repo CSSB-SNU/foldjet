@@ -65,6 +65,7 @@ import torch
 
 from foldjet.models.execution import own_cublas_workspace
 from foldjet.modules.engine import capture as engine_capture
+from foldjet.utils import seed as seedlib
 from foldjet.train import compile as train_compile
 from foldjet.train import rollout_graph
 
@@ -454,7 +455,7 @@ class StepGraph:
         params = [p for p in model.parameters() if p.requires_grad]
         static = static_example(example)
         device = torch.cuda.current_device()
-        rng_state = torch.cuda.get_rng_state(device)
+        rng_state = seedlib.cuda_rng_state(device)
         # The warm-up runs for the FIRST graph only (kernel autotune, engine caches,
         # lazily built modules, the gradient buffers). A later key (another recycle
         # count) captures directly: the graphs share ONE private pool, and an eager
@@ -488,7 +489,7 @@ class StepGraph:
                 else:
                     p.grad.copy_(g)
             del saved
-            torch.cuda.set_rng_state(rng_state, device)
+            seedlib.restore_cuda_rng_state(rng_state, device)
         # a throwaway capture first (as the engine measurer): code that branches on "is
         # the stream capturing" compiles its capture variant here; the kept capture then
         # compiles nothing

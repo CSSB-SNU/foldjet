@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 import foldjet as ff
+from foldjet.utils import seed as seedlib
 from foldjet.train.bucket_batch import BucketSpec, bucket_example, count_signatures
 from foldjet.train.data import TrainBatch, features_to_device, fixed_atom_index
 
@@ -182,8 +183,7 @@ def standin_example(
     finally:
         net.run_trunk = original
     if seed is not None:
-        torch.manual_seed(seed)
-        torch.cuda.manual_seed_all(seed)
+        seedlib.seed_all(seed)
     with torch.no_grad(), pred._scope():  # noqa: SLF001 - the predictor's run scope
         samples = net.sample_diffusion(captured["trunk"])["diffusion_samples"][
             "atom_positions"

@@ -5,8 +5,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import torch
+
+from foldjet.utils import seed as seedlib
 from pydantic import BaseModel
 from scipy.spatial.transform import Rotation
 
@@ -51,14 +52,10 @@ class Diffuser(ABC):
 
     def _set_seed(self, seed: int) -> None:
         """Set the random seed for reproducibility."""
-        np.random.seed(seed)
-        torch.manual_seed(seed)
-        torch.cuda.manual_seed_all(seed)
+        seedlib.seed_all(seed)
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.enabled = False
-        torch.random.manual_seed(seed)
-        torch.cuda.manual_seed(seed)
 
     @torch.no_grad()
     def random_rotation_and_translation(

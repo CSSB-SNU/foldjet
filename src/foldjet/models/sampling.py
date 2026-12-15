@@ -12,13 +12,13 @@ from __future__ import annotations
 from functools import wraps
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import torch
 
 from foldjet.diffusion.augmentation import (
     centre_random_augmentation,
 )
 from foldjet.diffusion.edm.sampling import EulerSampler
+from foldjet.utils import seed as seedlib
 from foldjet.utils.seed import seed_context
 
 if TYPE_CHECKING:
@@ -55,10 +55,10 @@ def sample_diffusion(
     generator = (
         None
         if rollout_seed is None
-        else torch.Generator(device=device).manual_seed(int(rollout_seed))
+        else seedlib.make_generator(rollout_seed, device)
     )
     numpy_rng = (
-        None if rollout_seed is None else np.random.default_rng(int(rollout_seed))
+        None if rollout_seed is None else seedlib.numpy_generator(rollout_seed)
     )
     context = {
         "input_feature_dict": input_feature_dict,

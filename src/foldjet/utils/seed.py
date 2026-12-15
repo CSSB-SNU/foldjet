@@ -339,3 +339,38 @@ def seeded_default_rng(seed: int) -> Iterator[None]:
         yield
     finally:
         np.random.default_rng = original  # type: ignore[assignment]
+
+
+# ---------------------------------------------------------------------------
+# a seed used as given (prediction code whose released seed must keep its meaning)
+# ---------------------------------------------------------------------------
+
+
+def make_generator(seed: int, device: str | torch.device = "cpu") -> torch.Generator:
+    """A private ``torch.Generator`` seeded with ``seed`` as given (no derivation)."""
+    import torch  # noqa: PLC0415
+
+    return torch.Generator(device=device).manual_seed(int(seed))
+
+
+def numpy_generator(seed: int) -> Any:  # noqa: ANN401
+    """A private ``numpy.random.Generator`` seeded with ``seed`` as given."""
+    import numpy as np  # noqa: PLC0415
+
+    return np.random.default_rng(int(seed))
+
+
+def cuda_rng_state(device: int | str | torch.device | None = None) -> torch.Tensor:
+    """One CUDA device's generator state (seed and Philox offset), read without advancing it."""
+    import torch  # noqa: PLC0415
+
+    return torch.cuda.get_rng_state(device if device is not None else "cuda")
+
+
+def restore_cuda_rng_state(
+    state: torch.Tensor, device: int | str | torch.device | None = None
+) -> None:
+    """Put back a state from :func:`cuda_rng_state` (a warm-up's draws are not the caller's)."""
+    import torch  # noqa: PLC0415
+
+    torch.cuda.set_rng_state(state, device if device is not None else "cuda")

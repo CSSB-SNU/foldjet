@@ -32,6 +32,7 @@ import torch
 
 from foldjet.models.execution import _flatten, _map, own_cublas_workspace
 from foldjet.modules.engine import capture as engine_capture
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     import contextlib
@@ -279,7 +280,7 @@ class _CapturedStep:
             self.tables = tables
             # The warmup consumes random numbers the real run must still
             # see: roll the streams back.
-            default_state = torch.cuda.get_rng_state(device)
+            default_state = seedlib.cuda_rng_state(device)
             generator_state = None if generator is None else generator.get_state()
             side = torch.cuda.Stream()
             side.wait_stream(torch.cuda.current_stream())
@@ -288,7 +289,7 @@ class _CapturedStep:
                     step(self.coords, self.sigma, self.sigma_next, self.row)
             torch.cuda.current_stream().wait_stream(side)
             torch.cuda.synchronize()
-            torch.cuda.set_rng_state(default_state, device)
+            seedlib.restore_cuda_rng_state(default_state, device)
             if generator is not None:
                 generator.set_state(generator_state)  # pyright: ignore[reportArgumentType]  # read above whenever generator is not None
             self.graph = torch.cuda.CUDAGraph()

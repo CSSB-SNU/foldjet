@@ -7,6 +7,8 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import torch
+
+from foldjet.utils import seed as seedlib
 from jaxtyping import Float
 from pydantic import BaseModel
 
@@ -40,12 +42,10 @@ class DiffusionSolver(ABC):
 
     def _set_seed(self, seed: int) -> None:
         """Set the random seed for reproducibility."""
-        torch.manual_seed(seed)
-        torch.cuda.manual_seed_all(seed)
+        seedlib.seed_all(seed)
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
         torch.backends.cudnn.enabled = False
-        torch.random.manual_seed(seed)
 
     @abstractmethod
     def step(self, *args: Any, **kwargs: Any) -> Any:
