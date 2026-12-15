@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -1006,6 +1007,192 @@ def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
     finally:
         dumper.DataDumper._save_structure = original  # noqa: SLF001
 
+def _ccd_cache(source: str, what: str, suffix: str) -> Path:
+    """Where a table derived from the release file ``source`` is kept (name, size, mtime)."""
+    import os  # noqa: PLC0415
+
+    from foldjet import paths  # noqa: PLC0415
+
+    info = os.stat(source)
+    name = f"{what}.{Path(source).name}.{info.st_size}.{info.st_mtime_ns}.{suffix}"
+    return paths.home() / "ccd" / name
+
+
+def _keep(path: Path, write: Callable[[Path], None]) -> None:
+    """Write ``path`` through a temporary name; a home that cannot be written is ignored."""
+    import os  # noqa: PLC0415
+
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write(part)
+        part.replace(path)
+    except OSError:
+        part.unlink(missing_ok=True)
+
+
+def _block_starts(path: str) -> tuple[list[int], list[str]]:
+    """Byte offsets of every ``data_<code>`` line of a CIF (and the file's size last), and the codes."""
+    import mmap  # noqa: PLC0415
+
+    with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        starts = [0] if data[:5] == b"data_" else []
+        at = data.find(b"\ndata_")
+        while at >= 0:
+            starts.append(at + 1)
+            at = data.find(b"\ndata_", at + 1)
+        names = [data[s + 5 : data.find(b"\n", s)].strip().decode() for s in starts]
+        return [*starts, len(data)], names
+
+
+class _Components:
+    """The CCD components file as upstream's ``biotite_load_ccd_cif()`` returns it, block by block.
+
+    Upstream parses all 428 MB in Python (``CIFFile.read``: 2.5 s, 8 M calls of
+    ``cif._is_empty``) and then looks a few blocks up. This reads where each ``data_<code>``
+    block starts once (kept on disk) and, for the codes asked for, parses just that block's text
+    with the same ``CIFFile`` -- so ``components[code]`` is the block the full parse has, and
+    ``in``, ``keys`` and ``items`` answer as the full file does.
+    """
+
+    def __init__(self, path: str) -> None:
+        import numpy as np  # noqa: PLC0415
+
+        self._path = path
+        index = _ccd_cache(path, "components_index", "npz")
+        if not index.exists():
+
+            def write(part: Path) -> None:
+                starts, names = _block_starts(path)
+                with open(part, "wb") as out:
+                    np.savez(out, starts=np.array(starts), names=np.array(names))
+
+            _keep(index, write)
+        if index.exists():
+            with np.load(index) as table:
+                starts, names = table["starts"].tolist(), [str(n) for n in table["names"]]
+        else:  # nowhere to keep it
+            starts, names = _block_starts(path)
+        self._where = {name: (int(starts[i]), int(starts[i + 1])) for i, name in enumerate(names)}
+        self._blocks: dict[str, Any] = {}
+
+    def __contains__(self, code: object) -> bool:
+        return code in self._where
+
+    def __iter__(self):  # noqa: ANN204
+        return iter(self._where)
+
+    def __len__(self) -> int:
+        return len(self._where)
+
+    def keys(self):  # noqa: ANN201
+        return self._where.keys()
+
+    def __getitem__(self, code: str):  # noqa: ANN204
+        import io  # noqa: PLC0415
+
+        from biotite.structure.io.pdbx import CIFFile  # noqa: PLC0415
+
+        if code not in self._blocks:
+            start, end = self._where[code]
+            with open(self._path, "rb") as handle:
+                handle.seek(start)
+                text = handle.read(end - start).decode()
+            self._blocks[code] = CIFFile.read(io.StringIO(text))[code]
+        return self._blocks[code]
+
+    def items(self):  # noqa: ANN201
+        return ((code, self[code]) for code in self._where)
+
+    def values(self):  # noqa: ANN201
+        return (self[code] for code in self._where)
+
+
+class _MolStore:
+    """Upstream's ``{code: rdkit Mol}`` pickle (126 MB, 1.7 s to load), one row a code.
+
+    The first ``get_component_rdkit_mol`` of a process unpickles all 43 677 molecules to
+    hand back a few. This keeps each molecule's own pickle in an SQLite file beside the
+    other tables (built once from the release's pickle, same key) and reads the rows asked for.
+    """
+
+    def __init__(self, pickle_path: str) -> None:
+        import os  # noqa: PLC0415
+        import pickle  # noqa: PLC0415
+        import sqlite3  # noqa: PLC0415
+
+        self._path = _ccd_cache(pickle_path, "rdkit_mols", "sqlite")
+        self._pid, self._db, self._mols = os.getpid(), None, None
+        if not self._path.exists():
+            with open(pickle_path, "rb") as handle:
+                mols = pickle.load(handle)  # noqa: S301
+
+            def write(part: Path) -> None:
+                part.unlink(missing_ok=True)
+                db = sqlite3.connect(part)
+                db.execute("CREATE TABLE mol (code TEXT PRIMARY KEY, blob BLOB)")
+                rows = ((c, pickle.dumps(m, protocol=pickle.HIGHEST_PROTOCOL)) for c, m in mols.items())
+                db.executemany("INSERT INTO mol VALUES (?, ?)", rows)
+                db.commit()
+                db.close()
+
+            _keep(self._path, write)
+            if not self._path.exists():
+                self._mols = mols  # nowhere to keep it: behave as upstream does
+
+    def get(self, code: str):  # noqa: ANN201
+        import os  # noqa: PLC0415
+        import pickle  # noqa: PLC0415
+        import sqlite3  # noqa: PLC0415
+
+        if self._mols is not None:
+            return self._mols.get(code)
+        if self._db is None or self._pid != os.getpid():  # a forked loader opens its own
+            self._pid = os.getpid()
+            self._db = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)
+        row = self._db.execute("SELECT blob FROM mol WHERE code = ?", (code,)).fetchone()
+        return None if row is None else pickle.loads(row[0])  # noqa: S301
+
+
+@contextlib.contextmanager
+def ccd_by_the_block() -> Iterator[None]:
+    """Read the CCD for the codes a run asks about, not all 43 677 of them.
+
+    A PXDesign command's input conversion asks Protenix's ``ccd`` module about a handful of
+    residue names: ``mol_type`` and ``one_letter_code`` (``get_structure_dict``), the atoms of
+    each (``get_component_atom_array``) and its reference molecule (``get_ccd_ref_info``).
+    Upstream answers by parsing the **428 MB components file in Python** (2.5 s; the 8 M calls
+    of ``cif._is_empty`` in a profile -- which is *not* the input structure, 4 ms) and by
+    unpickling the **126 MB all-molecules pickle** (1.7 s).
+
+    For the duration ``biotite_load_ccd_cif`` returns :class:`_Components` (each asked-for
+    block parsed alone, by the same ``CIFFile``) and ``get_component_rdkit_mol`` reads
+    :class:`_MolStore`. Every function of upstream's stays upstream's and unchanged, and
+    ``test_ccd_by_the_block`` / the check in docs/guides/DESIGN.md compare what they return.
+    """
+    from protenix.data import ccd  # noqa: PLC0415
+
+    components: list[_Components] = []
+    store: list[_MolStore] = []
+
+    def biotite_load_ccd_cif() -> _Components:
+        if not components:
+            components.append(_Components(ccd.COMPONENTS_FILE))
+        return components[0]
+
+    def get_component_rdkit_mol(ccd_code: str):  # noqa: ANN202
+        if not store:
+            store.append(_MolStore(str(ccd.RKDIT_MOL_PKL)))
+        return store[0].get(ccd_code)
+
+    held = {name: getattr(ccd, name) for name in ("biotite_load_ccd_cif", "get_component_rdkit_mol")}
+    ccd.biotite_load_ccd_cif, ccd.get_component_rdkit_mol = biotite_load_ccd_cif, get_component_rdkit_mol
+    try:
+        yield
+    finally:
+        for name, function in held.items():
+            setattr(ccd, name, function)
+
 
 #: Items of the inference dataset from which a loader worker pays for itself. Upstream
 #: asks for :data:`UPSTREAM_WORKERS` whatever the run is, and a design run's dataset is
@@ -1102,6 +1289,7 @@ def connected_models(
 
     with contextlib.ExitStack() as held:
         held.enter_context(chosen_workers(workers))
+        held.enter_context(ccd_by_the_block())
         if draw:
             held.enter_context(drawn_by_torch())
             held.enter_context(undrawn_weights())

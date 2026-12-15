@@ -578,3 +578,50 @@ def test_the_trunk_is_narrowed_to_one_sample_only_when_it_is_broadcast():
     with pytest.raises(ValueError, match="not one broadcast over the samples"):
         pxdesign._one_sample(shared.contiguous(), "z")
 
+
+
+def test_ccd_by_the_block_is_the_parsed_files_answers(tmp_path, monkeypatch):
+    """``ccd_by_the_block`` parses each asked-for block alone, and ``get_mol_type`` /
+    ``get_one_letter_code`` / ``get_all_ccd_code`` answer as they do from the full parse."""
+    from biotite.structure.io.pdbx import CIFFile
+    from protenix.data import ccd
+
+    types = {
+        "ALA": "L-PEPTIDE LINKING",
+        "GLY": "PEPTIDE-LIKE",
+        "DA": "DNA LINKING",
+        "A": "RNA linking",
+        "HOH": "NON-POLYMER",
+        "XYZ": "L-peptide COOH carboxy terminus",
+    }
+    path = tmp_path / "components.cif"
+    path.write_text(
+        "".join(
+            f"data_{code}\n_chem_comp.id {code}\n_chem_comp.type '{kind}'\n"
+            f"_chem_comp.one_letter_code {'?' if code == 'HOH' else code[0]}\n#\n"
+            for code, kind in types.items()
+        )
+    )
+    monkeypatch.setenv("FOLDJET_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(ccd, "COMPONENTS_FILE", str(path))
+    full = CIFFile.read(str(path))
+    monkeypatch.setattr(ccd, "biotite_load_ccd_cif", lambda: full)
+    probes = [*types, "NOPE", ""]
+    expected = {
+        "type": {c: ccd.get_mol_type.__wrapped__(c) for c in probes},
+        "letter": {c: ccd.get_one_letter_code.__wrapped__(c) for c in probes},
+        "codes": ccd.get_all_ccd_code(),
+    }
+    assert set(expected["type"].values()) == {"protein", "dna", "rna", "ligand"}
+    held = ccd.biotite_load_ccd_cif
+
+    for _ in range(2):  # the first builds and writes the index, the second reads it
+        with pxdesign.ccd_by_the_block():
+            assert ccd.biotite_load_ccd_cif is not held
+            ccd.get_mol_type.cache_clear()
+            ccd.get_one_letter_code.cache_clear()
+            assert {c: ccd.get_mol_type(c) for c in probes} == expected["type"]
+            assert {c: ccd.get_one_letter_code(c) for c in probes} == expected["letter"]
+            assert ccd.get_all_ccd_code() == expected["codes"]
+        assert ccd.biotite_load_ccd_cif is held
+    assert len(list((tmp_path / "home" / "ccd").glob("components_index.*.npz"))) == 1
