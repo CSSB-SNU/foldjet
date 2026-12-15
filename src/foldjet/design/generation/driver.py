@@ -65,6 +65,66 @@ def leave(code: int = 0) -> int:
     return code
 
 
+def start_cuda() -> Any:
+    """Create the CUDA context on a thread while the main thread imports.
+
+    A command's first seconds are host work -- the program's imports, its inputs read
+    and parsed -- that never touches the card, and the card's context (the driver's
+    ``cuInit``, the primary context, torch's allocator) is a second or more of calls
+    that release the GIL. They are the same seconds. The thread does nothing else: no
+    tensors are drawn, no generator is consumed, so no seeded stream moves.
+
+    ``CUDA_DEVICE_ORDER`` is what the programs themselves set (PXDesign's runner does
+    it in ``init_env``) and it only counts before the first CUDA call, so it is set
+    here to the same value, which makes the early context the one the program would
+    have made. Returns the thread, or ``None`` when there is no card; a failure is
+    swallowed, because the program creates the context itself when asked.
+    """
+    import os  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+
+    if os.environ.get("FOLDJET_EARLY_CUDA", "1") == "0":
+        return None
+    os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+
+    def create() -> None:
+        try:
+            import torch  # noqa: PLC0415
+
+            if torch.cuda.is_available():
+                torch.cuda.init()
+                torch.empty(1, device="cuda")  # the primary context, now
+        except Exception:  # noqa: BLE001, S110 -- a head start never fails a command
+            return
+
+    thread = threading.Thread(target=create, name="foldjet-cuda", daemon=True)
+    thread.start()
+    return thread
+
+
+@contextlib.contextmanager
+def without_transformer_engine(spec: GenerationSpec) -> Any:
+    """Do not let the program's package import Transformer Engine while it is imported.
+
+    ``-X importtime`` over an RFD4 command: Transformer Engine is 7.3 s of 15.9 s of
+    imports, reached through PEFT's TE adapter (and ``cuequivariance``), most of it
+    ``dlopen`` of CUDA libraries, none of it used by a sampler. Those packages ask
+    ``importlib.util.find_spec`` whether it exists and take the answer; with the name
+    mapped to ``None`` in ``sys.modules`` the answer is no. The entry is removed again
+    the moment the entry point is imported, so a run that does want Transformer Engine
+    (upstream's fp8 path imports it itself) gets the real one. Only RFD4's row (it is
+    the one that imports it for nothing), only when it is not imported already.
+    """
+    held = spec.model == "rfd4" and "transformer_engine" not in sys.modules
+    if held:
+        sys.modules["transformer_engine"] = None  # type: ignore[assignment]
+    try:
+        yield
+    finally:
+        if held and sys.modules.get("transformer_engine", 0) is None:
+            del sys.modules["transformer_engine"]
+
+
 def entry_point(spec: GenerationSpec) -> Any:
     """Import a program's entry point, or say which project is not installed."""
     module_name, attribute = spec.entry
@@ -123,6 +183,7 @@ def generate(
         msg = f"{spec.model} declares no way to put the engine under it"
         raise ValueError(msg)
     command = spec.arguments(argv, **(arguments or {}))
+    start_cuda()
     if seed is not None:
         command = with_seed(spec, command, seed)
     held = sys.argv
@@ -131,7 +192,8 @@ def generate(
         # about (:attr:`~foldjet.design.generation.spec.GenerationSpec.imports`), and
         # held open for the run, so a deferred import still happens when asked for
         with spec.imports():
-            entry = entry_point(spec)
+            with without_transformer_engine(spec):
+                entry = entry_point(spec)
             sys.argv = [spec.prog, *command]
             with (
                 seeding.deterministic(deterministic),

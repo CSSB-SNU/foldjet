@@ -845,6 +845,164 @@ def drawn_by_torch() -> Iterator[None]:
             module.trunc_normal_init_ = original
 
 
+#: The ``torch.nn.init`` functions that draw (the same list as RFD4's, which is not
+#: imported here: that module costs a second to import).
+DRAWS = (
+    "kaiming_uniform_",
+    "kaiming_normal_",
+    "xavier_uniform_",
+    "xavier_normal_",
+    "normal_",
+    "uniform_",
+)
+
+
+@contextlib.contextmanager
+def undrawn_weights() -> Iterator[None]:
+    """Do not draw the weights ``load_checkpoint`` replaces, when it is strict.
+
+    ``InferenceRunner.init_model`` builds ``ProtenixDesign`` on the host, and every one
+    of its 137.8 M weights is drawn there one ``Linear`` at a time -- 4.3 s of
+    ``trunc_normal_init_`` (:func:`drawn_by_torch` made that from 21.4 s) and 1.1 s of
+    ``reset_parameters`` in a command -- for values ``load_checkpoint`` overwrites a
+    moment later. With ``load_strict`` (upstream's default) the load raises on any key
+    of the model the checkpoint does not carry, so every parameter and persistent
+    buffer ends as the checkpoint's value and no draw can reach a design; RFD4's
+    ``from_pretrained`` is skipped the same way (:func:`foldjet.design.rfd4.undrawn_weights`).
+    A non-strict run keeps its draws. Only ``init_model`` is patched, and the
+    deterministic fills (``zeros_``, ``ones_``) still run.
+    """
+    import importlib  # noqa: PLC0415
+
+    from pxdesign.runner import inference  # noqa: PLC0415
+
+    original = inference.InferenceRunner.init_model
+
+    def skipped(tensor: Any, *_args: object, **_options: object) -> Any:
+        return tensor
+
+    def init_model(self: Any) -> None:
+        if not self.configs.load_strict:
+            original(self)
+            return
+        held = []
+        try:
+            for name in DRAWS:
+                held.append((torch.nn.init, name, getattr(torch.nn.init, name)))
+                setattr(torch.nn.init, name, skipped)
+            for home in _INIT_HOMES:
+                module = importlib.import_module(home)
+                held.append((module, "trunc_normal_init_", module.trunc_normal_init_))
+                module.trunc_normal_init_ = skipped
+            original(self)
+        finally:
+            for owner, name, value in held:
+                setattr(owner, name, value)
+
+    inference.InferenceRunner.init_model = init_model
+    try:
+        yield
+    finally:
+        inference.InferenceRunner.init_model = original
+
+
+#: Structures a run writes before the writer is worth forking for.
+WRITERS_FROM = 8
+
+#: The most writer processes one dump forks.
+WRITERS = 8
+
+
+@contextlib.contextmanager
+def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
+    """Write a target's designs with several processes, after the card is done.
+
+    Upstream's ``DataDumper._save_structure`` writes the ``N_sample`` designs of a
+    target one after another on the main thread -- a ``deepcopy`` of the atom array, a
+    device-to-host copy of that sample's coordinates and an mmCIF write each -- and the
+    card waits for all of it, because the designs only exist once the sampler has
+    returned. At 300-1000 designs that is the largest block of the idle time that is
+    not the sampler's own.
+
+    The coordinates come to the host in one copy, and the files are written by forked
+    children that touch nothing of CUDA: they only run the same ``save_atoms_to_cif``
+    on the same atom array with the same coordinates, each a share of the indices, so
+    the files are the files upstream writes. Fewer than :data:`WRITERS_FROM` designs
+    are left to upstream's own loop, which a fork would not beat.
+    """
+    import multiprocessing  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    from pxdesign.runner import dumper  # noqa: PLC0415
+
+    original = dumper.DataDumper._save_structure
+
+    def save_structure(
+        self: Any,
+        pred_coordinates: Any,
+        prediction_save_dir: str,
+        sample_name: str,
+        atom_array: Any,
+        entity_poly_type: Any = None,
+    ) -> None:
+        count = pred_coordinates.shape[0]
+        usable = min(workers, len(os.sched_getaffinity(0)))
+        if count < WRITERS_FROM or usable < 2:
+            return original(
+                self,
+                pred_coordinates,
+                prediction_save_dir,
+                sample_name,
+                atom_array,
+                entity_poly_type,
+            )
+        import numpy as np  # noqa: PLC0415
+
+        atom_array.set_annotation(
+            "b_factor", np.round(np.zeros(len(atom_array)).astype(float), 2)
+        )
+        if "occupancy" not in atom_array._annot:  # noqa: SLF001
+            atom_array.set_annotation(
+                "occupancy", np.round(np.ones(len(atom_array)), 2)
+            )
+        coordinates = pred_coordinates.detach().cpu().numpy()
+
+        def write(indices: range) -> None:
+            import copy  # noqa: PLC0415
+
+            for index in indices:
+                pred_atom_array = copy.deepcopy(atom_array)
+                pred_atom_array.coord = coordinates[index]
+                dumper.save_atoms_to_cif(
+                    os.path.join(
+                        prediction_save_dir, f"{sample_name}_sample_{index}.cif"
+                    ),
+                    pred_atom_array,
+                    entity_poly_type,
+                    sample_name,
+                )
+
+        context = multiprocessing.get_context("fork")
+        children = [
+            context.Process(target=write, args=(range(share, count, usable),))
+            for share in range(usable)
+        ]
+        for child in children:
+            child.start()
+        for child in children:
+            child.join()
+        failed = [child.exitcode for child in children if child.exitcode]
+        if failed:
+            msg = f"a structure writer exited with {failed}"
+            raise RuntimeError(msg)
+
+    dumper.DataDumper._save_structure = save_structure  # noqa: SLF001
+    try:
+        yield
+    finally:
+        dumper.DataDumper._save_structure = original  # noqa: SLF001
+
+
 #: Items of the inference dataset from which a loader worker pays for itself. Upstream
 #: asks for :data:`UPSTREAM_WORKERS` whatever the run is, and a design run's dataset is
 #: its *targets*, not its designs: the quick-start run is one item, which 16 forked
@@ -942,6 +1100,8 @@ def connected_models(
         held.enter_context(chosen_workers(workers))
         if draw:
             held.enter_context(drawn_by_torch())
+            held.enter_context(undrawn_weights())
+        held.enter_context(parallel_structure_dump())
         yield held.enter_context(
             connector.on_first_use(
                 released.ProtenixDesign,
