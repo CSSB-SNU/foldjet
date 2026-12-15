@@ -301,15 +301,54 @@ def test_a_shape_pays_for_its_capture_before_it_is_made():
 
 
 def test_the_worker_count_comes_from_the_size_of_the_run():
-    """A loader worker is a fixed start-up against a per-item saving, so a short run
-    gets none and a long one gets exactly one."""
+    """A run with nothing to fetch ahead gets no worker, any other run gets one."""
     assert boltzgen.workers_for(0) == 0
     assert boltzgen.workers_for(boltzgen.WORKERS_FROM - 1) == 0
     assert boltzgen.workers_for(boltzgen.WORKERS_FROM) == boltzgen.WORKERS
     assert boltzgen.workers_for(10_000) == boltzgen.WORKERS
-    # one, not more: the residual saturates with the first and every further one is
-    # another start-up
+    # one, not more: the residual saturates with the first
     assert boltzgen.WORKERS == 1
+
+
+def test_the_worker_is_forked_and_its_batches_are_not_pinned():
+    """Upstream zeroes the count below five items because its worker is a spawn; this
+    puts the count back on the loader it built and starts that worker by forking."""
+    upstream = pytest.importorskip("boltzgen.task.predict.data_from_yaml")
+
+    class Loader:
+        """What upstream's own ``predict_dataloader`` gives back at four items."""
+
+        num_workers = 0
+        pin_memory = True
+        prefetch_factor = None
+        worker_init_fn = None
+        multiprocessing_context = None
+
+    class Module:
+        predict_set = range(4)
+        num_workers = 0
+
+        def predict_dataloader(self):  # noqa: ANN202
+            return Loader()
+
+    saved = upstream.FromYamlDataModule.predict_dataloader
+    upstream.FromYamlDataModule.predict_dataloader = Module.predict_dataloader
+    try:
+        with boltzgen.chosen_workers("auto"):
+            loader = upstream.FromYamlDataModule.predict_dataloader(Module())
+        assert loader.num_workers == boltzgen.WORKERS
+        assert loader.multiprocessing_context == boltzgen.FORK
+        assert loader.prefetch_factor == boltzgen.PREFETCH
+        # upstream's own, so the mols a worker sends back keep their properties
+        assert loader.worker_init_fn is upstream._spawn_rdkit_worker_init
+        assert loader.pin_memory is False  # a pinned allocation and a capture collide
+        # a release that wants none still gets none
+        with boltzgen.chosen_workers(0):
+            none = upstream.FromYamlDataModule.predict_dataloader(Module())
+        assert none.num_workers == 0
+        assert none.multiprocessing_context is None
+    finally:
+        upstream.FromYamlDataModule.predict_dataloader = saved
 
 
 def test_the_warm_up_imports_what_the_first_step_imports():

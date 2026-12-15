@@ -510,18 +510,31 @@ def connect(
     )
 
 
-#: Items of the prediction dataset from which one loader worker pays for itself. One
-#: ``spawn`` worker is a fresh interpreter importing torch and ``boltzgen``: measured
-#: 4.9 s each on an H100 box (10.0 s for two, 39.1 s for eight), paid once, against
-#: about 0.20 s an item it saves -- featurising an item is 0.37 s and a worker leaves
-#: about 0.17 s of it in the step. 4.9 / 0.20 is this.
-WORKERS_FROM = 25
+#: Items of the prediction dataset from which one loader worker pays for itself. **The
+#: 4.9 s a worker used to cost was the `spawn`, not the worker**: started with
+#: ``multiprocessing_context="fork"`` (:data:`FORK`), ``DataLoader.__iter__`` is
+#: 0.027 s, measured. So this is no longer a cost threshold -- a run of one item has
+#: nothing to fetch ahead, a run of two or more has.
+WORKERS_FROM = 2
 
-#: How many workers a run above :data:`WORKERS_FROM` gets. Two were no better than one
-#: at 12 items and eight were far worse: the residual saturates at about 0.17 s an item
-#: with the first worker (featurisation is 0.37 s and a batch is 1.8 s of GPU, so one
-#: worker already runs ahead), and every further worker is another 4.9 s.
+#: How many workers a run of at least :data:`WORKERS_FROM` items gets. Two were no
+#: better than one at 12 items and eight were far worse: the residual saturates with the
+#: first worker (featurisation is 0.34 s an item and a batch is 1.8 s of GPU, so one
+#: worker already runs ahead of the loop).
 WORKERS = 1
+
+#: Batches a worker fetches ahead. Upstream's own loader leaves torch's default here;
+#: a loader this gives a worker to had none, because it was built for no workers.
+PREFETCH = 2
+
+#: How that worker is started. Upstream asks for ``spawn`` whenever CUDA is initialised
+#: -- a fresh interpreter importing torch and ``boltzgen``, 4.9 s -- and then forces the
+#: count to 0 below five items because that is what the start-up is worth. A **fork**
+#: costs milliseconds, and it is safe here for the same reason PXDesign's loader forks
+#: its own workers out of a CUDA-initialised interpreter: the child featurises on the
+#: host and never touches the device. It is a fork at the *iterator*, before the
+#: prediction loop and before any capture, not out of the middle of one.
+FORK = "fork"
 
 
 def workers_for(items: int) -> int:
@@ -533,20 +546,33 @@ def workers_for(items: int) -> int:
 def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     """Pick the predict dataloader's worker count from the size of the run.
 
-    Upstream's design step spends a fixed 4.9 s a worker starting it -- the dataloader
-    uses the ``spawn`` context whenever CUDA is initialised, so a worker is a fresh
-    interpreter importing torch and ``boltzgen`` -- against 0.37 s an item of
-    featurisation that a worker can hide. At upstream's own default of one worker a
-    16-design run (4 items) pays 4.9 s to hide 1.5 s; the whole design step followed
-    the count exactly in measurement (48 designs: 41.7 s at 0 workers, 47.3 s at 2,
-    76.8 s at 8). Upstream knows the shape of this -- it already forces 0 at four items
-    or fewer -- and the threshold is simply far too low: :data:`WORKERS_FROM`.
+    Upstream's design step used to spend a fixed 4.9 s a worker starting it -- the
+    dataloader asks for the ``spawn`` context whenever CUDA is initialised, so a worker
+    is a fresh interpreter importing torch and ``boltzgen`` -- against 0.34 s an item of
+    featurisation that a worker can hide. The whole design step followed the count
+    exactly (48 designs: 41.7 s at 0 workers, 47.3 s at 2, 76.8 s at 8), which is why
+    this used to ask for none below 25 items.
 
-    So for the duration this reads the dataset's length and sets the count from
-    :func:`workers_for`, which is **upstream's own flag being overridden**: pass
-    ``workers="upstream"`` to leave ``--num_workers`` alone, or an integer to fix it.
-    Nothing else about the loader is touched, and the padding, the batching and the
-    featurisation are upstream's.
+    **That cost was the start method, not the worker.** Started with
+    ``multiprocessing_context="fork"`` (:data:`FORK`), ``DataLoader.__iter__`` is
+    0.027 s, and the featurisation of every item after the first runs beside the step
+    instead of between two of them. Three repeats an arm, interleaved, whole-command
+    shell wall and the design step:
+
+    * 48 designs, the whole command: 48, 47, 47 s -> **45, 44, 44 s** (1.068x);
+      the design step: 37.33, 36.71, 36.21 s -> **34.48** median (1.065x);
+    * 100 designs: 78 s -> **71, 73 s**, the step 68.05 -> 61.36, 61.98 s;
+    * 16 designs (four items, one of them in hand before the loop starts): 28 s
+      either way -- nothing to hide, and nothing lost by asking.
+
+    So for the duration this reads the dataset's length, sets the count from
+    :func:`workers_for` and starts whatever worker it asks for by forking -- which is
+    **upstream's own flag being overridden**: pass ``workers="upstream"`` to leave
+    ``--num_workers`` alone, or an integer to fix it. Upstream forces the count to 0
+    itself below five items when CUDA is initialised (its worker would be a spawn), so
+    a count this asked for is put back on the loader it built. The padding, the
+    batching and the featurisation are upstream's, and so is the worker's own
+    initialiser.
 
     .. _UNPINNED:
 
@@ -570,15 +596,27 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     inner = upstream.FromYamlDataModule.predict_dataloader
 
     def predict_dataloader(self):  # noqa: ANN001, ANN202
+        chosen = None
         if workers != "auto":
-            self.num_workers = int(workers)  # pyright: ignore[reportArgumentType]
+            chosen = int(workers)
         else:
             # a release that builds its dataset later than this one is left alone
             items = getattr(self, "predict_set", None)
             if items is not None:
-                self.num_workers = workers_for(len(items))
+                chosen = workers_for(len(items))
+        if chosen is not None:
+            self.num_workers = chosen  # pyright: ignore[reportArgumentType]
         loader = inner(self)
-        if getattr(loader, "num_workers", 0) and getattr(loader, "pin_memory", False):
+        if chosen and not getattr(loader, "num_workers", 0):
+            # upstream zeroes the count itself below five items when CUDA is
+            # initialised, because the worker it would start is a spawn; ours is not
+            loader.num_workers = chosen
+            loader.prefetch_factor = PREFETCH
+            # in the child only, as upstream's spawned worker does it: the mols it
+            # sends back keep their properties
+            loader.worker_init_fn = upstream._spawn_rdkit_worker_init  # noqa: SLF001
+        if getattr(loader, "num_workers", 0):
+            loader.multiprocessing_context = FORK
             loader.pin_memory = False  # see UNPINNED
         return loader
 
