@@ -48,6 +48,9 @@ def patch_coordinate_transfer(mod: Any) -> None:  # noqa: ANN401
 
     mod._copy_coords_by_atom_name = copy_coords_by_atom_name  # noqa: SLF001
     mod.get_residue_level_annotations = get_residue_level_annotations
+    from foldjet.structure import aw_copy  # noqa: PLC0415
+
+    aw_copy.install(mod)  # the whole token loop and the export glue behind it: one pass over columns
 
 
 PATCHES = {"rfproteina.utils.coordinate_transfer": patch_coordinate_transfer}
