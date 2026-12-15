@@ -79,3 +79,13 @@ def test_sigma_below_4_is_masked_from_lddt_and_distogram():
 def test_token_distogram_shape():
     head = pxdesign_train.TokenDistogram(c_z=16, no_bins=64)
     assert head(torch.randn(3, 7, 16)).shape == (3, 7, 7, 64)
+
+
+def test_augment_is_a_rigid_motion_of_the_centred_input():
+    g = torch.Generator().manual_seed(1)
+    coords = torch.randn(30, 3, generator=g) * 5
+    mask = torch.ones(30)
+    out = pxdesign_train.augment(coords, mask, 3)
+    d0 = torch.cdist(coords, coords)
+    for k in range(3):
+        assert torch.allclose(torch.cdist(out[k], out[k]), d0, atol=1e-2)

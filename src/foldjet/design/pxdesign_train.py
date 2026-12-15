@@ -215,6 +215,25 @@ class TokenDistogram(torch.nn.Module):
         return self.head(self.left(a)[..., :, None, :] + self.right(a)[..., None, :, :])
 
 
+def augment(coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: float = 1.0) -> torch.Tensor:
+    """Protenix's ``centre_random_augmentation`` with the random rotations drawn on the GPU.
+
+    Upstream draws them on the CPU (``uniform_random_rotation(...).to(device)``), which a CUDA graph cannot capture.
+    Here: unit quaternions from four normals (uniform on SO(3)), centre by the masked mean, one translation per sample.
+    """
+    centre = (coords * mask[..., None]).sum(-2) / (mask.sum(-1) + 1e-12)
+    x = (coords - centre[..., None, :])[None].expand(n_sample, -1, -1)
+    q = torch.nn.functional.normalize(torch.randn(n_sample, 4, device=coords.device, dtype=coords.dtype), dim=-1)
+    w, a, b, c = q.unbind(-1)
+    rot = torch.stack(
+        [1 - 2 * (b * b + c * c), 2 * (a * b - c * w), 2 * (a * c + b * w),
+         2 * (a * b + c * w), 1 - 2 * (a * a + c * c), 2 * (b * c - a * w),
+         2 * (a * c - b * w), 2 * (b * c + a * w), 1 - 2 * (a * a + b * b)], dim=-1,
+    ).reshape(n_sample, 3, 3)
+    trans = s_trans * torch.randn(n_sample, 1, 3, device=coords.device, dtype=coords.dtype)
+    return x @ rot.transpose(-1, -2) + trans
+
+
 def diffusion_loss(
     model: torch.nn.Module,
     feats: dict[str, Any],
@@ -226,12 +245,8 @@ def diffusion_loss(
     use_conditioning: bool = True,
 ) -> dict[str, torch.Tensor]:
     """One micro-step forward: condition embedding, noisy samples, denoise, loss (``sample_diffusion_training``)."""
-    from protenix.model.utils import centre_random_augmentation
-
     s_inputs, s, z = model.get_condition_embedding(feats)
-    x_gt = centre_random_augmentation(
-        x_input_coords=label["coordinate"], N_sample=cfg.samples, mask=label["coordinate_mask"]
-    ).to(label["coordinate"].dtype)
+    x_gt = augment(label["coordinate"], label["coordinate_mask"], cfg.samples)
     sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
     x_noisy = x_gt + torch.randn_like(x_gt) * sigma[:, None, None]
     tokens: list[torch.Tensor] = []
