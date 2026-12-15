@@ -58,7 +58,7 @@ def _neighbors(bonds: np.ndarray, idx: int) -> np.ndarray:
 
 
 def bonded_hydrogens(atoms: AtomArray, idx: int) -> np.ndarray:
-    nb = _neighbors(atoms.bonds.as_array(), idx)
+    nb = atoms.bonds.get_bonds(idx)[0].astype(np.int64)
     return nb[np.isin(atoms.element[nb], _HYD)]
 
 

@@ -116,10 +116,18 @@ class BondList:
     def get_bonds(self, atom_index: int) -> tuple[np.ndarray, np.ndarray]:
         """``(partners, types)`` of one atom, in bond-array order."""
         b = self._bonds
-        first = b[:, 0] == atom_index
-        second = b[:, 1] == atom_index
-        hit = first | second
-        partners = np.where(first[hit], b[hit, 1], b[hit, 0])
+        cache = self.__dict__.get("_adj")
+        if cache is None or cache[0] is not b or cache[1] != len(b):
+            # adjacency (row ids per atom, in bond-array order); retyping a row in place keeps it valid
+            atoms = np.concatenate([b[:, 0], b[:, 1]])
+            rows = np.concatenate([np.arange(len(b)), np.arange(len(b))])
+            order = np.lexsort((rows, atoms))
+            starts = np.searchsorted(atoms[order], np.arange(self._atom_count + 1))
+            cache = (b, len(b), rows[order], starts)
+            self.__dict__["_adj"] = cache
+        rows, starts = cache[2], cache[3]
+        hit = rows[starts[atom_index] : starts[atom_index + 1]]
+        partners = np.where(b[hit, 0] == atom_index, b[hit, 1], b[hit, 0])
         return partners.astype(np.uint32), b[hit, 2].astype(np.uint8)
 
     def merge(self, other: BondList) -> BondList:
