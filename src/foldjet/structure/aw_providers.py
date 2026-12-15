@@ -133,6 +133,7 @@ def _structure_ns() -> dict[str, Any]:
         "bonds": importlib.import_module("biotite.structure.bonds"),
         "AffineTransformation": AffineTransformation,
         "AtomArray": A.AtomArray,
+        "AtomArrayStack": importlib.import_module("foldjet.structure.aw_prep").AtomArrayStack,
         "BondList": A.BondList,
         "BondType": A.BondType,
         "concatenate": A.concatenate,
@@ -306,3 +307,10 @@ def _ids_ns() -> dict[str, Any]:
 
 
 provide("atomworks.io.transforms.atom_array")(_ids_ns)
+
+
+@provide("atomworks.io.parser")
+def _parser() -> dict[str, Any]:
+    from foldjet.structure import aw_prep as M  # noqa: PLC0415
+
+    return {"parse": M.parse, "parse_atom_array": M.parse_atom_array}

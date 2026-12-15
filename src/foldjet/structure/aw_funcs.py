@@ -451,3 +451,13 @@ def connect_via_residue_names(atoms: Any, inter_residue: bool = True, custom_bon
             continue
         inter.append((int(ci[0]), int(ni[0]), 1))
     return bonds.merge(BondList(len(atoms), np.array(inter, dtype=np.int64).reshape(-1, 3)))
+
+
+def _insert_common(arr: Any, pieces: list[Any], positions: list[int]) -> Any:  # noqa: ANN401
+    """Insert ``pieces`` before ``positions``; only annotations every part carries survive (biotite's concatenation)."""
+    from foldjet.structure.aw_prep import _common_concat  # noqa: PLC0415
+
+    pos = np.repeat(np.asarray(positions, np.intp), [len(p) for p in pieces])
+    whole = _common_concat([arr, *pieces])
+    slots = np.concatenate((2 * np.arange(len(arr)) + 1, 2 * pos))
+    return whole[np.argsort(slots, kind="stable")]
