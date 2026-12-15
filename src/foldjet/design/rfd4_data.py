@@ -152,6 +152,23 @@ def _skipping_failed(upstream: Callable, failures: int = 2) -> Callable:
     return getitem
 
 
+def _sampled_validation(upstream: Callable, every: int, first: int = 256) -> Callable:
+    """Upstream's batch invariant check on every ``every``-th example of a worker (after its first ``first``).
+
+    The check only raises or warns; it never changes an example (a fifth of a worker's time).
+    Opt-in: ``FOLDJET_VALIDATE_EVERY=N``; the default checks every example.
+    """
+    count = [0]
+
+    def forward(self, data):  # noqa: ANN001, ANN202
+        count[0] += 1
+        if count[0] > first and count[0] % every:
+            return data
+        return upstream(self, data)
+
+    return forward
+
+
 def _cached_parse(resolve: Callable) -> Callable:
     def resolve_parse_config(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
         config = resolve(*args, **kwargs)
@@ -204,6 +221,11 @@ def fast_data_pipeline() -> Iterator[None]:
         if target_policy is not None and hasattr(target_policy, "_is_loaded_module_namespace"):
             restore.append((target_policy, "_is_loaded_module_namespace", target_policy._is_loaded_module_namespace))  # noqa: SLF001
             target_policy._is_loaded_module_namespace = _cached_namespaces(target_policy._is_loaded_module_namespace)  # noqa: SLF001
+    every = int(os.environ.get("FOLDJET_VALIDATE_EVERY", "1"))
+    if every > 1 and invariants is not None and hasattr(invariants, "ValidateBatchInvariants"):
+        check = invariants.ValidateBatchInvariants
+        restore.append((check, "forward", check.forward))
+        check.forward = _sampled_validation(check.forward, every)
     if os.environ.get("FOLDJET_SKIP_FAILED") != "0":
         try:
             from atomworks.ml.datasets import concat_dataset
