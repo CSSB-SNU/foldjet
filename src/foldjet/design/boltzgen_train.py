@@ -20,7 +20,6 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -84,7 +83,7 @@ def configure(  # noqa: PLR0913
     for key in ("monomer_split", "ligand_split"):
         if cfg.data.get(key) is not None:
             cfg.data[key] = str(resources / "splits" / Path(str(cfg.data[key])).name)
-    cfg.data.random_seed = seeding.derive(seed, "data")
+    cfg.data.random_seed = int(seed)
     cfg.output = str(Path(out).resolve())
     cfg.wandb = None
     cfg.slurm = False
@@ -635,7 +634,9 @@ def train(  # noqa: PLR0913
     import hydra
     import torch
 
-    seeding.seed_all(seed)
+    from foldjet.utils import seed as _seed  # noqa: PLC0415
+
+    _seed.seed_everything(seed, deterministic=False)
     state: dict[str, Any] = {}
     timer = step_timer(skip=timer_skip)
     callbacks = [timer]
