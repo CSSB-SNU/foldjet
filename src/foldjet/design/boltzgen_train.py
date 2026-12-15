@@ -483,8 +483,8 @@ def _clone_tree(value: Any) -> Any:  # noqa: ANN401
 
 
 #: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
-# token_distance_module is left out: its engine pair stack replayed from a graph raised "unspecified launch failure"
-TRUNK_MODULES = ("template_module", "msa_module", "pairformer_module")
+# only the Miniformer / Pairformer stack is replayed: the token-distance stack and the MSA module (engine OPM / PWA inside the capture) raised "unspecified launch failure" on replay (open)
+TRUNK_MODULES = ("pairformer_module",)
 
 
 @contextlib.contextmanager
