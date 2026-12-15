@@ -293,6 +293,9 @@ def within_chain_res_idx(a: Any) -> np.ndarray:  # noqa: ANN401
 _STEREO_UNAVAILABLE = frozenset({"50-120", "<A>", "<G>", "<M>"})  # codes with no CCD entry: skipped, as upstream does
 
 
+_NO_STEREO = {"chiral_centers": [], "double_bonds": []}
+
+
 @functools.lru_cache(maxsize=1)
 def _stereo_table() -> dict[str, dict]:
     import json  # noqa: PLC0415
@@ -308,10 +311,17 @@ def _iter_residue_stereo(a: Any):  # noqa: ANN202, ANN401
         res = str(a.res_name[start])
         if res == K.MASKED or res in _STEREO_UNAVAILABLE:
             continue
-        if res not in table:
-            message = f"no stereochemistry reference for residue {res!r} (foldjet/structure/aw_stereo.json)"
-            raise NotImplementedError(message)
-        yield int(start), int(stop), table[res]
+        entry = table["stereo"].get(res)
+        if entry is None:
+            from foldjet.structure.aw_ccd import CUSTOM, ccd_index  # noqa: PLC0415
+
+            # a dictionary code without stereo centers has no entry; codes the reference could not perceive, and components
+            # defined by the input file itself (their chirality needs RDKit), are named
+            if res in table["unsupported"] or res in CUSTOM or res not in ccd_index():
+                message = f"no stereochemistry reference for residue {res!r} (foldjet/structure/aw_stereo.json covers the dictionary components)"
+                raise NotImplementedError(message)
+            entry = _NO_STEREO
+        yield int(start), int(stop), entry
 
 
 @_register_lazy_annotator("chiral_type")

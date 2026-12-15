@@ -139,11 +139,16 @@ class CifBlock:
 
     def items(self, category: str) -> list[str]:
         """Item names of a category."""
+        memo = self.__dict__.setdefault("_items_memo", {})
+        hit = memo.get(category)
+        if hit is not None:
+            return list(hit)
         d = lib()
         c = self._find(category)
         if c < 0:
             raise KeyError(category)
-        return [d.fj_res_item_name(self._handle, c, i).decode() for i in range(d.fj_res_nitems(self._handle, c))]
+        memo[category] = [d.fj_res_item_name(self._handle, c, i).decode() for i in range(d.fj_res_nitems(self._handle, c))]
+        return list(memo[category])
 
     def nrows(self, category: str) -> int:
         """Row count of a category."""

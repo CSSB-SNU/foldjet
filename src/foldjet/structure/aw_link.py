@@ -707,3 +707,28 @@ def resolve_link_chemistry(atoms: AtomArray, preserve: np.ndarray | None = None)
     atoms, impacted = _normalize_linked_amides(atoms, impacted)
     _validate_link_valence(atoms, impacted)
     return atoms
+
+
+def validate_polymer_bond_batch(atoms: AtomArray, pairs: np.ndarray) -> None:
+    """``validate_polymer_bond`` for many links at once (the first failing end, in link order, raises)."""
+    ends = pairs.reshape(-1)  # (out, in) of the first link, then of the second, ...
+    degree = bond_degree(atoms)
+    element = atoms.element
+    valence = np.array([K.DEFAULT_VALENCE.get(str(x), 0) for x in element[ends]]) + atoms.charge[ends].astype(np.int64)
+    full = degree[ends] >= valence
+    if not full.any():
+        return
+    b = atoms.bonds.as_array()
+    hyd = np.isin(element, _HYD)
+    n_h = np.zeros(len(atoms), np.int64)
+    if len(b):
+        np.add.at(n_h, b[hyd[b[:, 1]], 0], 1)
+        np.add.at(n_h, b[hyd[b[:, 0]], 1], 1)
+    cache: dict = {}
+    for k in np.flatnonzero(full & (n_h[ends] == 0)).tolist():
+        idx = int(ends[k])
+        res_name = str(atoms.res_name[idx])
+        groups = cache.setdefault(res_name, leaving_groups(res_name))
+        if not groups.get(str(atoms.atom_name[idx])):
+            message = f"Cannot infer polymer bond at {res_name}/{atoms.atom_name[idx]}: no free valence or declared leaving group"
+            raise ValueError(message)

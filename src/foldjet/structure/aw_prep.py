@@ -643,60 +643,47 @@ def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, saniti
 
 
 def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
-    from foldjet.structure.aw_link import bond_degree, polymerization_atoms, validate_polymer_bond  # noqa: PLC0415
+    from foldjet.structure.aw_link import _HYD, polymerization_atoms, validate_polymer_bond_batch  # noqa: PLC0415
+    from foldjet.structure.aw_native import polymer_pairs  # noqa: PLC0415
     from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
 
     if atoms.bonds is None or "chain_type" not in atoms.get_annotation_categories():
         return atoms
-    tid = atoms.transformation_id if "transformation_id" in atoms.get_annotation_categories() else None
+    cats = atoms.get_annotation_categories()
     rs = atoms.get_residue_starts(add_exclusive_stop=True)
-    names = atoms.atom_name.tolist()
-    res_of = _residue_of(atoms)
-    new = []
+    n_res = len(rs) - 1
+    if n_res < 2:
+        return atoms
+    first = rs[:-1]
+    res_name, chain_type = atoms.res_name[first], atoms.chain_type[first]
+    names = atoms.atom_name
     cache: dict[Any, Any] = {}
-    degree = bond_degree(atoms)
-    lg_cache: dict = {}
-
-    def sites(code: str, ct: int) -> Any:  # noqa: ANN401
-        if (code, ct) not in cache:
-            cache[code, ct] = polymerization_atoms(code, ChainType.as_enum(ct))
-        return cache[code, ct]
-
-    def find(s: int, e: int, nm: str) -> int | None:
-        try:
-            return names.index(nm, s, e)
-        except ValueError:
-            return None
-
-    for i in range(len(rs) - 2):
-        s1, e1, s2, e2 = int(rs[i]), int(rs[i + 1]), int(rs[i + 1]), int(rs[i + 2])
-        if atoms.chain_id[s1] != atoms.chain_id[s2] or (tid is not None and tid[s1] != tid[s2]):
-            continue
-        if int(atoms.res_id[s2]) - int(atoms.res_id[s1]) > 1:
-            continue
-        a1, a2 = sites(str(atoms.res_name[s1]), int(atoms.chain_type[s1])), sites(str(atoms.res_name[s2]), int(atoms.chain_type[s2]))
-        if a1[0] is None or a2[1] is None:
-            continue
-        idx_in, idx_out = find(s2, e2, a2[1]), find(s1, e1, a1[0])
-        if idx_in is None or idx_out is None:
-            continue
-        existing = False
-        for atom, other in ((idx_out, idx_in), (idx_in, idx_out)):
-            nb, ty = atoms.bonds.get_bonds(atom)
-            if res_of[other] in res_of[nb[ty != BondType.COORDINATION]]:
-                existing = True
-        if existing:
-            continue
-        rev_in = find(s1, e1, a1[1]) if a1[1] is not None else None
-        rev_out = find(s2, e2, a2[0]) if a2[0] is not None else None
-        if rev_in is not None and rev_out is not None:
-            nb, ty = atoms.bonds.get_bonds(rev_in)
-            if np.any((nb == rev_out) & (ty != BondType.COORDINATION)):
-                continue
-        validate_polymer_bond(atoms, idx_out, idx_in, degree, lg_cache)
-        new.append((idx_out, idx_in, int(BondType.SINGLE)))
-    if new:
-        atoms.bonds = atoms.bonds.merge(BondList(len(atoms), np.array(new, np.int64)))
+    layouts: dict[Any, tuple[int, int]] = {}
+    p0 = np.full(n_res, -1, np.int64)
+    p1 = np.full(n_res, -1, np.int64)
+    for r in range(n_res):
+        s, e = int(rs[r]), int(rs[r + 1])
+        key = (str(res_name[r]), int(chain_type[r]))
+        sites = cache.get(key)
+        if sites is None:
+            sites = cache[key] = polymerization_atoms(key[0], ChainType.as_enum(key[1]))
+        lk = (key, tuple(names[s:e].tolist()))
+        loc = layouts.get(lk)
+        if loc is None:
+            where = {nm: i for i, nm in reversed(list(enumerate(lk[1])))}
+            loc = layouts[lk] = tuple(where.get(sites[j], -1) if sites[j] is not None else -1 for j in (0, 1))
+        if loc[0] >= 0:
+            p0[r] = s + loc[0]
+        if loc[1] >= 0:
+            p1[r] = s + loc[1]
+    chain = np.unique(atoms.chain_id[first], return_inverse=True)[1]
+    tid = np.unique(atoms.transformation_id[first], return_inverse=True)[1] if "transformation_id" in cats else np.zeros(n_res, np.int64)
+    res_of = np.repeat(np.arange(n_res), np.diff(rs))
+    pairs = polymer_pairs(chain, tid, atoms.res_id[first].astype(np.int64), p0, p1, atoms.bonds.csr(), res_of, int(BondType.COORDINATION))
+    if len(pairs):
+        validate_polymer_bond_batch(atoms, pairs)
+        new = np.column_stack([pairs, np.full(len(pairs), int(BondType.SINGLE), np.int64)])
+        atoms.bonds = atoms.bonds.merge(BondList(len(atoms), new))
     return atoms
 
 

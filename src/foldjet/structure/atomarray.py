@@ -113,18 +113,30 @@ class BondList:
         keep = ~((self._bonds[:, 0] == low) & (self._bonds[:, 1] == high))
         self._bonds = self._bonds[keep]
 
-    def get_bonds(self, atom_index: int) -> tuple[np.ndarray, np.ndarray]:
-        """``(partners, types)`` of one atom, in bond-array order."""
+    def _adjacency(self) -> tuple:
+        """``(bond array, count, row ids per atom in bond-array order, per-atom offsets)``; retyping a row in place keeps it valid."""
         b = self._bonds
         cache = self.__dict__.get("_adj")
         if cache is None or cache[0] is not b or cache[1] != len(b):
-            # adjacency (row ids per atom, in bond-array order); retyping a row in place keeps it valid
             atoms = np.concatenate([b[:, 0], b[:, 1]])
             rows = np.concatenate([np.arange(len(b)), np.arange(len(b))])
             order = np.lexsort((rows, atoms))
             starts = np.searchsorted(atoms[order], np.arange(self._atom_count + 1))
             cache = (b, len(b), rows[order], starts)
             self.__dict__["_adj"] = cache
+        return cache
+
+    def csr(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``(offsets, partners, types)`` of every atom's bonds (int64), in bond-array order."""
+        b, _, rows, starts = self._adjacency()
+        atom_of = np.repeat(np.arange(self._atom_count), np.diff(starts))
+        partner = np.where(b[rows, 0] == atom_of, b[rows, 1], b[rows, 0])
+        return starts.astype(np.int64), partner.astype(np.int64), b[rows, 2].astype(np.int64)
+
+    def get_bonds(self, atom_index: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(partners, types)`` of one atom, in bond-array order."""
+        b = self._bonds
+        cache = self._adjacency()
         rows, starts = cache[2], cache[3]
         hit = rows[starts[atom_index] : starts[atom_index + 1]]
         partners = np.where(b[hit, 0] == atom_index, b[hit, 1], b[hit, 0])
