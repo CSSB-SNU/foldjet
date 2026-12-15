@@ -481,12 +481,62 @@ def _group_counts(batch):  # noqa: ANN001, ANN202
     return rfd4_seqfeat.group_counts(counts)
 
 
+def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
+    """Move every CPU tensor of ``batch`` with one pinned, asynchronous copy per dtype.
+
+    Lightning moves a batch tensor by tensor; from pageable memory each copy is staged by
+    the driver before it returns (about 80 per step, several milliseconds of host time
+    in which the GPU waits for its next graph). The results are views of one device
+    tensor per dtype; values, dtypes and shapes are those of a plain move. Anything that
+    is not a CPU tensor stays where it is, as in Lightning's move.
+    Opt-in (``FOLDJET_PACKED_TRANSFER=1``): measured, it did not shorten the AE step (the per-leaf views cost what the copies did).
+    """
+    from lightning_utilities.core.apply_func import apply_to_collection
+
+    leaves: list[torch.Tensor] = []
+    apply_to_collection(batch, torch.Tensor, lambda t: leaves.append(t) if t.device.type == "cpu" else None)
+    groups: dict[torch.dtype, list[torch.Tensor]] = {}
+    for leaf in leaves:
+        if leaf.numel() and not leaf.requires_grad and not leaf.is_sparse:
+            groups.setdefault(leaf.dtype, []).append(leaf)
+    moved: dict[int, torch.Tensor] = {}
+    for dtype, members in groups.items():
+        total = sum(t.numel() for t in members)
+        host = torch.empty(total, dtype=dtype, pin_memory=True)
+        torch.cat([t.reshape(-1) for t in members], out=host)
+        flat = host.to(device, non_blocking=True)
+        offset = 0
+        for t in members:
+            moved[id(t)] = flat[offset : offset + t.numel()].view(t.shape)
+            offset += t.numel()
+    return apply_to_collection(batch, torch.Tensor, lambda t: moved[id(t)] if id(t) in moved else t.to(device, non_blocking=True))
+
+
 @contextlib.contextmanager
 def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> Iterator[None]:
     """Move training batches to the GPU on ``side``, beside the running step."""
     from lightning.pytorch.strategies import Strategy
 
     transfer = Strategy.batch_to_device
+
+    def move(strategy, batch, *args, **kwargs):  # noqa: ANN001, ANN202
+        from lightning.pytorch.core import hooks
+
+        plain = hooks.move_data_to_device
+        if os.environ.get("FOLDJET_PACKED_TRANSFER") != "1":
+            return transfer(strategy, batch, *args, **kwargs)
+
+        def packed(data, device):  # noqa: ANN001, ANN202
+            try:
+                return _packed_to_device(data, torch.device(device))
+            except (TypeError, RuntimeError, ValueError):
+                return plain(data, device)
+
+        hooks.move_data_to_device = packed
+        try:
+            return transfer(strategy, batch, *args, **kwargs)
+        finally:
+            hooks.move_data_to_device = plain
 
     def batch_to_device(self, batch, *args, **kwargs):  # noqa: ANN001, ANN202
         extra, counts = {}, {}
@@ -501,7 +551,7 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
                 object.__setattr__(moved, _HOST_COUNTS, counts)
             return moved
         with torch.cuda.stream(side):
-            moved = transfer(self, batch, *args, **kwargs)
+            moved = move(self, batch, *args, **kwargs)
             extra = transfer(self, extra, *args, **kwargs) if extra else {}
         rfd4.hand_over(dict(moved.items()), side)
         if extra:
