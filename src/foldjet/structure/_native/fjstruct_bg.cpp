@@ -261,3 +261,15 @@ extern "C" size_t fjbg_align(const int32_t* q, int n, const int32_t* t, int m, c
     for (size_t k = 0; k < len; ++k) out[k] = cols[len - 1 - k];
   return len;
 }
+
+extern "C" const char* fjbg_intern_blob(void* h, size_t* len) {
+  // every interned string, each followed by 0x1f (one call instead of one per string)
+  static thread_local std::string blob;
+  blob.clear();
+  for (auto& s : static_cast<Intern*>(h)->strings) {
+    blob += s;
+    blob.push_back('\x1f');
+  }
+  *len = blob.size();
+  return blob.data();
+}

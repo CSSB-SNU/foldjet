@@ -20,6 +20,8 @@ def _dll() -> C.CDLL:
     d.fjbg_intern_count.argtypes = [vp]
     d.fjbg_intern_str.restype = vp
     d.fjbg_intern_str.argtypes = [vp, sz, C.POINTER(sz)]
+    d.fjbg_intern_blob.restype = vp
+    d.fjbg_intern_blob.argtypes = [vp, C.POINTER(sz)]
     d.fjbg_intern_free.restype = None
     d.fjbg_intern_free.argtypes = [vp]
     return d
@@ -33,11 +35,9 @@ def intern_spans(address: int, spans: np.ndarray) -> tuple[np.ndarray, list[str]
         return ids, []
     d = _dll()
     handle = d.fjbg_span_intern(address, ptr(spans), n, ptr(ids))
-    out = []
     length = C.c_size_t()
-    for i in range(d.fjbg_intern_count(handle)):
-        a = d.fjbg_intern_str(handle, i, C.byref(length))
-        out.append(C.string_at(a, length.value).decode("utf-8", "replace"))
+    a = d.fjbg_intern_blob(handle, C.byref(length))
+    out = C.string_at(a, length.value).decode("utf-8", "replace").split("\x1f")[:-1]
     d.fjbg_intern_free(handle)
     return ids, out
 
