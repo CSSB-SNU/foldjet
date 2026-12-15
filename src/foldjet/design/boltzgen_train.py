@@ -483,7 +483,8 @@ def _clone_tree(value: Any) -> Any:  # noqa: ANN401
 
 
 #: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
-TRUNK_MODULES = ("token_distance_module", "template_module", "msa_module", "pairformer_module")
+# token_distance_module is left out: its engine pair stack replayed from a graph raised "unspecified launch failure"
+TRUNK_MODULES = ("template_module", "msa_module", "pairformer_module")
 
 
 @contextlib.contextmanager
