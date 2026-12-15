@@ -114,6 +114,9 @@ def lengths_for_this_gpu() -> tuple[int, ...]:
 #: that graph instead of capturing (or replaying) one of its own.
 _INSIDE_STEP_GRAPH = False
 
+#: True while the sampling network call is replayed from a graph (``engine_trunk``).
+NETWORK_GRAPHS = False
+
 #: Upstream features whose tensor shapes depend on the data; they run before the replay.
 _OUTSIDE_THE_GRAPH = frozenset(
     {
@@ -206,8 +209,12 @@ class NetworkRunner:
         )
         return (spec, tuple(parts), amp)
 
-    def __call__(self, batch: dict) -> dict:
-        """``model.nn(batch)``, through the captured graph."""
+    def __call__(self, batch: dict, *, clone: bool = True) -> dict:
+        """``model.nn(batch)``, through the captured graph.
+
+        ``clone=False`` hands out the graph's own output tensors (in new containers):
+        only for a caller that has consumed them before the next replay.
+        """
         from torch.utils._pytree import tree_flatten, tree_map
 
         self.calls += 1
@@ -224,6 +231,8 @@ class NetworkRunner:
         for module, held in hosted:
             held.copy_(module(batch))
         graph.replay()
+        if not clone:
+            return tree_map(lambda x: x, outputs)
         # the next replay overwrites the graph's outputs; the sampler keeps them
         return tree_map(
             lambda x: x.clone() if isinstance(x, torch.Tensor) else x, outputs
@@ -1171,7 +1180,9 @@ def engine_trunk(
         if runner is None:
             runner = model.__dict__["_foldjet_network"] = NetworkRunner(model)
             runners.append(runner)
-        return runner(batch)
+        from foldjet.design import rfd4_sampler  # noqa: PLC0415
+
+        return runner(batch, clone=not rfd4_sampler.RAW_OUTPUTS)
 
     def step(model, s, z, c, seq_mask):  # noqa: ANN001, ANN202 - upstream's signature
         runner = model.__dict__.get("_foldjet_trunk")
@@ -1222,8 +1233,10 @@ def engine_trunk(
     LocalLatentsTransformer._run_trunk = _run_trunk  # noqa: SLF001
     # upstream would torch.compile its own trunk here; the length padding stays
     LocalLatentsTransformer.reserve_shape_cache = lambda _self, _lengths: None
+    global NETWORK_GRAPHS  # noqa: PLW0603
     if graph and network:
         Proteina.call_nn = call_nn
+        NETWORK_GRAPHS = True
     try:
         with _psk_pair_updates() if PSK else contextlib.nullcontext():
             yield runners
@@ -1234,6 +1247,7 @@ def engine_trunk(
             LocalLatentsTransformer.reserve_shape_cache,
             Proteina.call_nn,
         ) = saved
+        NETWORK_GRAPHS = False
 
 
 def _quoted(path: Path) -> str:
@@ -1477,8 +1491,23 @@ def generation_context(
         unpinned_batches() if engine and graph else contextlib.nullcontext(),
         trunk as runners,
         overlapped(),
+        fused(),
     ):
         yield runners
+
+
+def fused() -> contextlib.AbstractContextManager:
+    """The sampler's step arithmetic as one graph replay (:mod:`rfd4_sampler`).
+
+    Off with ``FOLDJET_OFF=sampler``.
+    """
+    from foldjet.design.generation.driver import switched_off
+
+    if switched_off("sampler"):
+        return contextlib.nullcontext()
+    from foldjet.design.rfd4_sampler import fused_sampler  # noqa: PLC0415
+
+    return fused_sampler()
 
 
 def overlapped() -> contextlib.AbstractContextManager:

@@ -1,0 +1,268 @@
+"""The RFD4 sampler's per-step work between network calls, as one CUDA graph replay.
+
+Upstream's ``full_simulation`` runs, after every network call, a few dozen small eager
+operations (the clean prediction, the vector field, the temporal-score-rescaled Euler
+step, the emit masks) and several host reads of device values: ``assert
+torch.all(t_element == t)``, ``if t_element > t_lim_ode``, ``if t_element == 0.0`` and the
+asserts in ``vf_to_score`` / ``score_to_vf`` each wait for the card. With the network a
+single graph replay (:class:`foldjet.design.rfd4.NetworkRunner`) those reads are what
+keeps the card idle between steps: the host cannot launch step k+1 until step k is done.
+
+Here the step time is a host number (it is built from the host schedule), so every
+branch is decided on the host, and the arithmetic -- the same upstream expressions on the
+same values -- is captured once per (shape, branch) and replayed. The Gaussian draw stays
+eager and in upstream's order, so the random stream is upstream's. The result equals the
+eager path exactly. ``FOLDJET_OFF=sampler`` switches it off. Anything this module does not
+cover (guidance, trajectories, the ``sc`` mode, a network that is not a graph) runs the
+upstream loop.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+#: Set by the loop below for the steps whose network outputs it consumes at once: the
+#: network runner then hands out its graph's own output tensors instead of clones.
+RAW_OUTPUTS = False
+
+#: Captured state per layout, for the life of the process.
+_BUNDLES: dict[tuple, _Bundle] = {}
+
+
+def _f32(value: float) -> np.float32:
+    return np.float32(value)
+
+
+class _Bundle:
+    """Static buffers and the captured step graphs for one layout."""
+
+    def __init__(self, fm: Any, x: dict, nn_out: dict, masks: dict) -> None:
+        self.fm = fm
+        device = next(iter(x.values())).device
+        self.x = {dm: torch.empty_like(v) for dm, v in x.items()}
+        self.t = {dm: torch.empty(v.shape[0], device=device) for dm, v in x.items()}
+        self.emit = {dm: torch.empty_like(m) for dm, m in masks.items()}
+        self.nn = {dm: {k: torch.empty_like(v) for k, v in nn_out[dm].items()} for dm in x}
+        self.eps = {dm: torch.empty_like(v) for dm, v in x.items()}
+        # per mode: dt, gt, std of the Gaussian
+        self.p = torch.zeros(len(x), 3, device=device)
+        self.graphs: dict[tuple, torch.cuda.CUDAGraph] = {}
+
+    def load(self, x: dict, masks: dict) -> None:
+        for dm, v in x.items():
+            self.x[dm].copy_(v)
+            self.emit[dm].copy_(masks[dm])
+
+    def take(self, nn_out: dict) -> None:
+        mine, theirs = [], []
+        for dm, parts in self.nn.items():
+            for k, buf in parts.items():
+                mine.append(buf)
+                theirs.append(nn_out[dm][k])
+        torch._foreach_copy_(mine, theirs)  # noqa: SLF001
+
+    def _step(self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float) -> None:
+        """Upstream's post-network arithmetic of one step, written into ``self.x``."""
+        from rfproteina.flow_matching.rdn_flow_matcher import compute_tsr_ratio
+
+        fm = self.fm
+        out = {}
+        for i, dm in enumerate(fm.data_modes):
+            bfm = fm.base_flow_matchers[dm]
+            x_t, t, emit = self.x[dm], self.t[dm], self.emit[dm]
+            nn = dict(self.nn[dm])
+            nn = bfm.nn_out_add_clean_sample_prediction(x_t=x_t, t=t, emit_mask=emit, nn_out=nn)
+            nn = bfm.nn_out_add_simulation_tensor(x_t=x_t, t=t, emit_mask=emit, nn_out=nn)
+            nn = bfm.nn_out_add_guided_simulation_tensor(nn, None, guidance_w)
+            v = nn["v_guided"] if bfm.guidance_enabled else nn["v"]
+            dt, gt, std = self.p[i, 0], self.p[i, 1], self.p[i, 2]
+            variant = variants[i]
+            if variant == "vf":
+                delta_x = v * dt
+            elif variant == "zero":
+                delta_x = torch.zeros_like(v) * dt
+            else:
+                ssp = params[i]
+                t_element = t.flatten()[0]
+                tsr_ratio = compute_tsr_ratio(t_element, ssp.get("tsr_k", 1.0), ssp.get("tsr_sigma", 1.0))
+                tt = t[..., None, None]
+                score = (tt * v - x_t) / (1.0 - t)[..., None, None]
+                scaled_score = score * tsr_ratio
+                v_scaled = (x_t + (1.0 - tt) * scaled_score) / tt
+                if variant == "ode":
+                    delta_x = v_scaled * dt
+                else:
+                    delta_x = (v_scaled + gt * scaled_score) * dt + std * self.eps[dm]
+            x_next = x_t + delta_x
+            x_next = bfm._apply_emit_mask(x_next, emit)  # noqa: SLF001
+            if ssp_center(params[i]):
+                x_next = bfm._force_zero_com(x_next, emit)  # noqa: SLF001
+            out[dm] = x_next * emit[..., None].to(x_next.dtype)
+        for dm, value in out.items():
+            self.x[dm].copy_(value)
+
+    def replay(self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float) -> None:
+        graph = self.graphs.get(variants)
+        if graph is None:
+            graph = torch.cuda.CUDAGraph()
+            side = torch.cuda.Stream()
+            side.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(side):  # kernels warm, nothing written for good
+                saved = {dm: v.clone() for dm, v in self.x.items()}
+                self._step(variants, params, guidance_w)
+                for dm, v in saved.items():
+                    self.x[dm].copy_(v)
+            torch.cuda.current_stream().wait_stream(side)
+            with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+                self._step(variants, params, guidance_w)
+            self.graphs[variants] = graph
+        graph.replay()
+
+
+def ssp_center(ssp: dict) -> bool:
+    return bool(ssp["center_every_step"])
+
+
+def _supported(fm: Any, sampling_model_args: dict, guidance_model: Any, save_every: int, guidance_w: float) -> bool:
+    from rfproteina.flow_matching.rdn_flow_matcher import RDNFlowMatcher
+
+    if guidance_model is not None or save_every > 0 or guidance_w != 1.0:
+        return False
+    for dm in fm.data_modes:
+        if not isinstance(fm.base_flow_matchers[dm], RDNFlowMatcher):
+            return False
+        if sampling_model_args[dm]["simulation_step_params"]["sampling_mode"] not in {"vf", "vf_tsr"}:
+            return False
+    return True
+
+
+def _variant(ssp: dict, t_value: np.float32) -> str:
+    """The branch upstream's ``simulation_step`` takes at this time (a float32 compare)."""
+    if ssp["sampling_mode"] == "vf":
+        return "vf"
+    if t_value == _f32(0.0):
+        return "zero"
+    if t_value > _f32(ssp["t_lim_ode"]) or t_value < _f32(ssp["t_lim_ode_below"]):
+        return "ode"
+    return "sde"
+
+
+@contextlib.contextmanager
+def fused_sampler() -> Iterator[None]:
+    """Replace ``ProductSpaceFlowMatcher.full_simulation`` for the cases covered here."""
+    from rfproteina.flow_matching import product_space_flow_matcher as psfm
+    from rfproteina.model_masks import compute_flow_emit_masks
+
+    cls = psfm.ProductSpaceFlowMatcher
+    upstream = cls.full_simulation
+
+    def full_simulation(self: Any, batch: dict, predict_for_sampling: Any, recycle_depths: Any, nsteps: int,
+                        nsamples: int, n: int, sampling_model_args: dict, device: torch.device,
+                        save_trajectory_every: int = 0, dump_noisy_trajectories: bool = False,
+                        guidance_w: float = 1.0, guidance_model: Any = None) -> Any:
+        global RAW_OUTPUTS  # noqa: PLW0603
+        from foldjet.design import rfd4
+
+        if (
+            not rfd4.NETWORK_GRAPHS
+            or not _supported(self, sampling_model_args, guidance_model, save_trajectory_every, guidance_w)
+            or len(recycle_depths) != nsteps
+        ):
+            return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
+                            sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
+                            guidance_w, guidance_model)
+        padding_mask = batch["padding_mask"]
+        if padding_mask.dtype != torch.bool or padding_mask.shape != (nsamples, n):
+            return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
+                            sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
+                            guidance_w, guidance_model)
+
+        ts, gt = self.sample_schedule(nsteps=nsteps, sampling_model_args=sampling_model_args)
+        modes = list(self.data_modes)
+        ssps = tuple(sampling_model_args[dm]["simulation_step_params"] for dm in modes)
+        # the host numbers of every step, computed as upstream computes them
+        table = np.zeros((nsteps, len(modes), 3), dtype=np.float32)
+        t_host = np.zeros((nsteps, len(modes)), dtype=np.float32)
+        variants = []
+        for step in range(nsteps):
+            row = []
+            for i, dm in enumerate(modes):
+                dt = ts[dm][step + 1] - ts[dm][step]
+                gt_step = gt[dm][step]
+                ssp = ssps[i]
+                sc = ssp["sc_scale_noise"]
+                if sc < 0 or gt_step < 0:
+                    return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
+                                    sampling_model_args, device, save_trajectory_every,
+                                    dump_noisy_trajectories, guidance_w, guidance_model)
+                std = torch.sqrt(torch.as_tensor(2 * gt_step * sc * dt))
+                table[step, i] = (float(dt), float(gt_step), float(std))
+                t_host[step, i] = float(ts[dm][step])
+                row.append(_variant(ssp, t_host[step, i]))
+            variants.append(tuple(row))
+        p_all = torch.from_numpy(table).pin_memory().to(device, non_blocking=True)
+
+        with torch.no_grad():
+            coord_cond_mask = batch.get("coord_cond_mask")
+            groups = psfm.extract_groups(batch)
+            flow_emit_masks = compute_flow_emit_masks(batch)
+            x = self.sample_noise(n, shape=(nsamples,), device=device, emit_masks=flow_emit_masks,
+                                  training=False, coord_cond_mask=coord_cond_mask, groups=groups)
+            x = self.apply_flow_emit_masks(x, batch)
+
+            bundle = None
+            nn_out = None
+            try:
+                for step in range(nsteps):
+                    last = step == nsteps - 1
+                    if bundle is not None:
+                        pass
+                    t = {dm: torch.full((nsamples,), float(t_host[step, i]), device=device)
+                         for i, dm in enumerate(modes)}
+                    batch["x_t"] = x if bundle is None else bundle.x
+                    batch["t"] = t
+                    RAW_OUTPUTS = not last
+                    try:
+                        nn_out = predict_for_sampling(batch, mode="full", recycle_depth=recycle_depths[step])
+                    finally:
+                        RAW_OUTPUTS = False
+                    if bundle is None:
+                        key = (
+                            nsamples, n, tuple(modes),
+                            tuple((dm, tuple(v.shape), v.dtype) for dm, v in x.items()),
+                            tuple((dm, k, tuple(v.shape), v.dtype) for dm in modes for k, v in sorted(nn_out[dm].items())),
+                        )
+                        bundle = _BUNDLES.get(key)
+                        if bundle is None:
+                            bundle = _BUNDLES[key] = _Bundle(self, x, nn_out, flow_emit_masks)
+                        bundle.fm = self
+                        bundle.load(x, flow_emit_masks)
+                    bundle.take(nn_out)
+                    for i, dm in enumerate(modes):
+                        bundle.t[dm].copy_(t[dm])
+                    bundle.p.copy_(p_all[step])
+                    for i, dm in enumerate(modes):
+                        if variants[step][i] == "sde":
+                            bundle.eps[dm].normal_()
+                    bundle.replay(variants[step], ssps, guidance_w)
+                    # the network read ``batch['x_t']`` (the bundle's) before this replay
+            finally:
+                RAW_OUTPUTS = False
+            x_final = {dm: v.clone() for dm, v in bundle.x.items()}
+            insertion = nn_out["insertion"]["logits"].detach() if "insertion" in nn_out and "logits" in nn_out["insertion"] else None
+            sequence = nn_out["sequence"]["logits"].detach() if "sequence" in nn_out and "logits" in nn_out["sequence"] else None
+            return x_final, {"trajectory_steps": [], "insertion_logits": insertion, "sequence_logits": sequence}
+
+    cls.full_simulation = full_simulation
+    try:
+        yield
+    finally:
+        cls.full_simulation = upstream
