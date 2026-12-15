@@ -543,6 +543,9 @@ _PWA = connector.Leaves(
 #: The MSA module's part: pair-weighted averaging and outer product mean of every ``MSALayer``, on the engine's ``cuda`` kernels.
 MSA = "msa"
 
+#: The ``stats`` of every :func:`connect_msa` entered by :func:`connect` (``engine`` / ``upstream`` layer calls), for a caller that wants to see who ran.
+MSA_STATS: list[dict[str, int]] = []
+
 #: Token counts the connected MSA layers serve in inference (the PWA kernel's pair row of logits).
 MSA_TOKENS = 2048
 
@@ -714,7 +717,7 @@ def connect(
         )
         chosen = backend_for_this_gpu() if backend == "auto" else backend
         if MSA in wanted and chosen == "cuda" and list(getattr(getattr(model, "msa_module", None), "layers", ())):
-            held.enter_context(connect_msa(model, backend=chosen))
+            MSA_STATS.append(held.enter_context(connect_msa(model, backend=chosen)))
             moved[MSA] = len(list(model.msa_module.layers))
         if DIFFUSION in wanted:
             from foldjet.design import boltzgen_step  # noqa: PLC0415
@@ -1416,8 +1419,6 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     """
     from boltzgen.task.predict import data_from_yaml as upstream  # noqa: PLC0415
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
-
     if workers == "upstream":
         yield
         return
@@ -1467,8 +1468,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             loader.pin_memory = False  # see UNPINNED
         return loader
 
-    if not switched_off("genloader"):
-        generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader_generated
+    generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader_generated
     try:
         yield
     finally:
