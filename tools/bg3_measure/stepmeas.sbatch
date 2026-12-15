@@ -22,7 +22,7 @@ N=$(ls $SRC/intermediate_designs/*.cif | wc -l)
 k=0
 for arm in "$@"; do
   k=$((k+1)); out=$O/out/${STEP}_${arm}_${SLURM_JOB_ID}_$k; rm -rf $out; cp -r $SRC $out; rm -rf $out/${STEP_CLEAN:-nothing}
-  export FOLDJET_OFF=; export FOLDJET_WRITERS=2; export FOLDJET_IF_WORKERS=4; case $arm in nograph) export FOLDJET_OFF=ifgraph;; noacpu) export FOLDJET_OFF=analysiscpus;; w[0-9]*) export FOLDJET_WRITERS=${arm#w};; if[0-9]*) export FOLDJET_IF_WORKERS=${arm#if};; esac
+  export FOLDJET_OFF=; export FOLDJET_WRITERS=2; export FOLDJET_IF_WORKERS=4; case $arm in nograph) export FOLDJET_OFF=ifgraph;; noacpu) export FOLDJET_OFF=analysiscpus;; nobn) export FOLDJET_OFF=batchednoise;; w[0-9]*) export FOLDJET_WRITERS=${arm#w};; if[0-9]*) export FOLDJET_IF_WORKERS=${arm#if};; esac
   cd $U
   nvidia-smi --query-gpu=timestamp,utilization.gpu --format=csv,noheader,nounits -lms 100 > $O/out/${STEP}_${arm}_${SLURM_JOB_ID}_$k.smi & SM=$!
   a=$(date +%s.%N)

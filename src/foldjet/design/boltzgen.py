@@ -57,6 +57,15 @@ import torch
 
 from foldjet.design import connector
 
+from foldjet.utils.seed import RNGState, seed_context
+
+try:  # the one seed module (derive, sample_generator)
+    from foldjet.utils import seed as seeding
+
+    seeding.sample_generator  # noqa: B018 -- the merged module has derive and sample_generator; until then the design one
+except (ImportError, AttributeError):
+    from foldjet.design import seeding
+
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
@@ -1804,6 +1813,8 @@ IF_WORKERS = int(__import__("os").environ.get("FOLDJET_IF_WORKERS", "4"))
 #: ``FOLDJET_IF_CHECK=1``: once per run, compare :func:`_decode` against upstream's ``sample``
 #: on the first group, one backbone at a time under one seed (they draw alike at B = 1).
 _CHECK = bool(__import__("os").environ.get("FOLDJET_IF_CHECK"))
+#: the fixed seed the IFCHECK comparisons draw under (inside :func:`seed_context`, which puts the run's streams back)
+_IFCHECK_SEED = 77
 
 
 def _pad_to(value: torch.Tensor, length: int, fill: float) -> torch.Tensor:
@@ -1948,10 +1959,10 @@ class _DecodeGraphs:
 
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
-        rng = torch.cuda.get_rng_state()  # the warm-up draws are not part of the run's stream
+        state = RNGState.capture()  # the warm-up draws are not part of the run's stream
         with torch.cuda.stream(side):
             body()  # warm-up (lazy init); results are overwritten by the refill
-        torch.cuda.set_rng_state(rng)
+        state.restore()
         torch.cuda.current_stream().wait_stream(side)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
@@ -2006,10 +2017,10 @@ def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> 
             "symmetry_weights": [[]],
         }
         if graphed and _CHECK:
-            torch.manual_seed(77)
-            eager = _decode(model, merged)
-            torch.manual_seed(77)
-            graph = _GRAPHS.decode(model, merged)
+            with seed_context(_IFCHECK_SEED):
+                eager = _decode(model, merged)
+            with seed_context(_IFCHECK_SEED):
+                graph = _GRAPHS.decode(model, merged)
             print(f"IFCHECK graph == eager decode: {int(torch.equal(eager, graph))}, "
                   f"identity {(eager == graph).float().mean().item():.4f}", flush=True)
         sampled = _GRAPHS.decode(model, merged) if graphed else _decode(model, merged)
@@ -2161,10 +2172,10 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                     checked.append(1)
                     equal = 0
                     for lane in parked:
-                        torch.manual_seed(1234)
-                        expected = decode(lane.features)["S"]
-                        torch.manual_seed(1234)
-                        equal += int(torch.equal(expected, _decode(self.model, lane.features)))
+                        with seed_context(_IFCHECK_SEED):
+                            expected = decode(lane.features)["S"]
+                        with seed_context(_IFCHECK_SEED):
+                            equal += int(torch.equal(expected, _decode(self.model, lane.features)))
                     print(f"IFCHECK decode == upstream sample on {equal}/{len(parked)} backbones", flush=True)
                 sampled = _grouped_sample(self.model, [lane.features for lane in parked], decode)
                 for lane, result in zip(parked, sampled, strict=True):
@@ -2201,6 +2212,252 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
         written.DesignWriter.write_on_batch_end = write
 
 
+#: Forked processes that compute the analysis step's per-design metrics while the last refold runs.
+ANALYSIS_PROCS = int(__import__("os").environ.get("FOLDJET_ANALYSIS_PROCS", "2"))
+
+
+def _analysis_child(  # noqa: PLR0913
+    conn: Any, stop: Any, config_path: str, design_dir: str, index: int, count: int,
+) -> None:
+    """One process of the early analysis: ``Analyze.compute_metrics`` on each design the refold has written.
+
+    Forked out of the CUDA-initialised parent (like the writers: it only reads files and
+    never touches the device). Its share is the designs whose name hashes to ``index``.
+    A design is taken once its ``design_folding`` archive exists (archives are written
+    atomically, after the refold's cif). What it computed goes back to the parent.
+    """
+    import time  # noqa: PLC0415
+    import zlib  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    import hydra  # noqa: PLC0415
+    import omegaconf  # noqa: PLC0415
+    import rdkit  # noqa: PLC0415
+    from boltzgen.data import const  # noqa: PLC0415
+
+    torch.set_num_threads(1)
+    done: list[str] = []
+    try:
+        rdkit.Chem.SetDefaultPickleProperties(rdkit.Chem.PropertyPickleOptions.AllProps)
+        task = hydra.utils.instantiate(omegaconf.OmegaConf.load(config_path))
+        folded = Path(design_dir) / const.folding_design_dirname
+        seen: set[str] = set()
+        while True:
+            last = stop.is_set()  # read before listing: what the parent finished is all listed
+            for path in sorted(folded.glob("*.npz")):
+                name = path.stem
+                if name in seen or zlib.crc32(name.encode()) % count != index:
+                    continue
+                seen.add(name)
+                result = task.compute_metrics(sample_id=name)
+                if result is not None:
+                    done.append(result)
+            if last:
+                break
+            time.sleep(0.5)
+        conn.send(("ok", done))
+    except BaseException as error:  # noqa: BLE001 -- the step then computes everything itself
+        conn.send(("error", repr(error)))
+    finally:
+        conn.close()
+
+
+@contextlib.contextmanager
+def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
+    """Compute the analysis metrics of a design while the last refold works on the others.
+
+    The analysis step is host-only (the device idle for all of it: 38 s of a 300-design
+    command) and its per-design metrics read only that design's own files. So while the
+    last refold (``design_folding``) runs, ``processes`` forked children
+    (:func:`_analysis_child`) compute each design's metrics as its refold archive
+    appears -- upstream's own ``compute_metrics``, same config, same files in
+    ``metrics_tmp``. When that step ends the children finish what is left; the analysis
+    step then skips the per-design pass if every design is covered (its aggregation
+    over the files is untouched) and runs upstream's own pass otherwise.
+    ``FOLDJET_OFF=earlyanalysis`` leaves upstream's.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if processes < 1 or switched_off("earlyanalysis"):
+        yield
+        return
+    import multiprocessing  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    from boltzgen.task.analyze import analyze as analysed  # noqa: PLC0415
+    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+
+    run, distribute = predicted.Predict.run, analysed.Analyze.distribute_tasks
+    covered: dict[str, set[str]] = {}
+
+    def predict_run(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        data = getattr(self, "data", None)
+        paths = getattr(getattr(data, "predict_set", None), "generated_paths", None)
+        if not (getattr(getattr(data, "cfg", None), "return_designfolding", False) and paths):
+            return run(self, *args, **kwargs)
+        design_dir = Path(paths[0]).parent
+        config = design_dir.parent / "config" / "analysis.yaml"
+        if not config.is_file():
+            return run(self, *args, **kwargs)
+        context = multiprocessing.get_context("fork")
+        stop = context.Event()
+        pipes, children = [], []
+        for index in range(processes):
+            parent, child = context.Pipe()
+            process = context.Process(
+                target=_analysis_child,
+                args=(child, stop, str(config), str(design_dir), index, processes),
+                name="foldjet-boltzgen-analysis", daemon=True,
+            )
+            process.start()
+            child.close()
+            pipes.append(parent)
+            children.append(process)
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            stop.set()
+            names: set[str] = set()
+            for parent, process in zip(pipes, children, strict=True):
+                if parent.poll(900.0):
+                    kind, value = parent.recv()
+                    if kind == "ok":
+                        names |= set(value)
+                process.join(timeout=60.0)
+                if process.is_alive():
+                    process.kill()
+            covered[str(design_dir)] = names
+
+    def distribute_tasks(self):  # noqa: ANN001, ANN202
+        names = covered.get(str(self.design_dir))
+        stems = {Path(p).stem for p in self.data.predict_set.generated_paths}
+        if names and stems <= names:
+            print(f"Computed metrics successfully for {len(stems)} out of {len(stems)} (during the refold).")
+            return None
+        return distribute(self)
+
+    predicted.Predict.run = predict_run
+    analysed.Analyze.distribute_tasks = distribute_tasks
+    try:
+        yield
+    finally:
+        predicted.Predict.run = run
+        analysed.Analyze.distribute_tasks = distribute
+
+#: The three places in ``AtomDiffusion._sample_fast_graph`` that draw from the global generator:
+#: the initial noise, and the chunk pre-draw (a loop of three ``randn`` + ``copy_`` launches per step,
+#: ~190 host launches with the device idle, 2.7-3.0 s of every ~120 s refold).
+_NOISE_SWAPS = (
+    (
+        "atom_coords = sigmas[0].float() * torch.randn(shape, **f32)\n",
+        "atom_coords = sigmas[0].float() * _foldjet_noise.initial()\n",
+    ),
+    (
+        "chunk_len = min(S, 64)\n",
+        "chunk_len = min(S, 64)\n_foldjet_noise = _foldjet_sampler_noise(multiplicity, shape, f32['device'])\n",
+    ),
+    (
+        "for j in range(count):\n"
+        "    if aug:\n"
+        "        q_buf[j].copy_(torch.randn((multiplicity, 4), **f32))\n"
+        "        tr_chunk[j].copy_(torch.randn((multiplicity, 1, 3), **f32))\n"
+        "    noise_chunk[j].copy_(torch.randn(shape, **f32))\n",
+        "_foldjet_noise.fill(count, aug, q_buf, tr_chunk, noise_chunk)\n",
+    ),
+)
+
+#: The sampler's own position in the run: the pipeline step (a ``Predict.run``) and the
+#: call within it. Both are functions of the run, never of how many designs it asks for.
+_sampler_position = {"step": -1, "call": 0}
+
+
+class _SamplerNoise:
+    """One sampler call's noise: row ``j`` of sample ``call * multiplicity + j`` has its own generator.
+
+    :func:`foldjet.design.seeding.sample_generator` of ``(derive(torch.initial_seed(), "boltzgen", step), index)``:
+    a row is a function of the run's ``--seed``, the pipeline step and the sample's index in
+    it, so design ``i`` draws the same noise whatever the design count. A chunk is one ``randn``
+    per row (quaternion, translation and atom noise side by side), not three per step.
+    """
+
+    def __init__(self, multiplicity: int, shape: tuple[int, ...], device: Any) -> None:
+        position = _sampler_position
+        seed = seeding.derive(torch.initial_seed(), "boltzgen", position["step"])
+        first = position["call"] * multiplicity
+        position["call"] += 1
+        self.shape, self.multiplicity, self.device = shape, multiplicity, device
+        self.rows = [seeding.sample_generator(seed, first + j, device) for j in range(shape[0])]
+
+    def initial(self) -> torch.Tensor:
+        return torch.stack([torch.randn(self.shape[1:], generator=g, device=self.device) for g in self.rows])
+
+    def fill(self, count: int, aug: bool, q_buf: Any, tr_chunk: Any, noise_chunk: Any) -> None:  # noqa: FBT001
+        atoms = self.shape[1] * 3
+        for j, generator in enumerate(self.rows):
+            draw = torch.randn((count, 7 + atoms), generator=generator, device=self.device)
+            noise_chunk[:count, j] = draw[:, 7:].reshape(count, self.shape[1], 3)
+            if aug and j < self.multiplicity:
+                q_buf[:count, j] = draw[:, :4]
+                tr_chunk[:count, j] = draw[:, 4:7].reshape(count, 1, 3)
+
+
+@contextlib.contextmanager
+def seeded_sampler_noise() -> Iterator[None]:
+    """The sampler's noise from per-sample generators (:class:`_SamplerNoise`), drawn once per chunk.
+
+    Upstream's ``AtomDiffusion._sample_fast_graph`` draws from the global generator, three
+    ``randn`` launches per step between graph replays. Its method is re-compiled from its own
+    source with those three places swapped (:data:`_NOISE_SWAPS`); a release in which any of
+    them is not found is left alone. ``FOLDJET_OFF=batchednoise`` leaves upstream's.
+    """
+    import inspect  # noqa: PLC0415
+    import textwrap  # noqa: PLC0415
+
+    from boltzgen.model.modules import diffusion as released  # noqa: PLC0415
+    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    cls = released.AtomDiffusion
+    inner, run = cls._sample_fast_graph, predicted.Predict.run
+    lines = textwrap.dedent(inspect.getsource(inner)).splitlines(keepends=True)
+    text = "".join(lines)
+    ok = not switched_off("batchednoise")
+    for old, new in _NOISE_SWAPS:
+        first = old.splitlines()[0]
+        at = next((x for x in lines if x.strip() == first.strip()), None)
+        if at is None:
+            ok = False
+            break
+        pad = at[: len(at) - len(at.lstrip())]
+        old_text = textwrap.indent(old, pad)
+        if text.count(old_text) != 1:
+            ok = False
+            break
+        text = text.replace(old_text, textwrap.indent(new, pad))
+    if not ok:
+        yield
+        return
+    scope = dict(released.__dict__)
+    scope["_foldjet_sampler_noise"] = _SamplerNoise
+    exec(compile(text, released.__file__, "exec"), scope)  # noqa: S102 -- upstream's own source, three draws swapped
+    patched = scope["_sample_fast_graph"]
+
+    def predict_run(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        _sampler_position["step"] += 1
+        _sampler_position["call"] = 0
+        return run(self, *args, **kwargs)
+
+    cls._sample_fast_graph = patched
+    predicted.Predict.run = predict_run
+    try:
+        yield
+    finally:
+        cls._sample_fast_graph = inner
+        predicted.Predict.run = run
+        _sampler_position.update(step=-1, call=0)
+
+
 @contextlib.contextmanager
 def connected_models(
     *,
@@ -2231,6 +2488,8 @@ def connected_models(
         warmed_imports(),
         chosen_workers(workers),
         background_writers(),
+        early_analysis(),
+        seeded_sampler_noise(),
         batched_inverse_folding(),
         connector.on_first_use(
             released.Boltz,
