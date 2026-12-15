@@ -728,7 +728,7 @@ def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkey
     def by_size(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN202
         return _toy_denoiser(x_noisy, t_hat_noise_level) * (1 + 1e-3 * x_noisy.shape[-3])
 
-    def sampled(n_sample: int):  # noqa: ANN202
+    def sampled(n_sample: int, chunk: int = 4):  # noqa: ANN202
         pxdesign._RUN["seed"] = 9  # noqa: SLF001
         from protenix.model.generator import InferenceNoiseScheduler  # noqa: PLC0415
 
@@ -737,11 +737,12 @@ def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkey
         features = {"atom_to_token_idx": torch.zeros(5, dtype=torch.long, device="cuda")}
         return released.sample_diffusion(
             denoise_net=by_size, input_feature_dict=features, s_inputs=single, s_trunk=single,
-            z_trunk=single, noise_schedule=schedule, N_sample=n_sample, diffusion_chunk_size=4,
+            z_trunk=single, noise_schedule=schedule, N_sample=n_sample, diffusion_chunk_size=chunk,
             step_scale_eta={"type": "const", "min": 2.5, "max": 2.5},
         )
 
     with pxdesign.unblocked_sampler():
         assert torch.equal(sampled(2), sampled(4)[:2])
+        assert torch.equal(sampled(3, chunk=16), sampled(12, chunk=2)[:3])
         monkeypatch.setenv("FOLDJET_PX_PAD", "0")
         assert not torch.equal(sampled(2), sampled(4)[:2])

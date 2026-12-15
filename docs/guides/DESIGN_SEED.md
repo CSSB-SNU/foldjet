@@ -92,9 +92,10 @@ translation and the step's noise, all on the card with no host read. A sample's 
 `(seed, i)`: not of N, and not of how the run is cut into chunks. Bit-equal *outputs* also need the denoiser to round a
 row the same way in every call, which cuBLAS and the engine's tiles do not do for a different number of rows
 (measured: the first difference is the `[4, 384]` versus `[1, 384]` fp32 Linear of the conditioning, 2e-6, and bf16
-amplifies it to 0.03 A). So every call has the width of the chunk (`--sample_diffusion_chunk_size`, default 10): a
-short last chunk, or N below the chunk, runs stand-in samples (indices below 0) whose rows are dropped, and
-sample `i` is a function of `(seed, i, chunk size)`. `FOLDJET_PX_PAD=0` runs the exact count (N-dependent bits);
+amplifies it to 0.03 A). So every denoiser call has the same constant width (`PAD_WIDTH = 10`, whatever N and
+`--sample_diffusion_chunk_size` are): a short last call, or N below the width, runs stand-in samples (indices
+below 0) whose rows are dropped. `--sample_diffusion_chunk_size` no longer sets the call size under the
+default; sample `i` is a function of `(seed, i)`. `FOLDJET_PX_PAD=0` runs the exact count (N-dependent bits);
 `FOLDJET_OFF=sampler` is upstream's loop (one `[N, ...]` block).
 
 ## 4. Construction never consumes the seeded stream
@@ -181,7 +182,7 @@ MPNN on the RTX 5090 and the A5000 (section 6).
 | RFD4 (engine, `--num 2 --seed 0`) | identical (coordinates) | identical | only `_entry.time` and absolute paths differ |
 | BoltzGen (shipped, no seed) | differs | differs | upstream featurisers call `np.random.default_rng(None)` (OS entropy) |
 | BoltzGen (patched, `--seed 3`) | identical | identical | only `design.yaml` (output path) differs |
-| PXDesign (engine, per-sample streams, `--deterministic`; chunk width fixed) | identical (sample `i` of N=2 equals sample `i` of N=4, N=6, N=1) | identical | (rare run-to-run flake, 1 of 8 runs, also in the loop before the change: an engine kernel) |
+| PXDesign (engine, per-sample streams, `--deterministic`; constant call width) | identical (sample `i` of N=2 equals sample `i` of N=4, N=6, N=1) | identical | (the one run-to-run flake was the host `torch.cdist` of the conditional template, CPU matmul path with a thread-order-dependent sum; fixed under `--deterministic`: 64 of 64 runs identical) |
 | PXDesign (upstream, no `--deterministic`) | differs (1-5 A) | differs | not isolated; upstream is also not reproducible (`seed_everything(deterministic=False)`, Python `random` in `make_random_mask`); the patch alone does not fix it |
 | BoltzDesign1 step (fwd+bwd) | identical | identical | none |
 | ef2inv step (plain and engine) | differs (distogram rel ~1e-2) | differs | the plain arm differs too, even for a gradient taken twice from one set of logits: a non-deterministic kernel, not seeding |

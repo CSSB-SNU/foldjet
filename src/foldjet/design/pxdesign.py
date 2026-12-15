@@ -1518,6 +1518,10 @@ def _start_writers(count: int) -> _Writers | None:
 #: different stream design: a draw of ``[K, ...]`` is not ``K`` draws of ``[...]`` on the card).
 NOISE_BLOCK = 16
 
+#: Rows of every denoiser call (PXDesign's default chunk): a constant, so a sample's bits do not
+#: depend on N or on ``--sample_diffusion_chunk_size``.
+PAD_WIDTH = 10
+
 #: The seed of the run being sampled, as upstream's ``seed_everything`` last received it
 #: (set by :func:`unblocked_sampler` for the length of the block).
 _RUN: dict[str, int] = {}
@@ -1667,12 +1671,11 @@ def unblocked_sampler() -> Iterator[None]:
         def one_chunk(count: int, first: int) -> torch.Tensor:
             # The denoiser's kernels (cuBLAS, the engine's tiles) round differently for a
             # different number of rows, so a design would depend on the size of the call
-            # that produced it. Every call has the same ``width`` rows: a short last chunk
-            # runs the rows of ``count`` plus stand-in samples (indices below 0, their own
-            # streams) that are dropped. ``FOLDJET_PX_PAD=0``: ``count`` rows, as upstream.
-            width = count
-            if diffusion_chunk_size and os.environ.get("FOLDJET_PX_PAD", "1") != "0":
-                width = max(count, diffusion_chunk_size)
+            # that produced it. Every call has the same ``PAD_WIDTH`` rows, whatever N and
+            # ``--sample_diffusion_chunk_size`` are: a short chunk runs the rows of
+            # ``count`` plus stand-in samples (indices below 0, their own streams) that are
+            # dropped. ``FOLDJET_PX_PAD=0``: ``count`` rows, as upstream.
+            width = PAD_WIDTH if padded else count
             rows = math.prod(batch_shape) * width
             streams = [
                 seed_utils.sample_generator(
@@ -1740,27 +1743,30 @@ def unblocked_sampler() -> Iterator[None]:
             return x_l[..., :count, :, :]
 
         writers = _start_writers(N_sample)
+        padded = os.environ.get("FOLDJET_PX_PAD", "1") != "0"
         run_seed = _RUN.get("seed")
         if run_seed is None:
             # no runner seeded this call: a seed from torch's generator, once, on the host
             run_seed = int(torch.randint(0, seed_utils.SEED_LIMIT, ()))
-        if diffusion_chunk_size is None:
+        # the call size: the constant when padding, else the user's chunk
+        call = PAD_WIDTH if padded else diffusion_chunk_size
+        if call is None:
             piece = one_chunk(N_sample, 0)
             if writers is not None:
                 writers.stage(0, piece)
             return piece
-        print("diffusion_chunk_size: ", diffusion_chunk_size)
+        print("diffusion_chunk_size: ", call)
         pieces = []
-        chunks = N_sample // diffusion_chunk_size + (N_sample % diffusion_chunk_size != 0)
+        chunks = N_sample // call + (N_sample % call != 0)
         for i in range(chunks):
             count = (
-                diffusion_chunk_size
+                call
                 if i < chunks - 1
-                else N_sample - i * diffusion_chunk_size
+                else N_sample - i * call
             )
-            pieces.append(one_chunk(count, i * diffusion_chunk_size))
+            pieces.append(one_chunk(count, i * call))
             if writers is not None:
-                writers.stage(i * diffusion_chunk_size, pieces[-1])
+                writers.stage(i * call, pieces[-1])
         return torch.cat(pieces, -3)
 
     from pxdesign.runner import inference  # noqa: PLC0415
@@ -1945,9 +1951,10 @@ def deterministic_inference() -> Iterator[None]:
     and ``CUBLAS_WORKSPACE_CONFIG`` stay off and the same seed gives different designs from run
     to run (up to ~9 A on the quick start). On at the quick start's N=100, chunk 64: 34.2 s
     against 33.3 s (median of three interleaved runs, +2.7 %). Off unless
-    ``FOLDJET_DETERMINISTIC=1``; upstream's file is not edited.
+    ``FOLDJET_DETERMINISTIC=1`` or when the command runs with ``--deterministic`` (torch's deterministic algorithms on); upstream's file is not edited. It also makes the host
+    ``torch.cdist`` of the conditional template order-fixed (see below).
     """
-    if os.environ.get("FOLDJET_DETERMINISTIC") != "1":
+    if os.environ.get("FOLDJET_DETERMINISTIC") != "1" and not torch.are_deterministic_algorithms_enabled():
         yield
         return
     from pxdesign.runner import inference  # noqa: PLC0415
@@ -1955,7 +1962,21 @@ def deterministic_inference() -> Iterator[None]:
     original = inference.seed_everything
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     inference.seed_everything = lambda seed, deterministic: original(seed=seed, deterministic=True)  # noqa: ARG005
+
+    # The conditional template's distance bins come from ``torch.cdist`` on the host. Above 25
+    # points it multiplies matrices (``use_mm_for_euclid_dist_if_necessary``) with a thread
+    # pool whose summation order changes between processes, so a distance next to a bin
+    # boundary lands in another bin in about 1 run of 20 (measured: same input, different
+    # ``cdist`` output; ``z_trunk`` then differs and so does every design). The direct
+    # computation has one order.
+    plain_cdist = torch.cdist
+
+    def cdist(x1, x2, p=2.0, compute_mode="donot_use_mm_for_euclid_dist"):  # noqa: ANN001, ANN202
+        return plain_cdist(x1, x2, p=p, compute_mode=compute_mode)
+
+    torch.cdist = cdist
     try:
         yield
     finally:
+        torch.cdist = plain_cdist
         inference.seed_everything = original
