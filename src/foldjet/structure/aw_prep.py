@@ -25,6 +25,8 @@ from foldjet.structure.atomarray import AtomArray, BondList, BondType
 from foldjet.structure.aw_ids import _components, add_id_and_entity_annotations
 
 _H = frozenset(K.HYDROGEN_LIKE_SYMBOLS)
+_NON_HETERO = frozenset(["ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "PYL", "SER", "THR", "TRP", "TYR",
+                         "VAL", "SEC", "A", "DA", "G", "DG", "C", "DC", "U", "DT"])  # residues with ATOM records (ported list)
 _ORDER = K.BIOTITE_BOND_TYPE_TO_BOND_ORDER
 _BOND_ORDER_NUM = [_ORDER[n] for n in ("ANY", "SINGLE", "DOUBLE", "TRIPLE", "QUADRUPLE", "AROMATIC_SINGLE", "AROMATIC_DOUBLE", "AROMATIC_TRIPLE", "COORDINATION", "SINGLE")]
 LINK_PRODUCT_CHARGES = {("B", 0, 4): -1, ("C", 1, 4): 0, ("N", 0, 4): 1, ("O", -1, 2): 0, ("O", 0, 1): -1, ("P", 0, 4): 1,
@@ -98,6 +100,7 @@ def _base_template(code: str) -> AtomArray | None:
     t.set_annotation("charge", np.nan_to_num(block.floats(c, "charge"), nan=0.0).astype(np.int8))
     ctype = block.text("chem_comp", "type").strip().strip("'\"").upper() if "chem_comp" in block and block.has("chem_comp", "type") else "OTHER"
     t.set_annotation("chem_comp_type", np.full(n, ctype, dtype=f"<U{K.MAX_CHEM_TYPE_LENGTH}"))
+    t.set_annotation("hetero", np.full(n, code not in _NON_HETERO))
 
     def col(item: str) -> np.ndarray:
         return block.strings(c, item) if block.has(c, item) else np.full(n, "", "U1")
@@ -206,6 +209,8 @@ def _comp_info(code: str) -> tuple[str | None, str | None]:
         block = index.block(code)
         if "chem_comp" in block and block.has("chem_comp", "one_letter_code"):
             one = block.text("chem_comp", "one_letter_code").strip()
+            if block.has("chem_comp", "three_letter_code") and block.text("chem_comp", "three_letter_code").strip() != code:
+                one = None  # the reference maps by three-letter code: components whose code differs from their id have no entry
     return ctype, one
 
 
@@ -923,17 +928,20 @@ def _identity_oper() -> dict:
     return {k: np.array([v]) for k, v in cols.items()}
 
 
-def _same_structure(a: AtomArray, b: AtomArray) -> bool:
+def _structure_difference(a: AtomArray, b: AtomArray) -> str | None:
+    """What differs between two prepared models besides the coordinates (``None``: nothing)."""
     ca, cb = a.get_annotation_categories(), b.get_annotation_categories()
-    if sorted(ca) != sorted(cb) or len(a) != len(b):
-        return False
+    if len(a) != len(b):
+        return f"atom count {len(a)} vs {len(b)}"
+    if sorted(ca) != sorted(cb):
+        return "annotation sets"
     for k in ca:
         x, y = np.asarray(a.get_annotation(k)), np.asarray(b.get_annotation(k))
-        if x.dtype != y.dtype or not np.array_equal(x, y):
-            return False
+        if x.dtype != y.dtype or not np.array_equal(x, y, equal_nan=x.dtype.kind == "f"):
+            return f"annotation {k}"
     ba = None if a.bonds is None else {tuple(r) for r in a.bonds.as_array().tolist()}
     bb = None if b.bonds is None else {tuple(r) for r in b.bonds.as_array().tolist()}
-    return ba == bb
+    return None if ba == bb else "bonds"
 
 
 def _parse_unit(block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta: dict) -> dict:  # noqa: ANN401
@@ -946,8 +954,9 @@ def _parse_unit(block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta
         models.append(am)
         infos.append(info)
     for other in models[1:]:
-        if not _same_structure(models[0], other):
-            raise _custom_missing("models that differ in atoms, names or bonds after preparation")
+        why = _structure_difference(models[0], other)
+        if why:
+            raise _custom_missing(f"models that differ after preparation ({why})")
     stack = AtomArrayStack(models)
     return _assemble(models[0], infos[0], block, cfg, cfg.build_assembly, dict(meta), stack=stack)
 
