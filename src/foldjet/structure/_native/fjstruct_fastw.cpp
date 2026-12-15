@@ -358,3 +358,147 @@ int fj_fast_write_pdb(size_t n, const float* xyz, const double* occ, const doubl
 }
 
 }  // extern "C"
+
+// ------------------------------------------------------------------------------------------
+// Loop rows of foldjet.data.featurise.cif.write from "\0"-joined column blobs (one Python
+// str.join + encode per column is the only Python work).  Same layout as fj_cif_loop_rows:
+// every value quoted by the writer's _quote rule, padded to its column's longest quoted value
+// + 1, rows end with '\n'.  Rows have one fixed length, so threads write straight into place.
+namespace {
+inline bool word_char8(unsigned char c) {
+  return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '?' || c == '-';
+}
+// 0 = no quote, 1 = '"', 2 = '\''
+inline int quote8(const unsigned char* s, size_t n) {
+  if (n == 0) return 1;
+  bool plain = true;
+  for (size_t i = 0; i < n; ++i)
+    if (!word_char8(s[i])) {
+      plain = false;
+      break;
+    }
+  if (plain) return 0;
+  auto starts = [&](const char* p, size_t m) {
+    if (n < m) return false;
+    for (size_t i = 0; i < m; ++i) {
+      unsigned c = s[i];
+      if (c >= 'A' && c <= 'Z') c += 32;
+      if (c != static_cast<unsigned char>(p[i])) return false;
+    }
+    return true;
+  };
+  if (starts("data_", 5) || starts("loop_", 5) || starts("save_", 5) || starts("stop_", 5) || starts("global_", 7)) return 1;
+  unsigned f = s[0];
+  if (f == '_' || f == '#' || f == '$' || f == '[' || f == ']' || f == ';') return 1;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned c = s[i];
+    if (c == '"') return 2;
+    if (c == '\'' || c == ' ' || c == '\t') return 1;
+  }
+  return 0;
+}
+struct ColInfo {
+  const unsigned char* blob = nullptr;
+  size_t len = 0;
+  std::vector<uint32_t> off;  // nrows + 1 (end sentinel = len + 1)
+  std::vector<uint8_t> q;
+  size_t width = 0;
+  bool ok = true;
+};
+struct Loop {
+  std::vector<ColInfo> cols;
+  size_t nrows = 0, rowlen = 0;
+};
+}  // namespace
+
+extern "C" {
+void* fj_cl_prepare(const char* const* blobs, const size_t* lens, int ncols, size_t nrows, int nt, int* status) {
+  auto L = std::make_unique<Loop>();
+  L->cols.resize(ncols);
+  L->nrows = nrows;
+  std::atomic<int> next{0};
+  parallel(std::max(1, std::min(nt, ncols)), [&](int) {
+    for (;;) {
+      int c = next.fetch_add(1);
+      if (c >= ncols) return;
+      ColInfo& ci = L->cols[c];
+      ci.blob = reinterpret_cast<const unsigned char*>(blobs[c]);
+      ci.len = lens[c];
+      if (ci.len >= (size_t(1) << 31)) {
+        ci.ok = false;
+        continue;
+      }
+      ci.off.assign(nrows + 1, 0);
+      ci.q.assign(nrows, 0);
+      uint8_t orb = 0;
+      for (size_t i = 0; i < ci.len; ++i) orb |= ci.blob[i];
+      if (orb & 0x80) {
+        ci.ok = false;
+        continue;
+      }
+      size_t pos = 0, r = 0, mx = 0;
+      for (;;) {
+        if (r >= nrows) {
+          ci.ok = false;
+          break;
+        }
+        const void* z = memchr(ci.blob + pos, 0, ci.len - pos);
+        size_t e = z ? static_cast<const unsigned char*>(z) - ci.blob : ci.len;
+        if (memchr(ci.blob + pos, '\n', e - pos)) {
+          ci.ok = false;
+          break;
+        }
+        ci.off[r] = static_cast<uint32_t>(pos);
+        int q = quote8(ci.blob + pos, e - pos);
+        ci.q[r] = static_cast<uint8_t>(q);
+        size_t l = e - pos + (q ? 2 : 0);
+        if (l > mx) mx = l;
+        ++r;
+        if (!z) break;
+        pos = e + 1;
+      }
+      if (ci.ok && r != nrows) ci.ok = false;
+      ci.off[nrows] = static_cast<uint32_t>(ci.len + 1);
+      ci.width = mx + 1;
+    }
+  });
+  *status = 0;
+  size_t rl = 1;
+  for (auto& c : L->cols) {
+    if (!c.ok) *status = 1;
+    rl += c.width;
+  }
+  if (*status) return nullptr;
+  L->rowlen = rl;
+  return L.release();
+}
+size_t fj_cl_size(void* h) {
+  auto* L = static_cast<Loop*>(h);
+  return L->nrows * L->rowlen;
+}
+void fj_cl_fill(void* h, char* out, int nt) {
+  auto* L = static_cast<Loop*>(h);
+  size_t n = L->nrows;
+  size_t parts = std::max<size_t>(1, std::min<size_t>(nt, n / 2048 + 1));
+  parallel(static_cast<int>(parts), [&](int t) {
+    size_t a = n * t / parts, e = n * (t + 1) / parts;
+    for (size_t r = a; r < e; ++r) {
+      char* o = out + r * L->rowlen;
+      for (auto& c : L->cols) {
+        size_t st = c.off[r], en = c.off[r + 1] - 1;
+        char* s0 = o;
+        int q = c.q[r];
+        if (q) *o++ = q == 1 ? '"' : '\'';
+        memcpy(o, c.blob + st, en - st);
+        o += en - st;
+        if (q) *o++ = q == 1 ? '"' : '\'';
+        size_t used = o - s0;
+        if (used < c.width) memset(o, ' ', c.width - used);
+        o = s0 + c.width;
+      }
+      *o = '\n';
+    }
+  });
+}
+void fj_cl_free(void* h) { delete static_cast<Loop*>(h); }
+}  // extern "C"

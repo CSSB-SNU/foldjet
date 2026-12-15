@@ -257,6 +257,7 @@ struct DictResult {
   std::string pool;
   std::string kpool;
   std::vector<int64_t> counts;
+  std::vector<int64_t> nbytes;  // bytes of each key's values in `pool` (separators included)
 };
 inline bool sp(char c) { return c == ' ' || c == '\t'; }
 inline bool rs(char c) { return c == ' ' || (c >= 9 && c <= 13) || (c >= 0x1c && c <= 0x1f); }
@@ -266,13 +267,25 @@ extern "C" {
 void* fj_cifdict_parse(const char* buf, size_t n, int* status) {
   auto* r = new DictResult();
   *status = 0;
-  for (size_t i = 0; i < n; ++i)
-    if (static_cast<unsigned char>(buf[i]) > 127) { *status = 1; return r; }
+  {
+    size_t i = 0;
+    uint64_t orw = 0;
+    for (; i + 8 <= n; i += 8) {
+      uint64_t w;
+      memcpy(&w, buf + i, 8);
+      orw |= w;
+    }
+    for (; i < n; ++i) orw |= static_cast<unsigned char>(buf[i]);
+    if (orw & 0x8080808080808080ull) { *status = 1; return r; }
+  }
   std::vector<std::string_view> tokens;
   size_t p = 0;
   while (p <= n) {
     size_t e = p;
-    while (e < n && buf[e] != '\n') ++e;
+    if (p < n) {
+      const void* nl = memchr(buf + p, '\n', n - p);
+      e = nl ? static_cast<size_t>(static_cast<const char*>(nl) - buf) : n;
+    }
     std::string_view line(buf + p, e - p);
     p = e + 1;
     if (line.empty() || line[0] == '#') { if (e >= n) break; continue; }
@@ -367,13 +380,21 @@ void* fj_cifdict_parse(const char* buf, size_t n, int* status) {
     r->kpool += r->keys[k];
     r->counts.push_back(static_cast<int64_t>(r->vals[k].size()));
   }
-  bool first = true;
+  size_t total = 0;
   for (auto& col : r->vals)
+    for (auto& v : col) total += v.size() + 1;
+  r->pool.reserve(total);
+  for (auto& col : r->vals) {
+    size_t before = r->pool.size();
+    bool firstv = true;
     for (auto& v : col) {
-      if (!first) r->pool.push_back('\0');
-      first = false;
+      if (!firstv) r->pool.push_back('\0');
+      firstv = false;
       r->pool.append(v.data(), v.size());
     }
+    r->nbytes.push_back(static_cast<int64_t>(r->pool.size() - before));
+    if (&col != &r->vals.back()) r->pool.push_back('\0');
+  }
   return r;
 }
 void fj_cifdict_free(void* h) { delete static_cast<DictResult*>(h); }
@@ -383,6 +404,7 @@ const char* fj_cifdict_keys(void* h, size_t* len, size_t* nkeys) {
   *nkeys = r->keys.size();
   return r->kpool.data();
 }
+const int64_t* fj_cifdict_nbytes(void* h) { return static_cast<DictResult*>(h)->nbytes.data(); }
 const int64_t* fj_cifdict_counts(void* h) { return static_cast<DictResult*>(h)->counts.data(); }
 const char* fj_cifdict_values(void* h, size_t* len) {
   auto* r = static_cast<DictResult*>(h);

@@ -8,7 +8,10 @@ A loop holding a non-ASCII value or a value with a newline takes the Python writ
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from typing import TYPE_CHECKING
+
+import ctypes as C
 
 import numpy as np
 
@@ -17,21 +20,40 @@ from foldjet.structure._lib import lib, ptr
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-__all__ = ["write"]
+__all__ = ["LazyCifDict", "parse", "write"]
 
 
-def _loop_rows(columns: list[list[str]]) -> str | None:
-    arrays = [np.ascontiguousarray(np.array(c, dtype=np.str_)) for c in columns]
-    nrows = len(columns[0])
-    ncols = len(arrays)
-    widths = np.array([max(a.dtype.itemsize // 4, 1) for a in arrays], np.int64)
-    pointers = np.array([a.ctypes.data for a in arrays], np.uintp)
-    cap = int(nrows * (int(widths.sum()) * 2 + ncols * 4 + 8) + 64)
-    out = np.empty(cap, np.uint8)
-    n = lib().fj_cif_loop_rows(ptr(pointers), ptr(widths), ncols, nrows, ptr(out), cap)
-    if n >= 2**63:
+def _blob(column: Sequence[object]) -> bytes | None:
+    try:
+        return "\0".join(column).encode()  # type: ignore[arg-type]
+    except TypeError:
+        return "\0".join(map(str, column)).encode()
+    except UnicodeEncodeError:
         return None
-    return out[:n].tobytes().decode("ascii")
+
+
+def _loop_rows(columns: list[Sequence[object]], threads: int | None = None) -> str | None:
+    """The loop body: one ``str.join`` per column in Python, quoting and padding in one native call."""
+    from foldjet.structure.io import _threads  # noqa: PLC0415
+
+    nrows, ncols = len(columns[0]), len(columns)
+    blobs = [_blob(c) for c in columns]
+    if any(b is None for b in blobs):
+        return None
+    pointers = (C.c_char_p * ncols)(*blobs)
+    lengths = np.array([len(b) for b in blobs], np.uintp)
+    status = C.c_int(0)
+    d = lib()
+    nt = _threads(threads)
+    handle = d.fj_cl_prepare(pointers, ptr(lengths), ncols, nrows, nt, C.byref(status))
+    if status.value or not handle:
+        return None
+    try:
+        out = np.empty(d.fj_cl_size(handle), np.uint8)
+        d.fj_cl_fill(handle, ptr(out), nt)
+    finally:
+        d.fj_cl_free(handle)
+    return out.tobytes().decode("ascii")
 
 
 def write(cif: Mapping[str, Sequence[str]]) -> str:
@@ -49,7 +71,7 @@ def write(cif: Mapping[str, Sequence[str]]) -> str:
     for category in sorted(groups, key=reference._category_order):  # noqa: SLF001
         keys = groups[category]
         keys.sort(key=reference._atom_site_key if category == "_atom_site" else None)  # noqa: SLF001
-        columns = [[str(v) for v in cif[k]] for k in keys]
+        columns = [cif[k] for k in keys]
         rows = len(columns[0])
         if rows == 1 and category != "_atom_site":
             out.append(reference.write({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
@@ -62,36 +84,89 @@ def write(cif: Mapping[str, Sequence[str]]) -> str:
     return "".join(out)
 
 
-def parse(text: str) -> dict[str, list[str]]:
+class LazyCifDict(MutableMapping):
+    """``{"data_": [name], "_cat.item": [values], ...}`` whose value lists are made on first access.
+
+    The native parser's tokens stay in C++ (with the input bytes); a column is gathered and
+    becomes a ``list[str]`` (one native gather + ``decode`` + ``str.split``) only when it is read.
+    Equal to the plain dict :func:`foldjet.data.featurise.cif.parse` returns (same keys, same
+    order, same lists).
+    """
+
+    def __init__(self, raw: bytes, handle: int, keys: list[str], counts: list[int]) -> None:
+        self._raw = raw  # the tokens point into it
+        self._handle = handle
+        self._index = {k: i for i, k in enumerate(keys)}
+        self._counts = counts
+        self._cache: dict[str, list[str]] = {}
+        self._order = list(keys)
+
+    def __del__(self) -> None:
+        if getattr(self, "_handle", 0):
+            lib().fj_dp_free(self._handle)
+            self._handle = 0
+
+    def __getitem__(self, key: str) -> list[str]:
+        try:
+            return self._cache[key]
+        except KeyError:
+            pass
+        i = self._index[key]  # KeyError for a missing key
+        if i < 0 or not self._counts[i]:
+            column: list[str] = []
+        else:
+            d = lib()
+            out = np.empty(d.fj_dp_column_size(self._handle, i), np.uint8)
+            d.fj_dp_column_fill(self._handle, i, ptr(out))
+            column = str(memoryview(out), "ascii").split("\0")
+        self._cache[key] = column
+        return column
+
+    def __setitem__(self, key: str, value: list[str]) -> None:
+        if key not in self._index:
+            self._index[key] = -1
+            self._order.append(key)
+        self._cache[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self._index[key]
+        self._cache.pop(key, None)
+        self._order.remove(key)
+
+    def __iter__(self):  # noqa: ANN204
+        return iter(self._order)
+
+    def __len__(self) -> int:
+        return len(self._order)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._index
+
+    def to_dict(self) -> dict[str, list[str]]:
+        """Every column made: the plain dict."""
+        return {k: self[k] for k in self._order}
+
+
+def parse(text: str | bytes, *, threads: int | None = None) -> LazyCifDict | dict[str, list[str]]:
     """One data block as ``{"data_": [name], "_cat.item": [values], ...}``.
 
-    The dictionary :func:`foldjet.data.featurise.cif.parse` returns, tokenised and assembled
-    natively. A text that parser would reject, or one with a non-ASCII character, is handed to it
-    so the result, or the exception, is its own.
+    The mapping :func:`foldjet.data.featurise.cif.parse` returns (a :class:`LazyCifDict`: equal
+    to that dict, columns made on first access), tokenised by ``threads`` native workers and
+    assembled natively. A text that parser would reject, or one with a non-ASCII character, is
+    handed to it so the result, or the exception, is its own.
     """
-    import ctypes as C  # noqa: PLC0415
+    from foldjet.structure.io import _threads  # noqa: PLC0415
 
-    from foldjet.data.featurise import cif as reference  # noqa: PLC0415
-
-    raw = text.encode("utf-8")
+    raw = text if isinstance(text, bytes) else text.encode("utf-8")
     status = C.c_int(0)
     d = lib()
-    handle = d.fj_cifdict_parse(raw, len(raw), C.byref(status))
-    try:
-        if status.value:
-            return reference.parse(text)
-        klen, nkeys = C.c_size_t(), C.c_size_t()
-        kaddr = d.fj_cifdict_keys(handle, C.byref(klen), C.byref(nkeys))
-        keys = C.string_at(kaddr, klen.value).decode().split("\0")
-        counts = np.ctypeslib.as_array((C.c_int64 * nkeys.value).from_address(d.fj_cifdict_counts(handle))).copy()
-        vlen = C.c_size_t()
-        vaddr = d.fj_cifdict_values(handle, C.byref(vlen))
-        values = C.string_at(vaddr, vlen.value).decode().split("\0") if counts.sum() else []
-    finally:
-        d.fj_cifdict_free(handle)
-    out: dict[str, list[str]] = {}
-    at = 0
-    for key, count in zip(keys, counts.tolist(), strict=True):
-        out[key] = values[at : at + count]
-        at += count
-    return out
+    handle = d.fj_dp_parse(raw, len(raw), _threads(threads), C.byref(status))
+    if status.value or not handle:
+        from foldjet.data.featurise import cif as reference  # noqa: PLC0415
+
+        return reference.parse(raw.decode("utf-8", "surrogateescape") if isinstance(text, bytes) else text)
+    klen, nkeys = C.c_size_t(), C.c_size_t()
+    kaddr = d.fj_dp_keys(handle, C.byref(klen), C.byref(nkeys))
+    keys = C.string_at(kaddr, klen.value).decode().split("\0")
+    counts = np.ctypeslib.as_array((C.c_int64 * nkeys.value).from_address(d.fj_dp_counts(handle))).tolist()
+    return LazyCifDict(raw, handle, keys, counts)
