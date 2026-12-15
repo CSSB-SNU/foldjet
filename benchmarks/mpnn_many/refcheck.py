@@ -17,6 +17,7 @@ import numpy as np
 import torch
 from foldjet.design import inputs, mpnn, mpnn_batch
 from foldjet.design._prefetch import read_backbone
+from foldjet.design.structure import ALPHABET
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -54,6 +55,7 @@ def main() -> None:
     )  # fmt: skip
     rows = {"single-bf16 vs fp32-ref": [], "batched-bf16 vs fp32-ref": [], "single vs batched": []}
     nll = []
+    vs_ref = {"single": [], "batched": []}
     for path in paths:
         structure = read_backbone(path)
         seed = inputs.backbone_seed(0, path.stem)
@@ -65,9 +67,19 @@ def main() -> None:
         rows["batched-bf16 vs fp32-ref"].append(stats(batched.log_probabilities, ref, mask))
         rows["single vs batched"].append(stats(single.log_probabilities, batched.log_probabilities, mask))
         nll.append(abs(single.negative_log_likelihood - batched.negative_log_likelihood))
+        tokens = np.array([ALPHABET.index(a) if a in ALPHABET else 20 for a in structure.sequence])
+        on = single.scored.astype(bool)
+
+        def mean_nll(table):
+            return float(-(table[np.arange(len(tokens)), tokens][on]).mean())
+
+        vs_ref["single"].append(abs(mean_nll(single.log_probabilities) - mean_nll(ref)))
+        vs_ref["batched"].append(abs(mean_nll(batched.log_probabilities) - mean_nll(ref)))
     for label, values in rows.items():
         r = np.array(values)
         print(f"{label:<28} rms mean {r[:, 0].mean():.2e}  rms max {r[:, 0].max():.2e}  max|d| {r[:, 1].max():.2e}")
+    for label, values in vs_ref.items():
+        print(f"|NLL - NLL_fp32ref| {label}-bf16: mean {np.mean(values):.2e} max {np.max(values):.2e}")
     print(f"|dNLL| single vs batched: mean {np.mean(nll):.2e} max {np.max(nll):.2e}  ({len(paths)} backbones, items {items})")
 
 

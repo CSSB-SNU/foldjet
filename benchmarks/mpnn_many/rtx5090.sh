@@ -3,7 +3,7 @@
 # every case runs inside one GPU window (~/mwe/gpu.sh: lock + 16 GB cap).
 cd ~/mwe/design/many
 export LIGDEPS=$HOME/mwe/design/ligand_deps
-export FJ_ENV=$PWD/env.sh FJ_ENTRY=$PWD/entry.py SET_PROT=$PWD/set_all SET_LIG=$PWD/set_lig OUTROOT=$PWD/out/bench
+export FJ_ENV=$PWD/${ENVFILE:-env.sh} FJ_ENTRY=$PWD/entry.py SET_PROT=$PWD/set_all SET_LIG=$PWD/set_lig OUTROOT=$PWD/out/bench
 mkdir -p $OUTROOT
 IFS=';' read -ra CASES <<< "$1"
 for c in "${CASES[@]}"; do

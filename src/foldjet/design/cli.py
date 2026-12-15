@@ -131,6 +131,22 @@ def _many_options(function):  # noqa: ANN001, ANN202
                 help="Text file, one structure path per line ('#' starts a comment).",
             ),
             click.option(
+                "--manifest",
+                "manifests",
+                multiple=True,
+                type=click.Path(exists=True, dir_okay=False, path_type=Path),
+                help="JSON / JSONL with one record per backbone (path, name, chains, "
+                "fixed, redesigned, omit, bias, num, temperature, orders, seed, ligand; "
+                "the official ProteinMPNN / LigandMPNN spellings are accepted).",
+            ),
+            click.option(
+                "--exact",
+                is_flag=True,
+                help="One backbone per batch: bit-for-bit the single-structure call at "
+                "the backbone's seed (slower; the default batches backbones and may "
+                "differ by bf16 near-tie flips).",
+            ),
+            click.option(
                 "--out-dir",
                 type=click.Path(file_okay=False, path_type=Path),
                 help="Write every backbone's files here (<name>.fa, summary.tsv). "
@@ -156,7 +172,7 @@ def _many_options(function):  # noqa: ANN001, ANN202
             ),
             click.option(
                 "--read-workers",
-                default=2,
+                default=4,
                 show_default=True,
                 type=click.IntRange(min=1),
                 help="Forked helpers reading structures ahead of the card.",
@@ -178,14 +194,16 @@ def _backbones(
     inputs: tuple[str, ...],
     listings: tuple[Path, ...],
     out_dir: Path | None,
-) -> list[Path] | None:
-    """The files of a run over many backbones, or None for the single-structure call."""
+    manifests: tuple[Path, ...] = (),
+) -> list | None:
+    """The backbones of a run over many (``inputs.Backbone``), or None for the single-structure call."""
     from foldjet.design import inputs as selection
 
     single = (
         len(structures) == 1
         and not inputs
         and not listings
+        and not manifests
         and structures[0].is_file()
     )
     if single and out_dir is None:
@@ -195,20 +213,26 @@ def _backbones(
         and len(structures) == 1
         and not inputs
         and not listings
+        and not manifests
         and not structures[0].exists()
         and not set("*?[") & set(str(structures[0]))
     ):
         message = f"{structures[0]}: no such file"
         raise click.ClickException(message)
-    if not structures and not inputs and not listings:
-        message = "give a structure, or --input / --list"
+    if not structures and not inputs and not listings and not manifests:
+        message = "give a structure, or --input / --list / --manifest"
         raise click.UsageError(message)
     if out_dir is None:
-        message = "more than one structure (or a directory / glob / list): give --out-dir"
+        message = "more than one structure (or a directory / glob / list / manifest): give --out-dir"
         raise click.UsageError(message)
     try:
-        return selection.expand([*map(str, structures), *inputs], listings)
-    except ValueError as error:
+        backbones = [b for m in manifests for b in selection.read_manifest(m)]
+        if structures or inputs or listings:
+            backbones += selection.plain(
+                selection.expand([*map(str, structures), *inputs], listings)
+            )
+        return selection.check_names(backbones)
+    except (ValueError, OSError) as error:
         raise click.ClickException(str(error)) from error
 
 
@@ -266,6 +290,8 @@ def score_command(
     out: Path | None,
     inputs: tuple[str, ...],
     listings: tuple[Path, ...],
+    manifests: tuple[Path, ...],
+    exact: bool,
     out_dir: Path | None,
     tables_dir: Path | None,
     summary: Path | None,
@@ -283,7 +309,7 @@ def score_command(
     OUT_DIR/summary.tsv, and each backbone seeded from --seed and its file name
     (`foldjet.design.inputs.backbone_seed`).
     """
-    paths = _backbones(structures, inputs, listings, out_dir)
+    paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if sequences or out:
             message = "--sequence and --out are for one structure; use --tables-dir"
@@ -299,7 +325,7 @@ def score_command(
                 summary=summary,
                 skip_existing=skip_existing,
                 read_workers=read_workers,
-                items=batch_size,
+                items=1 if exact else batch_size,
                 backend=backend,
                 device=device,
                 seed=seed,
@@ -450,6 +476,8 @@ def sample_command(
     structures: tuple[Path, ...],
     inputs: tuple[str, ...],
     listings: tuple[Path, ...],
+    manifests: tuple[Path, ...],
+    exact: bool,
     out_dir: Path | None,
     tables_dir: Path | None,
     summary: Path | None,
@@ -489,7 +517,7 @@ def sample_command(
             amino_acids[letter] = float(value)
         except ValueError as error:
             raise click.ClickException(message) from error
-    paths = _backbones(structures, inputs, listings, out_dir)
+    paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if out or probs:
             message = "--out and --probs are for one structure; use --out-dir / --tables-dir"
@@ -505,7 +533,7 @@ def sample_command(
                 summary=summary,
                 skip_existing=skip_existing,
                 read_workers=read_workers,
-                items=batch_size,
+                items=1 if exact else batch_size,
                 backend=backend,
                 device=device,
                 seed=seed,
@@ -605,15 +633,14 @@ def sample_command(
     "--model",
     default="flow",
     show_default=True,
-    type=click.Choice(["flow", "autoencoder", "boltzgen"]),
-    help="Which model to train: RFD4-Proteina's flow model or autoencoder, or BoltzGen.",
+    type=click.Choice(["flow", "autoencoder"]),
+    help="Which of the two models to train.",
 )
 @click.option(
     "--weights",
-    default=None,
+    required=True,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it). "
-    "RFD4 only; BoltzGen starts from --init or from scratch.",
+    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it).",
 )
 @click.option(
     "--data",
@@ -722,12 +749,7 @@ def train_command(
     *,
     gpus: int,
     nodes: int,
-    weights: Path | None,
-    boltzgen_config: str,
-    steps: int | None,
-    seed: int,
-    dtype: str,
-    smoke_data: bool,
+    weights: Path,
     data: Path,
     out: Path,
     experiment: str | None,
@@ -738,27 +760,8 @@ def train_command(
     graph: bool,
     overrides: tuple[str, ...],
 ) -> int:
-    """Train RFD4-Proteina's flow model or autoencoder, or BoltzGen: upstream's run on the engine."""
+    """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU or (flow) several."""
     try:
-        if model == "boltzgen":
-            return _boltzgen_train(
-                config=boltzgen_config,
-                data=data,
-                out=out,
-                init=init,
-                steps=steps,
-                seed=seed,
-                dtype=dtype,
-                smoke=smoke_data,
-                engine=engine == "auto",
-                graph=graph,
-                gpus=gpus,
-                nodes=nodes,
-                overrides=overrides,
-            )
-        if weights is None:
-            msg = "--weights is required for RFD4-Proteina"
-            raise ValueError(msg)
         from foldjet.design import rfd4_ae_train, rfd4_train
         from foldjet.utils import seed as seeding
 
@@ -802,71 +805,6 @@ def train_command(
             )
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
-    return 0
-
-
-def _boltzgen_train(  # noqa: PLR0913
-    *,
-    config: str,
-    data: Path,
-    out: Path,
-    init: Path | None,
-    steps: int | None,
-    seed: int,
-    dtype: str,
-    smoke: bool,
-    engine: bool,
-    graph: bool,
-    gpus: int,
-    nodes: int,
-    overrides: tuple[str, ...],
-) -> int:
-    """``design train --model boltzgen``: upstream's ``Training`` task, diffusion module on the engine."""
-    from foldjet.design import boltzgen_train
-
-    if gpus > 1 or nodes > 1:
-        msg = "BoltzGen training runs on one GPU here (--gpus 1, --nodes 1)"
-        raise ValueError(msg)
-    cfg = boltzgen_train.configure(
-        config,
-        data=data,
-        out=out,
-        seed=seed,
-        steps=steps,
-        init=init,
-        overrides=overrides,
-        smoke=smoke,
-    )
-    summary = boltzgen_train.train(cfg, engine=engine, graph=graph, dtype=dtype, seed=seed)
-    boltzgen_train.dump(summary, Path(out) / "summary.json")
-    click.echo(
-        f"BoltzGen training: {summary['micro_batches']} micro-batches, "
-        f"{summary['wall_per_batch_s']:.3f} s each; engine moved {summary['moved']}"
-    )
-    return 0
-
-
-@design.command(
-    "train-smoke-data",
-    help="Build a few-structure BoltzGen training set (upstream's parser) for smoke runs and timing.",
-)
-@click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
-@click.option(
-    "--mols-zip",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Upstream's mols.zip (the CCD dictionary).",
-)
-def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -> int:
-    """``foldjet design train-smoke-data a.cif b.cif --out DIR --mols-zip mols.zip``."""
-    try:
-        from foldjet.design import boltzgen_data
-
-        ids = boltzgen_data.build(cif, out, mols_zip)
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
-    click.echo(f"{len(ids)} records under {out}: {', '.join(ids)}")
     return 0
 
 
@@ -1314,16 +1252,6 @@ def hallucinate_command(
     binder_length: int,
     seed: int,
     as_json: bool,
-    target: Path | None,
-    chain: str,
-    weights: tuple[Path, ...],
-    esmc: Path | None,
-    ccd: Path | None,
-    out: Path | None,
-    num_designs: int,
-    graph: bool,
-    recycles: int,
-    dry_run: bool,
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 

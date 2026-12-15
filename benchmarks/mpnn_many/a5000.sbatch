@@ -9,7 +9,7 @@
 #SBATCH -o /home/psk6950/mpnn4/logs/%x_%j.out
 # usage: sbatch a5000.sbatch "<space separated: model mode case N reps ...;>" e.g. "prot sample batched 64 5;prot sample batched 512 5"
 export LIGDEPS=$HOME/mpnn_sample/ligand_deps
-export FJ_ENV=$HOME/mpnn4/env.sh FJ_ENTRY=$HOME/mpnn4/entry.py
+export FJ_ENV=$HOME/mpnn4/${ENVFILE:-env.sh} FJ_ENTRY=$HOME/mpnn4/entry.py
 export SET_PROT=$HOME/mpnn4/set_all SET_LIG=$HOME/mpnn4/set_lig OUTROOT=$HOME/mpnn4/out
 nvidia-smi --query-gpu=name --format=csv,noheader
 IFS=';' read -ra CASES <<< "$1"

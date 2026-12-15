@@ -269,7 +269,7 @@ def test_the_single_structure_call_is_unchanged(folder):
     from foldjet.design.cli import _backbones
 
     assert _backbones((folder / "a.pdb",), (), (), None) is None
-    assert [p.name for p in _backbones((folder,), (), (), folder / "out")] == [
+    assert [b.path.name for b in _backbones((folder,), (), (), folder / "out")] == [
         f"{n}.pdb" for n in "abcde"
     ]
 
@@ -297,3 +297,184 @@ def test_a_replayed_graph_serves_every_group_of_its_bucket(folder):
     assert timing.captures == 2  # one per bucket (64, 128), however many groups
     assert timing.groups > timing.captures
     assert eager == graphed
+
+
+@pytest.mark.parametrize("ligand", [False, True])
+def test_a_captured_scoring_group_gives_the_eager_score(folder, ligand):
+    """GPU: the captured encoder + score of a bucket, refilled with each group, equals the eager score."""
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs a CUDA GPU")
+    from foldjet.design import mpnn_batch
+
+    paths = inputs.expand([str(folder)])
+    model = _model(ligand=ligand).cuda()
+
+    def run(graph):
+        got = {}
+        timing = mpnn_batch.score_many(
+            model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=1,
+            orders=2, items=2, graph=graph,
+        )  # fmt: skip
+        return {n: r.negative_log_likelihood for n, r in got.items()}, timing
+
+    eager, _ = run(False)
+    graphed, timing = run(True)
+    assert timing.captures >= 1
+    assert timing.groups > timing.captures
+    for name, value in eager.items():
+        assert graphed[name] == pytest.approx(value, abs=2e-3)
+
+
+# ---- the manifest ------------------------------------------------------------------------------
+
+
+def _write_manifest(folder, name, records):
+    import json
+
+    path = folder / name
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+    return path
+
+
+def test_a_jsonl_manifest_with_the_official_spellings(folder):
+    manifest = _write_manifest(
+        folder,
+        "m.jsonl",
+        [
+            {"path": "a.pdb", "name": "first", "chain_id": [["A"], []], "num_seq_per_target": 4,
+             "sampling_temp": "0.2", "omit_AA": "CW", "bias_AA": {"A": -1.0},
+             "fixed_positions": {"A": [1, 2, 3], "B": []}},
+            {"pdb_path": "b.pdb", "redesigned_residues": "A5 A6 A7", "ligand_context": 0, "seed": 11},
+            {"path": "c.pdb"},
+        ],
+    )  # fmt: skip
+    first, second, third = inputs.read_manifest(manifest)
+    assert (first.name, second.name, third.name) == ("first", "b", "c")
+    assert first.options == inputs.Options(
+        chains=("A",), fixed=("A:1,2,3",), omit="CW", bias={"A": -1.0}, num=4, temperature=0.2
+    )
+    assert second.options.redesigned == ("A:5", "A:6", "A:7")
+    assert second.options.ligand is False and second.options.seed == 11
+    assert third.options == inputs.Options()
+
+
+def test_a_ligandmpnn_style_object_manifest(folder):
+    import json
+
+    manifest = folder / "multi.json"
+    manifest.write_text(
+        json.dumps({"a.pdb": "", "b.pdb": "A1 A2", "c.pdb": {"num": 3, "chains": "A"}})
+    )
+    a, b, c = inputs.read_manifest(manifest)
+    assert a.options == inputs.Options()
+    assert b.options.fixed == ("A:1", "A:2")
+    assert c.options.num == 3 and c.options.chains == ("A",)
+
+
+@pytest.mark.parametrize(
+    ("record", "match"),
+    [
+        ({"path": "a.pdb", "tied_positions": {}}, "tied"),
+        ({"path": "a.pdb", "colour": 1}, "unknown option"),
+        ({"name": "x", "seq_chain_A": "AAA"}, "no path|parsed-structure"),
+        ({"path": "nothing.pdb"}, "no such file"),
+        ({"path": "a.pdb", "fixed": "12"}, "reads A12"),
+    ],
+)
+def test_a_manifest_with_a_problem_is_refused_with_its_place(folder, record, match):
+    with pytest.raises(ValueError, match=match):
+        inputs.read_manifest(_write_manifest(folder, "bad.jsonl", [record]))
+
+
+def test_manifest_names_must_be_unique(folder):
+    manifest = _write_manifest(
+        folder, "dup.jsonl", [{"path": "a.pdb", "name": "x"}, {"path": "b.pdb", "name": "x"}]
+    )
+    with pytest.raises(ValueError, match="collide"):
+        inputs.read_manifest(manifest)
+
+
+def test_per_backbone_options_equal_the_single_structure_call_with_them(folder):
+    """Number of sequences, temperature, omit, a fixed range and a chain per backbone, in one run."""
+    from foldjet.design import mpnn_batch, mpnn_generate
+
+    torch = pytest.importorskip("torch")  # noqa: F841
+    paths = inputs.expand([str(folder)])
+    model = _model(ligand=False)
+    given = {
+        "a": inputs.Options(num=4, temperature=0.3, omit="XW"),
+        "c": inputs.Options(fixed=("A:1-5",), num=2),
+        "d": inputs.Options(redesigned=("A:3-9",), bias={"A": -2.0}),
+        "b": inputs.Options(),
+    }
+    got = {}
+    mpnn_batch.sample_many(
+        model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=3,
+        sequences=3, graph=False, items=4, options=given,
+    )  # fmt: skip
+    for path in paths:
+        name = path.stem
+        want = given.get(name, inputs.Options())
+        structure = read_backbone(path)
+        keep = None
+        if want.fixed:
+            keep = mpnn_generate.fixed_positions(structure, want.fixed)
+        if want.redesigned:
+            keep = ~mpnn_generate.fixed_positions(structure, want.redesigned)
+        single = mpnn_generate.generate(
+            model, structure, sequences=want.num or 3, temperature=want.temperature or 0.1,
+            omit=want.omit or "X", fixed=keep, seed=got[name].seed, graph=False,
+            bias=mpnn_generate.logit_bias(len(structure.sequence), amino_acids=want.bias)
+            if want.bias else None,
+        )  # fmt: skip
+        assert [d.sequence for d in got[name].designs] == [d.sequence for d in single], name
+        assert len(got[name].designs) == (want.num or 3)
+
+
+def test_exact_is_one_backbone_per_batch(folder):
+    """Items=1 groups equal the single-structure call exactly (numbers included)."""
+    from foldjet.design import mpnn_batch, mpnn_generate
+
+    paths = inputs.expand([str(folder)])
+    model = _model(ligand=False)
+    got = {}
+    mpnn_batch.sample_many(
+        model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=5,
+        sequences=3, graph=False, items=1, probabilities=True,
+    )  # fmt: skip
+    for path in paths:
+        single = mpnn_generate.generate(
+            model, read_backbone(path), sequences=3, seed=got[path.stem].seed, graph=False
+        )
+        for a, b in zip(got[path.stem].designs, single, strict=True):
+            assert a.sequence == b.sequence
+            np.testing.assert_array_equal(a.probabilities, b.probabilities)
+            assert a.negative_log_likelihood == b.negative_log_likelihood
+
+
+def test_score_options_per_backbone(folder):
+    from foldjet.design import mpnn, mpnn_batch
+
+    paths = inputs.expand([str(folder)])
+    model = _model(ligand=False)
+    given = {"a": inputs.Options(orders=3, fixed=("A:1-4",)), "b": inputs.Options(orders=2)}
+    got = {}
+    mpnn_batch.score_many(
+        model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=2, orders=1,
+        items=3, options=given,
+    )  # fmt: skip
+    for name, want in given.items():
+        structure = read_backbone(folder / f"{name}.pdb")
+        fixed = None
+        if want.fixed:
+            from foldjet.design import mpnn_generate
+
+            fixed = mpnn_generate.fixed_positions(structure, want.fixed)
+        counted = got[name].scored
+        assert counted.sum() == len(structure.sequence) - (0 if fixed is None else int(fixed.sum()))
+        single = mpnn.score(model, structure, orders=want.orders, seed=got[name].seed)[0]
+        if fixed is None:
+            assert got[name].negative_log_likelihood == pytest.approx(
+                single.negative_log_likelihood, abs=1e-4
+            )

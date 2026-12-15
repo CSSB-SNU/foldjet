@@ -19,6 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from foldjet.design.inputs import Backbone
+
 import numpy as np
 
 if TYPE_CHECKING:
@@ -26,7 +28,7 @@ if TYPE_CHECKING:
 
 SAMPLE_COLUMNS = (
     "index", "name", "path", "status", "residues", "bucket", "designed_residues",
-    "ligand_atoms", "seed", "sequences", "nll_min", "nll_mean", "recovery_mean",
+    "ligand_atoms", "seed", "temperature", "sequences", "nll_min", "nll_mean", "recovery_mean",
     "fasta", "error",
 )  # fmt: skip
 SCORE_COLUMNS = (
@@ -57,9 +59,9 @@ class _Table:
         self.file.close()
 
 
-def _pending(paths: list[Path], skip: Callable[[str], bool]) -> tuple[list[Path], int]:
-    keep = [p for p in paths if not skip(p.stem)]
-    return keep, len(paths) - len(keep)
+def _pending(backbones: list[Backbone], skip: Callable[[str], bool]) -> tuple[list[Backbone], int]:
+    keep = [b for b in backbones if not skip(b.name)]
+    return keep, len(backbones) - len(keep)
 
 
 def _bucket(structure: object) -> int:
@@ -70,7 +72,7 @@ def _bucket(structure: object) -> int:
 
 
 def run_sample(  # noqa: PLR0913, PLR0915
-    paths: list[Path],
+    backbones: list[Backbone],
     *,
     checkpoint: Path,
     out_dir: Path,
@@ -94,7 +96,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     precision: str,
     warm: Callable[[str], object] | None = None,
 ) -> dict[str, object]:
-    """Sample every backbone of ``paths`` and write the files; returns the run's own summary."""
+    """Sample every backbone of ``backbones`` and write the files; returns the run's own summary."""
     from foldjet.design import mpnn, mpnn_batch, mpnn_generate  # noqa: PLC0415
     from foldjet.design._prefetch import Readahead  # noqa: PLC0415
     from foldjet.design.structure import ALPHABET  # noqa: PLC0415
@@ -103,11 +105,13 @@ def run_sample(  # noqa: PLR0913, PLR0915
     out_dir.mkdir(parents=True, exist_ok=True)
     if tables_dir:
         tables_dir.mkdir(parents=True, exist_ok=True)
-    paths, skipped = _pending(
-        paths, (lambda name: (out_dir / f"{name}.fa").exists()) if skip_existing else (lambda _: False)
+    backbones, skipped = _pending(
+        backbones, (lambda name: (out_dir / f"{name}.fa").exists()) if skip_existing else (lambda _: False)
     )
     table = _Table(summary or out_dir / "summary.tsv", SAMPLE_COLUMNS, append=skip_existing)
-    where = {i: p for i, p in enumerate(paths)}
+    paths = [b.path for b in backbones]
+    where = dict(enumerate(paths))
+    opts = {b.name: b.options for b in backbones}
     reading = Readahead(paths, workers=read_workers)  # before any thread or CUDA context
     warming = warm(device) if warm else None
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
@@ -138,7 +142,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
                 write,
                 fasta,
                 mpnn_generate.fasta(
-                    structure, designs, name=result.name, temperature=temperature
+                    structure, designs, name=result.name, temperature=opts[result.name].temperature or temperature
                 ),
             )
         )
@@ -166,6 +170,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
                 "designed_residues": int(designs[0].designed.sum()),
                 "ligand_atoms": len(structure.ligand_types),
                 "seed": result.seed,
+                "temperature": opts[result.name].temperature or temperature,
                 "sequences": len(designs),
                 "nll_min": f"{min(scores):.4f}",
                 "nll_mean": f"{sum(scores) / len(scores):.4f}",
@@ -175,7 +180,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
         )
 
     try:
-        stream = ((i, paths[i].stem, s) for i, s in reading)
+        stream = ((i, backbones[i].name, s) for i, s in reading)
         timing = mpnn_batch.sample_many(
             model,
             stream,
@@ -193,6 +198,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
             graph=graph,
             precision=precision,
             probabilities=tables_dir is not None,
+            options=opts,
         )
         for future in futures:
             future.result()
@@ -219,7 +225,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
 
 
 def run_score(  # noqa: PLR0913
-    paths: list[Path],
+    backbones: list[Backbone],
     *,
     checkpoint: Path,
     out_dir: Path,
@@ -251,10 +257,12 @@ def run_score(  # noqa: PLR0913
             done_names = {
                 row["name"] for row in csv.DictReader(handle, delimiter="\t") if row["status"] == "ok"
             }
-    paths, skipped = _pending(paths, (lambda name: name in done_names) if skip_existing else (lambda _: False))
+    backbones, skipped = _pending(backbones, (lambda name: name in done_names) if skip_existing else (lambda _: False))
     del done_before
     table = _Table(summary_path, SCORE_COLUMNS, append=skip_existing)
+    paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
+    opts = {b.name: b.options for b in backbones}
     reading = Readahead(paths, workers=read_workers)
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
@@ -302,7 +310,7 @@ def run_score(  # noqa: PLR0913
         )
 
     try:
-        stream = ((i, paths[i].stem, s) for i, s in reading)
+        stream = ((i, backbones[i].name, s) for i, s in reading)
         timing = mpnn_batch.score_many(
             model,
             stream,
@@ -312,6 +320,7 @@ def run_score(  # noqa: PLR0913
             orders=orders,
             items=items,
             probabilities=tables_dir is not None,
+            options=opts,
         )
         for future in futures:
             future.result()

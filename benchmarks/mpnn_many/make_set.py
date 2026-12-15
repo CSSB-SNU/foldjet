@@ -22,11 +22,11 @@ import biotite.structure.io.pdb as pdb
 import biotite.structure.io.pdbx as pdbx
 import numpy as np
 
-LOW, HIGH = 80, 250
+LOW, HIGH = 80, 250  # overridden by --low / --high
 
 
-def convert(job: tuple[str, str, bool]) -> str | None:
-    source, target, ligand = job
+def convert(job: tuple[str, str, bool, int, int]) -> str | None:
+    source, target, ligand, low, high = job
     try:
         with gzip.open(source, "rt") as handle:
             atoms = pdbx.get_structure(pdbx.CIFFile.read(handle), model=1)
@@ -38,7 +38,7 @@ def convert(job: tuple[str, str, bool]) -> str | None:
         part = protein[protein.chain_id == chain]
         part = part[np.isin(part.atom_name, ["N", "CA", "C", "O"])]
         starts = struc.get_residue_starts(part)
-        if not LOW <= len(starts) <= HIGH:
+        if not low <= len(starts) <= high:
             continue
         counts = np.diff(np.append(starts, len(part)))
         if not (counts == 4).all():
@@ -71,6 +71,8 @@ def main() -> None:
     parser.add_argument("--ligand", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--low", type=int, default=LOW)
+    parser.add_argument("--high", type=int, default=HIGH)
     arguments = parser.parse_args()
     out = Path(arguments.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -81,7 +83,7 @@ def main() -> None:
         for start in range(0, len(sources), 256):
             batch = sources[start : start + 256]
             jobs = [
-                (s, str(out / f"{Path(s).name.split('.')[0]}.pdb"), arguments.ligand)
+                (s, str(out / f"{Path(s).name.split('.')[0]}.pdb"), arguments.ligand, arguments.low, arguments.high)
                 for s in batch
             ]
             for result in pool.imap_unordered(convert, jobs):
