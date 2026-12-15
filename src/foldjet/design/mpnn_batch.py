@@ -133,16 +133,16 @@ def rows_per_batch(padded: int, per_item: int, items: int) -> int:
     return max(1, min(wanted, ROW_BUDGET // (padded * max(1, per_item))))
 
 
-def _width(full: int, count: int, captured: bool) -> int:
-    """Backbones a group of ``count`` is run as: the bucket's full width, or a power of two.
+def _width(full: int, count: int, captured: bool) -> int:  # noqa: ARG001
+    """Backbones a group is run as: always the bucket's full width (a constant of the bucket).
 
-    A short last group of a bucket reuses the full width when a graph for it exists (it
-    repeats the first backbone, the repeats are dropped); otherwise a capture would cost
-    more than the padding, so it runs at the smallest power of two that holds it.
+    The rounding of a kernel depends on the shape it runs at (tile configuration, GEMM
+    algorithm), so a backbone must see the same shape whatever else is in the run: a short
+    group repeats its first backbone up to the full width and drops the repeats. Sample ``i``
+    of a backbone is then a function of ``(seed, i)`` only, bit for bit, for any number of
+    backbones in the run and any order.
     """
-    if count >= full or captured:
-        return full
-    return min(full, 1 << (count - 1).bit_length())
+    return full
 
 
 def _up(value: object, device: torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
