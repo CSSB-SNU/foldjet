@@ -449,13 +449,19 @@ class GraphedNoGrad:
             ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
             # autocast without its weight-cast cache: a cast made during the capture would live in the graph pool and be cached by the enclosing eager autocast
             ac = lambda: torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False)  # noqa: E731
-            with torch.cuda.stream(self.stream), torch.no_grad(), ac():
+            from foldjet_engine.kernels import _capture  # noqa: PLC0415
+
+            # the optimizer changes the weights between replays: a capture is never served the eager forms
+            # (``mutable_weights``), it repacks the current weights at every replay
+            with _capture.mutable_weights(), torch.cuda.stream(self.stream), torch.no_grad(), ac():
                 for _ in range(3):
                     self.original(*static_args, **static_kwargs)
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, stream=self.stream, capture_error_mode="thread_local"), torch.no_grad(), ac():
+            with _capture.mutable_weights(), torch.cuda.graph(
+                graph, stream=self.stream, capture_error_mode="thread_local"
+            ), torch.no_grad(), ac():
                 out = self.original(*static_args, **static_kwargs)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
@@ -484,11 +490,12 @@ def _clone_tree(value: Any) -> Any:  # noqa: ANN401
 
 #: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
 # only the Miniformer / Pairformer stack is replayed (the template graph made the step slower; the token-distance stack and the MSA module raised "unspecified launch failure" on replay in the full step, root cause open)
-TRUNK_MODULES = ("pairformer_module",)
+TRUNK_MODULES = ("pairformer_module", "msa_module", "token_distance_module")
+DEFAULT_GRAPHS = ("pairformer_module",)
 
 
 @contextlib.contextmanager
-def graph_recycles(model: Any, names: Sequence[str] = TRUNK_MODULES) -> Iterator[dict[str, GraphedNoGrad]]:  # noqa: ANN401
+def graph_recycles(model: Any, names: Sequence[str] = DEFAULT_GRAPHS) -> Iterator[dict[str, GraphedNoGrad]]:  # noqa: ANN401
     """Replay the trunk modules' no-gradient (recycling) passes from CUDA graphs."""
     runners: dict[str, GraphedNoGrad] = {}
     try:

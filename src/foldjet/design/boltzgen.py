@@ -1271,7 +1271,9 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
 
 
 @contextlib.contextmanager
-def connect_mini_triangular(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_mini_triangular(
+    model: torch.nn.Module, *, backend: str = "auto", stats: dict[str, int] | None = None
+) -> Iterator[dict[str, int]]:
     """Every ``MiniTriangularUpdate`` of ``model`` (the Miniformer layers of the trunk, the MSA module
     and the token-distance stack) on the engine's :class:`~foldjet_engine.modules.mini_triangle.MiniTriangularUpdate`.
 
@@ -1287,7 +1289,8 @@ def connect_mini_triangular(model: torch.nn.Module, *, backend: str = "auto") ->
         "p_out.weight": "to_out.weight", "g_out.weight": "to_out_gate.weight",
     }
     backend = backend_for_this_gpu() if backend == "auto" else backend
-    stats = {"modules": 0, "engine": 0, "upstream": 0}
+    stats = {} if stats is None else stats
+    stats.update({"modules": 0, "engine": 0, "upstream": 0})
     patched = []
     for module in model.modules():
         if type(module).__name__ != "MiniTriangularUpdate":
@@ -1349,7 +1352,7 @@ def connect_miniformer(  # noqa: C901, PLR0915
         {"norm.weight": "ln_in.weight", "norm.bias": "ln_in.bias", "fc1.weight": "expand_a.weight",
          "fc2.weight": "expand_b.weight", "fc3.weight": "squeeze.weight"}
     )
-    with connect_mini_triangular(model, backend=backend) as tri_stats:
+    with connect_mini_triangular(model, backend=backend, stats=stats):
         for layer in model.modules():
             kind = type(layer).__name__
             if kind not in ("MiniformerLayer", "MiniformerNoSeqLayer"):
@@ -1430,7 +1433,7 @@ def connect_miniformer(  # noqa: C901, PLR0915
 
             layer.forward = forward
         try:
-            yield {**tri_stats, **stats}
+            yield stats
         finally:
             for layer, original in patched:
                 layer.forward = original
@@ -1579,6 +1582,13 @@ def fast_ema(callback: Any) -> None:  # noqa: ANN401
 def fast_optimizer(optimizer: torch.optim.Optimizer) -> None:
     """Upstream's AdamW on torch's fused kernel (one launch for all parameters, same update rule)."""
     _optimizer_mode(optimizer, fused=True)
+    if not getattr(optimizer, "_fj_weights_changed_hook", False):
+        # torch's fused optimizers write the parameters WITHOUT bumping ``_version``: the engine's weight packs and
+        # casts are keyed on it, so tell it after every step (foldjet_engine.capture contract)
+        from foldjet_engine.kernels import _capture  # noqa: PLC0415
+
+        optimizer.register_step_post_hook(lambda opt, *_a, **_k: _capture.weights_changed(opt))
+        optimizer._fj_weights_changed_hook = True  # noqa: SLF001
 
 
 def plain_optimizer(optimizer: torch.optim.Optimizer) -> None:

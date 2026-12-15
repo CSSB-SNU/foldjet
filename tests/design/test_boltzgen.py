@@ -526,3 +526,24 @@ def test_the_diffusion_part_is_off_unless_asked_for(monkeypatch):
     assert boltzgen.DIFFUSION not in boltzgen._default_parts()
     monkeypatch.setenv(boltzgen.ON_VARIABLE, "diffusion")
     assert boltzgen.DIFFUSION in boltzgen._default_parts()
+
+def test_the_fused_optimizer_tells_the_engine_its_weights_changed():
+    """torch's fused AdamW writes parameters without bumping ``_version``; the engine's weight packs and the recycle
+    graphs' forms are keyed on it, so ``fast_optimizer`` registers ``weights_changed`` as a step hook."""
+    layer = torch.nn.Linear(8, 8).cuda()
+    optimizer = torch.optim.AdamW(layer.parameters(), lr=1e-2)
+    boltzgen.fast_optimizer(optimizer)
+    layer(torch.randn(4, 8, device="cuda")).sum().backward()
+    before = layer.weight._version
+    optimizer.step()
+    assert layer.weight._version > before
+    boltzgen.fast_optimizer(optimizer)  # a second call must not register a second hook
+    assert len(optimizer._optimizer_step_post_hooks) == 1
+
+
+def test_the_mini_triangular_counters_are_live():
+    """The dict a connector yields is the one its forwards count into (it was a copy: every counter read 0)."""
+    stats = {}
+    with boltzgen.connect_mini_triangular(torch.nn.Linear(2, 2), stats=stats) as yielded:
+        assert yielded is stats
+        assert stats == {"modules": 0, "engine": 0, "upstream": 0}
