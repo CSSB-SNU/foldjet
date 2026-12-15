@@ -164,6 +164,10 @@ def _read_assemblies(block) -> list[Assembly]:
 # ------------------------------------------------------------------------------------ structure from block
 def make_structure_from_block(block) -> Structure:
     """``gemmi.make_structure_from_block`` for an mmCIF block."""
+    from foldjet.structure import bg_gemmi_pdb  # noqa: PLC0415
+
+    if isinstance(block, bg_gemmi_pdb.StructureBlock):
+        return bg_gemmi_pdb.structure_from_block(block)
     st = Structure()
     st.name = block.name
     if not isinstance(block, bg_cif.NativeBlock):
@@ -625,15 +629,26 @@ def read_structure(path, merge_chain_parts: bool = True, format=None) -> Structu
         if merge_chain_parts:
             st.merge_chain_parts()
         return st
-    raise NotImplementedInCompat(f"gemmi.read_structure({p!r}): only mmCIF files so far")
+    if low.endswith((".pdb", ".ent", ".pdb.gz")):
+        from foldjet.structure import bg_gemmi_pdb  # noqa: PLC0415
+
+        return bg_gemmi_pdb.read_structure_pdb(p)
+    raise NotImplementedInCompat(f"gemmi.read_structure({p!r}): only mmCIF and PDB files")
 
 
-def align_sequence_to_polymer(*a, **k):
-    raise NotImplementedInCompat("gemmi.align_sequence_to_polymer")
+from foldjet.structure.bg_gemmi_pdb import AlignmentScoring, align_sequence_to_polymer, make_mmcif_block, setup_entities  # noqa: E402
+
+Structure.setup_entities = setup_entities
+_orig_block = Structure.make_mmcif_block
 
 
-class AlignmentScoring:
-    pass
+def _block(self, groups=None):
+    if hasattr(self, "_pdb"):
+        return make_mmcif_block(self)
+    return _orig_block(self, groups)
+
+
+Structure.make_mmcif_block = _block
 
 
 _unused = (ResidueSpan, AtomAddress)

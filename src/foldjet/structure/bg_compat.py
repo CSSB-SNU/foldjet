@@ -135,3 +135,57 @@ def _install_biotite() -> None:
         sys.modules[name] = mod
         _installed.append(name)
     bg_biotite.populate(mods)
+
+
+_SITE_DIR = str(__import__("pathlib").Path(__file__).parent / "_bg_site")
+
+
+def geom_available() -> bool:
+    """Whether the native sasa / hbond kernels (branch io-geom) can be used."""
+    import importlib.util  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    try:
+        if importlib.util.find_spec("foldjet.structure.geom") is not None:
+            return True
+    except ImportError:
+        pass
+    return bool(os.environ.get("FJ_GEOM_SRC"))
+
+
+def native_io_wanted() -> bool:
+    """``FOLDJET_NATIVE_IO=0`` leaves upstream's gemmi / biotite; ``1`` forces the native core; unset: native when
+    the geometry kernels it needs are available."""
+    import os  # noqa: PLC0415
+
+    flag = os.environ.get("FOLDJET_NATIVE_IO")
+    if flag == "0":
+        return False
+    return True if flag == "1" else geom_available()
+
+
+def enable(*, block_real: bool = False) -> None:
+    """Register the modules here and in every child process this one starts (they inherit the environment)."""
+    import os  # noqa: PLC0415
+
+    install()
+    os.environ["FOLDJET_BG_COMPAT"] = "1"
+    if block_real:
+        os.environ["FOLDJET_BG_BLOCK"] = "1"
+        block_real_packages()
+    parts = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if _SITE_DIR not in parts:
+        os.environ["PYTHONPATH"] = os.pathsep.join([_SITE_DIR, *parts])
+
+
+def native_io():
+    """Context manager for the BoltzGen driver: native ``gemmi`` / ``biotite`` for the run, if wanted."""
+    import contextlib  # noqa: PLC0415
+
+    @contextlib.contextmanager
+    def cm():
+        if native_io_wanted():
+            enable()
+        yield
+
+    return cm()

@@ -352,25 +352,23 @@ def setup_entities(self: Structure) -> None:
             same.subchains.extend(e.subchains)
     # ligands and waters, in order of first appearance
     ligands: dict[str, Entity] = {}
-    water = None
     for ch in self.models[0].chains:
         for r in ch.residues:
             if r.subchain.endswith("xp"):
                 continue
-            if r.subchain.endswith("xw"):
-                if water is None:
-                    water = Entity("water")
-                    water.entity_type = EntityType.Water
-                if r.subchain not in water.subchains:
-                    water.subchains.append(r.subchain)
-                continue
-            e = ligands.get(r.name)
+            key = "\0water" if r.subchain.endswith("xw") else r.name
+            e = ligands.get(key)
             if e is None:
-                e = ligands[r.name] = Entity(r.name + "!")
-                e.entity_type = EntityType.NonPolymer
+                if key == "\0water":
+                    e = Entity("water")
+                    e.entity_type = EntityType.Water
+                else:
+                    e = Entity(r.name + "!")
+                    e.entity_type = EntityType.NonPolymer
+                ligands[key] = e
             if r.subchain not in e.subchains:
                 e.subchains.append(r.subchain)
-    self.entities = kept + list(ligands.values()) + ([water] if water else [])
+    self.entities = kept + list(ligands.values())
     by_sub = {s: e for e in self.entities for s in e.subchains}
     for model in self.models:
         for ch in model.chains:
