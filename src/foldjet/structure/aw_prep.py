@@ -831,54 +831,6 @@ def _chem_comp_bond_overrides(block: Any) -> dict | None:  # noqa: ANN401
     return out
 
 
-def _atoms_from_atom_site(block: Any, model: int | None) -> tuple[AtomArray, list[int]]:  # noqa: ANN401
-    c = "atom_site"
-    if c not in block:
-        message = "no atom_site category"
-        raise ValueError(message)
-    n = block.nrows(c)
-    models = block.ints(c, "pdbx_PDB_model_num", null=1) if block.has(c, "pdbx_PDB_model_num") else np.ones(n, np.int32)
-    model_ids = list(dict.fromkeys(models.tolist()))
-    sel = np.ones(n, bool) if model is None else models == model_ids[model - 1 if model > 0 else model]
-    if model is None and len(model_ids) > 1:
-        raise _custom_missing("a multi-model file")
-    if block.has(c, "label_alt_id"):
-        alt = block.strings(c, "label_alt_id")
-        if np.any(~np.isin(alt, (".", "?", ""))):
-            raise _custom_missing("alternate locations (label_alt_id) - the altloc choice")
-    else:
-        alt = np.full(n, ".", "U1")
-    a = AtomArray(int(sel.sum()))
-    a.coord = np.stack([block.floats(c, f"Cartn_{x}") for x in "xyz"], axis=1)[sel].astype(np.float32)
-    a.set_annotation("chain_id", block.strings(c, "label_asym_id")[sel])
-    a.set_annotation("res_id", block.ints(c, "label_seq_id", null=-1)[sel].astype(np.int64))
-    a.set_annotation("res_name", block.strings(c, "label_comp_id")[sel])
-    a.set_annotation("hetero", (block.strings(c, "group_PDB") == "HETATM")[sel])
-    a.set_annotation("atom_name", block.strings(c, "label_atom_id")[sel])
-    a.set_annotation("element", block.strings(c, "type_symbol")[sel])
-    a.set_annotation("ins_code", np.full(len(a), "", "U1"))
-    a.set_annotation("label_alt_id", alt[sel])
-    for dst, item, null in (("label_entity_id", "label_entity_id", -1),):
-        if block.has(c, item):
-            a.set_annotation(dst, block.ints(c, item, null=null)[sel].astype(np.int16))
-    if block.has(c, "auth_seq_id"):
-        a.set_annotation("auth_seq_id", block.ints(c, "auth_seq_id", null=-1)[sel].astype(np.int64))
-    a.set_annotation("b_factor", np.nan_to_num(block.floats(c, "B_iso_or_equiv"), nan=np.nan)[sel] if block.has(c, "B_iso_or_equiv") else np.zeros(len(a)))
-    if block.has(c, "occupancy"):
-        a.set_annotation("occupancy", block.floats(c, "occupancy")[sel])
-    ch = np.nan_to_num(block.floats(c, "pdbx_formal_charge"), nan=0.0) if block.has(c, "pdbx_formal_charge") else np.zeros(n)
-    a.set_annotation("charge", ch[sel].astype(np.int8))
-    if block.has(c, "transformation_id"):
-        a.set_annotation("transformation_id", block.strings(c, "transformation_id")[sel])
-    box = None
-    if "cell" in block and all(block.has("cell", f"length_{x}") for x in "abc"):
-        la, lb, lc = (float(block.floats("cell", f"length_{x}")[0]) for x in "abc")
-        angles = [float(block.floats("cell", f"angle_{x}")[0]) for x in ("alpha", "beta", "gamma")]
-        box = _box_vectors(la, lb, lc, *angles)
-    a.box = box
-    return a, model_ids
-
-
 # --------------------------------------------------------------------------- pipeline
 def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]:  # noqa: ANN401, C901, PLR0912, PLR0915
     from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
@@ -982,7 +934,7 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
     return atoms, info
 
 
-def _assemble(atoms: AtomArray, info: dict, block: Any, cfg: Any, build_assembly: Any, metadata: dict) -> dict:  # noqa: ANN401
+def _assemble(atoms: AtomArray, info: dict, block: Any, cfg: Any, build_assembly: Any, metadata: dict, stack: Any = None) -> dict:  # noqa: ANN401
     from foldjet.structure.aw_funcs import add_iid_annotations  # noqa: PLC0415
 
     extra = {"assembly_gen_category": None, "struct_oper_category": None}
@@ -1002,15 +954,13 @@ def _assemble(atoms: AtomArray, info: dict, block: Any, cfg: Any, build_assembly
         if build_assembly is not None:
             raise _custom_missing("building assemblies from an asymmetric unit")
         assemblies = {}
-    metadata["crystallization_details"] = {"pH": None}
-    if block is not None and "exptl_crystal_grow" in block:
-        raise _custom_missing("crystallisation details")
+    from foldjet.structure.aw_meta import crystallization_details, ligand_of_interest  # noqa: PLC0415
+
+    metadata["crystallization_details"] = crystallization_details(block)
     if block is not None and "msa_paths_by_chain_id" in block:
         raise _custom_missing("msa_paths_by_chain_id")
-    if block is not None and any(c in block for c in ("pdbx_entity_nonpoly", "pdbx_binding_assembly")):
-        raise _custom_missing("ligand-of-interest categories")
-    return {"chain_info": info, "ligand_info": {"has_ligand_of_interest": False, "ligand_of_interest": []},
-            "asym_unit": AtomArrayStack([atoms]), "assemblies": assemblies, "metadata": metadata, "extra_info": extra}
+    return {"chain_info": info, "ligand_info": ligand_of_interest(block) if block is not None else {"has_ligand_of_interest": False, "ligand_of_interest": []},
+            "asym_unit": stack if stack is not None else AtomArrayStack([atoms]), "assemblies": assemblies, "metadata": metadata, "extra_info": extra}
 
 
 def _identity_oper() -> dict:
@@ -1022,8 +972,40 @@ def _identity_oper() -> dict:
     return {k: np.array([v]) for k, v in cols.items()}
 
 
-def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401
+def _same_structure(a: AtomArray, b: AtomArray) -> bool:
+    ca, cb = a.get_annotation_categories(), b.get_annotation_categories()
+    if sorted(ca) != sorted(cb) or len(a) != len(b):
+        return False
+    for k in ca:
+        x, y = np.asarray(a.get_annotation(k)), np.asarray(b.get_annotation(k))
+        if x.dtype != y.dtype or not np.array_equal(x, y):
+            return False
+    ba = None if a.bonds is None else {tuple(r) for r in a.bonds.as_array().tolist()}
+    bb = None if b.bonds is None else {tuple(r) for r in b.bonds.as_array().tolist()}
+    return ba == bb
+
+
+def _parse_unit(block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta: dict) -> dict:  # noqa: ANN401
+    """One result: every model of ``coords`` prepared on its own (annotation-wise they must come out equal)."""
+    models, infos = [], []
+    for m in range(len(coords)):
+        am = atoms.copy()
+        am.coord = np.ascontiguousarray(coords[m])
+        am, info = _prepare(am, block, cfg)
+        models.append(am)
+        infos.append(info)
+    for other in models[1:]:
+        if not _same_structure(models[0], other):
+            raise _custom_missing("models that differ in atoms, names or bonds after preparation")
+    stack = AtomArrayStack(models)
+    return _assemble(models[0], infos[0], block, cfg, cfg.build_assembly, dict(meta), stack=stack)
+
+
+def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict]:  # noqa: ANN401
+    """A structure file read and prepared like the reference parser: a result dict, or a list of them (models of unequal size)."""
     from foldjet.structure import cif_out  # noqa: F401, PLC0415
+    from foldjet.structure.aw_load import load_models  # noqa: PLC0415
+    from foldjet.structure.aw_meta import block_metadata  # noqa: PLC0415
     from foldjet.structure.aw_parse import ParseConfig  # noqa: PLC0415
     from foldjet.structure.io import read_cif_block  # noqa: PLC0415
 
@@ -1036,11 +1018,14 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict:  # noqa: A
     if ".cif" not in path.name and ".mmcif" not in path.name:
         raise _custom_missing(f"file type of {path.name}")
     block = read_cif_block(_read_bytes(path))
-    atoms, model_ids = _atoms_from_atom_site(block, cfg.model)
-    meta = {"id": path.stem if "entry" not in block else block.text("entry", "id"), "method": None, "deposition_date": None,
-            "release_date": None, "resolution": None, "extra_metadata": None}
-    atoms, info = _prepare(atoms, block, cfg)
-    return _assemble(atoms, info, block, cfg, cfg.build_assembly, meta)
+    if "chem_comp_atom" in block:
+        raise _custom_missing("components defined in the file (chem_comp_atom)")
+    kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
+    meta = block_metadata(block, path.stem)
+    if kind == "list":
+        return [_parse_unit(block, a, a.coord[None], cfg, meta) for a in payload]
+    atoms, coords = payload
+    return _parse_unit(block, atoms, coords, cfg, meta)
 
 
 def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401
@@ -1062,10 +1047,3 @@ def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:
 
 
 
-def _box_vectors(a: float, b: float, c: float, alpha: float, beta: float, gamma: float) -> np.ndarray:
-    """Crystallographic box vectors (rows) of a unit cell, float32."""
-    al, be, ga = np.deg2rad([alpha, beta, gamma])
-    cx = c * np.cos(be)
-    cy = c * (np.cos(al) - np.cos(be) * np.cos(ga)) / np.sin(ga)
-    vol = a * b * c * np.sqrt(1 - np.cos(al) ** 2 - np.cos(be) ** 2 - np.cos(ga) ** 2 + 2 * np.cos(al) * np.cos(be) * np.cos(ga))
-    return np.array([[a, 0, 0], [b * np.cos(ga), b * np.sin(ga), 0], [cx, cy, vol / (a * b * np.sin(ga))]], dtype=np.float32)
