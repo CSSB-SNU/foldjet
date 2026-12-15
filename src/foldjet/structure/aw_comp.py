@@ -202,3 +202,53 @@ class registered_components:  # noqa: N801
             aw_ccd.CUSTOM.clear()
             aw_ccd.CUSTOM_ONLY.clear()
             _clear_component_caches()
+
+
+# --------------------------------------------------------------------------- analysis cached by the text of the file's component definitions
+_ANALYSIS: dict[bytes, tuple[list[str], dict[str, bytes], set[str], Any]] = {}
+
+
+def _definitions_key(block: Any) -> bytes:  # noqa: ANN401
+    """Digest of the text of the file's chem_comp / chem_comp_atom / chem_comp_bond categories (b'' when it has none)."""
+    from hashlib import blake2b  # noqa: PLC0415
+
+    buf = block._buf.array  # noqa: SLF001
+    h = blake2b(digest_size=16)
+    found = False
+    for cat in ("chem_comp", "chem_comp_atom", "chem_comp_bond"):
+        if cat not in block:
+            h.update(b"-")
+            continue
+        items = block.items(cat)
+        first, last = block.spans(cat, items[0]), block.spans(cat, items[-1])
+        if not len(first):
+            h.update(b"-")
+            continue
+        found = True
+        lo = int(first[0]["off"])
+        hi = int(last[-1]["off"]) + (int(last[-1]["len"]) & 0x3FFFFFFF) + 2
+        h.update(b"|" + cat.encode() + b"|")
+        h.update(buf[lo : min(hi, len(buf))].tobytes())
+    return h.digest() if found else b""
+
+
+def analyse_components(block: Any) -> tuple[list[str], dict[str, bytes]]:  # noqa: ANN401
+    """``(components differing from the dictionary, texts of the components to register)``; cached by the definitions' text."""
+    from foldjet.structure import aw_ccd  # noqa: PLC0415
+
+    key = _definitions_key(block)
+    if key and key in _ANALYSIS:
+        differ, texts, only, overrides = _ANALYSIS[key]
+        block.__dict__["_bond_overrides_memo"] = overrides
+        aw_ccd.CUSTOM_ONLY.clear()
+        aw_ccd.CUSTOM_ONLY.update(only)
+        return list(differ), dict(texts)
+    differ = file_component_differences(block)
+    if differ:
+        return differ, {}
+    texts = custom_component_blocks(block)
+    if key:
+        from foldjet.structure.aw_prep import _chem_comp_bond_overrides  # noqa: PLC0415
+
+        _ANALYSIS[key] = (list(differ), dict(texts), set(aw_ccd.CUSTOM_ONLY), _chem_comp_bond_overrides(block))
+    return differ, texts

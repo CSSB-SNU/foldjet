@@ -195,7 +195,7 @@ class CifBlock:
             hit = memo[category] = (c, {x.lower(): i for i, x in enumerate(self.items(category))}, int(d.fj_res_nrows(self._handle, c)))
         c, index, n = hit
         ids = np.empty(n, np.int32)
-        count, blen = C.c_size_t(), C.c_size_t()
+        count, blen = self.__dict__.setdefault("_cnt", (C.c_size_t(), C.c_size_t()))
         blob = d.fj_col_strings(self._handle, self._buf.address, c, index[item.lower()], ptr(ids), n, C.byref(count), C.byref(blen))
         if not blob:
             raise ValueError(f"column {category}.{item} longer than its category")

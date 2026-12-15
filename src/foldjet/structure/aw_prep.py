@@ -1157,14 +1157,14 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict
     if ".cif" not in path.name and ".mmcif" not in path.name:
         raise _custom_missing(f"file type of {path.name}")
     block = read_cif_block(_read_bytes(path))
-    from foldjet.structure.aw_comp import file_component_differences  # noqa: PLC0415
+    from foldjet.structure.aw_comp import analyse_components  # noqa: PLC0415
 
-    differ = file_component_differences(block)
+    differ, texts = analyse_components(block)
     if differ:
         raise _custom_missing("components defined in the file that differ from the dictionary: " + ", ".join(differ[:6]))
-    from foldjet.structure.aw_comp import custom_component_blocks, registered_components  # noqa: PLC0415
+    from foldjet.structure.aw_comp import registered_components  # noqa: PLC0415
 
-    with registered_components(custom_component_blocks(block)):
+    with registered_components(texts):
         kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
         meta = block_metadata(block, path.stem)
         if kind == "list":
