@@ -1809,6 +1809,7 @@ def connected_models(
     with contextlib.ExitStack() as held:
         held.enter_context(chosen_workers(workers))
         held.enter_context(ccd_by_the_block())
+        held.enter_context(_native_cif_serialization())
         if draw:
             held.enter_context(drawn_by_torch())
             held.enter_context(undrawn_weights())
@@ -1827,3 +1828,16 @@ def connected_models(
 # Running upstream's own CLI with these stacks connected is not PXDesign's own
 # statement -- BoltzGen and RFD4-Proteina reduce to the same six -- so it is
 # `foldjet.design.generation`, over the PXDESIGN row of its spec.
+
+
+@contextlib.contextmanager
+def _native_cif_serialization() -> Iterator[None]:
+    """PXDesign's ``CIFWriter`` serialises with biotite's looped-category method: use the native
+    one (byte-identical output). ``FOLDJET_NATIVE_IO=0`` leaves upstream's own."""
+    if os.environ.get("FOLDJET_NATIVE_IO") == "0":
+        yield
+        return
+    from foldjet.structure.biotite_speed import fast_cif_serialization  # noqa: PLC0415
+
+    with fast_cif_serialization():
+        yield
