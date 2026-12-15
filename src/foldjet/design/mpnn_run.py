@@ -114,9 +114,11 @@ def run_sample(  # noqa: PLR0913, PLR0915
     opts = {b.name: b.options for b in backbones}
     reading = Readahead(paths, workers=read_workers)  # before any thread or CUDA context
     warming = warm(device) if warm else None
+    loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
     if warming is not None:
         warming.join(timeout=60)  # type: ignore[attr-defined]
+    loaded = time.perf_counter() - loading
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
     futures = []
     ok = 0
@@ -219,6 +221,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
         "out_dir": str(out_dir),
         "summary": str(table.file.name),
         "seconds": round(wall, 3),
+        "model_load_seconds": round(loaded, 3),
         "seconds_per_backbone": round(wall / max(1, ok + failures), 4),
         "timing": timing.as_dict(),
     }
@@ -264,7 +267,9 @@ def run_score(  # noqa: PLR0913
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
     reading = Readahead(paths, workers=read_workers)
+    loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
+    loaded = time.perf_counter() - loading
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
     futures = []
     ok = 0
@@ -339,6 +344,7 @@ def run_score(  # noqa: PLR0913
         "out_dir": str(out_dir),
         "summary": str(table.file.name),
         "seconds": round(wall, 3),
+        "model_load_seconds": round(loaded, 3),
         "seconds_per_backbone": round(wall / max(1, ok + failures), 4),
         "timing": timing.as_dict(),
     }
