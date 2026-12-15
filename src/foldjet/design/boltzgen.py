@@ -510,6 +510,18 @@ DIFFUSION = "diffusion"
 #: The names :func:`connect` takes.
 PARTS = (*connector.names(_PARTS), DIFFUSION)
 
+#: ``FOLDJET_ON=diffusion`` (comma list, like ``FOLDJET_OFF``) connects the diffusion part when ``parts`` is not given.
+#: Off by default: the engine's denoiser step keeps the residual stream in bf16 and BoltzGen's structures come out about
+#: 7x less accurate than upstream's (the fp32-stream fix has not landed); ``parts=[..., DIFFUSION]`` still asks for it.
+ON_VARIABLE = "FOLDJET_ON"
+
+
+def _default_parts() -> tuple[str, ...]:
+    import os  # noqa: PLC0415
+
+    asked = {name.strip() for name in os.environ.get(ON_VARIABLE, "").split(",")}
+    return tuple(name for name in PARTS if name != DIFFUSION or DIFFUSION in asked)
+
 
 @contextlib.contextmanager
 def connect(
@@ -522,7 +534,7 @@ def connect(
     """Run ``model``'s Pairformer stacks and its diffusion step on the engine for the duration.
 
     ``model``: BoltzGen's ``Boltz`` LightningModule. ``parts``: which of :data:`PARTS`
-    to move (all of them by default). ``graphs``: replay a kernel backend's stack from
+    to move (the Pairformer stacks by default; ``diffusion`` too with ``FOLDJET_ON=diffusion``). ``graphs``: replay a kernel backend's stack from
     a CUDA graph once a shape repeats (:class:`_Graphed`; most of the saving is there).
     Yields ``{part: blocks moved}``. The module objects stay upstream's (their
     parameters, their place in the model): only the ``forward`` the trunk calls is the
@@ -531,7 +543,7 @@ def connect(
     :mod:`foldjet.design.boltzgen_step`: the three DiT stacks and the row ops between them (the number moved is its blocks; it is
     only served on the H100 backend, and a model whose decoder predicts residue types keeps upstream's step).
     """
-    wanted = set(PARTS) if parts is None else set(parts)
+    wanted = set(_default_parts()) if parts is None else set(parts)
     unknown = sorted(wanted - set(PARTS))
     if unknown:
         msg = f"BoltzGen has no part {unknown}; known: {list(PARTS)}"
