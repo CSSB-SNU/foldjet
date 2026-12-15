@@ -253,6 +253,7 @@ class GraphedStructure:
         if any(feats[n].shape != b.shape or feats[n].dtype != b.dtype for n, b in static.items()):
             self.fallbacks += 1
             return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+        self.entries[key] = self.entries.pop(key)  # most recently used last
         for name, buffer in static.items():
             buffer.copy_(feats[name])
         outputs = body(*args)
@@ -312,8 +313,18 @@ class GraphedStructure:
         for parameter in self.module.parameters():
             parameter.grad = None
         self.captures += 1
-        if len(self.entries) >= MAX_GRAPHS:
-            self.entries.pop(next(iter(self.entries)))
+        while len(self.entries) >= MAX_GRAPHS:
+            self.entries.pop(next(iter(self.entries)))  # least recently used first (replays re-insert below)
+            self.evictions = getattr(self, "evictions", 0) + 1
+            __import__("gc").collect()  # a graph's private pool is freed with the graph, not with the dict entry
+            torch.cuda.empty_cache()
+        if getattr(self, "evictions", 0) > 4:
+            # shapes keep changing: every capture costs a pool and a few steps, so the graph is worth less than its memory
+            self.off = f"shape churn: {self.captures} captures, {self.evictions} evictions"
+            self.entries.clear()
+            __import__("gc").collect()
+            torch.cuda.empty_cache()
+            return None
         entry = (graphed, static, list(names_out))
         self.entries[key] = entry
         return entry
@@ -545,6 +556,10 @@ class GraphedGradModule:
         from foldjet_engine.kernels import _capture  # noqa: PLC0415
 
         original, owner = self.original, self.module
+        # the backward must run outside autocast, as autograd's engine runs it eagerly (an engine backward matmul under an
+        # ambient autocast came out bf16 and its kernel refused it); the forward re-enters the caller's autocast itself
+        ac_on = torch.is_autocast_enabled()
+        ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
 
         class Body(torch.nn.Module):
             def __init__(self) -> None:
@@ -553,7 +568,8 @@ class GraphedGradModule:
                 self.unused: list = []
 
             def forward(self, *ts):  # noqa: ANN002, ANN202
-                outs = original(*ts, *constants)
+                with torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False):
+                    outs = original(*ts, *constants)
                 if self.unused:
                     # a parameter this configuration never reads (make_graphed_callables differentiates every parameter)
                     outs = (outs[0] + sum(p.sum() for p in self.unused) * 0.0, *outs[1:])
@@ -565,11 +581,12 @@ class GraphedGradModule:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
             torch.cuda.synchronize()
-            probe = body(*sample)
-            used = torch.autograd.grad([o.float().sum() for o in probe if o.requires_grad], list(body.parameters()), allow_unused=True)
+            with torch.autocast("cuda", enabled=False):
+                probe = body(*sample)
+                used = torch.autograd.grad([o.float().sum() for o in probe if o.requires_grad], list(body.parameters()), allow_unused=True)
             body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
             del probe, used
-            with _capture.mutable_weights():
+            with _capture.mutable_weights(), torch.autocast("cuda", enabled=False):
                 graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
@@ -628,6 +645,7 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
         yield runner
     finally:
         module.forward = runner.original
+        print(f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}", flush=True)
 
 
 def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, state: dict, fast: bool = False) -> Any:  # noqa: ANN401, PLR0913
@@ -658,6 +676,10 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["msa"] = self.stack.enter_context(boltzgen.connect_msa(module, backend=backend))
                 if "mini" not in skip:
                     state["mini"] = self.stack.enter_context(boltzgen.connect_miniformer(module, backend=backend))
+                if "transitions" not in skip:
+                    state["transitions"] = self.stack.enter_context(boltzgen.connect_transitions(module))
+                if "distance" not in skip:
+                    state["distance"] = self.stack.enter_context(boltzgen.connect_distance_encoder(module))
                 if "ln" not in skip:
                     state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
                 if "embedder" not in skip:
@@ -668,7 +690,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
                 if "graph" not in skip:
                     state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
-                    if __import__("os").environ.get("BGTRUNKGRAD"):  # opt-in: the capture fails today (engine backward kernel)
+                    if not __import__("os").environ.get("BGNOTRUNKGRAD"):
                         state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
