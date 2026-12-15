@@ -1276,6 +1276,220 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         upstream.get_inference_dataloader = inner
 
 
+#: The state of the dump being streamed: set by :func:`streamed_dump` for the batch in hand.
+_STREAM: dict[str, Any] = {}
+
+
+class _Writers:
+    """Persistent forked writers, fed one chunk of designs at a time while the card samples.
+
+    Forked once per target before the first chunk is launched (the card is idle then),
+    they share one anonymous ``mmap`` of host coordinates with the main process, so a
+    chunk costs a copy into it and a message, and they touch nothing of CUDA. A worker
+    runs upstream's own ``save_atoms_to_cif`` on a deep copy of the atom array with that
+    design's coordinates -- the file :meth:`DataDumper._save_structure` would write.
+    """
+
+    def __init__(  # noqa: PLR0913, PLR0917
+        self,
+        count: int,
+        atom_array: Any,
+        entity_poly_type: Any,
+        sample_name: str,
+        directory: str,
+        workers: int,
+    ) -> None:
+        import mmap  # noqa: PLC0415
+        import multiprocessing  # noqa: PLC0415
+
+        import numpy as np  # noqa: PLC0415
+        from pxdesign.runner import dumper  # noqa: PLC0415
+
+        atom_array.set_annotation(
+            "b_factor", np.round(np.zeros(len(atom_array)).astype(float), 2)
+        )
+        if "occupancy" not in atom_array._annot:  # noqa: SLF001
+            atom_array.set_annotation(
+                "occupancy", np.round(np.ones(len(atom_array)), 2)
+            )
+        self.memory = mmap.mmap(-1, count * len(atom_array) * 3 * 4)
+        self.coordinates = np.frombuffer(self.memory, dtype=np.float32).reshape(
+            count, len(atom_array), 3
+        )
+        self.workers = workers
+        context = multiprocessing.get_context("fork")
+        self.jobs, self.results = context.Queue(), context.Queue()
+        coordinates, jobs, results = self.coordinates, self.jobs, self.results
+
+        def work() -> None:
+            import copy  # noqa: PLC0415
+
+            while (job := jobs.get()) is not None:
+                try:
+                    for index in range(*job):
+                        pred = copy.deepcopy(atom_array)
+                        pred.coord = coordinates[index]
+                        dumper.save_atoms_to_cif(
+                            os.path.join(
+                                directory, f"{sample_name}_sample_{index}.cif"
+                            ),
+                            pred,
+                            entity_poly_type,
+                            sample_name,
+                        )
+                    results.put(None)
+                except Exception as error:  # noqa: BLE001
+                    results.put(f"{type(error).__name__}: {error}")
+
+        self.children = [
+            context.Process(target=work, daemon=True) for _ in range(workers)
+        ]
+        for child in self.children:
+            child.start()
+        self.sent = 0
+        self.pending: list[tuple[int, Any, Any]] = []
+
+    def stage(self, offset: int, piece: torch.Tensor) -> None:
+        """Start the copy of one finished chunk to the host; the card goes on."""
+        host = torch.empty(piece.shape, dtype=torch.float32, pin_memory=True)
+        host.copy_(piece.detach(), non_blocking=True)
+        done = torch.cuda.Event()
+        done.record()
+        self.pending.append((offset, host, done))
+
+    def flush(self, *, wait: bool = False) -> None:
+        """Hand every staged chunk whose copy is complete to the writers."""
+        keep = []
+        for offset, host, done in self.pending:
+            if not (wait or done.query()):
+                keep.append((offset, host, done))
+                continue
+            done.synchronize()
+            count = host.shape[0]
+            self.coordinates[offset : offset + count] = host.numpy()
+            share = -(-count // self.workers)
+            for low in range(0, count, share):
+                self.jobs.put((offset + low, offset + min(low + share, count)))
+                self.sent += 1
+        self.pending = keep
+
+    def finish(self) -> None:
+        """Wait for every file; raise if a writer failed."""
+        self.flush(wait=True)
+        for _ in self.children:
+            self.jobs.put(None)
+        failures = [r for r in (self.results.get() for _ in range(self.sent)) if r]
+        for child in self.children:
+            child.join()
+        if failures:
+            msg = f"a structure writer failed: {failures[0]}"
+            raise RuntimeError(msg)
+
+
+@contextlib.contextmanager
+def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
+    """Write chunk k's structures while the card samples chunk k+1.
+
+    ``_inference`` hands each batch to ``predict`` and the sampler returns every design
+    of a target at once, so upstream's dump starts only after the last chunk and the card
+    idles through all of it. This remembers the batch's atom array on its way out of the
+    loader, lets the sampler start :class:`_Writers` and hand them each chunk as it
+    finishes, and makes ``_save_structure`` wait for the files instead of writing them.
+    The files are those of :func:`parallel_structure_dump`, written by the same call;
+    only the time moves. ``FOLDJET_OFF=stream`` leaves it to that one.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if switched_off("stream"):
+        yield
+        return
+    from pxdesign.runner import dumper, inference  # noqa: PLC0415
+
+    run = inference.InferenceRunner._inference  # noqa: SLF001
+    save = dumper.DataDumper._save_structure  # noqa: SLF001
+
+    class Stash:
+        def __init__(self, loader: Any) -> None:
+            self.loader = loader
+
+        def __iter__(self):  # noqa: ANN204
+            for batch in self.loader:
+                seed, held = _STREAM.get("seed"), _STREAM.get("dumper")
+                _STREAM.clear()
+                _STREAM.update(seed=seed, dumper=held, workers=workers)
+                data, atom_array, message = batch[0]
+                if not message:
+                    _STREAM.update(
+                        atom_array=atom_array,
+                        entity_poly_type=data["entity_poly_type"],
+                        sample=data["sample_name"],
+                    )
+                yield batch
+
+    def inference_with_stash(self: Any, seed: int) -> Any:
+        _STREAM.update(seed=seed, dumper=self.dumper, workers=workers)
+        loader = self.design_test_dl
+        self.design_test_dl = Stash(loader)
+        try:
+            return run(self, seed)
+        finally:
+            self.design_test_dl = loader
+            _STREAM.clear()
+
+    def save_structure(  # noqa: PLR0913, PLR0917
+        self: Any,
+        pred_coordinates: Any,
+        prediction_save_dir: str,
+        sample_name: str,
+        atom_array: Any,
+        entity_poly_type: Any = None,
+    ) -> None:
+        writers = _STREAM.pop("writers", None)
+        if writers is None:
+            return save(
+                self,
+                pred_coordinates,
+                prediction_save_dir,
+                sample_name,
+                atom_array,
+                entity_poly_type,
+            )
+        writers.finish()
+        return None
+
+    inference.InferenceRunner._inference = inference_with_stash  # noqa: SLF001
+    dumper.DataDumper._save_structure = save_structure  # noqa: SLF001
+    try:
+        yield
+    finally:
+        inference.InferenceRunner._inference = run  # noqa: SLF001
+        dumper.DataDumper._save_structure = save  # noqa: SLF001
+
+
+def _start_writers(count: int) -> _Writers | None:
+    """The writers for the batch in hand, or ``None`` when there is nothing to stream."""
+    if "atom_array" not in _STREAM or "writers" in _STREAM or count < WRITERS_FROM:
+        return None
+    usable = min(_STREAM["workers"], len(os.sched_getaffinity(0)) - 1)
+    if usable < 2:
+        return None
+    directory = os.path.join(
+        _STREAM["dumper"]._get_dump_dir("", _STREAM["sample"], _STREAM["seed"]),  # noqa: SLF001
+        "predictions",
+    )
+    os.makedirs(directory, exist_ok=True)
+    writers = _Writers(
+        count,
+        _STREAM["atom_array"],
+        _STREAM["entity_poly_type"],
+        _STREAM["sample"],
+        directory,
+        usable,
+    )
+    _STREAM["writers"] = writers
+    return writers
+
+
 # A writer thread was built for the audit's `cif.py:write` frames and dropped again:
 # on the `infer` path these commands run, `DataDumper.dump` is never called and the
 # designs come out as one `.pkl.gz`, so a thread had nothing to overlap -- 36.57 /
@@ -1463,12 +1677,19 @@ def unblocked_sampler() -> Iterator[None]:
                     mark.record()
                     marks.append(mark)
                 x_l = x_noisy + eta_of(step_t, total) * dt[..., None, None] * delta
+                if writers is not None and step_t % 16 == 3:
+                    # the previous chunk's copy finished long ago: its files start now
+                    writers.flush()
             return x_l
 
+        writers = _start_writers(N_sample)
         protenix_utils.uniform_random_rotation = rotation_up
         try:
             if diffusion_chunk_size is None:
-                return one_chunk(N_sample)
+                piece = one_chunk(N_sample)
+                if writers is not None:
+                    writers.stage(0, piece)
+                return piece
             print("diffusion_chunk_size: ", diffusion_chunk_size)
             pieces = []
             chunks = N_sample // diffusion_chunk_size + (
@@ -1481,6 +1702,8 @@ def unblocked_sampler() -> Iterator[None]:
                     else N_sample - i * diffusion_chunk_size
                 )
                 pieces.append(one_chunk(count))
+                if writers is not None:
+                    writers.stage(i * diffusion_chunk_size, pieces[-1])
             return torch.cat(pieces, -3)
         finally:
             protenix_utils.uniform_random_rotation = draw
@@ -1490,6 +1713,63 @@ def unblocked_sampler() -> Iterator[None]:
         yield
     finally:
         released.sample_diffusion = original
+
+
+@contextlib.contextmanager
+def marked() -> Iterator[None]:
+    """Print the wall-clock epoch at the start and end of each stage of a PXDesign command.
+
+    ``FOLDJET_PX_MARKS=1``: one ``MARK name begin|end epoch`` line per call of the
+    runner's set-up methods, the checkpoint read, the condition (trunk) embedding, the
+    sampler, the dump and each structure write, so that a command's start and end can be
+    laid against a shell's ``date +%s.%N``. Off (the default) nothing is patched.
+    """
+    import time  # noqa: PLC0415
+
+    if not os.environ.get("FOLDJET_PX_MARKS"):
+        yield
+        return
+    from pxdesign.model import pxdesign as released  # noqa: PLC0415
+    from pxdesign.runner import dumper, inference  # noqa: PLC0415
+
+    held: list[tuple[Any, str, Any]] = []
+
+    def wrap(owner: Any, name: str, label: str) -> None:
+        function = getattr(owner, name)
+
+        def timed(*args: Any, **options: Any) -> Any:
+            print(f"MARK {label} begin {time.time():.3f}", flush=True)
+            try:
+                return function(*args, **options)
+            finally:
+                print(f"MARK {label} end {time.time():.3f}", flush=True)
+
+        held.append((owner, name, function))
+        setattr(owner, name, timed)
+
+    runner = inference.InferenceRunner
+    for name in ("init_env", "init_model", "load_checkpoint", "init_dumper", "init_data", "_inference", "predict"):
+        wrap(runner, name, f"runner.{name}")
+    wrap(released.ProtenixDesign, "get_condition_embedding", "trunk")
+    wrap(released.ProtenixDesign, "sample_diffusion", "sampler")
+    wrap(dumper.DataDumper, "dump", "dump")
+    wrap(dumper.DataDumper, "_save_structure", "dump.structure")
+    wrap(torch, "load", "torch.load")
+    for name in (
+        "get_configs",
+        "process_input_file",
+        "download_inference_cache",
+        "convert_to_bioassembly_dict",
+        "save_config",
+        "seed_everything",
+    ):
+        wrap(inference, name, f"inference.{name}")
+    print(f"MARK marked_entered begin {time.time():.3f}", flush=True)
+    try:
+        yield
+    finally:
+        for owner, name, function in reversed(held):
+            setattr(owner, name, function)
 
 
 @contextlib.contextmanager
@@ -1521,7 +1801,9 @@ def connected_models(
             held.enter_context(drawn_by_torch())
             held.enter_context(undrawn_weights())
         held.enter_context(parallel_structure_dump())
+        held.enter_context(streamed_dump())
         held.enter_context(unblocked_sampler())
+        held.enter_context(marked())
         yield held.enter_context(
             connector.on_first_use(
                 released.ProtenixDesign,
