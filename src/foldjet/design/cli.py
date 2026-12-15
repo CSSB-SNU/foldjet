@@ -54,6 +54,8 @@ def _warm_the_card(device: str) -> threading.Thread | None:
     """
     import torch
 
+    from foldjet.utils import seed as seeding
+
     if torch.device(device).type != "cuda" or not torch.cuda.is_available():
         return None
 
@@ -73,7 +75,7 @@ def _warm_the_card(device: str) -> threading.Thread | None:
                 drawn = torch.full((rows, vocabulary), 1.0 / vocabulary, device=device)
                 torch.softmax(drawn, dim=-1)
                 torch.multinomial(
-                    drawn, 1, generator=torch.Generator(device=device).manual_seed(0)
+                    drawn, 1, generator=seeding.sample_generator(0, 0, device)
                 )
             torch.cuda.synchronize()
         except RuntimeError:  # pragma: no cover - a warm-up never fails a command
@@ -623,7 +625,7 @@ def sample_command(
     default=0,
     show_default=True,
     type=int,
-    help="BoltzGen: the run's seed (docs/guides/DESIGN_SEED.md).",
+    help="The run's seed (docs/guides/DESIGN_SEED.md).",
 )
 @click.option(
     "--dtype",
@@ -743,6 +745,10 @@ def train_command(
             msg = "--weights is required for RFD4-Proteina"
             raise ValueError(msg)
         from foldjet.design import rfd4_ae_train, rfd4_train
+        from foldjet.utils import seed as seeding
+
+        # the process streams; upstream's own Hydra seed key is the RFD4 owner's (open item)
+        seeding.seed_all(seeding.derive(seed, "process"))
 
         if recipe is not None and experiment is not None:
             msg = "--recipe and --experiment exclude each other"

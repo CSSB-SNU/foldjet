@@ -13,7 +13,7 @@ import glob
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence

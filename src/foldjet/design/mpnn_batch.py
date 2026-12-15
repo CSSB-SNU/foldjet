@@ -369,7 +369,7 @@ def sample_many(  # noqa: PLR0913, PLR0915
         )
         noise = None
         if not argmax:
-            from foldjet.design import seeding  # noqa: PLC0415
+            from foldjet.utils import seed as seeding  # noqa: PLC0415
 
             drawn = seeding.sample_gumbel(item_seed, indices, (length, len(ALPHABET)))
             noise = torch.nn.functional.pad(

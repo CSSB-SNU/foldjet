@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -587,7 +587,7 @@ def train(  # noqa: PLR0913
     import hydra
     import torch
 
-    seeding.seed_everything(seed)
+    seeding.seed_all(seed)
     state: dict[str, Any] = {}
     timer = step_timer(skip=timer_skip)
     callbacks = [timer]

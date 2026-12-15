@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,

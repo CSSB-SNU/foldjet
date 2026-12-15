@@ -54,6 +54,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from foldjet.design.hallucination._nvtx import phase
+from foldjet.utils import seed as seed_module
 from foldjet.design.hallucination.losses import (
     Layout,
     binder_losses,
@@ -157,13 +158,13 @@ def initial_sequence(
 
     Upstream seeds numpy's global generator in ``set_seed`` and draws the sequence as
     the very first thing afterwards, so seeding here the same way reproduces the exact
-    starting point of a BindCraft trajectory. The draw comes from a private
-    ``RandomState(seed)`` (the same Mersenne-Twister stream, so the same numbers) and
+    starting point of a BindCraft trajectory. The draw comes from a
+    private legacy NumPy state (``legacy_random_state``: the same Mersenne-Twister stream, so the same numbers) and
     not from the global one, which nothing else then moves; ``rng`` hands in the
     run's own, so the trajectory's later draws continue the same stream.
     """
     if rng is None:
-        rng = np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
+        rng = seed_module.legacy_random_state(seed)
     if spec.init == "normal":
         x = spec.init_scale * rng.normal(size=(binder_len, spec.width))
         return torch.as_tensor(x, device=device, dtype=dtype)
@@ -377,7 +378,7 @@ class Hallucination:
         # one private stream for the whole trajectory (initial draw, model sampling,
         # mutations): nothing else that draws from NumPy's global generator moves it
         self.rng = (
-            np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
+            seed_module.legacy_random_state(seed)
         )
         self.params = initial_sequence(
             binder_len, spec, rng=self.rng, bias=self.bias, device=device, dtype=dtype
@@ -416,7 +417,7 @@ class Hallucination:
         """
         self.flush()
         self.rng = (
-            np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
+            seed_module.legacy_random_state(seed)
         )
         fresh = initial_sequence(
             self.binder_len,

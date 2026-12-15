@@ -18,12 +18,12 @@ and the old names -- ``score``, ``sample``, ``binder``, ``mpnn-train``, ``mpnn-p
 -- keep working, listed in :data:`ALIASES` and hidden from ``--help``.
 
 ``--seed`` is on every command that draws a random number, with the one meaning
-``foldjet.design.seeding`` defines: default 0 (a run is reproducible without asking),
+``foldjet.utils.seed`` defines: default 0 (a run is reproducible without asking),
 and the same seed, settings, hardware and FoldJet version give the same output where the
 model allows (``docs/guides/DESIGN_SEED.md`` section 2). What a wrapper does with it:
 
 * a release that has its own seed flag gets it translated (PXDesign: ``--seeds N``);
-* a release that has none (BoltzGen's ``run``) is run inside ``seed_everything``;
+* a release that has none (BoltzGen's ``run``) is run inside ``seed_all``;
 * a command with a typed ``--seed`` already (``score``, ``sample``, ``generate rfd4``,
   ``mpnn-train``) gets the user's value unchanged, and the process is seeded as well, so
   an unseeded generator behind it is still covered.
@@ -107,12 +107,12 @@ def _wrapped(
     has_seed = any(parameter.name == "seed" for parameter in command.params)
 
     def callback(**kwargs: Any) -> Any: 
-        from foldjet.design import seeding
+        from foldjet.utils import seed as seeding
 
         seed = int(kwargs["seed"])
         # the process-wide families, from a child of the run seed: an unseeded
         # generator behind the release's own handling is covered too
-        seeding.seed_everything(seeding.derive(seed, "process"))
+        seeding.seed_all(seeding.derive(seed, "process"))
         if translate is not None:
             kwargs = translate(kwargs)
         if not has_seed:
@@ -267,7 +267,7 @@ def hallucinate(
     """
     import importlib
 
-    from foldjet.design import seeding
+    from foldjet.utils import seed as seeding
 
     module_name, attribute = HALLUCINATION_HOOKS[model]
     try:

@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 from foldjet.design.hallucination._nvtx import phase
 
 if TYPE_CHECKING:
@@ -245,7 +245,7 @@ def run_designs(
     ``target_sequence``: the target's one-letter sequence, for the structure files.
     Returns the summary rows, in design order.
     """
-    seeding.seed_everything(seeding.derive(seed, "process"))
+    seeding.seed_all(seeding.derive(seed, "process"))
     if graph and count > 0:
         first = stages[0]
         with phase("design.capture"):

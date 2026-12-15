@@ -11,7 +11,7 @@ import torch
 from test_bindcraft import DEFAULT_4STAGE, make_loop
 
 from foldjet.design import bindcraft as bc
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 from foldjet.design.hallucination import designs
 
 SMALL = {

@@ -27,6 +27,7 @@ import numpy as np
 import torch
 
 from foldjet.design.structure import ALPHABET
+from foldjet.utils import seed as seed_module
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -486,12 +487,12 @@ class Batches(torch.utils.data.IterableDataset):
         worker, workers = (info.id, info.num_workers) if info else (0, 1)
         epoch = 0
         while True:
-            shared = np.random.default_rng((self.seed, epoch))
+            shared = seed_module.numpy_rng(self.seed, "epoch", epoch)
             chains = self.split.epoch(shared, self.max_length)
             batches = plan(
                 self.split, chains, tokens=self.tokens, step=self.step, rng=shared
             )
-            own = np.random.default_rng((self.seed, epoch, worker + 1))
+            own = seed_module.numpy_rng(self.seed, "epoch", epoch, "worker", worker)
             for shape, group in batches[worker::workers]:
                 batch = collate(self.split, shape, group, own, self.atoms)
                 batch["epoch"] = torch.tensor(epoch)
@@ -513,7 +514,7 @@ def fixed_batches(
 
     ``novel`` batches hold only units none of whose protein clusters is in train.
     """
-    rng = np.random.default_rng(seed)
+    rng = seed_module.numpy_rng(seed, "validation")
     chains = split.epoch(rng, max_length)[:clusters]
     novel = split.unit_novel[split.chain_unit[chains]].astype(bool)
     out = []

@@ -1,6 +1,6 @@
 # One seed contract for `foldjet design`
 
-Status: proposal plus measurements (2026-12-14). Code: `src/foldjet/design/seeding.py` (new, tested in
+Status: proposal plus measurements (2026-12-14). Code: `src/foldjet/utils/seed.py` (the one seed module, prediction and design; tested in
 `tests/design/test_seeding.py`) and `src/foldjet/design/cli_v2.py` (new, a working skeleton). Nothing in an
 existing design file has been changed; section 8 lists the patches, one per owner file, that apply it.
 
@@ -47,21 +47,21 @@ A design run reads from several independent random-number families. The contract
 
 | family | who reads it | set by |
 |---|---|---|
-| Python `random` | releases' own data code, shuffles | `seed_everything` |
-| NumPy global (legacy) generator | BindCraft's initial sequence and model sampling, RFD4 / PXDesign data code | `seed_everything` (and only if NumPy is imported) |
-| torch CPU generator | noise drawn on host, `torch.randn` | `seed_everything` |
-| torch CUDA generator, per device | `torch.multinomial`, dropout, `rand` on device | `seed_everything` (`manual_seed_all`) |
+| Python `random` | releases' own data code, shuffles | `seed_all` |
+| NumPy global (legacy) generator | BindCraft's initial sequence and model sampling, RFD4 / PXDesign data code | `seed_all` (and only if NumPy is imported) |
+| torch CPU generator | noise drawn on host, `torch.randn` | `seed_all` |
+| torch CUDA generator, per device | `torch.multinomial`, dropout, `rand` on device | `seed_all` (`manual_seed_all`) |
 | Philox state of a captured CUDA graph | every random op inside a graph | the same CUDA generator, **read again at each replay** |
 | DataLoader workers | augmentation, cropping | `derive(seed, "worker", rank, id)` through `worker_init_fn` / `generator=` |
-| the release's own seeding (`seed_everything` of Lightning, Hydra `seed=`, PXDesign `--seeds`) | upstream code after the model is built | translated from `--seed` by the command (section 5) |
+| the release's own seeding (`seed_all` of Lightning, Hydra `seed=`, PXDesign `--seeds`) | upstream code after the model is built | translated from `--seed` by the command (section 5) |
 
-`seed_everything(seed)` sets the first four from one integer. The fifth is not a separate state: a captured graph reads the
+`seed_all(seed)` sets the first four from one integer. The fifth is not a separate state: a captured graph reads the
 CUDA generator's seed and offset when it is replayed, and advances the offset by what it drew. Two consequences, both
 tested (`test_a_captured_graphs_random_stream_advances_per_replay_and_reseeding_restarts_it`):
 
 1. every replay draws different numbers, so **the k-th replay of a run is a function of the seed and of k**: a graph that
    is replayed a different number of times by a different batch size gives different draws to the samples after it;
-2. calling `seed_everything` after the capture restarts the stream, so seeding **between replays** makes a replay a
+2. calling `seed_all` after the capture restarts the stream, so seeding **between replays** makes a replay a
    function of the sample alone. That costs microseconds and is how a graphed sampler becomes batch-independent.
 
 ## 3. Per-sample seeds
@@ -90,10 +90,10 @@ Building a model draws random numbers (weight initialisation that is then overwr
 throw-away 137.8 M initial draws are the extreme case). If construction ran on the seeded stream, the first design would
 depend on how the model was built: on how many parameters, which backend, whether a kernel was prepared eagerly.
 
-Rule: anything that builds, connects, warms up or captures runs inside `fork_rng()`, which saves every family's state and
-restores it on exit; the command then calls `seed_everything` once, **after** construction, immediately before the first
+Rule: anything that builds, connects, warms up or captures runs inside `seed_context(None, isolate=True)`, which saves every family's state and
+restores it on exit; the command then calls `seed_all` once, **after** construction, immediately before the first
 draw that belongs to the run. RFD4's `engine_trunk` already does this for torch's CPU generator and NumPy; the contract
-makes it the rule for every row, and `fork_rng` covers Python, NumPy, CPU and every CUDA device. (Seeding after
+makes it the rule for every row, and `seed_context` covers Python, NumPy, CPU and every CUDA device. (Seeding after
 construction is also what upstream does for PXDesign, which is why skipping the throw-away draws changed no seeded design.)
 
 ## 5. The command line
@@ -109,7 +109,7 @@ All of them take `--seed N` (default 0), with the one meaning above. A command f
 
 * PXDesign: `--seeds N` is appended unless the command line already has `--seeds` (the explicit upstream flag wins and a
   note is printed).
-* BoltzGen: the release's `run` has no seed. The command wraps it in `seed_everything(derive(s, "process"))`; whether that
+* BoltzGen: the release's `run` has no seed. The command wraps it in `seed_all(derive(s, "process"))`; whether that
   is enough is the measurement in section 7.
 * RFD4: the typed `--seed` (Hydra `seed=`), plus the process seed.
 * MPNN: `--seed` is the run seed from which each sample's order and draws are derived (patch 6).
@@ -205,7 +205,7 @@ the difference is cuBLAS's own scheduling, not an engine kernel. The AF2 design 
 ## 8. Patches that apply the contract
 
 `~/design-seed/patches/` (against `design` at 4d42a33): 01 `generation/spec.py` (`seed_flag`), 02 `generation/driver.py`
-(`seed=`: the program's flag, `seed_everything` after the engine is connected, `default_rng(None)` made a function of the seed),
+(`seed=`: the program's flag, `seed_all` after the engine is connected, `default_rng(None)` made a function of the seed),
 03 `cli.py` (`--seed` reaches PXDesign and BoltzGen through the driver; `binder` gains `--seed`), 04
 `hallucination/loop.py` (one private NumPy stream per trajectory: the same Mersenne-Twister numbers as before, no longer
 disturbed by anything else that draws from NumPy's global generator), 05 its test, 06 `mpnn_generate.py`, 07

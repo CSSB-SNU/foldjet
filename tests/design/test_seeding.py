@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 
 
 def test_derive_is_pure_and_in_range():
@@ -37,7 +37,7 @@ def test_derive_keys_are_typed_and_ordered():
 
 
 def test_derive_is_the_same_in_another_process():
-    code = "from foldjet.design import seeding; print(seeding.derive(11, 'sample', 5, 'noise'))"
+    code = "from foldjet.utils import seed as seeding; print(seeding.derive(11, 'sample', 5, 'noise'))"
     values = {
         subprocess.run(
             [sys.executable, "-c", code],
@@ -61,19 +61,19 @@ def _draws():
 
 
 def test_seed_everything_sets_every_family():
-    seeding.seed_everything(5)
+    seeding.seed_all(5)
     first = _draws()
-    seeding.seed_everything(5)
+    seeding.seed_all(5)
     assert _draws() == first
-    seeding.seed_everything(6)
+    seeding.seed_all(6)
     assert _draws() != first
 
 
 def test_fork_rng_restores_every_family():
-    seeding.seed_everything(9)
+    seeding.seed_all(9)
     expected = _draws()
-    seeding.seed_everything(9)
-    with seeding.fork_rng():
+    seeding.seed_all(9)
+    with seeding.seed_context(None, isolate=True):
         for _ in range(17):  # a build that throws weights away
             torch.randn(1000)
             np.random.random(100)
@@ -82,12 +82,12 @@ def test_fork_rng_restores_every_family():
 
 
 def test_fork_rng_with_a_seed_is_reproducible_and_leaves_the_outside_alone():
-    seeding.seed_everything(1)
+    seeding.seed_all(1)
     expected = _draws()
-    seeding.seed_everything(1)
-    with seeding.fork_rng(123):
+    seeding.seed_all(1)
+    with seeding.seed_context(123):
         inside_a = _draws()
-    with seeding.fork_rng(123):
+    with seeding.seed_context(123):
         inside_b = _draws()
     assert inside_a == inside_b
     assert _draws() == expected  # neither block moved the outer stream
@@ -95,14 +95,14 @@ def test_fork_rng_with_a_seed_is_reproducible_and_leaves_the_outside_alone():
 
 def test_construction_does_not_consume_the_seeded_stream():
     def build(extra):
-        with seeding.fork_rng():
+        with seeding.seed_context(None, isolate=True):
             return torch.nn.Linear(
                 8 + extra, 8
             )  # draws a size-dependent number of weights
 
     runs = []
     for extra in (0, 64):
-        seeding.seed_everything(3)
+        seeding.seed_all(3)
         build(extra)
         runs.append(float(torch.rand(())))
     assert runs[0] == runs[1]
@@ -133,7 +133,7 @@ def test_sample_generator_matches_sample_seed():
 
 def test_deterministic_restores_the_flags():
     before = torch.are_deterministic_algorithms_enabled()
-    with seeding.deterministic():
+    with seeding.seed_context(None, deterministic=True):
         assert torch.are_deterministic_algorithms_enabled()
         assert os.environ["CUBLAS_WORKSPACE_CONFIG"]
     assert torch.are_deterministic_algorithms_enabled() == before
@@ -158,7 +158,7 @@ def test_a_captured_graphs_random_stream_advances_per_replay_and_reseeding_resta
     with torch.cuda.graph(graph):
         x.copy_(torch.rand(4096, device="cuda"))
 
-    seeding.seed_everything(42)
+    seeding.seed_all(42)
     graph.replay()
     first = x.clone()
     graph.replay()
@@ -168,23 +168,23 @@ def test_a_captured_graphs_random_stream_advances_per_replay_and_reseeding_resta
     assert not torch.equal(first, second)  # advances per replay
     assert not torch.equal(second, third)
 
-    seeding.seed_everything(42)  # after the capture
+    seeding.seed_all(42)  # after the capture
     graph.replay()
     assert torch.equal(x, first)  # the sequence restarts
     graph.replay()
     assert torch.equal(x, second)
 
-    seeding.seed_everything(43)
+    seeding.seed_all(43)
     graph.replay()
     assert not torch.equal(x, first)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_fork_rng_restores_the_cuda_stream():
-    seeding.seed_everything(8)
+    seeding.seed_all(8)
     expected = torch.rand(8, device="cuda")
-    seeding.seed_everything(8)
-    with seeding.fork_rng():
+    seeding.seed_all(8)
+    with seeding.seed_context(None, isolate=True):
         torch.rand(10_000, device="cuda")
     assert torch.equal(torch.rand(8, device="cuda"), expected)
 

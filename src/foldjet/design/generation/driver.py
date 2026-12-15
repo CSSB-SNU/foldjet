@@ -19,7 +19,7 @@ import importlib
 import sys
 from typing import TYPE_CHECKING, Any
 
-from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -187,7 +187,7 @@ def generate(
 
     ``deterministic`` opts in to torch's deterministic algorithms and the cuBLAS
     workspace setting around the run
-    (:func:`foldjet.design.seeding.deterministic`): without it a same-seed bf16 run is
+    (:func:`foldjet.utils.seed.deterministic`): without it a same-seed bf16 run is
     not bit-reproducible, upstream included. It costs speed.
 
     Returns whatever that context yielded -- ``{part: blocks moved}`` per model for
@@ -211,7 +211,7 @@ def generate(
                 entry = entry_point(spec)
             sys.argv = [spec.prog, *command]
             with (
-                seeding.deterministic(deterministic),
+                seeding.seed_context(None, deterministic=deterministic),
                 spec.connect(**options) as moved,
                 contextlib.ExitStack() as stack,
             ):
@@ -219,7 +219,7 @@ def generate(
                     # after the engine is connected, before the program draws:
                     # construction inside the program is deterministic, so a run is a
                     # function of the seed
-                    seeding.seed_everything(seeding.derive(seed, "process"))
+                    seeding.seed_all(seeding.derive(seed, "process"))
                     # a release's own default_rng(None) draws OS entropy (BoltzGen's
                     # featuriser): make it a function of the seed too
                     stack.enter_context(

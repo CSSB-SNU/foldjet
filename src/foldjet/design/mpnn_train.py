@@ -22,6 +22,7 @@ from pathlib import Path
 import torch
 
 from foldjet.design.mpnn_data import Batches, Split, fixed_batches
+from foldjet.utils import seed
 
 try:
     from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig
@@ -96,7 +97,7 @@ def initialise(model: torch.nn.Module) -> None:
 
 def build_model(config: TrainConfig) -> torch.nn.Module:
     """Make a freshly initialised ProteinMPNN (or LigandMPNN)."""
-    torch.manual_seed(config.seed)
+    seed.seed_all(seed.derive(config.seed, "init"))
     if config.model == "ligand":
         model = LigandMPNN(
             LigandMPNNConfig(
@@ -311,6 +312,7 @@ def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
     if config.init_from:
         load_weights(model, config.init_from)
     model.cuda().train()
+    seed.seed_all(seed.derive(config.seed, "process"))  # the run's own stream, whatever the build drew
     for name, module in model.named_modules():
         backend = getattr(module, "backend", None)
         if backend is not None:
@@ -344,7 +346,7 @@ def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
             tokens=config.tokens,
             step=config.length_step,
             max_length=config.max_length,
-            seed=config.seed + step,
+            seed=seed.derive(config.seed, "data", step),
             atoms=config.atoms if config.model == "ligand" else 0,
         ),
         batch_size=None,
