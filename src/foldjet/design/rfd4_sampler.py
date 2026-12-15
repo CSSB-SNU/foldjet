@@ -370,3 +370,58 @@ def _plan(fm: Any, nsteps: int, sampling_model_args: dict, device: torch.device)
     plan = (modes, ssps, t_host, variants, p_all)
     _PLANS[key] = plan
     return plan
+
+
+# ---------------------------------------------------------------------------------------
+# The autoencoder's encoder (before the first step) and decoder (after the last)
+# ---------------------------------------------------------------------------------------
+
+#: Layouts captured per autoencoder network; a design set that keeps making new ones runs eager.
+AE_LAYOUTS = 16
+
+
+@contextlib.contextmanager
+def graphed_autoencoder() -> Iterator[None]:
+    """Replay the autoencoder's encoder and decoder forwards from CUDA graphs.
+
+    Both run once per design as ~1300 small eager launches (feature code, ten transformer
+    blocks, heads) with the card idle between them: ~125 ms before the first sampler step
+    and ~25 ms after the last of ~1.3 s. Each is captured once per batch layout, as the
+    sampling network is (:class:`foldjet.design.rfd4.NetworkRunner`); the encoder's random
+    draw stays on the generator's stream (the capture puts the state back). A call that cannot
+    be captured runs as before. ``FOLDJET_OFF=aegraph`` switches it off.
+    """
+    from foldjet.design import rfd4
+    from rfproteina.partial_autoencoder.autoencoder import AutoEncoder
+
+    cls = AutoEncoder
+    upstream_init = cls.encode
+    stubs = ("rfproteina.nn.feature_factory", "rfproteina.partial_autoencoder.decoder")
+
+    def runner(self: Any, name: str, network: torch.nn.Module) -> Any:
+        held = self.__dict__.get(name)
+        if held is None:
+            call = network.forward
+            held = rfd4.NetworkRunner(
+                self, call=call, root=network, stubs=stubs, cap=AE_LAYOUTS
+            )
+            self.__dict__[name] = held
+            network.__dict__["forward"] = lambda batch, held=held: held(batch)
+        return held
+
+    def encode(self: Any, batch: dict) -> Any:
+        if rfd4.NETWORK_GRAPHS:
+            runner(self, "_foldjet_encoder_graphs", self.encoder)
+        return self.encoder(batch)
+
+    def decode(self: Any, batch: dict, required_atom_mask: Any = None) -> Any:
+        if rfd4.NETWORK_GRAPHS:
+            runner(self, "_foldjet_decoder_graphs", self.decoder)
+        return decode_upstream(self, batch, required_atom_mask)
+
+    decode_upstream = cls.decode
+    cls.encode, cls.decode = encode, decode
+    try:
+        yield
+    finally:
+        cls.encode, cls.decode = upstream_init, decode_upstream

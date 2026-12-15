@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
+from foldjet.utils import seed as seeding
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
@@ -192,9 +194,25 @@ class NetworkRunner:
     feature code and heads around the trunk then cost one launch, not ~2000.
     """
 
-    def __init__(self, model: torch.nn.Module) -> None:
-        """Wrap the upstream ``Proteina`` model."""
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        *,
+        call: Callable | None = None,
+        root: torch.nn.Module | None = None,
+        stubs: tuple[str, ...] = ("rfproteina.nn.feature_factory",),
+        cap: int | None = None,
+    ) -> None:
+        """Wrap the upstream ``Proteina`` model (or, with ``call`` and ``root``, one of its
+        sub-networks, e.g. the autoencoder); ``stubs`` are the upstream modules whose
+        ``torch.compiler.is_compiling()`` host checks are skipped while capturing; ``cap``
+        bounds the layouts captured (a design count that keeps adding new ones runs eager)."""
         self.model = model
+        self.call = call if call is not None else model.nn
+        self.root = root if root is not None else model.nn
+        self.stubs = stubs
+        self.cap = cap
+        self.fallback = False
         self.graphs: dict = {}
         self.calls = 0
         self._pool = None
@@ -232,7 +250,21 @@ class NetworkRunner:
         leaves, spec = tree_flatten(batch)
         key = self._layout(leaves, spec)
         if key not in self.graphs:
-            self.graphs[key] = self._capture(leaves, spec)
+            if self.fallback or (self.cap is not None and len(self.graphs) >= self.cap):
+                return self.call(batch)
+            # a capture runs the call a few times: the generator is put back, so the draws
+            # that follow are the ones an uncaptured run makes
+            state = seeding.RNGState.capture() if self.cap is not None else None
+            try:
+                self.graphs[key] = self._capture(leaves, spec)
+            except Exception:  # noqa: BLE001 - a call a graph cannot hold runs as it always did
+                if self.cap is None:
+                    raise
+                self.fallback = True
+                return self.call(batch)
+            finally:
+                if state is not None:
+                    state.restore()
         graph, buffers, outputs, hosted = self.graphs[key]
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
         volatile = CHANGING_LEAVES
@@ -290,7 +322,7 @@ class NetworkRunner:
             if HOST_FREE_FEATURES:
                 from foldjet.design.rfd4_sampler import route_chirality  # noqa: PLC0415
 
-                route_chirality(self.model.nn, batch)
+                route_chirality(self.root, batch)
             context = (
                 torch.autocast("cuda", dtype=amp, cache_enabled=False)
                 if amp
@@ -301,14 +333,14 @@ class NetworkRunner:
             try:
                 with context:
                     for _ in range(2):
-                        self.model.nn(batch)  # these run the input checks
+                        self.call(batch)  # these run the input checks
                     clear_weight_caches()
-                    self.model.nn(batch)  # forms a capture reads are built outside it
+                    self.call(batch)  # forms a capture reads are built outside it
                     # the shapes of these depend on the data (a `unique`, a random
                     # relabelling per call): computed eagerly before every replay
                     hosted = [
                         (m, m(batch))
-                        for m in self.model.nn.modules()
+                        for m in self.root.modules()
                         if _outside(m)
                     ]
                     for module, held in hosted:
@@ -316,8 +348,9 @@ class NetworkRunner:
                     # upstream's feature code skips its input checks (they read tensors
                     # back to the host) while compiling; a capture cannot read back
                     # either. Only that module is told, not the engine's.
-                    features = importlib.import_module("rfproteina.nn.feature_factory")
-                    features.torch = _compiling_torch()
+                    features = [importlib.import_module(name) for name in self.stubs]
+                    for stubbed in features:
+                        stubbed.torch = _compiling_torch()
                     if self._pool is None:
                         self._pool = torch.cuda.graph_pool_handle()
                     graph = torch.cuda.CUDAGraph()
@@ -328,12 +361,12 @@ class NetworkRunner:
                             graph, pool=self._pool, capture_error_mode="thread_local"
                         ),
                     ):
-                        outputs = self.model.nn(batch)
+                        outputs = self.call(batch)
             finally:
-                if features is not None:
-                    features.torch = torch
+                for stubbed in features or ():
+                    stubbed.torch = torch
                 _INSIDE_STEP_GRAPH = False
-                for module in self.model.nn.modules():
+                for module in self.root.modules():
                     if _outside(module):
                         module.__dict__.pop("forward", None)
         return graph, buffers, outputs, hosted
@@ -781,7 +814,7 @@ class TrainStepRunner:
         from foldjet_engine.capture import clear_weight_caches
 
         device = torch.cuda.current_device()
-        rng_state = torch.cuda.get_rng_state(device)
+        saved_streams = seeding.RNGState.capture()
         saved = [
             None if p.grad is None else p.grad.detach().clone()
             for p in self._parameters
@@ -803,7 +836,7 @@ class TrainStepRunner:
                 parameter.grad.zero_()
             else:
                 parameter.grad.copy_(grad)
-        torch.cuda.set_rng_state(rng_state, device)
+        saved_streams.restore()
 
     def _capture(self, leaves: list, spec: object) -> tuple:
         global _INSIDE_STEP_GRAPH  # noqa: PLW0603
@@ -819,7 +852,7 @@ class TrainStepRunner:
         marks = engine_capture.cache_marks()
         # a capture draws (warm-up, the features outside the graph): put the RNG
         # back, so a captured step draws what any other step does
-        rng_state = torch.cuda.get_rng_state()
+        saved_streams = seeding.RNGState.capture()
         with (
             torch.inference_mode(mode=False),
             torch.enable_grad(),
@@ -847,9 +880,9 @@ class TrainStepRunner:
                 self._warm_up(run, first=not self.graphs)
                 # held for the capture only (each replay computes them again): a random
                 # feature (CoordGroupSeqFeat's permutation) must not draw here twice
-                rng_state = torch.cuda.get_rng_state()
+                saved_streams = seeding.RNGState.capture()
                 hosted = self._host_features(batch)
-                torch.cuda.set_rng_state(rng_state)
+                saved_streams.restore()
                 features = [importlib.import_module(n) for n in self.checked_modules]
                 for module in features:
                     module.torch = _compiling_torch()
@@ -882,7 +915,7 @@ class TrainStepRunner:
                     if _outside(module):
                         module.__dict__.pop("forward", None)
         torch.cuda.synchronize()
-        torch.cuda.set_rng_state(rng_state)
+        saved_streams.restore()
         self._check_new_grads()
         return graph, buffers, result, hosted, engine_capture.hold_new(marks)
 
@@ -1553,6 +1586,8 @@ def fused() -> Iterator[None]:
 
             if not switched_off("sampler"):
                 stack.enter_context(rfd4_sampler.fused_sampler())
+            if not switched_off("aegraph"):
+                stack.enter_context(rfd4_sampler.graphed_autoencoder())
             if not switched_off("hostfree"):
                 stack.enter_context(rfd4_sampler.host_free_features())
                 HOST_FREE_FEATURES = True
