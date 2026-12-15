@@ -5,6 +5,7 @@ import collections, datetime, json, sys
 
 jl, samp, smi, label = sys.argv[1:5]
 top = int(sys.argv[5]) if len(sys.argv) > 5 else 15
+depth = int(sys.argv[6]) if len(sys.argv) > 6 else 4
 ev = [json.loads(x) for x in open(jl)]
 boot = next(e["a"] - e["t"] for e in ev if e["ev"] != "e" or True)
 windows = []
@@ -34,6 +35,8 @@ ts_ = [t for t, _ in util]
 for name, a, b in windows:
     if name != label:
         continue
+    inwin = [u for t, u in util if a <= t < b]
+    print(f"{name}: smi samples in window {len(inwin)}, mean idle (100 - util) {sum(100 - u for u in inwin)/max(1,len(inwin)):.1f} %")
     cnt = collections.Counter(); n = tot = 0
     for line in open(samp):
         r = json.loads(line)
@@ -41,9 +44,10 @@ for name, a, b in windows:
             continue
         i = min(bisect.bisect_left(ts_, r["t"]), len(util) - 1)
         tot += 1
-        if util[i][1] <= 5:
-            n += 1
-            cnt[" < ".join(r["th"]["M"][:4])] += 1
+        w = (100 - util[i][1]) / 100
+        if w > 0:
+            n += w
+            cnt[" < ".join(r["th"]["M"][:depth])] += w
     print(f"{name}: window {b-a:.1f}s, main samples {tot}, with GPU idle {n}")
     for k, v in cnt.most_common(top):
-        print(f"  {v:5d}  {k}")
+        print(f"  {v*0.05:6.1f}s  {k}")

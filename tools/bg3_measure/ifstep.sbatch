@@ -22,7 +22,7 @@ N=$(ls $SRC/intermediate_designs/*.cif | wc -l)
 k=0
 for arm in "$@"; do
   k=$((k+1)); out=$O/out/if_${arm}_${SLURM_JOB_ID}_$k; rm -rf $out; cp -r $SRC $out; rm -rf $out/intermediate_designs_inverse_folded
-  export FOLDJET_OFF=; export FOLDJET_WRITERS=2; export FOLDJET_IF_WORKERS=4; case $arm in nograph) export FOLDJET_OFF=ifgraph;; w[0-9]*) export FOLDJET_WRITERS=${arm#w};; if[0-9]*) export FOLDJET_IF_WORKERS=${arm#if};; esac
+  export FOLDJET_OFF=; export FOLDJET_WRITERS=2; export FOLDJET_IF_WORKERS=4; case $arm in nograph) export FOLDJET_OFF=ifgraph;; noacpu) export FOLDJET_OFF=analysiscpus;; w[0-9]*) export FOLDJET_WRITERS=${arm#w};; if[0-9]*) export FOLDJET_IF_WORKERS=${arm#if};; esac
   cd $U
   nvidia-smi --query-gpu=timestamp,utilization.gpu --format=csv,noheader,nounits -lms 100 > $O/out/if_${arm}_${SLURM_JOB_ID}_$k.smi & SM=$!
   a=$(date +%s.%N)
@@ -30,5 +30,5 @@ for arm in "$@"; do
   rc=$?; b=$(date +%s.%N); kill $SM
   echo "arm=$arm run=$k rc=$rc wall=$(awk "BEGIN{print $b-$a}") designs=$N"
   grep -h IFCHECK $out.log
-  awk -F, '{n++; if($2>5)b++} END{print "smi samples",n,"busy>5%",b, "idle%", 100*(1-b/n)}' $O/out/if_${arm}_${SLURM_JOB_ID}_$k.smi
+  awk -F, '{n++; s+=100-$2; if($2<=5)z++} END{print "smi samples",n,"mean idle % (100-util)", s/n, "samples at <=5%:", 100*z/n}' $O/out/if_${arm}_${SLURM_JOB_ID}_$k.smi
 done
