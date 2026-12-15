@@ -789,3 +789,34 @@ FJG_EXPORT i64 fjg_copy_coords(const i64* gen_tok, const int32_t* gen_res, const
   return nmiss;
 }
 
+// ------------------------------------------------------------------------------------------
+// connected components of a bond list (biotite get_molecule_indices): labels are numbered in
+// order of each molecule's lowest atom index
+// ------------------------------------------------------------------------------------------
+FJG_EXPORT i64 fjg_components(i64 n, const i64* bonds, i64 stride, i64 m, int32_t* label) {
+  std::vector<int32_t> parent((size_t)n);
+  std::iota(parent.begin(), parent.end(), 0);
+  auto find = [&](int32_t x) {
+    while (parent[x] != x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  for (i64 b = 0; b < m; ++b) {
+    i64 i = bonds[b * stride], j = bonds[b * stride + 1];
+    if (i < 0 || j < 0 || i >= n || j >= n) return -1;
+    int32_t a = find((int32_t)i), c = find((int32_t)j);
+    if (a != c) {
+      if (a < c) parent[c] = a; else parent[a] = c;  // the smaller index is the root
+    }
+  }
+  std::vector<int32_t> id((size_t)n, -1);
+  i64 count = 0;
+  for (i64 i = 0; i < n; ++i) {
+    int32_t r = find((int32_t)i);
+    if (id[r] < 0) id[r] = (int32_t)count++;
+    label[i] = id[r];
+  }
+  return count;
+}

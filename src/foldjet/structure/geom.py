@@ -23,6 +23,9 @@ __all__ = [
     "CellList",
     "KDTree",
     "copy_generated_coordinates",
+    "get_molecule_indices",
+    "get_residues",
+    "molecule_labels",
     "distance",
     "distance_sq",
     "hbond",
@@ -86,6 +89,7 @@ def _prototypes(d: C.CDLL) -> None:
         "fjg_hbond": (vp, [vp, i64, i64, vp, vp, vp, i64, vp, i64, f32, f64, ci, vp]),
         "fjg_hbond_get": (None, [vp, vp, vp]),
         "fjg_hbond_free": (None, [vp]),
+        "fjg_components": (i64, [i64, vp, i64, i64, vp]),
         "fjg_copy_coords": (i64, [vp, vp, vp, vp, i64, vp, vp, vp, vp, vp, i64, vp, vp, vp, vp, i64]),
     }
     for name, (res, args) in sig.items():
@@ -858,3 +862,35 @@ def copy_generated_coordinates(
     return in_coord, case, extra.view(bool), missing
 
 
+# ------------------------------------------------------------------------------------------
+# molecules (connected components of the bond graph)
+# ------------------------------------------------------------------------------------------
+def molecule_labels(bonds: object, atom_count: int | None = None) -> np.ndarray:
+    """Per-atom molecule number (``int32``), molecules numbered by their lowest atom index."""
+    arr = bonds.as_array() if hasattr(bonds, "as_array") else np.asarray(bonds)
+    n = int(atom_count if atom_count is not None else bonds.get_atom_count())
+    arr = np.ascontiguousarray(arr, np.int64)
+    label = np.empty(n, np.int32)
+    code = _lib().fjg_components(n, _p(arr), arr.shape[1] if arr.ndim == 2 and arr.size else 2, len(arr), _p(label))
+    if code < 0:
+        message = "bond index out of range"
+        raise IndexError(message)
+    return label
+
+
+def get_molecule_indices(array: object) -> list[np.ndarray]:
+    """Sorted atom indices of every molecule, molecules ordered by lowest atom index."""
+    bonds = array if hasattr(array, "as_array") and not hasattr(array, "coord") else getattr(array, "bonds", None)
+    if bonds is None:
+        message = "An associated BondList is required"
+        raise ValueError(message)
+    label = molecule_labels(bonds)
+    order = np.argsort(label, kind="stable")
+    counts = np.bincount(label)
+    return np.split(order.astype(np.int64), np.cumsum(counts)[:-1])
+
+
+def get_residues(array: object) -> tuple[np.ndarray, np.ndarray]:
+    """Residue ids and residue names, one entry per residue."""
+    starts = array.get_residue_starts()
+    return array.res_id[starts], array.res_name[starts]
