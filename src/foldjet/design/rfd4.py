@@ -1476,5 +1476,20 @@ def generation_context(
         contextlib.nullcontext() if draw else undrawn_weights(),
         unpinned_batches() if engine and graph else contextlib.nullcontext(),
         trunk as runners,
+        overlapped(),
     ):
         yield runners
+
+
+def overlapped() -> contextlib.AbstractContextManager:
+    """The host work after a design beside the next one's sampling (:mod:`rfd4_overlap`).
+
+    Off with ``FOLDJET_OFF=overlap``.
+    """
+    from foldjet.design.generation.driver import switched_off
+
+    if switched_off("overlap"):
+        return contextlib.nullcontext()
+    from foldjet.design.rfd4_overlap import overlapped_host_work  # noqa: PLC0415
+
+    return overlapped_host_work()
