@@ -741,7 +741,8 @@ def hbond(
     Criteria (biotite's): hydrogen-acceptor distance <= ``cutoff_dist`` and the angle
     donor-hydrogen-acceptor above ``cutoff_angle`` degrees.  ``atoms`` is an AtomArray (one model,
     ``coord`` ``[N, 3]``) with ``element`` and, preferably, ``bonds`` (without bonds, hydrogens within
-    1.5 A in the same residue number are taken as bonded).  Rows come in the reference order
+    1.5 A in the same residue, ``same_residue="residue"`` (biotite 2.0) or ``"res_id"`` (1.x: equal
+    residue number), are taken as bonded).  Rows come in the reference order
     (per selection combination, acceptor-major).
     """
     nt = threads or default_threads()
