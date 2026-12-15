@@ -117,6 +117,8 @@ class AtomArrayPlus(AtomArray):
         """Names of the annotations (``n_body`` 0 = system, 1 = per atom, None = per atom)."""
         if n_body == 0:
             return list(self._system)
+        if n_body == "all":
+            return [*self._system, *self._annot]
         if n_body in (None, 1):
             return list(self._annot)
         message = f"{n_body}-body annotations are not implemented"

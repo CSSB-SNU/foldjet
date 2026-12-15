@@ -350,3 +350,34 @@ def stereogenic_bond_atoms(a: Any) -> np.ndarray:  # noqa: ANN401
             if np.any((neighbours == right) & (types == 2)):  # BondType.DOUBLE
                 mask[[left, right]] = True
     return mask
+
+
+@_register_lazy_annotator("chem_comp_type")
+def chem_comp_type(a: Any) -> np.ndarray:  # noqa: ANN401
+    """CCD component type of each atom's residue (``OTHER`` when the residue is not in the CCD)."""
+    from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
+
+    starts = a.get_residue_starts(add_exclusive_stop=True)
+    sizes = np.diff(starts)
+    types = np.empty(len(sizes), dtype=f"<U{K.MAX_CHEM_TYPE_LENGTH}")
+    cache: dict[str, str] = {}
+    for i, s in enumerate(starts[:-1]):
+        name = str(a.res_name[s])
+        if name not in cache:
+            try:
+                cache[name] = get_chem_comp_type(name)
+            except KeyError:
+                cache[name] = "OTHER"
+        types[i] = cache[name]
+    return np.repeat(types, sizes)
+
+
+def _unimplemented(name: str) -> None:
+    @_register_lazy_annotator(name)
+    def gen(a: Any) -> np.ndarray:  # noqa: ANN401, ARG001
+        message = f"annotation generator {name!r} has no native implementation yet"
+        raise NotImplementedError(message)
+
+
+for _n in ("is_carbohydrate", "within_chain_source_res_idx"):
+    _unimplemented(_n)

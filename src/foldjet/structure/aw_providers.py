@@ -7,6 +7,7 @@ under the two packages is a stub (raises when called). Implementations live in t
 
 from __future__ import annotations
 
+import importlib
 from enum import IntEnum
 from typing import Any
 
@@ -113,7 +114,7 @@ def get_segments(array: Any) -> np.ndarray:  # noqa: ANN401
 @provide("atomworks.io.utils.selection")
 def _selection() -> dict[str, Any]:
     return {"get_residue_starts": get_residue_starts, "get_segments": get_segments,
-            "get_annotation_categories": lambda a, n_body=1: a.get_annotation_categories(n_body) if n_body != 1 else a.get_annotation_categories()}
+            "get_annotation_categories": _categories}
 
 
 @provide("atomworks.io.utils.scatter")
@@ -128,6 +129,8 @@ def _structure_ns() -> dict[str, Any]:
 
     return {
         "superimpose": superimpose,
+        "info": importlib.import_module("biotite.structure.info"),
+        "bonds": importlib.import_module("biotite.structure.bonds"),
         "AffineTransformation": AffineTransformation,
         "AtomArray": A.AtomArray,
         "BondList": A.BondList,
@@ -179,7 +182,7 @@ def _aap() -> dict[str, Any]:
     from foldjet.structure import plus as P  # noqa: PLC0415
 
     return {"AtomArrayPlus": P.AtomArrayPlus, "as_atom_array_plus": P.as_atom_array_plus,
-            "has_annotation": P.has_annotation}
+            "has_annotation": P.has_annotation, **_aw_plus_funcs()}
 
 
 def _conditions_ns() -> dict[str, Any]:
@@ -237,5 +240,35 @@ def _funcs(*names: str):  # noqa: ANN202
 provide("atomworks.ml.transforms.atom_array")(_funcs("add_global_token_id_annotation", "add_global_atom_id_annotation"))
 provide("atomworks.io.transforms.atom_array")(_funcs("add_iid_annotations"))
 provide("atomworks.ml.transforms.af3_reference_molecule")(_funcs("_encode_atom_names_like_af3"))
-provide("atomworks.ml.transforms.filters")(_funcs("polymer_terminal_oxygen_mask"))
+provide("atomworks.ml.transforms.filters")(_funcs("polymer_terminal_oxygen_mask", "remove_protein_terminal_oxygen", "remove_nucleic_acid_terminal_oxygen"))
+provide("atomworks.ml.utils.condition")(_funcs("default_annotations_and_conditions_from_registry"))
 provide("atomworks.ml.transforms.encoding")(_funcs("atom_array_to_encoded_resnames", "atom_array_from_encoding"))
+
+provide("atomworks.io.template")(_funcs("get_empty_ccd_template"))
+
+
+def _categories(array: Any, n_body: Any = 1) -> list[str]:  # noqa: ANN401
+    """Annotation names of ``array`` at one body order (plain arrays have only 1-body ones)."""
+    if hasattr(array, "_system"):
+        return array.get_annotation_categories(n_body)
+    return array.get_annotation_categories() if n_body in (1, "all", None) else []
+
+
+def _aw_plus_funcs() -> dict[str, Any]:
+    from foldjet.structure import aw_funcs as M  # noqa: PLC0415
+
+    return {n: getattr(M, n) for n in ("insert_atoms", "concatenate_any", "concatenate_atom_array_plus")}
+
+
+@provide("biotite.structure.info")
+def _info() -> dict[str, Any]:
+    from foldjet.structure import aw_funcs as M  # noqa: PLC0415
+
+    return {"standardize_order": M.standardize_order}
+
+
+@provide("biotite.structure.bonds")
+def _bonds_ns() -> dict[str, Any]:
+    from foldjet.structure import aw_funcs as M  # noqa: PLC0415
+
+    return {**_structure_ns(), "connect_via_residue_names": M.connect_via_residue_names}

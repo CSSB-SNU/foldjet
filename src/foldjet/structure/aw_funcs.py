@@ -200,3 +200,254 @@ def atom_array_from_encoding(  # noqa: PLR0913
             message = f"Annotation `{name}` has incorrect shape: {value.shape}. Expected [n_atom] ({n_atom}) or [n_res] ({n_res})."
             raise ValueError(message)
     return out
+
+
+def _templates() -> dict[str, dict]:
+    global _TEMPLATES  # noqa: PLW0603
+    if _TEMPLATES is None:
+        import pickle  # noqa: PLC0415
+        from pathlib import Path  # noqa: PLC0415
+
+        _TEMPLATES = pickle.loads(Path(__file__).with_name("aw_templates.pkl").read_bytes())  # noqa: S301 - package data
+    return _TEMPLATES
+
+
+_TEMPLATES: dict[str, dict] | None = None
+
+
+def get_empty_ccd_template(ccd_code: str, *, ccd_mirror_path: Any = None, hydrogen_policy: str = "remove",  # noqa: ANN401
+                           extra_field_specs: Any = None, **res_wise: Any) -> Any:  # noqa: ANN401
+    """The CCD component ``ccd_code`` without coordinates (NaN), hydrogens removed, plus residue-wise annotations.
+
+    Served from ``aw_templates.pkl`` (the RFD4 vocabulary); any other code raises.
+    """
+    from foldjet.structure.atomarray import AtomArray, BondList  # noqa: PLC0415
+
+    if hydrogen_policy != "remove" or extra_field_specs:
+        message = "native CCD templates: only hydrogen_policy='remove' without extra field specs"
+        raise NotImplementedError(message)
+    entry = _templates().get(ccd_code)
+    if entry is None:
+        message = f"no native CCD template for {ccd_code!r} (aw_templates.pkl holds the RFD4 vocabulary)"
+        raise NotImplementedError(message)
+    out = AtomArray(entry["n"])
+    out.coord = entry["coord"]
+    for name, value in entry["annot"].items():
+        out.set_annotation(name, value.copy())
+    if entry["bonds"] is not None:
+        out.bonds = BondList(entry["n"], entry["bonds"].copy())
+    for name, value in res_wise.items():
+        if value is not None:
+            out.set_annotation(name, np.full(entry["n"], value))
+    return out
+
+
+def remove_protein_terminal_oxygen(array: Any) -> Any:  # noqa: ANN401
+    return array[~(polymer_terminal_oxygen_mask(array) & (array.atom_name == "OXT"))]
+
+
+def remove_nucleic_acid_terminal_oxygen(array: Any) -> Any:  # noqa: ANN401
+    return array[~(polymer_terminal_oxygen_mask(array) & (array.atom_name == "OP3"))]
+
+
+def default_annotations_and_conditions_from_registry(array: Any, annotations: Any) -> Any:  # noqa: ANN401
+    """``array`` as an AtomArrayPlus with each named annotation generated (a failing one is skipped with a warning)."""
+    import warnings  # noqa: PLC0415
+
+    from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+    from foldjet.structure.plus import as_atom_array_plus  # noqa: PLC0415
+
+    array = as_atom_array_plus(array)
+    for name in annotations:
+        try:
+            ensure_annotations(array, name)
+        except ValueError as e:
+            warnings.warn(f"Failed to generate annotation '{name}': {e}; skipping.", stacklevel=2)
+    return array
+
+
+def _fill_missing_standard(arrays: list[Any]) -> list[Any]:
+    from foldjet.structure.plus import STANDARD_ANNOTATIONS  # noqa: PLC0415
+
+    present = set().union(*(set(a.get_annotation_categories()) for a in arrays))
+    filled = [a.copy() for a in arrays]
+    for cls in STANDARD_ANNOTATIONS:
+        if cls.n_body != 1:
+            continue
+        names = present.intersection((cls.full_name, *cls.aliases))
+        if not names:
+            continue
+        for a in filled:
+            value = cls.annotation(a, default="generate")
+            for alias in names - {cls.full_name}:
+                a.set_annotation(alias, value)
+            cls.set_annotation(a, value)
+    return filled
+
+
+def concatenate_atom_array_plus(arrays: list[Any], *, on_annotation_mismatch_policy: str = "raise",
+                                fill_missing_standard_annotations: bool = False) -> Any:  # noqa: ANN401
+    """Concatenate arrays as an AtomArrayPlus; annotations not on every array raise / warn / are dropped."""
+    import warnings  # noqa: PLC0415
+
+    from foldjet.structure.atomarray import concatenate  # noqa: PLC0415
+    from foldjet.structure.plus import as_atom_array_plus  # noqa: PLC0415
+
+    if on_annotation_mismatch_policy not in {"raise", "warn", "drop"}:
+        message = f"Invalid on_annotation_mismatch_policy {on_annotation_mismatch_policy!r}"
+        raise ValueError(message)
+    plus = [as_atom_array_plus(a) for a in arrays]
+    if fill_missing_standard_annotations:
+        plus = _fill_missing_standard(plus)
+    cats = [list(a.get_annotation_categories()) for a in plus]
+    common = set.intersection(*(set(c) for c in cats))
+    mismatched = set().union(*(set(c) for c in cats)) - common
+    if mismatched:
+        text = f"Annotation mismatch across inputs: 1D annotations {sorted(mismatched)}"
+        if on_annotation_mismatch_policy == "raise":
+            raise ValueError(text)
+        if on_annotation_mismatch_policy == "warn":
+            warnings.warn(f"{text}; dropping them.", UserWarning, stacklevel=2)
+        trimmed = []
+        for a in plus:
+            b = a.copy()
+            for name in set(b.get_annotation_categories()) - common:
+                b.del_annotation(name)
+            trimmed.append(b)
+        plus = trimmed
+    out = as_atom_array_plus(concatenate(plus))
+    merged: dict[str, np.ndarray] = {}
+    for a in plus:
+        for name, value in a._system.items():  # noqa: SLF001
+            if name in merged and not np.array_equal(merged[name], value):
+                message = f"Cannot concatenate conflicting system annotation '{name}'."
+                raise ValueError(message)
+            merged[name] = np.copy(value)
+    out._system.update(merged)  # noqa: SLF001
+    return out
+
+
+def concatenate_any(arrays: list[Any], *, on_annotation_mismatch_policy: str = "raise",
+                    fill_missing_standard_annotations: bool = False) -> Any:  # noqa: ANN401
+    if not arrays:
+        message = "Input list is empty."
+        raise ValueError(message)
+    from foldjet.structure.atomarray import concatenate  # noqa: PLC0415
+    from foldjet.structure.plus import AtomArrayPlus  # noqa: PLC0415
+
+    if any(isinstance(a, AtomArrayPlus) for a in arrays):
+        return concatenate_atom_array_plus(arrays, on_annotation_mismatch_policy=on_annotation_mismatch_policy,
+                                           fill_missing_standard_annotations=fill_missing_standard_annotations)
+    return concatenate(arrays)
+
+
+def insert_atoms(arr: Any, new_atoms: Any, insert_positions: Any, *, on_annotation_mismatch_policy: str = "raise",  # noqa: ANN401
+                 fill_missing_standard_annotations: bool = False) -> Any:  # noqa: ANN401
+    """Insert ``new_atoms`` (list of arrays or one block) before ``insert_positions`` of ``arr``."""
+    if not isinstance(new_atoms, list) and not hasattr(new_atoms, "coord"):
+        message = "new_atoms must be a list of atoms/arrays or an AtomArray block"
+        raise TypeError(message)
+    positions = np.asarray(insert_positions)
+    if positions.ndim != 1 or positions.size != len(new_atoms):
+        message = "insert_positions must be one-dimensional with one entry per list item or block atom"
+        raise ValueError(message)
+    if np.any((positions < 0) | (positions > len(arr))):
+        message = "insert_positions must be between 0 and len(arr), inclusive"
+        raise ValueError(message)
+    positions = positions.astype(np.intp, copy=False)
+    if isinstance(new_atoms, list):
+        positions = np.repeat(positions, [len(a) for a in new_atoms])
+        arrays = [arr, *new_atoms]
+    else:
+        arrays = [arr, new_atoms]
+    whole = concatenate_any(arrays, on_annotation_mismatch_policy=on_annotation_mismatch_policy,
+                            fill_missing_standard_annotations=fill_missing_standard_annotations)
+    slots = np.concatenate((2 * np.arange(len(arr)) + 1, 2 * positions))
+    return whole[np.argsort(slots, kind="stable")]
+
+
+@__import__("functools").lru_cache(maxsize=4096)
+def _ccd_atom_order(code: str) -> tuple[str, ...]:
+    from foldjet.structure.aw_ccd import ccd_index  # noqa: PLC0415
+
+    block = ccd_index().block(code)
+    return tuple(block.strings("chem_comp_atom", "atom_id"))
+
+
+def standardize_order(atoms: Any) -> np.ndarray:  # noqa: ANN401
+    """Index array reordering the atoms of each residue to the CCD atom order (extras stay last)."""
+    starts = atoms.get_residue_starts(add_exclusive_stop=True)
+    out = np.empty(len(atoms), dtype=int)
+    for s, e in zip(starts[:-1], starts[1:], strict=True):
+        names = list(atoms.atom_name[s:e])
+        if len(set(names)) != len(names):
+            message = "Residue has duplicate atom names"
+            raise ValueError(message)
+        ref = {n: i for i, n in enumerate(_ccd_atom_order(str(atoms.res_name[s])))}
+        rank = [ref.get(n, len(ref)) for n in names]
+        out[s:e] = s + np.argsort(rank, kind="stable")
+    return out
+
+
+_BOND_ORDER = {("SING", "N"): 1, ("DOUB", "N"): 2, ("TRIP", "N"): 3, ("QUAD", "N"): 4,
+               ("SING", "Y"): 5, ("DOUB", "Y"): 6, ("TRIP", "Y"): 7}  # biotite BondType numbering
+
+
+@__import__("functools").lru_cache(maxsize=4096)
+def _bonds_in_residue(code: str) -> dict[tuple[str, str], int]:
+    from foldjet.structure.aw_ccd import ccd_index  # noqa: PLC0415
+
+    index = ccd_index()
+    if code not in index:
+        return {}
+    block = index.block(code)
+    if not block.has("chem_comp_bond", "atom_id_1"):
+        return {}
+    a1 = block.strings("chem_comp_bond", "atom_id_1")
+    a2 = block.strings("chem_comp_bond", "atom_id_2")
+    order = block.strings("chem_comp_bond", "value_order")
+    arom = block.strings("chem_comp_bond", "pdbx_aromatic_flag")
+    return {(x, y): _BOND_ORDER.get((o.upper(), f.upper()), 0) for x, y, o, f in zip(a1, a2, order, arom, strict=True)}
+
+
+def connect_via_residue_names(atoms: Any, inter_residue: bool = True, custom_bond_dict: Any = None) -> Any:  # noqa: ANN401, FBT001, FBT002
+    """Bonds of each residue from the CCD (and, optionally, peptide / phosphodiester links between neighbours)."""
+    from foldjet.structure.atomarray import BondList  # noqa: PLC0415
+    from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
+
+    if custom_bond_dict is not None:
+        message = "custom_bond_dict is not native yet"
+        raise NotImplementedError(message)
+    starts = atoms.get_residue_starts(add_exclusive_stop=True)
+    rows: list[tuple[int, int, int]] = []
+    names = atoms.atom_name
+    for i in range(len(starts) - 1):
+        s, e = int(starts[i]), int(starts[i + 1])
+        local = names[s:e]
+        for (n1, n2), bt in _bonds_in_residue(str(atoms.res_name[s])).items():
+            for a in np.flatnonzero(local == n1):
+                for b in np.flatnonzero(local == n2):
+                    rows.append((s + int(a), s + int(b), bt))  # noqa: PERF401
+    bonds = BondList(len(atoms), np.array(rows, dtype=np.int64).reshape(-1, 3))
+    if not inter_residue:
+        return bonds
+    inter: list[tuple[int, int, int]] = []
+    for i in range(len(starts) - 2):
+        s, n, after = int(starts[i]), int(starts[i + 1]), int(starts[i + 2])
+        if atoms.chain_id[n] != atoms.chain_id[s] or atoms.res_id[n] - atoms.res_id[s] > 1:
+            continue
+        cur, nxt = get_chem_comp_type(str(atoms.res_name[s])), get_chem_comp_type(str(atoms.res_name[n]))
+        pep = ("PEPTIDE LINKING", "L-PEPTIDE LINKING", "D-PEPTIDE LINKING")
+        nuc = ("RNA LINKING", "DNA LINKING")
+        if cur in pep and nxt in pep:
+            c_name, n_name = "C", "N"
+        elif cur in nuc and nxt in nuc:
+            c_name, n_name = "O3'", "P"
+        else:
+            continue
+        ci = s + np.flatnonzero(names[s:n] == c_name)
+        ni = n + np.flatnonzero(names[n:after] == n_name)
+        if len(ci) == 0 or len(ni) == 0:
+            continue
+        inter.append((int(ci[0]), int(ni[0]), 1))
+    return bonds.merge(BondList(len(atoms), np.array(inter, dtype=np.int64).reshape(-1, 3)))
