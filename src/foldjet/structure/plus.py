@@ -94,12 +94,34 @@ def _apply_group_wise(groups: np.ndarray, data: np.ndarray, func: Callable) -> n
     return np.asarray([func(np.asarray(data)[inverse == k]) for k in range(len(uniq))])
 
 
+class AnnotationList2D:
+    """Atom pairs with one value each (two-body annotation): ``pairs`` ``[K, 2]`` int, ``values`` ``[K]``."""
+
+    def __init__(self, n_atoms: int, pairs: np.ndarray, values: np.ndarray) -> None:
+        self.n_atoms = int(n_atoms)
+        self.pairs = np.asarray(pairs).reshape(-1, 2)
+        self.values = np.asarray(values)
+
+    def __repr__(self) -> str:
+        return f"AnnotationList2D(n_atoms={self.n_atoms}, pairs={self.pairs}, values={self.values})"
+
+    def remap(self, index: object, n_atoms: int) -> AnnotationList2D:
+        """The pairs among the atoms kept by ``index`` (indices renumbered), the others dropped."""
+        kept = np.arange(self.n_atoms)[index]
+        new = np.full(self.n_atoms, -1, np.int64)
+        new[kept] = np.arange(len(kept))
+        a, b = new[self.pairs[:, 0]], new[self.pairs[:, 1]]
+        keep = (a >= 0) & (b >= 0)
+        return AnnotationList2D(n_atoms, np.column_stack([a[keep], b[keep]]).astype(self.pairs.dtype), self.values[keep])
+
+
 class AtomArrayPlus(AtomArray):
     """An :class:`AtomArray` with system (0-body) annotations and 1-body annotations kept apart."""
 
     def __init__(self, length: int) -> None:
         super().__init__(length)
         object.__setattr__(self, "_system", {})
+        object.__setattr__(self, "_annot2d", {})
 
     def copy(self) -> AtomArrayPlus:
         """Deep copy."""
@@ -110,6 +132,7 @@ class AtomArrayPlus(AtomArray):
         out._annot.update(base._annot)  # noqa: SLF001
         object.__setattr__(out, "bonds", base.bonds)
         object.__setattr__(out, "box", base.box)
+        out._annot2d.update({k: AnnotationList2D(v.n_atoms, v.pairs.copy(), v.values.copy()) for k, v in self._annot2d.items()})
         out._system.update({k: np.array(v, copy=True) for k, v in self._system.items()})
         return out
 
@@ -121,6 +144,7 @@ class AtomArrayPlus(AtomArray):
         out._annot.update(base._annot)
         object.__setattr__(out, "bonds", base.bonds)
         object.__setattr__(out, "box", base.box)
+        out._annot2d.update({k: v.remap(index, len(base)) for k, v in self._annot2d.items()})
         out._system.update({k: np.array(v, copy=True) for k, v in self._system.items()})
         return out
 
@@ -132,8 +156,8 @@ class AtomArrayPlus(AtomArray):
             return [*self._system, *self._annot]
         if n_body in (None, 1):
             return list(self._annot)
-        if n_body == 2:  # two-body annotations are never stored on these arrays; writing one raises
-            return []
+        if n_body == 2:
+            return list(self._annot2d)
         message = f"{n_body}-body annotations are not implemented"
         raise NotImplementedError(message)
 
@@ -143,6 +167,8 @@ class AtomArrayPlus(AtomArray):
             return self._system[name]
         if n_body in (None, 1):
             return self._annot[name]
+        if n_body == 2:
+            return self._annot2d[name]
         message = f"{n_body}-body annotations are not implemented"
         raise NotImplementedError(message)
 
@@ -152,14 +178,24 @@ class AtomArrayPlus(AtomArray):
             self._system[name] = np.asarray(values)
         elif n_body in (None, 1):
             super().set_annotation(name, values)
+        elif n_body == 2:
+            self._annot2d[name] = values
         else:
             message = f"{n_body}-body annotations are not implemented"
             raise NotImplementedError(message)
+
+    def get_annotation_2d_categories(self) -> list[str]:
+        return list(self._annot2d)
+
+    def get_annotation_2d(self, name: str) -> AnnotationList2D:
+        return self._annot2d[name]
 
     def del_annotation(self, name: str, n_body: int | None = None) -> None:  # type: ignore[override]
         """Remove an annotation."""
         if n_body == 0:
             del self._system[name]
+        elif n_body == 2:
+            del self._annot2d[name]
         else:
             super().del_annotation(name)
 
