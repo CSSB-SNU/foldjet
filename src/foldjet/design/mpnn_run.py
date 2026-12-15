@@ -371,23 +371,6 @@ def run_score(  # noqa: PLR0913
     }
 
 
-def fast_exit() -> None:
-    """End the process now, after the summary is out: skips the interpreter's teardown (the CUDA
-    context, module and thread clean-up, a few tenths of a second per run).
-
-    Only on the real stdout (not under a test runner) and not with ``FJ_FAST_EXIT=0``; every file
-    of the run is written and closed by then (:func:`run_sample` / :func:`run_score` join their writer).
-    """
-    import os  # noqa: PLC0415
-    import sys  # noqa: PLC0415
-
-    if sys.stdout is not sys.__stdout__ or os.environ.get("FJ_FAST_EXIT", "1") == "0":
-        return
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(0)
-
-
 def dumps(report: dict[str, object]) -> str:
     """The run summary as the JSON the command prints."""
     return json.dumps(report, indent=2, default=str)

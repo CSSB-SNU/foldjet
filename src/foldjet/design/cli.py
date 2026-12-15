@@ -335,7 +335,6 @@ def score_command(
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         click.echo(mpnn_run.dumps(report))
-        mpnn_run.fast_exit()
         return 0
     structure = structures[0]
     try:
@@ -553,7 +552,6 @@ def sample_command(
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         click.echo(mpnn_run.dumps(report))
-        mpnn_run.fast_exit()
         return 0
     structure = structures[0]
     try:
