@@ -2690,6 +2690,67 @@ def item_scoped_rng() -> Iterator[None]:
             cls.__getitem__ = inner
 
 
+def _step_checkpoints(output: Any) -> list[str]:
+    """The checkpoint files the steps of a configured run will load, in step order (from its ``steps.yaml``)."""
+    import pathlib  # noqa: PLC0415
+
+    import yaml  # noqa: PLC0415
+
+    root = pathlib.Path(output)
+    found: list[str] = []
+    try:
+        steps = yaml.safe_load((root / "steps.yaml").read_text())["steps"]
+        for step in steps:
+            config = yaml.safe_load((root / step["config_file"]).read_text()) or {}
+            listed = [config.get("checkpoint")]
+            override = config.get("override") or {}
+            for entry in ((override.get("checkpoints") or {}).get("checkpoint_list") or []):
+                listed.append(((entry or {}).get("checkpoint") or {}).get("path"))
+            found += [str(p) for p in listed if p and str(p).endswith((".ckpt", ".pt")) and pathlib.Path(str(p)).is_file()]
+    except Exception:  # noqa: BLE001 -- a read-ahead is a hint: no manifest, no read-ahead
+        return []
+    return list(dict.fromkeys(found))
+
+
+@contextlib.contextmanager
+def checkpoint_read_ahead() -> Iterator[None]:
+    """Read every step's checkpoint file into the page cache while the first step runs.
+
+    A step builds its model from a checkpoint it reads when it starts (3.2 s of the folding step's
+    first seconds with the file cold, 100 designs), while the GPU waits. The command's later
+    checkpoints are read here on a thread (plain reads: no GIL, no unpickling, nothing the model
+    sees) during the earlier steps. ``FOLDJET_OFF=readahead`` leaves it.
+    """
+    from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if switched_off("readahead") or not hasattr(cli, "execute_command"):
+        yield
+        return
+    execute = cli.execute_command
+
+    def read_all(paths: list[str]) -> None:
+        for path in paths:
+            with open(path, "rb", buffering=0) as handle:
+                while handle.read(16 << 20):
+                    pass
+
+    def execute_command(args: Any) -> Any:  # noqa: ANN401
+        import threading  # noqa: PLC0415
+
+        paths = _step_checkpoints(args.output)
+        if paths:
+            threading.Thread(target=read_all, args=(paths,), daemon=True, name="foldjet-read-ahead").start()
+        return execute(args)
+
+    cli.execute_command = execute_command
+    try:
+        yield
+    finally:
+        cli.execute_command = execute
+
+
 @contextlib.contextmanager
 def connected_models(
     *,
@@ -2722,6 +2783,7 @@ def connected_models(
         chosen_workers(workers),
         background_writers(),
         item_scoped_rng(),
+        checkpoint_read_ahead(),
         early_analysis(),
         seeded_sampler_noise(),
         batched_inverse_folding(),

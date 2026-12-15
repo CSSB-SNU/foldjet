@@ -1,7 +1,8 @@
 """Where is the host while the GPU is idle?  usage: idle_sites.py RUN.jsonl RUN.samp RUN.smi LABEL [TOPN]
 Stack samples (stamp.py sampler, 50 ms) joined to nvidia-smi samples (100 ms): per stage window, the main thread's
 innermost frames counted over samples whose nearest smi sample reads util <= 5 %."""
-import collections, datetime, json, sys
+import collections, datetime, json, os, re, sys
+GROUP = re.compile(os.environ["GROUP"]) if os.environ.get("GROUP") else None
 
 jl, samp, smi, label = sys.argv[1:5]
 top = int(sys.argv[5]) if len(sys.argv) > 5 else 15
@@ -47,7 +48,12 @@ for name, a, b in windows:
         w = (100 - util[i][1]) / 100
         if w > 0:
             n += w
-            cnt[" < ".join(r["th"]["M"][:depth])] += w
+            stack = r["th"]["M"]
+            if GROUP:
+                hit = [m.group(0) for fr in stack for m in [GROUP.search(fr)] if m]
+                cnt[hit[0] if hit else "other"] += w  # the innermost frame that matches
+            else:
+                cnt[" < ".join(stack[:depth])] += w
     print(f"{name}: window {b-a:.1f}s, main samples {tot}, with GPU idle {n}")
     for k, v in cnt.most_common(top):
         print(f"  {v*0.05:6.1f}s  {k}")
