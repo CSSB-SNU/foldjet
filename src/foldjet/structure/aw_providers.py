@@ -200,7 +200,9 @@ def _encdef() -> dict[str, Any]:
 def _ccd() -> dict[str, Any]:
     from foldjet.structure import aw_ccd  # noqa: PLC0415
 
-    return {"get_chem_comp_type": aw_ccd.get_chem_comp_type}
+    from foldjet.structure import aw_funcs  # noqa: PLC0415
+
+    return {"get_chem_comp_type": aw_ccd.get_chem_comp_type, "get_polymerization_atoms": aw_funcs.get_polymerization_atoms}
 
 
 @provide("atomworks.io.config")
@@ -217,3 +219,19 @@ def _io_utils() -> dict[str, Any]:
 
     return {"CIF_LIKE_EXTENSIONS": M.CIF_LIKE_EXTENSIONS, "CIFWriteConfig": M.CIFWriteConfig,
             "to_cif_file": W.to_cif_file, "to_cif_string": lambda *a, **k: W.to_cif_text(*a, **k).decode()}
+
+
+def _funcs(*names: str):  # noqa: ANN202
+    def ns() -> dict[str, Any]:
+        from foldjet.structure import aw_funcs as M  # noqa: PLC0415
+
+        return {n: getattr(M, n) for n in names}
+
+    return ns
+
+
+provide("atomworks.ml.transforms.atom_array")(_funcs("add_global_token_id_annotation", "add_global_atom_id_annotation"))
+provide("atomworks.io.transforms.atom_array")(_funcs("add_iid_annotations"))
+provide("atomworks.ml.transforms.af3_reference_molecule")(_funcs("_encode_atom_names_like_af3"))
+provide("atomworks.ml.transforms.filters")(_funcs("polymer_terminal_oxygen_mask"))
+provide("atomworks.ml.transforms.encoding")(_funcs("atom_array_to_encoded_resnames"))
