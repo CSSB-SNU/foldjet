@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from foldjet.design.inputs import Backbone
+from foldjet.design.inputs import Backbone, Options
 
 import numpy as np
 
@@ -287,7 +287,18 @@ def run_score(  # noqa: PLR0913
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
-    reading = Readahead(paths, workers=_workers(read_workers), prepare=_ligand_hook(checkpoint))
+    ligand = _ligand_hook(checkpoint)
+    draws = mpnn_batch.prepare_score_orders(
+        [b.name for b in backbones], seed=seed, chains=chains, orders=orders,
+        skip={b.name for b in backbones if b.options != Options()},
+    )
+
+    def prepare(index: int, structure: object) -> None:
+        if ligand is not None:
+            ligand(index, structure)
+        draws(index, structure)
+
+    reading = Readahead(paths, workers=_workers(read_workers), prepare=prepare)
     loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
     loaded = time.perf_counter() - loading

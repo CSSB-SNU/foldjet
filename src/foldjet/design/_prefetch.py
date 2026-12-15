@@ -162,7 +162,7 @@ class Readahead:
         self,
         paths: Sequence[str | Path],
         workers: int = 2,
-        prepare: Callable[[Structure], None] | None = None,
+        prepare: Callable[[int, Structure], None] | None = None,
     ) -> None:
         self.paths = [Path(p) for p in paths]
         self._prepare = prepare
@@ -194,7 +194,7 @@ class Readahead:
                 os.close(fd)
             for index in range(w, len(self.paths), workers):
                 try:
-                    _send(write_end, ("ok", self._read(self.paths[index])))
+                    _send(write_end, ("ok", self._read(index)))
                 except Exception as error:  # noqa: BLE001  (reported per file)
                     _send(write_end, ("error", f"{type(error).__name__}: {error}"))
             status = 0
@@ -203,10 +203,10 @@ class Readahead:
         finally:
             os._exit(status)
 
-    def _read(self, path: Path) -> Structure:
-        structure = read_backbone(path)
+    def _read(self, index: int) -> Structure:
+        structure = read_backbone(self.paths[index])
         if self._prepare is not None:
-            self._prepare(structure)  # per-backbone host work done in the helper, not the parent
+            self._prepare(index, structure)  # per-backbone host work done in the helper, not the parent
         return structure
 
     @staticmethod
@@ -232,7 +232,7 @@ class Readahead:
                     message = _receive(self._pipes[index % len(self._pipes)])
                 if message is None:  # no helper, or a helper that died: read it here
                     try:
-                        yield index, self._read(path)
+                        yield index, self._read(index)
                     except Exception as error:  # noqa: BLE001
                         yield index, ReadError(f"{type(error).__name__}: {error}")
                 elif message[0] == "ok":

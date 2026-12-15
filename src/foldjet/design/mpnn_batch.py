@@ -175,10 +175,47 @@ def prepare_ligand_atoms(count: int) -> Callable[[Structure], None]:
     model's context size is ``count`` and the structure arrives unchanged.
     """
 
-    def prepare(structure: Structure) -> None:
+    def prepare(index: int, structure: Structure) -> None:  # noqa: ARG001
         if len(structure.ligand_types):
             neighbours = ligand_neighbours(bucketed(structure, BUCKET), count)
             object.__setattr__(structure, "ligand_atoms_ready", (count, neighbours))
+
+    return prepare
+
+
+def prepare_score_orders(
+    names: list[str],
+    *,
+    seed: int,
+    chains: tuple[str, ...],
+    orders: int,
+    skip: set[str],
+) -> Callable[[int, Structure], None]:
+    """A reader-helper hook drawing each backbone's decoding orders (``score_many`` with its default options).
+
+    Backbone ``names[i]`` draws from :func:`backbone_seed`, as :func:`score_many` does itself; names in
+    ``skip`` (those with options of their own) are left to it. The draws are identical wherever they are
+    made, so the output does not depend on this hook running.
+    """
+
+    def prepare(index: int, structure: Structure) -> None:
+        name = names[index]
+        if name in skip:
+            return
+        counted = counted_positions(structure, chains)
+        padded = len(bucketed(structure, BUCKET).sequence)
+        drawn = _padded_tail(
+            decoding_orders(torch.as_tensor(counted), orders, backbone_seed(seed, name)),
+            len(structure.sequence),
+            padded,
+        )
+        tokens = encode_sequence(bucketed(structure, BUCKET).sequence, padded)
+        counted_padded = np.pad(counted.astype(np.float32), (0, padded - len(counted)))
+        object.__setattr__(
+            structure,
+            "score_orders_ready",
+            ((seed, tuple(chains), orders, name), counted, drawn, (tokens, counted_padded)),
+        )
 
     return prepare
 
@@ -251,6 +288,7 @@ class _Item:
     key: tuple = ()  # what a group shares: bucket, sequences, temperature, omit (sample); bucket, orders (score)
     num: int = 1  # sequences (sample) or decoding orders (score)
     atoms: tuple | None = None  # (coordinates, types, mask) of the nearest ligand atoms (LigandMPNN)
+    staged: tuple | None = None  # (tokens [P], counted [P] float32) built by a reader helper (score)
 
 
 @dataclass
@@ -756,9 +794,20 @@ def _score_inputs(
         "residue_mask": stacked(lambda s: s.residue_mask, torch.float32),
         "residue_index": stacked(lambda s: s.residue_index),
         "chain_index": stacked(lambda s: s.chain_index),
-        "tokens": up(torch.stack([encode_sequence(i.padded.sequence, padded) for i in full])),
+        "tokens": up(
+            torch.stack(
+                [i.staged[0] if i.staged else encode_sequence(i.padded.sequence, padded) for i in full]
+            )
+        ),
         "counted": up(
-            np.stack([np.pad(i.designable.astype(np.float32), (0, padded - len(i.designable))) for i in full])
+            np.stack(
+                [
+                    i.staged[1]
+                    if i.staged
+                    else np.pad(i.designable.astype(np.float32), (0, padded - len(i.designable)))
+                    for i in full
+                ]
+            )
         ),
         "order": up(torch.stack([i.orders for i in full])),
     }
@@ -863,22 +912,30 @@ def score_many(  # noqa: PLR0913
         if given.redesigned:
             outside = ~_generate.fixed_positions(structure, given.redesigned)
             keep = outside if keep is None else keep | outside
-        counted = counted_positions(
-            structure,
-            scored_chains if given.chains is None else given.chains,
-            fixed=keep,
-        )
         padded = bucketed(structure, BUCKET)
         atoms = _ligand_atoms(model, padded, structure)
-        length = len(structure.sequence)
-        drawn = _padded_tail(
-            decoding_orders(torch.as_tensor(counted), count, item_seed),
-            length,
-            len(padded.sequence),
-        )
+        ready = getattr(structure, "score_orders_ready", None)  # drawn by a reader helper
+        if (
+            ready is not None
+            and given == Options()
+            and ready[0] == (seed, tuple(scored_chains), orders, name)
+        ):
+            counted, drawn, staged = ready[1], ready[2], ready[3]
+        else:
+            staged = None
+            counted = counted_positions(
+                structure,
+                scored_chains if given.chains is None else given.chains,
+                fixed=keep,
+            )
+            drawn = _padded_tail(
+                decoding_orders(torch.as_tensor(counted), count, item_seed),
+                len(structure.sequence),
+                len(padded.sequence),
+            )
         return _Item(
             index, name, item_seed, structure, padded, counted, None, drawn,
-            key=(len(padded.sequence), count), num=count, atoms=atoms,
+            key=(len(padded.sequence), count), num=count, atoms=atoms, staged=staged,
         )  # fmt: skip
 
     def prepare(group: list[_Item], key: tuple) -> dict[str, torch.Tensor]:
