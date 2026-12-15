@@ -221,7 +221,9 @@ class CapturedStep:
         return StepValues(step=step, **self.values)  # type: ignore[arg-type]
 
     # -- running it -------------------------------------------------------------
-    def step(self, stage: Stage, values: StepValues) -> StepRecord:
+    def step(
+        self, stage: Stage, values: StepValues, *, defer: bool = False
+    ) -> StepRecord:
         """Replay the step with ``values``, then build the row from what it wrote.
 
         ``fill_`` is a kernel launch carrying the value in its arguments, so the four
@@ -243,6 +245,7 @@ class CapturedStep:
             total=body.total,
             models=body.models,
             params=self.snapshot,
+            defer=defer,
         )
         self.loop.step_index += 1
         return row

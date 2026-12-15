@@ -834,7 +834,7 @@ def test_the_captured_step_is_kept_by_shape_and_the_step_uses_it():
     rows = []
 
     class _Captured:
-        def step(self, stage, values) -> str:
+        def step(self, stage, values, *, defer=False) -> str:
             rows.append((stage.name, values.soft))
             return "replayed"
 
@@ -887,3 +887,53 @@ def test_the_hallucinate_command_reads_bindcrafts_own_settings():
             design, ["hallucinate", "ef2inv", "--settings", "settings.json"]
         )
         assert wrong.exit_code != 0
+
+
+def test_a_deferred_row_is_the_row_a_synchronous_one_would_be():
+    """``defer`` keeps the numbers on the device and picks the best there; after
+    ``flush`` the log and the best-so-far are the synchronous path's."""
+    values_by_step = [0.9, 0.4, 0.7, 0.4, 0.2]
+    loops = []
+    for defer in (False, True):
+        loop, _, _ = make_loop(DEFAULT_4STAGE)
+        stage = loop.spec.stages[0]
+        for i, value in enumerate(values_by_step):
+            loop.params = torch.full_like(loop.params, float(i))
+            output = ro.Prediction(distogram_logits=torch.zeros(11, 11, 64))
+            loop.record(
+                stage,
+                stage.values(i),
+                output,
+                losses={"con": torch.tensor(value), "plddt": torch.tensor(0.25)},
+                total=torch.tensor(value),
+                models=[0],
+                defer=defer,
+            )
+            loop.step_index += 1
+        loop.flush()
+        loops.append(loop)
+    eager, deferred = loops
+    assert [r.loss for r in deferred.log] == pytest.approx([r.loss for r in eager.log])
+    assert [r.plddt for r in deferred.log] == pytest.approx([0.75] * 5)
+    assert float(deferred.best["loss"]) == pytest.approx(0.2)
+    assert torch.equal(deferred.best["params"], eager.best["params"])
+    assert int(deferred.best["step"]) == eager.best["step"] == 4
+
+
+def test_a_restart_gives_the_next_design_the_first_ones_start_in_the_same_buffer():
+    """``restart`` redraws what is a design's own and writes the parameters in place,
+    so a captured step's buffer (and the graph over it) survives into the next design."""
+    loop, _, _ = make_loop(DEFAULT_4STAGE, seed=7)
+    start = loop.params.clone()
+    buffer = loop.params
+    stage = loop.spec.stages[0]
+    for i in range(3):
+        loop.gradient_step(stage, stage.values(i))
+    assert loop.log
+    loop.params = buffer  # what a capture holds: one buffer written in place
+    loop.restart(7)
+    assert loop.params is buffer
+    assert torch.equal(loop.params, start)
+    assert loop.log == [] and loop.best == {} and loop.step_index == 0
+    loop.restart(8)
+    assert not torch.equal(loop.params, start)

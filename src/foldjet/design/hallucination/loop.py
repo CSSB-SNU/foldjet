@@ -396,7 +396,38 @@ class Hallucination:
         self.graphs: dict[tuple[int, ...], Any] = {}
         self.log: list[StepRecord] = []
         self.best: dict[str, Any] = {}
+        self._pending: list[Any] = []
         self.last: dict[str, Any] = {}
+
+    def restart(self, seed: int | None = None) -> None:
+        """Begin another design against the same target, keeping everything built.
+
+        What a second design of one target must not pay again is the model, the
+        features, the layout and -- by far the largest -- the captured step: those
+        stay. What is a design's own is redrawn: the random stream, the initial
+        parameters (written **in place** into the buffer a capture replays, never
+        rebound), the step counter, the log and the best-so-far. ``seed`` seeds the new
+        stream as ``seed=`` does the constructor's.
+        """
+        self.flush()
+        self.rng = (
+            np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
+        )
+        fresh = initial_sequence(
+            self.binder_len,
+            self.spec,
+            rng=self.rng,
+            bias=self.bias,
+            device=self.device,
+            dtype=self.dtype,
+        )
+        with torch.no_grad():
+            self.params.copy_(fresh)
+        self.step_index = 0
+        self.log = []
+        self.best = {}
+        self.last = {}
+        self._pending = []
 
     @property
     def offset(self) -> Tensor:
@@ -464,8 +495,16 @@ class Hallucination:
         total: Tensor,
         models: Sequence[int],
         params: Tensor | None = None,
+        defer: bool = False,
     ) -> StepRecord:
         """Append one row to the log and update the best-so-far (by ``loss``).
+
+        ``defer``: do not read the row's numbers now. The row is appended with NaN
+        placeholders, the numbers stay on the device, the best-so-far is chosen on the
+        device (``torch.where`` over the same strict ``<``), and :meth:`flush` fills
+        every pending row in one transfer, so a captured step's host never waits for
+        the step it just replayed. :meth:`run_stage`, :meth:`best_plddt` and
+        :meth:`finish` flush; read ``log`` after one of them.
 
         ``params``: the parameters this row's loss was computed from, where they are
         not the loop's current ones -- a captured step updates in place, so by the
@@ -483,6 +522,18 @@ class Hallucination:
         heads = [
             name for name in ("ptm", "iptm") if getattr(output, name, None) is not None
         ]
+        if defer:
+            return self._record_deferred(
+                stage,
+                values,
+                output,
+                losses=losses,
+                total=total,
+                models=models,
+                params=params,
+                names=names,
+                heads=heads,
+            )
         read = _read_scalars(
             [
                 total.detach(),
@@ -519,12 +570,99 @@ class Hallucination:
             self.best = aux
         return row
 
+    def _record_deferred(
+        self,
+        stage: Stage,
+        values: StepValues,
+        output: Predicted,
+        *,
+        losses: Mapping[str, Tensor],
+        total: Tensor,
+        models: Sequence[int],
+        params: Tensor | None,
+        names: list[str],
+        heads: list[str],
+    ) -> StepRecord:
+        """:meth:`record` without a host read: see its ``defer``."""
+        plddt = getattr(output, "plddt", None)
+        nan = float("nan")
+        row = StepRecord(
+            step=self.step_index,
+            stage=stage.name,
+            loss=nan,
+            losses=dict.fromkeys(names, nan),
+            plddt=nan if "plddt" in names else 0.0,
+            ptm=nan if "ptm" in heads else 0.0,
+            i_ptm=nan if "iptm" in heads else 0.0,
+            soft=values.soft,
+            temp=values.temp,
+            hard=values.hard,
+            models=list(models),
+        )
+        vector = torch.stack(
+            [
+                total.detach().reshape(()),
+                *(losses[k].detach().reshape(()) for k in names),
+                *(getattr(output, name).detach().reshape(()) for name in heads),
+            ]
+        ).to(torch.float64)
+        self.log.append(row)
+        self._pending.append((row, vector, names, heads))
+        loss = vector[0]
+        aux = {
+            "loss": loss,
+            "plddt": None if plddt is None else plddt.detach(),
+            "positions": _detached(output, "positions"),
+            "atom_mask": _detached(output, "atom_mask"),
+            "params": (self.params if params is None else params).detach().clone(),
+            "step": torch.tensor(self.step_index, device=loss.device),
+        }
+        self.last = aux
+        best = self.best
+        if not best:
+            self.best = aux
+            return row
+        old = {
+            key: (
+                torch.as_tensor(value, dtype=aux[key].dtype, device=loss.device)
+                if key in ("loss", "step")
+                else value
+            )
+            for key, value in best.items()
+        }
+        better = loss < old["loss"]  # the host path's strict <, on the device
+        self.best = {
+            key: (
+                new
+                if new is None
+                else torch.where(better.reshape((1,) * new.dim()), new, old[key])
+            )
+            for key, new in aux.items()
+        }
+        return row
+
+    def flush(self) -> None:
+        """Fill the rows a deferred :meth:`record` left pending, in one transfer."""
+        pending, self._pending = self._pending, []
+        if not pending:
+            return
+        host = torch.stack([vector for _, vector, _, _ in pending]).tolist()
+        for (row, _, names, heads), numbers in zip(pending, host, strict=True):
+            row.loss = numbers[0]
+            row.losses = dict(zip(names, numbers[1 : 1 + len(names)], strict=True))
+            tail = dict(zip(heads, numbers[1 + len(names) :], strict=True))
+            if "plddt" in row.losses:
+                row.plddt = 1 - row.losses["plddt"]
+            row.ptm = tail.get("ptm", 0.0)
+            row.i_ptm = tail.get("iptm", 0.0)
+
     def clear_best(self) -> None:
         """Forget the best-so-far, as BindCraft does between stages."""
         self.best = {}
 
     def best_plddt(self) -> float:
         """Return the binder pLDDT of the best step, rounded as BindCraft rounds it."""
+        self.flush()
         best = self.best or self.last
         if not best or best.get("plddt") is None:
             return 0.0
@@ -547,7 +685,9 @@ class Hallucination:
             hard=values.hard,
         )
 
-    def gradient_step(self, stage: Stage, values: StepValues) -> StepRecord:
+    def gradient_step(
+        self, stage: Stage, values: StepValues, *, defer: bool = False
+    ) -> StepRecord:
         """Run one forward, one backward and one update.
 
         Upstream draws the parameters with numpy (float64) and updates them outside
@@ -560,7 +700,7 @@ class Hallucination:
         """
         captured = self.graphs.get(tuple(self.params.shape))
         if captured is not None:
-            return captured.step(stage, values)
+            return captured.step(stage, values, defer=defer)
         params = self.params.detach().requires_grad_(requires_grad=True)
         seq = self.sequence(params, values)
         models = self.model_numbers()
@@ -605,7 +745,8 @@ class Hallucination:
             self.run_semigreedy(stage)
             return
         for i in range(stage.iters):
-            self.gradient_step(stage, stage.values(i))
+            self.gradient_step(stage, stage.values(i), defer=True)
+        self.flush()
 
     def predict(self, index: Tensor, *, models: Sequence[int]) -> dict[str, Any]:
         """Fold one discrete sequence the way ColabDesign's ``predict`` does.
@@ -750,6 +891,7 @@ class Hallucination:
         self, stage_plddt: Mapping[str, float], failures: Sequence[str]
     ) -> Trajectory:
         """Build the trajectory record of the best step this run saw."""
+        self.flush()
         best = self.best or self.last
         if not best:
             msg = "no step was run, so there is no trajectory to finish"
