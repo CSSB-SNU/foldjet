@@ -132,7 +132,18 @@ class CifBlock:
         return [d.fj_res_cat_name(self._handle, i).decode() for i in range(d.fj_res_ncats(self._handle))]
 
     def _find(self, category: str) -> int:
-        return lib().fj_res_cat_find(self._handle, category.encode())
+        memo = self.__dict__.setdefault("_find_memo", {})
+        hit = memo.get(category)
+        if hit is None:
+            hit = memo[category] = lib().fj_res_cat_find(self._handle, category.encode())
+        return hit
+
+    def _index(self, category: str) -> dict[str, int]:
+        memo = self.__dict__.setdefault("_index_memo", {})
+        hit = memo.get(category)
+        if hit is None:
+            hit = memo[category] = {x.lower(): i for i, x in enumerate(self.items(category))}
+        return hit
 
     def __contains__(self, category: str) -> bool:
         return self._find(category) >= 0
@@ -163,15 +174,14 @@ class CifBlock:
         c = self._find(category)
         if c < 0:
             raise KeyError(category)
-        names = [x.lower() for x in self.items(category)]
-        i = names.index(item.lower())
+        i = self._index(category)[item.lower()]
         n = C.c_size_t()
         address = d.fj_res_col(self._handle, c, i, C.byref(n))
         return _view_spans(address, n.value)
 
     def has(self, category: str, item: str) -> bool:
         """Whether the category has the item."""
-        return category in self and item.lower() in (x.lower() for x in self.items(category))
+        return category in self and item.lower() in self._index(category)
 
     def _column_ids(self, category: str, item: str) -> tuple[np.ndarray, list[str]]:
         """``(ids, distinct strings)`` of one column in a single native call."""
