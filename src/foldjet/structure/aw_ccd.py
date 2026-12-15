@@ -48,3 +48,11 @@ def get_chem_comp_type(code: str) -> str:
     if code in _STD:
         return _STD[code]
     return ccd_index().chem_comp(code, "type").upper()
+
+
+def default_components_path() -> str | None:
+    """The CCD file the adapter uses (``FOLDJET_CCD_COMPONENTS`` / ``FOLDJET_CCD_CIF`` / a known location)."""
+    for cand in (os.environ.get("FOLDJET_CCD_COMPONENTS"), os.environ.get("FOLDJET_CCD_CIF"), *_CANDIDATES):
+        if cand and Path(cand).expanduser().is_file():
+            return str(Path(cand).expanduser())
+    return None

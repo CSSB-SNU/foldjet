@@ -114,6 +114,13 @@ def install() -> None:
     if _FINDER not in sys.meta_path:
         sys.meta_path.insert(0, _FINDER)
     importlib.import_module("foldjet.structure.aw_providers")
+    from foldjet.structure.aw_ccd import default_components_path  # noqa: PLC0415
+
+    path = default_components_path()
+    if path is not None:
+        import os  # noqa: PLC0415
+
+        os.environ.setdefault("FOLDJET_CCD_COMPONENTS", path)
 
 
 def real_packages_loaded() -> list[str]:

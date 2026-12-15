@@ -113,6 +113,17 @@ class AtomArrayPlus(AtomArray):
         out._system.update({k: np.array(v, copy=True) for k, v in self._system.items()})
         return out
 
+    def __getitem__(self, index: object) -> AtomArrayPlus:
+        base = super().__getitem__(index)
+        out = AtomArrayPlus(len(base))
+        object.__setattr__(out, "coord", base.coord)
+        out._annot.clear()
+        out._annot.update(base._annot)
+        object.__setattr__(out, "bonds", base.bonds)
+        object.__setattr__(out, "box", base.box)
+        out._system.update({k: np.array(v, copy=True) for k, v in self._system.items()})
+        return out
+
     def get_annotation_categories(self, n_body: int | None = None) -> list[str]:  # type: ignore[override]
         """Names of the annotations (``n_body`` 0 = system, 1 = per atom, None = per atom)."""
         if n_body == 0:
@@ -514,3 +525,23 @@ S_SEGMIN, S_SEGMAX = ExpandableSegmentMinLength, ExpandableSegmentMaxLength
 S_ATM = Atomize
 C_SEQ, C_CRD, C_IDX = Sequence, Coordinate, Index
 C_NTR, C_CTR = NTerminus, CTerminus
+
+# registration order of atomworks' own definitions (it fixes the order of saved CIF columns)
+_REG = _Registry.registry
+for _name in ("expsegmin", "expsegmax", "atomize", "sequence", "coordinate", "index", "n-terminus", "c-terminus"):
+    _REG[_name] = _REG.pop(_name)
+del _REG, _name
+
+
+def _standard_annotations(self: AtomArray) -> list:
+    """The registered standard annotations present on the array, in registry order (what the CIF writer saves)."""
+    from foldjet.structure.cif_out import StandardAnnotationValue  # noqa: PLC0415
+
+    out = []
+    for cls in _Registry.registry.values():
+        if cls.n_body in (0, 1) and cls.has_annotation(self):
+            out.append(StandardAnnotationValue(cls.full_name, cls.n_body, cls.annotation(self)))
+    return out
+
+
+AtomArrayPlus.standard_annotations = _standard_annotations  # type: ignore[attr-defined]
