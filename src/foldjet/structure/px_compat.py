@@ -103,8 +103,10 @@ class BondList(_base.BondList):
                 raise ValueError(message)
             self._bonds = rows
             self._remove_redundant_bonds()
+            self._max_bonds_per_atom = self._get_max_bonds_per_atom()
         else:
             self._bonds = np.zeros((0, 3), np.uint32)
+            self._max_bonds_per_atom = 0
 
     # -- internals
     def _remove_redundant_bonds(self) -> None:
@@ -117,7 +119,7 @@ class BondList(_base.BondList):
             first.sort()
             self._bonds = b[first]
 
-    def _max_bonds_per_atom(self) -> int:
+    def _get_max_bonds_per_atom(self) -> int:
         if len(self._bonds) == 0:
             return 0
         return int(np.bincount(self._bonds[:, :2].reshape(-1), minlength=self._atom_count).max())
@@ -126,6 +128,7 @@ class BondList(_base.BondList):
     def copy(self) -> BondList:
         out = BondList(self._atom_count)
         out._bonds = self._bonds.copy()
+        out._max_bonds_per_atom = self._max_bonds_per_atom
         return out
 
     def as_array(self) -> np.ndarray:
@@ -160,7 +163,7 @@ class BondList(_base.BondList):
         return partners, b[hit, 2].astype(np.uint8)
 
     def get_all_bonds(self) -> tuple[np.ndarray, np.ndarray]:
-        width = self._max_bonds_per_atom()
+        width = self._max_bonds_per_atom
         bonds = np.full((self._atom_count, width), -1, np.int32)
         types = np.full((self._atom_count, width), -1, np.int8)
         b = self._bonds
@@ -206,6 +209,7 @@ class BondList(_base.BondList):
             b[hit[0], 2] = int(bond_type)
         else:
             self._bonds = np.append(b, np.array([(i1, i2, int(bond_type))], np.uint32), axis=0)
+            self._max_bonds_per_atom = self._get_max_bonds_per_atom()
 
     def remove_bond(self, atom_index1: int, atom_index2: int) -> None:
         i1 = _positive_index(int(atom_index1), self._atom_count)
@@ -231,6 +235,7 @@ class BondList(_base.BondList):
         merged[len(self._bonds) :, :2] += np.uint32(self._atom_count)
         out = BondList(self._atom_count + bond_list._atom_count)
         out._bonds = merged
+        out._max_bonds_per_atom = max(self._max_bonds_per_atom, bond_list._max_bonds_per_atom)
         return out
 
     def __getitem__(self, index: object) -> object:
@@ -246,6 +251,7 @@ class BondList(_base.BondList):
             b[:, 1] -= offsets[b[:, 1]]
             out = BondList(int(mask.sum()))
             out._bonds = b[keep]
+            out._max_bonds_per_atom = out._get_max_bonds_per_atom()
             return out
         if isinstance(index, np.ndarray) and np.issubdtype(index.dtype, np.integer):
             picked = index
@@ -265,6 +271,7 @@ class BondList(_base.BondList):
         b[:, :2] = np.sort(b[:, :2], axis=1)
         out = BondList(len(picked))
         out._bonds = b
+        out._max_bonds_per_atom = out._get_max_bonds_per_atom()
         return out
 
     def __eq__(self, item: object) -> bool:
@@ -1884,3 +1891,193 @@ class CellList:
         return out[0] if single else out
 
 
+# ---------------------------------------------------------------------------------------------
+# 5. the biotite.* module tree and install()
+# ---------------------------------------------------------------------------------------------
+
+
+class _StubMeta(type):
+    def __call__(cls, *args: object, **kwargs: object) -> object:
+        message = (
+            f"'{cls._where}' is not implemented by foldjet's px_compat (it stands in for the biotite name PXDesign "
+            f"imports but does not use); implement it there with an equality test against biotite before relying on it"
+        )
+        raise NotImplementedError(message)
+
+
+def _stub(qualified: str) -> type:
+    return _StubMeta(qualified.rsplit(".", 1)[-1], (), {"_where": qualified})
+
+
+class _Module(types.ModuleType):
+    """A package of the ``biotite.*`` tree: the implemented names, and a stub for any other public name."""
+
+    def __getattr__(self, name: str) -> object:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        stub = _stub(f"{self.__name__}.{name}")
+        self.__dict__[name] = stub
+        return stub
+
+
+def _module(name: str, names: dict, *, package: bool) -> _Module:
+    module = _Module(name)
+    if package:
+        module.__path__ = []  # type: ignore[attr-defined]
+    module.__dict__.update(names)
+    module.__dict__["__px_compat__"] = True
+    return module
+
+
+class PDBFile:
+    """``biotite.structure.io.pdb.PDBFile`` (read + ``get_structure``): see ``_pdb_get_structure``."""
+
+    def __init__(self, lines: list[str] | None = None) -> None:
+        self.lines = lines or []
+
+    @classmethod
+    def read(cls, file: object) -> PDBFile:
+        if isinstance(file, (str, bytes)) or hasattr(file, "__fspath__"):
+            with open(file) as handle:  # noqa: PTH123
+                return cls(handle.read().splitlines())
+        return cls(file.read().splitlines())
+
+    def get_structure(self, *args: object, **kwargs: object) -> AtomArray:
+        return _pdb_get_structure(self, *args, **kwargs)
+
+
+def _pdb_get_structure(pdb: PDBFile, model: int | None = None, altloc: str = "first", extra_fields: list | None = None, include_bonds: bool = False) -> AtomArray:
+    message = "px_compat: PDBFile.get_structure is not implemented yet (the PDB-input path of PXDesign)"
+    raise NotImplementedError(message)
+
+
+def _modules() -> dict[str, _Module]:
+    struct_names = {
+        "AtomArray": AtomArray,
+        "Atom": Atom,
+        "BondList": BondList,
+        "BondType": BondType,
+        "CellList": CellList,
+        "get_residue_starts": get_residue_starts,
+        "get_chain_starts": get_chain_starts,
+        "get_residues": get_residues,
+        "residue_iter": residue_iter,
+        "segment_iter": segment_iter,
+        "apply_segment_wise": apply_segment_wise,
+        "spread_segment_wise": spread_segment_wise,
+        "apply_residue_wise": apply_residue_wise,
+        "spread_residue_wise": spread_residue_wise,
+        "find_connected": find_connected,
+        "get_molecule_indices": get_molecule_indices,
+        "connect_via_residue_names": connect_via_residue_names,
+        "repeat": repeat,
+        "vectors_from_unitcell": vectors_from_unitcell,
+        "unitcell_from_vectors": unitcell_from_vectors,
+        "BadStructureError": BadStructureError,
+    }
+    convert_names = {
+        "PDBX_COVALENT_TYPES": PDBX_COVALENT_TYPES,
+        "PDBX_BOND_ORDER_TO_TYPE": PDBX_BOND_ORDER_TO_TYPE,
+        "PDBX_BOND_TYPE_TO_ORDER": PDBX_BOND_TYPE_TO_ORDER,
+        "COMP_BOND_ORDER_TO_TYPE": COMP_BOND_ORDER_TO_TYPE,
+        "COMP_BOND_TYPE_TO_ORDER": COMP_BOND_TYPE_TO_ORDER,
+        **{
+            n: globals()[n]
+            for n in (
+                "_filter",
+                "_get_or_fallback",
+                "_fill_annotations",
+                "_parse_inter_residue_bonds",
+                "_find_matches",
+                "_get_struct_conn_col_name",
+                "_get_model_starts",
+                "_filter_model",
+                "_get_box",
+                "_apply_transformations",
+                "_get_transformations",
+                "_parse_operation_expression",
+                "_determine_entity_id",
+                "set_structure",
+                "get_component",
+            )
+        },
+    }
+    pdbx_names = {
+        "CIFFile": CIFFile,
+        "CIFBlock": CIFBlock,
+        "CIFCategory": CIFCategory,
+        "CIFColumn": CIFColumn,
+        "CIFData": CIFData,
+        "MaskValue": MaskValue,
+        "set_structure": set_structure,
+        "get_component": get_component,
+    }
+    root = _module("biotite", {"InvalidFileError": InvalidFileError}, package=True)
+    st = _module("biotite.structure", struct_names, package=True)
+    mods = {
+        "biotite": root,
+        "biotite.structure": st,
+        "biotite.structure.atoms": _module("biotite.structure.atoms", {"AtomArray": AtomArray, "Atom": Atom, "repeat": repeat}, package=False),
+        "biotite.structure.molecules": _module("biotite.structure.molecules", {"get_molecule_indices": get_molecule_indices}, package=False),
+        "biotite.structure.bonds": _module("biotite.structure.bonds", {"BondList": BondList, "BondType": BondType, "find_connected": find_connected}, package=False),
+        "biotite.structure.residues": _module("biotite.structure.residues", {"get_residue_starts": get_residue_starts, "get_residues": get_residues, "residue_iter": residue_iter}, package=False),
+        "biotite.structure.chains": _module("biotite.structure.chains", {"get_chain_starts": get_chain_starts}, package=False),
+        "biotite.structure.info": _module("biotite.structure.info", {"bonds_in_residue": bonds_in_residue, "bond_type": bond_type, "link_type": link_type}, package=False),
+        "biotite.structure.io": _module("biotite.structure.io", {}, package=True),
+        "biotite.structure.io.pdb": _module("biotite.structure.io.pdb", {"PDBFile": PDBFile}, package=False),
+        "biotite.structure.io.pdbx": _module("biotite.structure.io.pdbx", pdbx_names, package=True),
+        "biotite.structure.io.pdbx.convert": _module("biotite.structure.io.pdbx.convert", convert_names, package=False),
+        "biotite.structure.io.pdbx.cif": _module("biotite.structure.io.pdbx.cif", {k: pdbx_names[k] for k in ("CIFFile", "CIFBlock", "CIFCategory", "CIFColumn", "CIFData")}, package=False),
+    }
+    for name, module in mods.items():
+        if "." in name:
+            parent, child = name.rsplit(".", 1)
+            setattr(mods[parent], child, module)
+    mods["biotite.structure.io.pdbx"].convert = mods["biotite.structure.io.pdbx.convert"]
+    return mods
+
+
+_HELD: list[dict] = []
+
+
+def installed(ccd: object = None):  # noqa: ANN201
+    """Context manager: the ``biotite.*`` names resolve to this module's objects inside the block."""
+    import contextlib  # noqa: PLC0415
+
+    @contextlib.contextmanager
+    def manager() -> Iterator[None]:
+        uninstall = install(ccd)
+        try:
+            yield
+        finally:
+            uninstall()
+
+    return manager()
+
+
+def install(ccd: object = None) -> Callable[[], None]:
+    """Register the ``biotite.*`` module objects in ``sys.modules``; returns the function that puts back what was there.
+
+    ``ccd``: path of the Chemical Component Dictionary (``components.cif``) or a ``CcdIndex`` that
+    ``bonds_in_residue`` / ``link_type`` read (see :func:`set_ccd`).  Must run before the first import of an
+    upstream module that imports ``biotite``; if the real package is already imported in this process it is
+    an error rather than a silent mix of two ``AtomArray`` classes.
+    """
+    real = sys.modules.get("biotite")
+    if real is not None and not getattr(real, "__px_compat__", False):
+        message = "px_compat.install(): the real 'biotite' is already imported in this process"
+        raise RuntimeError(message)
+    if ccd is not None:
+        set_ccd(ccd)
+    mods = _modules()
+    before = {name: sys.modules.get(name) for name in mods}
+    sys.modules.update(mods)
+
+    def uninstall() -> None:
+        for name, old in before.items():
+            if old is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = old
+
+    return uninstall

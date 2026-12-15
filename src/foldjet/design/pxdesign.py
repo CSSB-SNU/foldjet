@@ -1101,6 +1101,10 @@ class _Components:
     def _biotite_block(self, code: str):  # noqa: ANN202
         import io  # noqa: PLC0415
 
+        if code not in self._blocks and _px_compat_active():
+            from foldjet.structure.px_compat import CIFBlock  # noqa: PLC0415
+
+            self._blocks[code] = CIFBlock(None, _native=self._index.block(code))
         from biotite.structure.io.pdbx import CIFFile  # noqa: PLC0415
 
         if code not in self._blocks:
@@ -1804,9 +1808,10 @@ def connected_models(
     ``workers``: :func:`chosen_workers` for the inference dataloader (default
     ``"auto"``), ``"upstream"`` to leave ``--num_workers`` alone.
     """
-    from pxdesign.model import pxdesign as released
-
     with contextlib.ExitStack() as held:
+        held.enter_context(_px_compat_installed())
+        from pxdesign.model import pxdesign as released  # noqa: PLC0415
+
         held.enter_context(chosen_workers(workers))
         held.enter_context(ccd_by_the_block())
         held.enter_context(_native_cif_serialization())
@@ -1831,12 +1836,49 @@ def connected_models(
 # `foldjet.design.generation`, over the PXDESIGN row of its spec.
 
 
+def _px_compat_active() -> bool:
+    """Whether the ``biotite.*`` names currently resolve to :mod:`foldjet.structure.px_compat`."""
+    import sys  # noqa: PLC0415
+
+    return bool(getattr(sys.modules.get("biotite"), "__px_compat__", False))
+
+
+@contextlib.contextmanager
+def _px_compat_installed() -> Iterator[None]:
+    """Run upstream's data code on FoldJet's structure container instead of ``biotite``.
+
+    PXDesign's parser, tokenizer and featurizer (and the Protenix modules they import) use
+    ``biotite``'s ``AtomArray``/``BondList``, its CIF classes and a few ``struc`` functions. For the
+    duration ``biotite.*`` resolves to :mod:`foldjet.structure.px_compat` (``sys.modules`` entries;
+    nothing on disk changes), which implements exactly those names, each tested for equality against
+    ``biotite`` 1.0.1; any other ``biotite`` name PXDesign imports is a stub that raises when called.
+    ``FOLDJET_PX_COMPAT=0`` leaves the real package (the reference build).
+    """
+    if os.environ.get("FOLDJET_PX_COMPAT") == "0":
+        yield
+        return
+    from foldjet.structure import px_compat  # noqa: PLC0415
+
+    ccd = None
+    try:
+        from pxdesign.configs.configs_data import data_configs  # noqa: PLC0415
+
+        ccd = data_configs["ccd_components_file"]
+    except ImportError:
+        pass
+    uninstall = px_compat.install(ccd)
+    try:
+        yield
+    finally:
+        uninstall()
+
+
 @contextlib.contextmanager
 def _native_cif_serialization() -> Iterator[None]:
     """PXDesign's ``CIFWriter`` serialises with biotite's looped-category method: use the native
     one (byte-identical output). ``FOLDJET_NATIVE_IO=0`` leaves upstream's own."""
-    if os.environ.get("FOLDJET_NATIVE_IO") == "0":
-        yield
+    if os.environ.get("FOLDJET_NATIVE_IO") == "0" or _px_compat_active():
+        yield  # px_compat's CIFCategory already serialises natively
         return
     from foldjet.structure.biotite_speed import fast_cif_serialization  # noqa: PLC0415
 
