@@ -97,3 +97,33 @@ def align(q: list[int], t: list[int], gapo: list[int], match: int, mismatch: int
     out = C.create_string_buffer(cap)
     got = d.fjbg_align(ptr(qa), len(q), ptr(ta), len(t), ptr(ga), match, mismatch, gapo_open, gape, out, cap)
     return out.raw[:got].decode()
+
+
+class FastColumns:
+    """Column spans of one native block without the per-call item listing of ``CifBlock.spans``."""
+
+    def __init__(self, block) -> None:
+        self._b = block
+        self._cats: dict[str, tuple[int, dict[str, int]]] = {}
+
+    def category(self, name: str):
+        got = self._cats.get(name)
+        if got is None:
+            d = lib()
+            c = d.fj_res_cat_find(self._b._handle, name.encode())
+            if c < 0:
+                self._cats[name] = got = (-1, {})
+            else:
+                n = d.fj_res_nitems(self._b._handle, c)
+                items = {d.fj_res_item_name(self._b._handle, c, i).decode().lower(): i for i in range(n)}
+                self._cats[name] = got = (c, items)
+        return got
+
+    def spans(self, cat_index: int, item_index: int) -> np.ndarray:
+        d = lib()
+        n = C.c_size_t()
+        address = d.fj_res_col(self._b._handle, cat_index, item_index, C.byref(n))
+        if n.value == 0:
+            return np.zeros(0, np.dtype([("off", "<u4"), ("len", "<u4")]))
+        raw = (C.c_char * (8 * n.value)).from_address(address)
+        return np.frombuffer(raw, np.dtype([("off", "<u4"), ("len", "<u4")]))
