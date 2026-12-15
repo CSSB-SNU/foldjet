@@ -440,3 +440,13 @@ def _symmetry() -> dict[str, Any]:
     from foldjet.structure import aw_metrics as M  # noqa: PLC0415
 
     return {"find_automorphisms_with_networkx": M.find_automorphisms_with_networkx}
+
+
+@provide("atomworks.ml.transforms.interactions")
+def _interactions() -> dict[str, Any]:
+    from foldjet.structure import aw_interactions as M  # noqa: PLC0415
+
+    return {
+        name: getattr(M, name)
+        for name in ("AnnotateInteractions", "annotate_interactions", "InteractionType", "HBondRole", "ChargedRole", "MetalRole", "PiCationRole")
+    }
