@@ -145,9 +145,15 @@ class Losses:
     def _distogram(self, logits: torch.Tensor, feats: dict[str, Any], label: dict[str, torch.Tensor], keep: torch.Tensor | None) -> torch.Tensor:
         from protenix.model.loss import softmax_cross_entropy
 
-        bins, pair = self.disto.calculate_label(
-            label["coordinate"], label["coordinate_mask"], feats["distogram_rep_atom_mask"]
-        )
+        # the representative-atom index is a feature (``rep_index``: the mask's nonzero, made once outside the graph):
+        # boolean indexing reads the mask back to the host
+        index = feats["distogram_rep_index"]
+        coord = label["coordinate"].index_select(-2, index)
+        token_mask = label["coordinate_mask"].index_select(-1, index)
+        distance = torch.cdist(coord, coord)
+        boundaries = torch.linspace(self.disto.min_bin, self.disto.max_bin, self.disto.no_bins - 1, device=coord.device)
+        bins = torch.nn.functional.one_hot((distance.unsqueeze(-1) > boundaries).sum(-1), self.disto.no_bins)
+        pair = token_mask[:, None] * token_mask[None, :]
         err = softmax_cross_entropy(logits=logits, labels=bins)  # [..., N, N]
         per = (err * pair).sum((-1, -2)) / (pair.sum() + 1e-6)
         if keep is None:
@@ -215,6 +221,13 @@ class TokenDistogram(torch.nn.Module):
         return self.head(self.left(a)[..., :, None, :] + self.right(a)[..., None, :, :])
 
 
+def with_rep_index(feats: dict[str, Any]) -> dict[str, Any]:
+    """``feats`` plus ``distogram_rep_index`` (the representative atoms' indices), made outside any graph."""
+    if "distogram_rep_index" in feats:
+        return feats
+    return {**feats, "distogram_rep_index": feats["distogram_rep_atom_mask"].nonzero()[:, 0]}
+
+
 def augment(coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: float = 1.0) -> torch.Tensor:
     """Protenix's ``centre_random_augmentation`` with the random rotations drawn on the GPU.
 
@@ -223,14 +236,14 @@ def augment(coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: fl
     """
     centre = (coords * mask[..., None]).sum(-2) / (mask.sum(-1) + 1e-12)
     x = (coords - centre[..., None, :])[None].expand(n_sample, -1, -1)
-    q = torch.nn.functional.normalize(torch.randn(n_sample, 4, device=coords.device, dtype=coords.dtype), dim=-1)
+    q = torch.nn.functional.normalize(torch.randn(n_sample, 4, device=coords.device).to(coords.dtype), dim=-1)  # drawn in fp32: same stream for any dtype
     w, a, b, c = q.unbind(-1)
     rot = torch.stack(
         [1 - 2 * (b * b + c * c), 2 * (a * b - c * w), 2 * (a * c + b * w),
          2 * (a * b + c * w), 1 - 2 * (a * a + c * c), 2 * (b * c - a * w),
          2 * (a * c - b * w), 2 * (b * c + a * w), 1 - 2 * (a * a + b * b)], dim=-1,
     ).reshape(n_sample, 3, 3)
-    trans = s_trans * torch.randn(n_sample, 1, 3, device=coords.device, dtype=coords.dtype)
+    trans = s_trans * torch.randn(n_sample, 1, 3, device=coords.device).to(coords.dtype)
     return x @ rot.transpose(-1, -2) + trans
 
 
@@ -245,10 +258,11 @@ def diffusion_loss(
     use_conditioning: bool = True,
 ) -> dict[str, torch.Tensor]:
     """One micro-step forward: condition embedding, noisy samples, denoise, loss (``sample_diffusion_training``)."""
+    feats = with_rep_index(feats)
     s_inputs, s, z = model.get_condition_embedding(feats)
     x_gt = augment(label["coordinate"], label["coordinate_mask"], cfg.samples)
     sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
-    x_noisy = x_gt + torch.randn_like(x_gt) * sigma[:, None, None]
+    x_noisy = x_gt + torch.randn(x_gt.shape, device=x_gt.device).to(x_gt.dtype) * sigma[:, None, None]
     tokens: list[torch.Tensor] = []
     hook = model.diffusion_module.diffusion_transformer.register_forward_hook(lambda _m, _i, out: tokens.append(out))
     try:
@@ -423,6 +437,7 @@ class GraphedMicroStep:
         self.replays = 0
 
     def __call__(self, feats: dict, label: dict, use_conditioning: bool) -> dict[str, torch.Tensor]:
+        feats = with_rep_index(feats)
         key = (
             tuple(sorted((k, tuple(v.shape)) for k, v in feats.items() if isinstance(v, torch.Tensor))),
             tuple(label["coordinate"].shape),

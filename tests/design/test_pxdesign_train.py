@@ -48,7 +48,7 @@ def _batch(n_atom=24, samples=4):
     label = {"coordinate": coord, "coordinate_mask": torch.ones(n_atom)}
     rep = torch.zeros(n_atom, dtype=torch.long)
     rep[::2] = 1
-    feats = {"distogram_rep_atom_mask": rep}
+    feats = {"distogram_rep_atom_mask": rep, "distogram_rep_index": rep.nonzero()[:, 0]}
     return feats, label, coord.expand(samples, -1, -1).clone()
 
 
@@ -106,3 +106,17 @@ def test_rigid_align_matches_protenix_kabsch():
     rot = torch.tensor([[angle.cos(), -angle.sin(), 0], [angle.sin(), angle.cos(), 0], [0, 0, 1.0]])
     moved = exact @ rot.T + torch.tensor([1.0, -2.0, 3.0])
     assert torch.allclose(pxdesign_train.rigid_align(exact[None], moved[None], torch.ones(40))[0], moved, atol=1e-4)
+
+
+def test_distogram_by_index_matches_upstream_label():
+    from protenix.model.loss import DistogramLoss, softmax_cross_entropy
+
+    cfg = pxdesign_train.TrainConfig()
+    feats, label, _ = _batch()
+    feats = pxdesign_train.with_rep_index(feats)
+    n = int(feats["distogram_rep_atom_mask"].sum())
+    logits = torch.randn(n, n, 64)
+    ours = pxdesign_train.Losses(cfg)._distogram(logits, feats, label, None)  # noqa: SLF001
+    bins, pair = DistogramLoss().calculate_label(label["coordinate"], label["coordinate_mask"], feats["distogram_rep_atom_mask"])
+    err = softmax_cross_entropy(logits=logits, labels=bins)
+    assert ours.item() == pytest.approx(((err * pair).sum() / (pair.sum() + 1e-6)).item(), rel=1e-5)
