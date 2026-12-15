@@ -56,7 +56,7 @@ def _loop_rows(columns: list[Sequence[object]], threads: int | None = None) -> s
     return out.tobytes().decode("ascii")
 
 
-def write(cif: Mapping[str, Sequence[str]]) -> str:
+def write(cif: Mapping[str, Sequence[str]], *, threads: int | None = None) -> str:
     """The CIF text of one block (see :func:`foldjet.data.featurise.cif.write`)."""
     from foldjet.data.featurise import cif as reference  # noqa: PLC0415
 
@@ -76,7 +76,7 @@ def write(cif: Mapping[str, Sequence[str]]) -> str:
         if rows == 1 and category != "_atom_site":
             out.append(reference.write({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
             continue
-        body = _loop_rows(columns) if rows > 1 and all(len(c) == rows for c in columns) else None
+        body = _loop_rows(columns, threads) if rows > 1 and all(len(c) == rows for c in columns) else None
         if body is None:
             out.append(reference.write({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
             continue

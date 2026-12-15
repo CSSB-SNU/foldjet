@@ -1,7 +1,13 @@
 // foldjet/structure/_native/fjstruct_util.cpp -- small array utilities (own code).
 #include <cstddef>
 #include <cstdint>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <string>
 #include <vector>
+
+#include "fjstruct_pool.h"
 
 extern "C" {
 
@@ -154,6 +160,92 @@ size_t fj_serialize_looped(const uint32_t* const* cols, const int64_t* width, in
     o += b - a;
   }
   return static_cast<size_t>(o - out);
+}
+
+// Same text as fj_serialize_looped, formatted by `nt` pool workers: column widths over columns,
+// then row ranges into per-part buffers, joined with one memcpy each.  Same return values.
+size_t fj_serialize_looped_mt(const uint32_t* const* cols, const int64_t* width, int ncols, size_t nrows, int nt,
+                              char* out, size_t cap) {
+  std::vector<size_t> colw(ncols, 0);
+  std::atomic<int> bad{0};
+  {
+    std::atomic<int> next{0};
+    fjpool::parallel(std::max(1, std::min(nt, ncols)), [&](int) {
+      for (;;) {
+        int c = next.fetch_add(1);
+        if (c >= ncols || bad.load()) return;
+        size_t w = static_cast<size_t>(width[c]), mx = 0;
+        for (size_t r = 0; r < nrows; ++r) {
+          const uint32_t* s = cols[c] + r * w;
+          size_t n = w;
+          while (n && s[n - 1] == 0) --n;
+          Esc e;
+          if (!classify(s, n, e)) {
+            bad.store(1);
+            return;
+          }
+          size_t len = (n == 0 && e.npre == 2) ? 2 : n + e.npre + e.npost;
+          if (len > mx) mx = len;
+        }
+        colw[c] = mx + 1;
+      }
+    });
+  }
+  if (bad.load()) return static_cast<size_t>(-1);
+  const size_t per = 2048;
+  size_t parts = std::max<size_t>(1, (nrows + per - 1) / per);
+  std::vector<std::string> buf(parts);
+  {
+    std::atomic<size_t> next{0};
+    fjpool::parallel(std::max<int>(1, std::min<int>(nt, static_cast<int>(parts))), [&](int) {
+      std::string row;
+      for (;;) {
+        size_t p = next.fetch_add(1);
+        if (p >= parts) return;
+        std::string& o = buf[p];
+        size_t a = p * per, e = std::min(nrows, a + per);
+        for (size_t r = a; r < e; ++r) {
+          row.clear();
+          for (int c = 0; c < ncols; ++c) {
+            size_t w = static_cast<size_t>(width[c]);
+            const uint32_t* s = cols[c] + r * w;
+            size_t n = w;
+            while (n && s[n - 1] == 0) --n;
+            Esc ee;
+            classify(s, n, ee);
+            size_t start = row.size();
+            if (n == 0 && ee.npre == 2) row.append("''");
+            else {
+              row.append(ee.pre, ee.npre);
+              for (size_t i = 0; i < n; ++i) row.push_back(static_cast<char>(s[i]));
+              row.append(ee.post, ee.npost);
+            }
+            row.resize(start + colw[c], ' ');
+          }
+          size_t x = 0, y = row.size();
+          while (x < y && py_space(static_cast<unsigned char>(row[x]))) ++x;
+          while (y > x && py_space(static_cast<unsigned char>(row[y - 1]))) --y;
+          if (r) o.push_back('\n');
+          o.append(row, x, y - x);
+        }
+      }
+    });
+  }
+  size_t total = 0;
+  std::vector<size_t> off(parts);
+  for (size_t p = 0; p < parts; ++p) off[p] = total, total += buf[p].size();
+  if (total > cap) return static_cast<size_t>(-2);
+  {
+    std::atomic<size_t> next{0};
+    fjpool::parallel(std::max<int>(1, std::min<int>(nt, static_cast<int>(parts))), [&](int) {
+      for (;;) {
+        size_t p = next.fetch_add(1);
+        if (p >= parts) return;
+        memcpy(out + off[p], buf[p].data(), buf[p].size());
+      }
+    });
+  }
+  return total;
 }
 
 }  // extern "C"

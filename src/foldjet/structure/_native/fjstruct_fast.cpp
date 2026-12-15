@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <strings.h>
@@ -38,6 +39,17 @@
 #include "fjstruct_pool.h"
 
 namespace fjfast {
+
+struct Timer {
+  bool on = getenv("FOLDJET_IO_TIMING") != nullptr;
+  std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+  void lap(const char* what) {
+    if (!on) return;
+    auto n = std::chrono::steady_clock::now();
+    fprintf(stderr, "[fjio] %-10s %8.3f ms\n", what, std::chrono::duration<double, std::milli>(n - t).count());
+    t = n;
+  }
+};
 
 using fjpool::parallel;
 
@@ -623,6 +635,7 @@ extern "C" {
 void* fj_fast_read(const char* path, const char* bytes, size_t nbytes, int kind, int nt, int model, int author,
                    int altloc_first, int* status) {
   *status = 1;
+  Timer tm;
   auto h = std::make_unique<Handle>();
   if (path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -726,6 +739,7 @@ void* fj_fast_read(const char* path, const char* bytes, size_t nbytes, int kind,
       L.role[w.idx] = w.role;
     }
   }
+  tm.lap("locate");
   // ---- blocks
   const size_t region = n - d0;
   size_t B = std::clamp<size_t>(region / (static_cast<size_t>(nt) * 8 + 1), 64u << 10, 1u << 20);
@@ -753,6 +767,7 @@ void* fj_fast_read(const char* path, const char* bytes, size_t nbytes, int kind,
       }
     }
   });
+  tm.lap("parse");
   size_t used = nblocks;
   size_t cut_rows = SIZE_MAX;
   if (kind == 0) {
@@ -787,6 +802,7 @@ void* fj_fast_read(const char* path, const char* bytes, size_t nbytes, int kind,
   if (cut_rows == SIZE_MAX) cut_rows = total_rows;
   if (finalise(*h, model, altloc_first != 0, kind == 0, cut_rows) != 0) return nullptr;
   for (int s = 0; s < NSTR; ++s) h->width[s] = std::max(h->width[s], 1);
+  tm.lap("finalise");
   *status = 0;
   return h.release();
 }
@@ -816,6 +832,7 @@ int fj_fast_fill(void* hp, void** outs, int nt) {
   double* occ = static_cast<double*>(outs[8]);
   double* bfac = static_cast<double*>(outs[9]);
   const char* base = h->base;
+  Timer tm;
   size_t parts = std::max<size_t>(1, std::min<size_t>(nt, n / 4096 + 1));
   std::atomic<int> bad{0};
   parallel(static_cast<int>(parts), [&](int t) {
@@ -845,6 +862,7 @@ int fj_fast_fill(void* hp, void** outs, int nt) {
     }
     if (orb & 0x80) bad.store(1);
   });
+  tm.lap("fill");
   return bad.load();
 }
 

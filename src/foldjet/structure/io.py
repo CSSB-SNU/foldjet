@@ -635,8 +635,8 @@ def _ustr(values: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(values)
 
 
-def _format_rows(spec: list[tuple], n: int, threads: int | None) -> np.ndarray | None:
-    """Rows of the columns in ``spec`` as CIF text, formatted natively (None: use the general path).
+def _format_handle(spec: list[tuple], n: int, threads: int | None) -> tuple[int, list] | None:
+    """Rows of the columns in ``spec`` as CIF text, formatted natively into a native handle (None: general path).
 
     Column specs: ``("s", U-array, null_token)``, ``("i", int32)``, ``("f", float32, decimals)``,
     ``("d", float64, decimals)``, ``("c", text)``, ``("id",)``, ``("entity", chain U-array)``,
@@ -675,16 +675,19 @@ def _format_rows(spec: list[tuple], n: int, threads: int | None) -> np.ndarray |
             keep.append(arr)
             row["kind"], row["data"] = 7, arr.ctypes.data
     status = C.c_int(0)
-    nt = _threads(threads)
-    handle = d.fj_wr_format(cols.ctypes.data, len(cols), n, nt, C.byref(status))
+    handle = d.fj_wr_format(cols.ctypes.data, len(cols), n, _threads(threads), C.byref(status))
     if status.value or not handle:
         return None
+    return handle, keep
+
+
+def _handle_array(handle: int, threads: int | None) -> np.ndarray:
+    d = lib()
     try:
         out = np.empty(d.fj_wr_size(handle), np.uint8)
-        d.fj_wr_copy(handle, out.ctypes.data, nt)
+        d.fj_wr_copy(handle, out.ctypes.data, _threads(threads))
     finally:
         d.fj_wr_free(handle)
-    del keep
     return out
 
 
@@ -697,8 +700,11 @@ def cif_parts(
     entity_id: np.ndarray | None = None,
     model_num: int = 1,
     threads: int | None = None,
+    save: str | None = None,
 ) -> list:
     """The CIF text of ``table`` as pieces to write in order (bytes and one numpy byte array of rows).
+
+    With ``save=path`` the pieces are written to that file by the native threads instead (the list is empty).
 
     ``atom_site`` rows are formatted by one native call over the table's own buffers;
     :func:`cif_bytes` joins the pieces.  See :func:`cif_bytes` for the arguments.
@@ -725,17 +731,35 @@ def cif_parts(
             spec.append(("f", values.astype(np.float32), 3))
         else:
             spec.append(("s", values, "?"))
-    rows = _format_rows(spec, n, threads)
-    if rows is None:
-        return [_cif_bytes_general(
+    formatted = _format_handle(spec, n, threads)
+    if formatted is None:
+        general = _cif_bytes_general(
             table, block=block, extra_columns=extra_columns, categories=categories, entity_id=entity_id,
             model_num=model_num,
-        )]
+        )
+        if save is None:
+            return [general]
+        Path(save).write_bytes(general)
+        return []
+    handle, keep = formatted
     head = [f"data_{block}\n#\n".encode()]
     for cat, cols in (categories or {}).items():
         head.append(_category_text(cat, cols).encode())
     head.append(("loop_\n" + "".join(f"_atom_site.{i}\n" for i in items)).encode())
-    return [*head, rows, b"#\n"]
+    pre = b"".join(head)
+    if save is not None:
+        try:
+            err = lib().fj_wr_save(handle, save.encode(), pre, len(pre), b"#\n", 2, _threads(threads))
+        finally:
+            lib().fj_wr_free(handle)
+        del keep
+        if err:
+            message = f"{save}: could not write (errno {err})"
+            raise OSError(message)
+        return []
+    rows = _handle_array(handle, threads)
+    del keep
+    return [pre, rows, b"#\n"]
 
 
 def cif_bytes(table: AtomTable, **kwargs: object) -> bytes:
@@ -751,6 +775,9 @@ def write_cif(path: str | Path, table: AtomTable, **kwargs: object) -> Path:
     """Write ``table`` as an mmCIF file (``.gz`` gzip-compresses).  See :func:`cif_bytes`."""
     path = Path(path)
     kwargs.setdefault("block", path.name.split(".")[0] or "structure")
+    if path.suffix != ".gz":
+        cif_parts(table, save=str(path), **kwargs)  # type: ignore[arg-type]
+        return path
     parts = cif_parts(table, **kwargs)  # type: ignore[arg-type]
     opener = (lambda: gzip.open(path, "wb", compresslevel=3)) if path.suffix == ".gz" else (lambda: open(path, "wb"))  # noqa: SIM115
     with opener() as handle:
@@ -789,10 +816,14 @@ def pdb_bytes(table: AtomTable) -> bytes:
     return pdb_buffer(table).tobytes()
 
 
-def write_pdb(path: str | Path, table: AtomTable) -> Path:
+def write_pdb(path: str | Path, table: AtomTable, *, threads: int | None = None) -> Path:
     """Write ``table`` as a PDB file."""
     path = Path(path)
-    path.write_bytes(memoryview(pdb_buffer(table)))
+    out = pdb_buffer(table, threads=threads)
+    err = lib().fj_file_write(str(path).encode(), (C.c_void_p * 1)(ptr(out)), (C.c_size_t * 1)(len(out)), 1, _threads(threads))
+    if err:
+        message = f"{path}: could not write (errno {err})"
+        raise OSError(message)
     return path
 
 

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +20,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "fjstruct_pool.h"
 
@@ -501,4 +505,82 @@ void fj_cl_fill(void* h, char* out, int nt) {
   });
 }
 void fj_cl_free(void* h) { delete static_cast<Loop*>(h); }
+}  // extern "C"
+
+// ------------------------------------------------------------------------------------------
+// File output: threads pwrite their share straight from the buffers (no join, no Python write).
+namespace {
+bool pwrite_all(int fd, const char* p, size_t n, size_t off) {
+  while (n) {
+    ssize_t w = pwrite(fd, p, n, static_cast<off_t>(off));
+    if (w < 0) return false;
+    p += w;
+    n -= static_cast<size_t>(w);
+    off += static_cast<size_t>(w);
+  }
+  return true;
+}
+}  // namespace
+
+extern "C" {
+// pieces: prefix, the formatted parts of `h` (may be null), suffix.  Returns 0 or errno.
+int fj_wr_save(void* h, const char* path, const char* pre, size_t plen, const char* suf, size_t slen, int nt) {
+  auto* w = static_cast<Writer*>(h);
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+  if (fd < 0) return errno ? errno : 1;
+  size_t total = plen + w->total + slen;
+  if (ftruncate(fd, static_cast<off_t>(total)) != 0) {
+    int e = errno;
+    close(fd);
+    return e ? e : 1;
+  }
+  std::atomic<int> bad{0};
+  size_t parts = w->parts.size();
+  std::atomic<size_t> next{0};
+  parallel(std::max(1, std::min<int>(nt, static_cast<int>(parts + 1))), [&](int) {
+    for (;;) {
+      size_t p = next.fetch_add(1);
+      if (p > parts) return;
+      bool ok = true;
+      if (p == parts) {
+        ok = pwrite_all(fd, pre, plen, 0) && pwrite_all(fd, suf, slen, plen + w->total);
+      } else {
+        ok = pwrite_all(fd, w->parts[p].data(), w->parts[p].size(), plen + w->offset[p]);
+      }
+      if (!ok) bad.store(1);
+    }
+  });
+  close(fd);
+  return bad.load();
+}
+
+// the concatenation of `n` buffers into a file
+int fj_file_write(const char* path, const char* const* bufs, const size_t* lens, int n, int nt) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+  if (fd < 0) return errno ? errno : 1;
+  const size_t piece = 4u << 20;
+  std::vector<size_t> start(n + 1, 0);
+  for (int i = 0; i < n; ++i) start[i + 1] = start[i] + lens[i];
+  if (ftruncate(fd, static_cast<off_t>(start[n])) != 0) {
+    int e = errno;
+    close(fd);
+    return e ? e : 1;
+  }
+  std::vector<std::pair<int, size_t>> jobs;  // (buffer, offset within it)
+  for (int i = 0; i < n; ++i)
+    for (size_t o = 0; o < lens[i]; o += piece) jobs.emplace_back(i, o);
+  std::atomic<size_t> next{0};
+  std::atomic<int> bad{0};
+  parallel(std::max(1, std::min<int>(nt, static_cast<int>(jobs.size()))), [&](int) {
+    for (;;) {
+      size_t j = next.fetch_add(1);
+      if (j >= jobs.size()) return;
+      int i = jobs[j].first;
+      size_t o = jobs[j].second, len = std::min(piece, lens[i] - o);
+      if (!pwrite_all(fd, bufs[i] + o, len, start[i] + o)) bad.store(1);
+    }
+  });
+  close(fd);
+  return bad.load();
+}
 }  // extern "C"

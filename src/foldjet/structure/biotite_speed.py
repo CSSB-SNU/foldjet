@@ -14,11 +14,12 @@ from collections.abc import Iterator
 import numpy as np
 
 from foldjet.structure._lib import lib, ptr
+from foldjet.structure.io import _threads
 
 __all__ = ["fast_cif_serialization", "serialize_looped_native"]
 
 
-def serialize_looped_native(category) -> list[str] | None:  # noqa: ANN001
+def serialize_looped_native(category, threads: int | None = None) -> list[str] | None:  # noqa: ANN001
     """The lines biotite's ``_serialize_looped`` returns, or None when the native pass declines."""
     keys = ["_" + category._name + "." + key + " " for key in category.keys()]  # noqa: SLF001
     arrays = []
@@ -33,10 +34,10 @@ def serialize_looped_native(category) -> list[str] | None:  # noqa: ANN001
     pointers = np.array([a.ctypes.data for a in arrays], np.uintp)
     cap = int(nrows * (int(widths.sum()) * 3 + ncols * 4 + 8) + 64)
     out = np.empty(cap, np.uint8)
-    n = lib().fj_serialize_looped(ptr(pointers), ptr(widths), ncols, nrows, ptr(out), cap)
+    n = lib().fj_serialize_looped_mt(ptr(pointers), ptr(widths), ncols, nrows, _threads(threads), ptr(out), cap)
     if n >= 2**63:
         return None
-    return ["loop_", *keys, bytes(out[:n]).decode("ascii")]
+    return ["loop_", *keys, str(memoryview(out)[:n], "ascii")]
 
 
 @contextlib.contextmanager
