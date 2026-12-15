@@ -200,6 +200,13 @@ class NativeCcd:
         self._cache[code] = out
         return out
 
+    def chem_comp_row(self, code: str) -> dict[str, str] | None:
+        """Raw ``chem_comp`` text values (id, type, name, pdbx_synonyms, formula, formula_weight) or None."""
+        if code not in self._index:
+            return None
+        block = self._index.block(code)
+        return {k: block.text("chem_comp", k) for k in ("id", "type", "name", "pdbx_synonyms", "formula", "formula_weight")}
+
     def _build(self, code: str) -> CcdTemplate:
         block = self._index.block(code)
         field_name = "type" if block.has("chem_comp", "type") else ("pdbx_type" if block.has("chem_comp", "pdbx_type") else "")
@@ -1207,3 +1214,199 @@ def to_cif_file(
     data = to_cif_text(structure, id=id or path.name, include_entity_categories=include_entity_categories, **kwargs)  # type: ignore[arg-type]
     path.write_bytes(data)
     return path
+
+
+# --------------------------------------------------------------------------------------------
+# PXDesign: ``pxdesign.data.utils.CIFWriter.save_to_cif`` (biotite 1.0.1 ``set_structure`` semantics)
+# --------------------------------------------------------------------------------------------
+_PX_STD_RESIDUES = frozenset((
+    *_STANDARD_AA, "UNK", "A", "G", "C", "U", "N", "DA", "DG", "DC", "DT", "DN", "xpb", "xpa", "rbb", "raa",
+))
+_PX_CHEM_COMP_FIELDS = ("id", "type", "mon_nstd_flag", "name", "pdbx_synonyms", "formula", "formula_weight")
+
+
+def _legacy_residue_starts(arr: object) -> np.ndarray:
+    """biotite 1.0.1: a new residue where chain_id, res_id, ins_code or res_name changes."""
+    return _residue_starts(arr, extra=("res_name",))
+
+
+def _px_chem_comp(arr: object, ccd: NativeCcd) -> dict[str, Column]:
+    cols: dict[str, list[str]] = {}
+    for code in np.unique(arr.get_annotation("res_name")).tolist():  # type: ignore[attr-defined]
+        row = ccd.chem_comp_row(code)
+        if row is None:
+            vals = {"id": code, "type": "?", "name": "?", "mon_nstd_flag": "n", "pdbx_synonyms": "?", "formula": "?",
+                    "formula_weight": "?"}
+        else:
+            if code in _PX_STD_RESIDUES and code not in ("N", "DN", "UNK"):
+                flag = "y"
+            elif row["type"] == "non-polymer":
+                flag = "."
+            else:
+                flag = "n"
+            vals = {**row, "mon_nstd_flag": flag}
+        for k, v in vals.items():
+            cols.setdefault(k, []).append(v)
+    return {k: _str(v) for k, v in cols.items()}
+
+
+def px_cif_text(
+    atom_array: AtomArray,
+    entity_poly_type: dict | None,
+    *,
+    entry_id: str,
+    block_name: str | None = None,
+    include_bonds: bool = False,
+    atom_array_output_mask: np.ndarray | None = None,
+    ccd: NativeCcd | None = None,
+) -> bytes:
+    """The bytes of ``CIFWriter(atom_array, entity_poly_type, mask).save_to_cif(path, entry_id, include_bonds)``.
+
+    ``block_name`` is the output file name without ``.cif`` (the data block name); the PXDesign arrays are
+    protenix arrays: ``label_entity_id`` / ``label_asym_id`` / ``is_resolved`` annotations.
+    """
+    if ccd is None:
+        ccd = _default_ccd()  # type: ignore[assignment]
+    g = atom_array.get_annotation
+    cats = atom_array.get_annotation_categories()
+    parts: list[bytes] = [f"data_{block_name if block_name is not None else entry_id}\n#\n".encode()]
+    parts.append(_category("entry", {"id": _str([entry_id])}))
+    parts.append(_category("chem_comp", _px_chem_comp(atom_array, ccd)))
+    if entity_poly_type:
+        eids = np.sort(np.unique(g("label_entity_id")))
+        ent = {"id": [], "pdbx_description": [], "type": []}
+        for e in eids.tolist():
+            ent["id"].append(str(e))
+            ent["pdbx_description"].append(".")
+            ent["type"].append("polymer" if e in entity_poly_type else "non-polymer")
+        parts.append(_category("entity", {k: _str(v) for k, v in ent.items()}))
+        poly: dict[str, list] = {"entity_id": [], "pdbx_strand_id": [], "type": []}
+        asym, ent_col = g("label_asym_id"), g("label_entity_id")
+        for e, t in entity_poly_type.items():
+            ids = np.unique(asym[ent_col == e])
+            s = ",".join(ids.tolist())
+            if s == "":
+                continue
+            poly["entity_id"].append(str(e)); poly["pdbx_strand_id"].append(s); poly["type"].append(str(t))  # noqa: E702
+        if poly["entity_id"]:
+            parts.append(_category("entity_poly", {k: _str(v) for k, v in poly.items()}))
+            seq: dict[str, list] = {"entity_id": [], "hetero": [], "mon_id": [], "num": []}
+            for e, s in zip(poly["entity_id"], poly["pdbx_strand_id"], strict=True):
+                first = s.split(",")[0]
+                sel = np.flatnonzero(asym == first)
+                chain = g("chain_id")[sel]
+                rid = g("res_id")[sel]
+                brk = np.flatnonzero((np.diff(rid) < 0) | (chain[1:] != chain[:-1])) + 1
+                end = int(brk[0]) if len(brk) else len(sel)
+                sub = sel[:end]
+                starts = _legacy_residue_starts(_View(atom_array, sub))
+                pick = sub[starts]
+                seq["entity_id"] += [str(x) for x in g("label_entity_id")[pick].tolist()]
+                seq["hetero"] += ["y" if h else "n" for h in g("hetero")[pick].tolist()]
+                seq["mon_id"] += g("res_name")[pick].tolist()
+                seq["num"] += g("res_id")[pick].tolist()
+            parts.append(_category("entity_poly_seq", {
+                "entity_id": _str(seq["entity_id"]), "hetero": _str(seq["hetero"]), "mon_id": _str(seq["mon_id"]),
+                "num": (np.asarray(seq["num"], np.int64), None)}))
+    if atom_array_output_mask is not None:
+        starts = _legacy_residue_starts(atom_array)
+        stops = np.append(starts[1:], len(atom_array))
+        resolved = g("is_resolved")
+        is_start = np.zeros(len(atom_array_output_mask), bool)
+        for a, b in zip(starts.tolist(), stops.tolist(), strict=True):
+            if not resolved[a:b].any():
+                is_start[a] = True
+        mask = (~atom_array_output_mask) & is_start
+        if mask.any():
+            polymer = np.isin(g("label_entity_id")[mask], list(entity_poly_type.keys()))
+            k = int(mask.sum())
+            parts.append(_category("pdbx_unobs_or_zero_occ_residues", {
+                "id": (np.arange(k) + 1, None), "PDB_model_num": (np.ones(k, np.int64), None),
+                "polymer_flag": _str(np.where(polymer, "Y", "N")), "occupancy_flag": (np.ones(k, np.int64), None),
+                "auth_asym_id": (g("chain_id")[mask], None), "auth_comp_id": (g("res_name")[mask], None),
+                "auth_seq_id": (g("res_id")[mask], None), "PDB_ins_code": _str(["?"] * k),
+                "label_asym_id": (g("chain_id")[mask], None), "label_comp_id": (g("res_name")[mask], None),
+                "label_seq_id": (g("res_id")[mask], None)}))
+        arr = atom_array[atom_array_output_mask]
+    else:
+        arr = atom_array
+    n = len(arr)
+    g = arr.get_annotation
+    cats = arr.get_annotation_categories()
+    s: dict[str, Column] = {}
+    s["group_PDB"] = _str(np.where(g("hetero"), "HETATM", "ATOM"))
+    s["type_symbol"] = (g("element"), None)
+    s["label_atom_id"] = (g("atom_name"), None)
+    s["label_alt_id"] = (np.full(n, "."), np.ones(n, np.uint8))
+    s["label_comp_id"] = (g("res_name"), None)
+    s["label_asym_id"] = (g("chain_id"), None)
+    chain = g("chain_id")
+    firsts = {c: i + 1 for i, c in enumerate(dict.fromkeys(chain.tolist()))}
+    s["label_entity_id"] = (np.array([firsts[c] for c in chain.tolist()], np.int64), None)
+    s["label_seq_id"] = (g("res_id"), None)
+    ins = g("ins_code")
+    s["pdbx_PDB_ins_code"] = (ins, np.where(ins == "", 1, 0).astype(np.uint8))
+    s["auth_seq_id"], s["auth_comp_id"] = s["label_seq_id"], s["label_comp_id"]
+    s["auth_asym_id"], s["auth_atom_id"] = s["label_asym_id"], s["label_atom_id"]
+    if "atom_id" in cats:
+        s["id"] = (g("atom_id"), None)
+    if "b_factor" in cats:
+        s["B_iso_or_equiv"] = (g("b_factor"), None)
+    if "occupancy" in cats:
+        s["occupancy"] = (g("occupancy"), None)
+    if "charge" in cats:
+        ch = g("charge")
+        s["pdbx_formal_charge"] = (np.where(ch == 0, "?", np.char.mod("%+d", ch)), None)
+    conn = bond = None
+    if arr.bonds is not None:
+        b = arr.bonds.as_array()
+        if len(b):
+            ridx = _residue_index(_legacy_residue_starts(arr), n)
+            inter = b[ridx[b[:, 0]] != ridx[b[:, 1]]]
+            if len(inter):
+                rn, an = g("res_name"), g("atom_name")
+                canonical = (
+                    np.isin(rn[inter[:, 0]], _CANONICAL_LINK_RESIDUES) & np.isin(rn[inter[:, 1]], _CANONICAL_LINK_RESIDUES)
+                    & np.isin(an[inter[:, 0]], ("C", "O3'")) & np.isin(an[inter[:, 1]], ("N", "P"))
+                    & (ridx[inter[:, 1]] - ridx[inter[:, 0]] == 1)
+                )
+                inter = inter[~canonical]
+            if len(inter):
+                types = inter[:, 2]
+                order = np.array([_STRUCT_CONN_ORDER[BondType(int(t))] for t in types], dtype=str)
+                conn = {"id": (np.arange(1, len(inter) + 1, dtype=np.int64), None), "conn_type_id": _str(np.full(len(inter), "covale")),
+                        "pdbx_value_order": (order, np.where(types == BondType.ANY, 2, 0).astype(np.uint8))}
+                for col in ("label_asym_id", "label_comp_id", "label_seq_id", "label_atom_id", "pdbx_PDB_ins_code"):
+                    vals, mk = s[col]
+                    for i in range(2):
+                        conn[_conn_name(col, i + 1)] = (vals[inter[:, i]], None if mk is None else mk[inter[:, i]])
+            if include_bonds:
+                intra = b[ridx[b[:, 0]] == ridx[b[:, 1]]]
+                if len(intra):
+                    order, arom, anym = _bond_value_columns(intra[:, 2])
+                    rn, an = g("res_name"), g("atom_name")
+                    keep = _unique_first(rn[intra[:, 0]], an[intra[:, 0]], an[intra[:, 1]])
+                    m = np.where(anym[keep], 2, 0).astype(np.uint8)
+                    bond = {
+                        "pdbx_ordinal": (np.arange(1, len(keep) + 1, dtype=np.int32), None),
+                        "comp_id": (rn[intra[keep, 0]], None), "atom_id_1": (an[intra[keep, 0]], None),
+                        "atom_id_2": (an[intra[keep, 1]], None), "value_order": (order[keep], m),
+                        "pdbx_aromatic_flag": (arom[keep], m),
+                        "pdbx_stereo_config": (np.zeros(len(keep), "U1"), np.full(len(keep), 2, np.uint8))}
+    xyz = arr.coord
+    s["Cartn_x"], s["Cartn_y"], s["Cartn_z"] = (xyz[:, 0], None), (xyz[:, 1], None), (xyz[:, 2], None)
+    s["pdbx_PDB_model_num"] = (np.ones(n, np.int32), None)
+    if "atom_id" not in cats:
+        s["id"] = (np.arange(1, n + 1, dtype=np.int64), None)
+    if "occupancy" not in s:
+        s["occupancy"] = (np.ones(n, np.float64), None)
+    if "label_entity_id" in cats:
+        s["label_entity_id"] = (g("label_entity_id"), None)
+    if conn is not None:
+        parts.append(_category("struct_conn", conn))
+    if bond is not None:
+        parts.append(_category("chem_comp_bond", bond))
+    parts.append(_category("atom_site", s))
+    if arr.box is not None:
+        parts.append(_category("cell", _cell(arr.box)))
+    return b"".join(parts)
