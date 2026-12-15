@@ -152,3 +152,20 @@ def test_ef2inv_names_what_it_needs_on_the_command_line():
     )
     assert result.exit_code != 0
     assert "--weights" in result.output and "--ccd" in result.output
+
+
+def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
+    from foldjet.design.af2 import model as af2
+    from foldjet.design.af2._openfold.model import primitives
+
+    original = primitives.trunc_normal_init_
+    weights = torch.full((4, 4), 7.0)
+    with af2._released_weights_follow():
+        primitives.lecun_normal_init_(weights)
+        assert torch.equal(weights, torch.full((4, 4), 7.0))  # nothing was drawn
+    assert primitives.trunc_normal_init_ is original
+    with pytest.raises(RuntimeError), af2._released_weights_follow():
+        raise RuntimeError
+    assert primitives.trunc_normal_init_ is original
+    primitives.lecun_normal_init_(weights)
+    assert not torch.equal(weights, torch.full((4, 4), 7.0))  # and the draw still works

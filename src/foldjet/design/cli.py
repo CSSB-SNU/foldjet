@@ -913,10 +913,10 @@ def binder_command(
 @click.option(
     "--target",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="The target: a PDB/mmCIF (bindcraft) or a Boltz yaml (boltzdesign1). "
+    help="The target: a PDB/mmCIF (bindcraft, ef2inv) or a Boltz yaml (boltzdesign1). "
     "Given, the command RUNS designs; without it the procedure is printed.",
 )
-@click.option("--chain", default="A", show_default=True, help="Target chain (bindcraft).")
+@click.option("--chain", default="A", show_default=True, help="Target chain (bindcraft, ef2inv).")
 @click.option(
     "--weights",
     multiple=True,
@@ -934,7 +934,7 @@ def binder_command(
 @click.option(
     "--ccd",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="boltzdesign1: Boltz's ccd.pkl.",
+    help="boltzdesign1: Boltz's ccd.pkl; ef2inv: ESMFold2's ccd.pkl.",
 )
 @click.option(
     "--out", type=click.Path(file_okay=False, path_type=Path), help="Output directory."
@@ -992,11 +992,17 @@ def hallucinate_command(
         foldjet design hallucinate ef2inv
         foldjet design hallucinate bindcraft --settings default_4stage_multimer.json
 
-    Folding needs the model's own release and its own features, so a trajectory is
-    driven from Python, where the predictor is handed in:
-    :class:`foldjet.design.hallucination.Hallucination` over
-    :func:`foldjet.design.ef2inv.predictor`,
-    :func:`foldjet.design.boltzdesign.predictor`
+    With ``--target`` the command RUNS ``--num-designs`` designs of that target in one
+    process (the model, the features and the captured step are built once), writing
+    ``design_NNNNN.npz`` (+ ``.pdb``), ``summary.csv`` and ``summary.json`` to ``--out``:
+
+        foldjet design hallucinate bindcraft --target t.cif --weights params_model_1_multimer_v3.npz --out o
+        foldjet design hallucinate ef2inv --target t.cif --weights ESMFold2-Experimental-Fast \
+            --weights ESMFold2-Experimental-Fast-Cutoff2025 --esmc ESMC-6B --ccd ccd.pkl --out o
+
+    Each model's own release must be installed; see docs/guides/DESIGN.md. From Python the
+    same loop is :class:`foldjet.design.hallucination.Hallucination` over
+    :func:`foldjet.design.ef2inv.predictor`, :func:`foldjet.design.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
     if target is not None and not dry_run:
@@ -1084,6 +1090,25 @@ def hallucinate_command(
     return 0
 
 
+def _warm_cuda(device: Any) -> Any:
+    """Start the CUDA context and cuBLAS while the host builds the model (a thread).
+
+    The first CUDA call of a process creates the context and the first matmul loads
+    cuBLAS; both release the GIL, and both otherwise sit inside the first step.
+    """
+    import threading  # noqa: PLC0415
+
+    import torch  # noqa: PLC0415
+
+    def run() -> None:
+        a = torch.randn(256, 256, device=device)
+        (a @ a).sum().item()
+
+    thread = threading.Thread(target=run, daemon=True, name="foldjet-cuda-warm")
+    thread.start()
+    return thread
+
+
 def _weight_files(weights: tuple[Path, ...]) -> list[Path]:
     """The files to read ahead: a weight file itself, or a directory's safetensors."""
     files: list[Path] = []
@@ -1146,6 +1171,9 @@ def _hallucinate_designs(
     marks["imports"] = time.time()
 
     device = torch.device("cuda")
+    warm = None
+    if os.environ.get("FOLDJET_DESIGN_WARM", "1") != "0":
+        warm = _warm_cuda(device)
     try:
         if model == "bindcraft":
             setup = targets.bindcraft_setup(
@@ -1179,6 +1207,7 @@ def _hallucinate_designs(
         seed=seed,
         writer=writer,
         graph=graph and setup.graph_ok,
+        warmup=int(os.environ.get("FOLDJET_DESIGN_WARMUP", "1")),  # 3 -> 1: 54.2 -> 51.4 s, 3 repeats each
         connect=setup.connect,
         judge=setup.judge,
         target_sequence=setup.target_sequence,

@@ -229,6 +229,7 @@ def run_designs(
     seed: int,
     writer: DesignWriter,
     graph: bool = True,
+    warmup: int | None = None,
     connect: Callable[[], Any] | None = None,
     judge: Callable[[Trajectory], Trajectory] | None = None,
     target_sequence: str | None = None,
@@ -248,7 +249,8 @@ def run_designs(
     if graph and count > 0:
         first = stages[0]
         with phase("design.capture"):
-            loop.capture(first, first.values(0), connect=connect)
+            kwargs = {} if warmup is None else {"warmup": warmup}
+            loop.capture(first, first.values(0), connect=connect, **kwargs)
     rows: list[dict[str, Any]] = []
     for index in range(count):
         started = time.perf_counter()

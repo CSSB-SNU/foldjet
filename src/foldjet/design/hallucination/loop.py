@@ -669,13 +669,6 @@ class Hallucination:
         """Forget the best-so-far, as BindCraft does between stages."""
         self.best = {}
 
-    def _best_plddt_tensor(self) -> Tensor | None:
-        """The best step's mean binder pLDDT as a device scalar copy (no host read)."""
-        best = self.best or self.last
-        if not best or best.get("plddt") is None:
-            return None
-        return best["plddt"][-self.binder_len :].mean().detach().clone()
-
     def best_plddt(self) -> float:
         """Return the binder pLDDT of the best step, rounded as BindCraft rounds it."""
         self.flush()
@@ -762,6 +755,7 @@ class Hallucination:
             return
         for i in range(stage.iters):
             self.gradient_step(stage, stage.values(i), defer=True)
+        self.flush()
 
     def predict(self, index: Tensor, *, models: Sequence[int]) -> dict[str, Any]:
         """Fold one discrete sequence the way ColabDesign's ``predict`` does.
@@ -890,30 +884,18 @@ class Hallucination:
             gate = self.spec.stage_gate
         stage_plddt: dict[str, float] = {}
         failures: list[str] = []
-        snapshots: list[tuple[str, Tensor | None]] = []
         for stage in stages:
             with phase(f"stage:{stage.name}"):
                 self.run_stage(stage)
-            failure = self.spec.gate_failures.get(stage.name)
-            gated = gate is not None and failure is not None
-            if not gated and on_stage is None:
-                # nobody decides on this stage's pLDDT now: keep it on the device and
-                # read every such stage in one transfer at the end, so the host does
-                # not stop the card between stages
-                snapshots.append((stage.name, self._best_plddt_tensor()))
-                continue
             with phase("stage.gate_read"):
                 plddt = self.best_plddt()
             stage_plddt[stage.name] = plddt
             if on_stage is not None:
                 on_stage(stage.name, plddt)
-            if gated and plddt <= gate:
+            failure = self.spec.gate_failures.get(stage.name)
+            if gate is not None and failure is not None and plddt <= gate:
                 failures.append(failure)
                 break
-        with phase("run.flush"):
-            self.flush()
-        for name, value in snapshots:
-            stage_plddt[name] = 0.0 if value is None else round(float(value), 2)
         return self.finish(stage_plddt, failures)
 
     def finish(

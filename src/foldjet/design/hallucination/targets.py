@@ -203,6 +203,50 @@ def _model_name(path: Path) -> str:
     return stem.removeprefix("params_")
 
 
+def _boltz_ccd(ccd: Path, data: dict[str, Any]) -> dict[str, Any]:
+    """Boltz's CCD components for the codes this input can name, from a cached subset.
+
+    ``parse_boltz_schema`` looks components up by key: the polymer tokens (``const.tokens``,
+    the unknown tokens included) and the ``ccd`` codes of ligands and modifications. The
+    full pickle is 417 MB and costs seconds to unpickle every command; the subset for
+    this input's codes is written once under the user's cache (RDKit atom properties
+    kept) and is the same lookups' answer. An input naming a ligand by SMILES needs no
+    component.
+    """
+    import hashlib  # noqa: PLC0415
+    import os  # noqa: PLC0415
+    import pickle  # noqa: PLC0415
+
+    from boltz.data import const  # noqa: PLC0415
+
+    codes = set(const.tokens)
+    for entry in data["sequences"]:
+        for kind in entry.values():
+            if not isinstance(kind, dict):
+                continue
+            named = kind.get("ccd")
+            codes.update([named] if isinstance(named, str) else (named or []))
+            codes.update(m["ccd"] for m in kind.get("modifications", []))
+    key = hashlib.sha1(",".join(sorted(codes)).encode()).hexdigest()[:12]  # noqa: S324
+    root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "foldjet"
+    small = root / f"boltz-ccd-{ccd.stat().st_size}-{key}.pkl"
+    if small.is_file():
+        with small.open("rb") as handle:
+            return pickle.load(handle)  # noqa: S301 - written by this function
+    with ccd.open("rb") as handle:
+        full = pickle.load(handle)  # noqa: S301 - Boltz's own CCD cache
+    from rdkit import Chem  # noqa: PLC0415
+
+    Chem.SetDefaultPickleProperties(Chem.PropertyPickleOptions.AllProps)
+    keep = {code: full[code] for code in codes if code in full}
+    root.mkdir(parents=True, exist_ok=True)
+    part = small.with_suffix(f".{os.getpid()}.part")
+    with part.open("wb") as handle:
+        pickle.dump(keep, handle)
+    part.replace(small)
+    return full
+
+
 def boltzdesign1_setup(
     *,
     target: Path,
@@ -236,10 +280,8 @@ def boltzdesign1_setup(
         {"protein": {"id": binder_id, "sequence": "X" * binder_length, "msa": "empty"}}
     )
     _mark("bd1.yaml")
-    import pickle  # noqa: PLC0415
 
-    with ccd.open("rb") as handle:
-        ccd_library = pickle.load(handle)  # noqa: S301 - Boltz's own CCD cache
+    ccd_library = _boltz_ccd(ccd, data)
     _mark("bd1.ccd_unpickled")
     parsed = parse_boltz_schema(target.stem, data, ccd_library)
     structure = parsed.structure
@@ -327,6 +369,39 @@ def _free_chain_id(taken: list[str]) -> str:
     raise ValueError(message)
 
 
+def _protein_ccd(ccd: Path) -> Path:
+    """The CCD pickle restricted to the codes of the protein residue types, cached.
+
+    A protein-only design looks up the 20 amino acids (and UNK) and nothing else; the
+    full pickle is 417 MB, 43 677 molecules, and costs 10 s to unpickle. The subset is
+    written once under the user's cache (never beside the release) and every lookup the
+    featuriser makes is by key, so its features are those of the full file.
+    """
+    import os  # noqa: PLC0415
+    import pickle  # noqa: PLC0415
+
+    root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "foldjet"
+    small = root / f"esmfold2-protein-ccd-{ccd.stat().st_size}.pkl"
+    if small.is_file():
+        return small
+    os.environ["ESMCFOLD_CCD_PATH"] = str(ccd)
+    from esm.models.esmfold2.constants import RES_TYPE_TO_CCD  # noqa: PLC0415
+
+    with ccd.open("rb") as handle:
+        full = pickle.load(handle)  # noqa: S301 - the release's own CCD file
+    keep = {code: full[code] for code in set(RES_TYPE_TO_CCD.values()) if code in full}
+    from rdkit import Chem  # noqa: PLC0415
+
+    # a Mol pickles without its atom names unless told to keep every property
+    Chem.SetDefaultPickleProperties(Chem.PropertyPickleOptions.AllProps)
+    root.mkdir(parents=True, exist_ok=True)
+    part = small.with_suffix(f".{os.getpid()}.part")
+    with part.open("wb") as handle:
+        pickle.dump(keep, handle)
+    part.replace(small)
+    return ccd  # this process has the full file in hand and esm reads it
+
+
 def ef2inv_setup(
     *,
     target: Path,
@@ -353,7 +428,8 @@ def ef2inv_setup(
     """
     import os  # noqa: PLC0415
 
-    os.environ.setdefault("ESMCFOLD_CCD_PATH", str(ccd))  # read at import
+    # read when esm.models.esmfold2 is first imported: nothing of it may be imported before
+    os.environ.setdefault("ESMCFOLD_CCD_PATH", str(_protein_ccd(ccd)))
     from esm.models.esmc import EsmcForMaskedLM  # noqa: PLC0415
     from esm.models.esmfold2 import (  # noqa: PLC0415
         ProteinInput,

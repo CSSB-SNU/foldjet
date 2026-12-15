@@ -18,6 +18,7 @@ import torch
 from torch import nn
 
 from . import features as _features
+from ._openfold.model import primitives as _primitives
 from ._openfold.model.model import AlphaFold
 from ._openfold.utils.import_weights import import_jax_weights_
 from .config import MODEL_NAMES, design_config
@@ -140,7 +141,8 @@ class AF2Multimer(nn.Module):
             The model, in ``eval`` mode, on the CPU.
 
         """
-        model = cls(model_name, **kwargs)
+        with _released_weights_follow():
+            model = cls(model_name, **kwargs)
         model.load_params(npz_path, model_name)
         model.eval()
         return model
@@ -331,6 +333,25 @@ class AF2ParamBank:
 
         """
         model.load_params(self.params[name], model_name=name)
+
+
+@contextlib.contextmanager
+def _released_weights_follow() -> Iterator[None]:
+    """Build the network without drawing its random initial weights.
+
+    OpenFold initialises every linear layer from a truncated normal through SciPy, 4.3 s
+    of the 5.7 s it takes to build this network on the CPU, and the released
+    parameters then overwrite every one of them (all 330 leaves are consumed). Only the
+    draw is skipped: the shapes, the buffers and the layers' other initialisers are as
+    ever, so a model built here and one built with the draw have the same state after
+    :meth:`AF2Multimer.load_params`.
+    """
+    saved = _primitives.trunc_normal_init_
+    _primitives.trunc_normal_init_ = lambda weights, scale=1.0, fan="fan_in": None
+    try:
+        yield
+    finally:
+        _primitives.trunc_normal_init_ = saved
 
 
 @contextlib.contextmanager
