@@ -1591,7 +1591,7 @@ def cached_artifacts() -> Iterator[None]:
 #: Writer processes the design step forks per writer. One writer is 0.9-1.1 s of host
 #: work per ten designs against 2.8 s of GPU for the same ten, so one would keep up; two
 #: leave room for a longer design (more atoms, a slower filesystem).
-WRITER_PROCS = 2
+WRITER_PROCS = int(__import__("os").environ.get("FOLDJET_WRITERS", "2"))
 
 #: Batches a writer may be behind by, per process, before the loop waits for it.
 WRITER_BACKLOG = 2
@@ -1797,6 +1797,10 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
 #: every backbone, so B of them take the time of one.
 IF_GROUP = 16
 
+#: Loader workers of the inverse-folding step (the step config asks for one). Forked, like
+#: every loader here (:data:`FORK`); ``FOLDJET_IF_WORKERS`` overrides.
+IF_WORKERS = int(__import__("os").environ.get("FOLDJET_IF_WORKERS", "4"))
+
 #: ``FOLDJET_IF_CHECK=1``: once per run, compare :func:`_decode` against upstream's ``sample``
 #: on the first group, one backbone at a time under one seed (they draw alike at B = 1).
 _CHECK = bool(__import__("os").environ.get("FOLDJET_IF_CHECK"))
@@ -1821,14 +1825,21 @@ def _decode(model: Any, f: dict[str, Any]) -> torch.Tensor:
     it cannot take ``B`` different backbones; the probability and log-probability
     tensors it also fills are not read by the step and are not computed here.
     """
+    st = _decode_state(model, f)
+    for t_ in range(st["S"].shape[1]):
+        _decode_step(model, st, st["decoding_order"][:, t_])
+    return st["S"]
+
+
+def _decode_state(model: Any, f: dict[str, Any]) -> dict[str, Any]:
+    """Everything the position loop reads or fills (the encode and the decoding order)."""
     from boltzgen._vendor.ligandmpnn.model_utils import (  # noqa: PLC0415
         _backward_attend_mask,
         cat_neighbors_nodes,
     )
 
-    S_true, mask, bias = f["S"], f["mask"], f["bias"]
+    S_true, mask = f["S"], f["mask"]
     B, L = S_true.shape
-    device = S_true.device
     h_V, h_E, E_idx = model.encode(f)
     chain_mask = mask * f["chain_mask"]
     decoding_order = torch.argsort((chain_mask + 0.0001) * torch.abs(f["randn"]))
@@ -1837,37 +1848,119 @@ def _decode(model: Any, f: dict[str, Any]) -> torch.Tensor:
     mask_bw = mask_1D * mask_attend
     mask_fw = mask_1D * (1.0 - mask_attend)
     h_S = torch.zeros_like(h_V)
-    S = 20 * torch.ones((B, L), dtype=torch.int64, device=device)
-    h_V_stack = [h_V] + [torch.zeros_like(h_V) for _ in model.decoder_layers]
     h_EX_encoder = cat_neighbors_nodes(torch.zeros_like(h_S), h_E, E_idx)
-    h_EXV_encoder_fw = mask_fw * cat_neighbors_nodes(h_V, h_EX_encoder, E_idx)
-    rows = torch.arange(B, device=device)
-    for t_ in range(L):
-        t = decoding_order[:, t_]
-        mask_t = mask[rows, t]
-        chain_mask_t = chain_mask[rows, t]
-        bias_t = bias[rows, t]
-        E_idx_t = E_idx[rows, t][:, None]
-        h_E_t = h_E[rows, t][:, None]
-        h_ES_t = cat_neighbors_nodes(h_S, h_E_t, E_idx_t)
-        h_EXV_encoder_t = h_EXV_encoder_fw[rows, t][:, None]
-        mask_bw_t = mask_bw[rows, t][:, None]
-        for layer_index, layer in enumerate(model.decoder_layers):
-            h_ESV_decoder_t = cat_neighbors_nodes(h_V_stack[layer_index], h_ES_t, E_idx_t)
-            h_V_t = h_V_stack[layer_index][rows, t][:, None]
-            h_ESV_t = mask_bw_t * h_ESV_decoder_t + h_EXV_encoder_t
-            h_V_stack[layer_index + 1][rows, t] = layer(h_V_t, h_ESV_t, mask_V=mask_t)[:, 0]
-        logits = model.W_out(h_V_stack[-1][rows, t])
-        sampling_logits = (logits + bias_t).double()
-        sampling_logits -= sampling_logits.amax(dim=-1, keepdim=True)
-        probs = torch.nn.functional.softmax(sampling_logits / f["temperature"], dim=-1).float()
-        probs_sample = probs[:, :20] / torch.sum(probs[:, :20], dim=-1, keepdim=True)
-        S_t = torch.multinomial(probs_sample, 1)[:, 0]
-        S_true_t = S_true[rows, t]
-        S_t = (S_t * chain_mask_t + S_true_t * (1.0 - chain_mask_t)).long()
-        h_S[rows, t] = model.W_s(S_t)
-        S[rows, t] = S_t
-    return S
+    return {
+        "S_true": S_true, "mask": mask, "bias": f["bias"], "chain_mask": chain_mask,
+        "temperature": f["temperature"], "decoding_order": decoding_order,
+        "E_idx": E_idx, "h_E": h_E, "mask_bw": mask_bw, "h_S": h_S,
+        "S": 20 * torch.ones((B, L), dtype=torch.int64, device=S_true.device),
+        "h_V_stack": [h_V] + [torch.zeros_like(h_V) for _ in model.decoder_layers],
+        "h_EXV_encoder_fw": mask_fw * cat_neighbors_nodes(h_V, h_EX_encoder, E_idx),
+    }
+
+
+def _decode_step(model: Any, st: dict[str, Any], t: torch.Tensor) -> None:
+    """One decoding position per backbone (``t``: [B] position indices), in place in ``st``.
+
+    No host synchronisation and no shape that depends on a value, so it can be captured.
+    """
+    from boltzgen._vendor.ligandmpnn.model_utils import cat_neighbors_nodes  # noqa: PLC0415
+
+    h_V_stack, h_S, S = st["h_V_stack"], st["h_S"], st["S"]
+    rows = torch.arange(S.shape[0], device=S.device)
+    mask_t = st["mask"][rows, t]
+    chain_mask_t = st["chain_mask"][rows, t]
+    bias_t = st["bias"][rows, t]
+    E_idx_t = st["E_idx"][rows, t][:, None]
+    h_E_t = st["h_E"][rows, t][:, None]
+    h_ES_t = cat_neighbors_nodes(h_S, h_E_t, E_idx_t)
+    h_EXV_encoder_t = st["h_EXV_encoder_fw"][rows, t][:, None]
+    mask_bw_t = st["mask_bw"][rows, t][:, None]
+    for layer_index, layer in enumerate(model.decoder_layers):
+        h_ESV_decoder_t = cat_neighbors_nodes(h_V_stack[layer_index], h_ES_t, E_idx_t)
+        h_V_t = h_V_stack[layer_index][rows, t][:, None]
+        h_ESV_t = mask_bw_t * h_ESV_decoder_t + h_EXV_encoder_t
+        h_V_stack[layer_index + 1][rows, t] = layer(h_V_t, h_ESV_t, mask_V=mask_t)[:, 0]
+    logits = model.W_out(h_V_stack[-1][rows, t])
+    sampling_logits = (logits + bias_t).double()
+    sampling_logits -= sampling_logits.amax(dim=-1, keepdim=True)
+    probs = torch.nn.functional.softmax(sampling_logits / st["temperature"], dim=-1).float()
+    probs_sample = probs[:, :20] / torch.sum(probs[:, :20], dim=-1, keepdim=True)
+    S_t = torch.multinomial(probs_sample, 1)[:, 0]
+    S_true_t = st["S_true"][rows, t]
+    S_t = (S_t * chain_mask_t + S_true_t * (1.0 - chain_mask_t)).long()
+    h_S[rows, t] = model.W_s(S_t)
+    S[rows, t] = S_t
+
+
+#: Positions per captured replay (the padded length is a multiple of the 64-token bucket).
+IF_UNROLL = 8
+#: Pad a decode to a multiple of this many positions so one captured graph serves many designs.
+IF_BUCKET = 64
+
+
+class _DecodeGraphs:
+    """The position loop of :func:`_decode` as CUDA graphs, one per ``(B, length)`` shape.
+
+    A graph holds ``IF_UNROLL`` consecutive positions; the position index lives in a
+    device counter the graph advances, so ``length / IF_UNROLL`` replays decode a whole
+    batch and the host only launches them. Static buffers are refilled for every call.
+    """
+
+    def __init__(self) -> None:
+        self.graphs: dict[tuple, Any] = {}
+
+    def decode(self, model: Any, f: dict[str, Any]) -> torch.Tensor:
+        st = _decode_state(model, f)
+        B, L = st["S"].shape
+        key = (B, L, float(st["temperature"]), id(model))
+        entry = self.graphs.get(key)
+        if entry is None:
+            entry = self.graphs[key] = self._capture(model, st)
+        static, graph, counter = entry
+        for name, value in st.items():
+            if name == "temperature":
+                continue
+            if name == "h_V_stack":
+                for dst, src in zip(static[name], value, strict=True):
+                    dst.copy_(src)
+            else:
+                static[name].copy_(value)
+        counter.zero_()
+        for _ in range(L // IF_UNROLL):
+            graph.replay()
+        return static["S"].clone()
+
+    @staticmethod
+    def _capture(model: Any, st: dict[str, Any]) -> tuple[dict[str, Any], Any, torch.Tensor]:
+        static = {
+            k: ([x.clone() for x in v] if k == "h_V_stack" else (v if k == "temperature" else v.clone()))
+            for k, v in st.items()
+        }
+        B = static["S"].shape[0]
+        counter = torch.zeros((), dtype=torch.int64, device=static["S"].device)
+
+        def body() -> None:
+            for _ in range(IF_UNROLL):
+                t = static["decoding_order"].gather(1, counter.view(1, 1).expand(B, 1))[:, 0]
+                _decode_step(model, static, t)
+                counter.add_(1)
+
+        side = torch.cuda.Stream()
+        side.wait_stream(torch.cuda.current_stream())
+        rng = torch.cuda.get_rng_state()  # the warm-up draws are not part of the run's stream
+        with torch.cuda.stream(side):
+            body()  # warm-up (lazy init); results are overwritten by the refill
+        torch.cuda.set_rng_state(rng)
+        torch.cuda.current_stream().wait_stream(side)
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            body()
+        return static, graph, counter
+
+
+_GRAPHS = _DecodeGraphs()
 
 
 def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> list[torch.Tensor]:
@@ -1880,6 +1973,8 @@ def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> 
     sort first in the decoding order (``randn = 0``, ``chain_mask = 0``), where only
     fixed positions are anyway.
     """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
     top_k = int(model.features.top_k)
     results: list[torch.Tensor | None] = [None] * len(calls)
     batched = [
@@ -1892,6 +1987,10 @@ def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> 
     if batched:
         fs = [calls[i] for i in batched]
         length = max(f["S"].shape[1] for f in fs)
+        graphed = not switched_off("ifgraph")
+        if graphed:
+            length = -(-length // IF_BUCKET) * IF_BUCKET
+            fs = fs + [fs[0]] * (IF_GROUP - len(fs))  # a short last group: dummy rows, dropped below
         merged = {
             "X": torch.cat([_pad_to(f["X"], length, 0.0) for f in fs]),
             "S": torch.cat([_pad_to(f["S"], length, 20) for f in fs]),
@@ -1906,8 +2005,15 @@ def _grouped_sample(model: Any, calls: list[dict[str, Any]], originals: Any) -> 
             "symmetry_residues": [[]],
             "symmetry_weights": [[]],
         }
-        sampled = _decode(model, merged)
-        for row, i in zip(range(len(fs)), batched, strict=True):
+        if graphed and _CHECK:
+            torch.manual_seed(77)
+            eager = _decode(model, merged)
+            torch.manual_seed(77)
+            graph = _GRAPHS.decode(model, merged)
+            print(f"IFCHECK graph == eager decode: {int(torch.equal(eager, graph))}, "
+                  f"identity {(eager == graph).float().mean().item():.4f}", flush=True)
+        sampled = _GRAPHS.decode(model, merged) if graphed else _decode(model, merged)
+        for row, i in enumerate(batched):
             results[i] = sampled[row : row + 1, : fs[row]["S"].shape[1]]
     return results  # pyright: ignore[reportReturnType]
 
@@ -2019,6 +2125,11 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
     def predict_dataloader(self):  # noqa: ANN001, ANN202
         loader = inner_loader(self)
+        if active["on"] and getattr(loader, "num_workers", 0) and IF_WORKERS > loader.num_workers:
+            # the step config's one worker featurises a design in ~0.1 s, which is the
+            # whole step once the decode and the writes are off the critical path
+            loader.num_workers = min(IF_WORKERS, max(1, len(loader.dataset) // 4))
+            loader.prefetch_factor = PREFETCH
         return Grouped(loader) if active["on"] else loader
 
     def transfer(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
