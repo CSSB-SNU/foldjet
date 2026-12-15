@@ -22,6 +22,7 @@ from foldjet.structure._lib import NativeLibraryMissingError, _flags
 __all__ = [
     "CellList",
     "KDTree",
+    "copy_generated_coordinates",
     "distance",
     "distance_sq",
     "hbond",
@@ -85,6 +86,7 @@ def _prototypes(d: C.CDLL) -> None:
         "fjg_hbond": (vp, [vp, i64, i64, vp, vp, vp, i64, vp, i64, f32, f64, ci, vp]),
         "fjg_hbond_get": (None, [vp, vp, vp]),
         "fjg_hbond_free": (None, [vp]),
+        "fjg_copy_coords": (i64, [vp, vp, vp, vp, i64, vp, vp, vp, vp, vp, i64, vp, vp, vp, vp, i64]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)
@@ -780,5 +782,79 @@ def hbond(
         return one(sel2, sel1)
     message = f"Unknown selection type '{selection1_type}'"
     raise ValueError(message)
+
+
+# ------------------------------------------------------------------------------------------
+# token-wise copy by atom name
+# ------------------------------------------------------------------------------------------
+def _intern(*arrays: np.ndarray) -> list[np.ndarray]:
+    allv = np.concatenate([np.asarray(a, str) for a in arrays])
+    _, inv = np.unique(allv, return_inverse=True)
+    inv = inv.reshape(-1).astype(np.int32)
+    out, pos = [], 0
+    for a in arrays:
+        out.append(np.ascontiguousarray(inv[pos : pos + len(a)]))
+        pos += len(a)
+    return out
+
+
+def copy_generated_coordinates(
+    generated: object,
+    input_array: object,
+    *,
+    names_of_missing: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[tuple[int, np.ndarray]]]:
+    """The token loop of RFD4's ``copy_generated_coordinates_to_input``, natively.
+
+    For every input token (ascending ``token_id``): a single-atom atomized token gets the generated
+    coordinate (case 1); a token with the same residue name and atom-name set gets its coordinates
+    by atom name (case 2); otherwise the matching names are copied (case 3), input atoms whose name
+    the generated token lacks are flagged and the generated atoms without an input atom are listed.
+
+    Returns ``(coord, case, extra_mask, missing)`` with ``coord`` the updated copy of the input
+    coordinates, ``case`` per token, ``extra_mask`` per input atom and ``missing`` the list of
+    ``(token_id, generated_atom_indices)`` for case-3 tokens (one entry per missing atom name).
+    """
+    if set(np.unique(input_array.token_id).tolist()) != set(np.unique(generated.token_id).tolist()):
+        message = "Input and generated atom arrays must have the same tokens"
+        raise AssertionError(message)
+    gen_tok = np.ascontiguousarray(generated.token_id, np.int64)
+    in_tok = np.ascontiguousarray(input_array.token_id, np.int64)
+    g_res, i_res = _intern(generated.res_name, input_array.res_name)
+    g_name, i_name = _intern(generated.atom_name, input_array.atom_name)
+    gen_coord = np.ascontiguousarray(generated.coord, np.float32)
+    in_coord = np.array(input_array.coord, np.float32, order="C")
+    atomize = np.ascontiguousarray(input_array.atomize, np.uint8)
+    ni = len(in_tok)
+    ntok = len(np.unique(in_tok))
+    case = np.zeros(ntok, np.int32)
+    extra = np.zeros(ni, np.uint8)
+    n_out = C.c_int64(0)
+    cap = max(16, 4 * ntok)
+    while True:
+        miss = np.zeros(2 * cap, np.int64)
+        nmiss = _lib().fjg_copy_coords(
+            _p(gen_tok), _p(g_res), _p(g_name), _p(gen_coord), len(gen_tok), _p(in_tok), _p(i_res), _p(i_name),
+            _p(atomize), _p(in_coord), ni, C.byref(n_out), _p(case), _p(extra), _p(miss), cap,
+        )  # fmt: skip
+        if nmiss <= cap:
+            break
+        cap = int(nmiss)
+    tokens = np.unique(in_tok)
+    bad = np.flatnonzero(case < 0)
+    if len(bad):
+        code = int(case[bad[0]])
+        message = {
+            -1: "Input and generated atom arrays must have the same tokens",
+            -2: "Generated token should also be single-atom",
+            -3: "shape mismatch: duplicate atom names with different counts in a token",
+        }[code]
+        raise (AssertionError if code in (-1, -2) else ValueError)(message)
+    missing: list[tuple[int, np.ndarray]] = []
+    if nmiss:
+        rows = miss[: 2 * nmiss].reshape(-1, 2)
+        for rank in np.unique(rows[:, 0]):
+            missing.append((int(tokens[rank]), rows[rows[:, 0] == rank, 1].copy()))
+    return in_coord, case, extra.view(bool), missing
 
 

@@ -664,3 +664,128 @@ FJG_EXPORT void fjg_hbond_get(void* h, i64* trip, u8* mask) {
   }
 }
 FJG_EXPORT void fjg_hbond_free(void* h) { delete (HbResult*)h; }
+
+// ------------------------------------------------------------------------------------------
+// token-wise coordinate copy by atom name (RFD4 copy_generated_coordinates_to_input)
+// ------------------------------------------------------------------------------------------
+// Inputs are interned ids (equal string <-> equal id across generated and input arrays).
+// For every input token (ids in ascending order as np.unique gives) it classifies and copies:
+//   case 1: single-atom atomized token: positional copy
+//   case 2: same residue name and same atom-name set: copy by name
+//   case 3: otherwise: copy matching names, flag extra input atoms (name absent in generated),
+//           report the generated atoms with no input atom (missing)
+// case_out: per input token (ascending id): 1/2/3, or negative on a contract violation
+//   -1 token missing in generated, -2 case-1 generated token not single atom,
+//   -3 duplicate-name count mismatch (numpy would raise on the masked assignment)
+// missing_out receives pairs (input token rank, generated atom index); returns their count
+// (capacity missing_cap; when exceeded the count is still returned).
+FJG_EXPORT i64 fjg_copy_coords(const i64* gen_tok, const int32_t* gen_res, const int32_t* gen_name, const float* gen_coord,
+                               i64 ng, const i64* in_tok, const int32_t* in_res, const int32_t* in_name,
+                               const u8* in_atomize, float* in_coord, i64 ni, i64* n_tokens_out, int32_t* case_out,
+                               u8* extra_out, i64* missing_out, i64 missing_cap) {
+  // ranges per token via stable sort of atom indices by token id
+  auto order_of = [](const i64* tok, i64 n) {
+    std::vector<i64> o((size_t)n);
+    std::iota(o.begin(), o.end(), 0);
+    std::stable_sort(o.begin(), o.end(), [&](i64 a, i64 b) { return tok[a] < tok[b]; });
+    return o;
+  };
+  std::vector<i64> go = order_of(gen_tok, ng), io = order_of(in_tok, ni);
+  std::unordered_map<i64, std::pair<i64, i64>> grange;  // token -> [begin,end) in go
+  for (i64 a = 0; a < ng;) {
+    i64 b = a;
+    while (b < ng && gen_tok[go[b]] == gen_tok[go[a]]) ++b;
+    grange[gen_tok[go[a]]] = {a, b};
+    a = b;
+  }
+  i64 rank = 0, nmiss = 0;
+  std::memset(extra_out, 0, (size_t)ni);
+  for (i64 a = 0; a < ni; ++rank) {
+    i64 b = a;
+    while (b < ni && in_tok[io[b]] == in_tok[io[a]]) ++b;
+    const i64 tid = in_tok[io[a]];
+    auto it = grange.find(tid);
+    if (it == grange.end()) {
+      case_out[rank] = -1;
+      a = b;
+      continue;
+    }
+    const i64 gb = it->second.first, ge = it->second.second;
+    const i64 nin = b - a, ngen = ge - gb;
+    const int32_t in_res0 = in_res[io[a]], gen_res0 = gen_res[go[gb]];
+    // name -> list of generated atoms (in order) for this token
+    // small tokens: linear scans are faster than hashing
+    auto count_in_gen = [&](int32_t nm) {
+      i64 c = 0;
+      for (i64 q = gb; q < ge; ++q) c += gen_name[go[q]] == nm;
+      return c;
+    };
+    auto count_in_in = [&](int32_t nm) {
+      i64 c = 0;
+      for (i64 q = a; q < b; ++q) c += in_name[io[q]] == nm;
+      return c;
+    };
+    if (nin == 1 && in_atomize[io[a]]) {
+      if (ngen != 1) {
+        case_out[rank] = -2;
+        a = b;
+        continue;
+      }
+      for (int j = 0; j < 3; ++j) in_coord[3 * io[a] + j] = gen_coord[3 * go[gb] + j];
+      case_out[rank] = 1;
+      a = b;
+      continue;
+    }
+    bool same_set = false;
+    if (gen_res0 == in_res0) {
+      same_set = true;
+      for (i64 q = a; q < b && same_set; ++q) same_set = count_in_gen(in_name[io[q]]) > 0;
+      for (i64 q = gb; q < ge && same_set; ++q) same_set = count_in_in(gen_name[go[q]]) > 0;
+    }
+    int status = same_set ? 2 : 3;
+    // copy by name: the k-th input atom of a name receives the k-th generated atom of that name
+    for (i64 q = a; q < b; ++q) {
+      const int32_t nm = in_name[io[q]];
+      i64 cg = count_in_gen(nm);
+      if (cg == 0) continue;
+      i64 ci = count_in_in(nm);
+      if (ci != cg && cg != 1) {
+        status = -3;
+        break;
+      }
+      i64 kth = 0;
+      for (i64 r = a; r < q; ++r) kth += in_name[io[r]] == nm;
+      i64 pick = cg == 1 ? 0 : kth;
+      i64 seen = 0;
+      for (i64 r = gb; r < ge; ++r)
+        if (gen_name[go[r]] == nm) {
+          if (seen++ == pick) {
+            for (int j = 0; j < 3; ++j) in_coord[3 * io[q] + j] = gen_coord[3 * go[r] + j];
+            break;
+          }
+        }
+    }
+    if (status == 3) {
+      for (i64 q = a; q < b; ++q)
+        if (count_in_gen(in_name[io[q]]) == 0) extra_out[io[q]] = 1;
+      // missing: generated atoms whose name has no input atom (np.setdiff1d: unique names)
+      std::vector<int32_t> seen_names;
+      for (i64 r = gb; r < ge; ++r) {
+        int32_t nm = gen_name[go[r]];
+        if (count_in_in(nm) == 0 && std::find(seen_names.begin(), seen_names.end(), nm) == seen_names.end()) {
+          seen_names.push_back(nm);
+          if (nmiss < missing_cap) {
+            missing_out[2 * nmiss] = rank;
+            missing_out[2 * nmiss + 1] = go[r];
+          }
+          ++nmiss;
+        }
+      }
+    }
+    case_out[rank] = status;
+    a = b;
+  }
+  *n_tokens_out = rank;
+  return nmiss;
+}
+
