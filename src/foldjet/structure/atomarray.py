@@ -175,7 +175,8 @@ class BondList:
         ok = (a >= 0) & (b >= 0)
         out = BondList(len(kept))
         out._bonds = np.stack([a[ok], b[ok], self._bonds[ok, 2]], axis=1)
-        out._canonicalise()  # noqa: SLF001
+        if not (len(kept) < 2 or np.all(kept[1:] > kept[:-1])):  # an increasing selection keeps pairs ordered and unique
+            out._canonicalise()  # noqa: SLF001
         return out
 
     def bond_set(self) -> set[tuple[int, int, int]]:

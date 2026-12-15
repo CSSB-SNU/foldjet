@@ -657,22 +657,28 @@ def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, saniti
     if custom and any(str(n) in custom for n in np.unique(atoms.res_name)):
         names_all = atoms.atom_name.tolist()
         res_names = atoms.res_name
+        merged_cache: dict = {}
         cuts = np.searchsorted(np.searchsorted(starts, glob[:, 0], side="right") - 1, np.arange(len(starts)))
         rows = []
         for r in range(len(starts) - 1):
             s, e = int(starts[r]), int(starts[r + 1])
             b = glob[cuts[r] : cuts[r + 1]]
             if str(res_names[s]) in custom:
-                ov = custom[str(res_names[s])]
-                names = {n: i for i, n in enumerate(names_all[s:e])}
-                extra = [(names[x], names[y], t) for (x, y), t in ov.items() if x in names and y in names]
-                if extra:
-                    from foldjet.structure.atomarray import BondList as BL  # noqa: PLC0415
-
+                layout = (str(res_names[s]), tuple(names_all[s:e]))
+                local = merged_cache.get(layout)
+                if local is None:
+                    ov = custom[layout[0]]
+                    names = {n: i for i, n in enumerate(layout[1])}
+                    extra = [(names[x], names[y], t) for (x, y), t in ov.items() if x in names and y in names]
                     local = b.copy()
                     local[:, :2] -= s
-                    b = BL(e - s, local).merge(BL(e - s, np.array(extra, np.int64))).as_array()
-                    b[:, :2] += s
+                    if extra:
+                        from foldjet.structure.atomarray import BondList as BL  # noqa: PLC0415
+
+                        local = BL(e - s, local).merge(BL(e - s, np.array(extra, np.int64))).as_array()
+                    merged_cache[layout] = local
+                b = local.copy()
+                b[:, :2] += s
             rows.append(b)
     new = BondList(len(atoms), np.concatenate(rows)) if rows else BondList(len(atoms))
     atoms.bonds = new if atoms.bonds is None else atoms.bonds.merge(new)
