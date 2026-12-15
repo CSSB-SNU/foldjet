@@ -1122,7 +1122,7 @@ class _MolStore:
         import sqlite3  # noqa: PLC0415
 
         self._path = _ccd_cache(pickle_path, "rdkit_mols", "sqlite")
-        self._pid, self._db, self._mols = os.getpid(), None, None
+        self._pid, self._db, self._mols, self._seen = os.getpid(), None, None, {}
         if not self._path.exists():
             with open(pickle_path, "rb") as handle:
                 mols = pickle.load(handle)  # noqa: S301
@@ -1147,11 +1147,14 @@ class _MolStore:
 
         if self._mols is not None:
             return self._mols.get(code)
-        if self._db is None or self._pid != os.getpid():  # a forked loader opens its own
-            self._pid = os.getpid()
-            self._db = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)
-        row = self._db.execute("SELECT blob FROM mol WHERE code = ?", (code,)).fetchone()
-        return None if row is None else pickle.loads(row[0])  # noqa: S301
+        if self._pid != os.getpid():  # a forked loader starts its own connection and memo
+            self._pid, self._db, self._seen = os.getpid(), None, {}
+        if code not in self._seen:  # upstream hands back the same molecule every time
+            if self._db is None:
+                self._db = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)
+            row = self._db.execute("SELECT blob FROM mol WHERE code = ?", (code,)).fetchone()
+            self._seen[code] = None if row is None else pickle.loads(row[0])  # noqa: S301
+        return self._seen[code]
 
 
 @contextlib.contextmanager
@@ -1185,13 +1188,27 @@ def ccd_by_the_block() -> Iterator[None]:
             store.append(_MolStore(str(ccd.RKDIT_MOL_PKL)))
         return store[0].get(ccd_code)
 
-    held = {name: getattr(ccd, name) for name in ("biotite_load_ccd_cif", "get_component_rdkit_mol")}
-    ccd.biotite_load_ccd_cif, ccd.get_component_rdkit_mol = biotite_load_ccd_cif, get_component_rdkit_mol
+    # PXDesign carries its own copy of the module (``pxdesign.data.ccd``: its own ``get_mol_type``
+    # over the names it imported from Protenix's), which the dataloader's featuriser calls: a name
+    # imported by value has to be replaced where it is used, so both modules are, when they read
+    # the same file.
+    modules = [ccd]
+    try:
+        from pxdesign.data import ccd as pxd_ccd  # noqa: PLC0415
+    except ImportError:
+        pass
+    else:
+        if str(pxd_ccd.COMPONENTS_FILE) == str(ccd.COMPONENTS_FILE):
+            modules.append(pxd_ccd)
+    names = ("biotite_load_ccd_cif", "get_component_rdkit_mol")
+    held = [(m, name, getattr(m, name)) for m in modules for name in names if hasattr(m, name)]
+    for module, name, _ in held:
+        setattr(module, name, {"biotite_load_ccd_cif": biotite_load_ccd_cif, "get_component_rdkit_mol": get_component_rdkit_mol}[name])
     try:
         yield
     finally:
-        for name, function in held.items():
-            setattr(ccd, name, function)
+        for module, name, function in held:
+            setattr(module, name, function)
 
 
 #: Items of the inference dataset from which a loader worker pays for itself. Upstream
