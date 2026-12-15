@@ -145,6 +145,15 @@ def _width(full: int, count: int, captured: bool) -> int:  # noqa: ARG001
     return full
 
 
+def _ligand_atoms(model: torch.nn.Module, padded: Structure) -> tuple | None:
+    """The nearest ligand atoms of every residue (LigandMPNN only), chosen once per backbone."""
+    from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
+
+    if not isinstance(model, LigandMPNN):
+        return None
+    return nearest_ligand_atoms(padded, model.config.atom_context_num)
+
+
 def _up(value: object, device: torch.device, dtype: torch.dtype | None = None) -> torch.Tensor:
     """``value`` on ``device`` without making the host wait for the card.
 
@@ -159,7 +168,10 @@ def _up(value: object, device: torch.device, dtype: torch.dtype | None = None) -
 
 
 def _encode_group(
-    model: torch.nn.Module, structures: list[Structure], device: torch.device
+    model: torch.nn.Module,
+    structures: list[Structure],
+    device: torch.device,
+    atoms: list | None = None,
 ) -> object:
     """One encoder pass over equally long (bucketed) backbones, one row each."""
     from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
@@ -171,7 +183,8 @@ def _encode_group(
 
     ligand = {}
     if isinstance(model, LigandMPNN):
-        atoms = [nearest_ligand_atoms(s, model.config.atom_context_num) for s in structures]
+        if atoms is None:
+            atoms = [nearest_ligand_atoms(s, model.config.atom_context_num) for s in structures]
         ligand = {
             "ligand_coordinates": _up(np.stack([a[0] for a in atoms]), device),
             "ligand_types": _up(np.stack([a[1] for a in atoms]), device),
@@ -448,9 +461,10 @@ def sample_many(  # noqa: PLR0913, PLR0915
             noise = torch.nn.functional.pad(
                 drawn, (0, 0, 0, len(padded.sequence) - length)
             )
+        atoms = _ligand_atoms(model, padded)
         return _Item(
             index, name, item_seed, structure, padded, designable, bias, orders, noise,
-            (len(padded.sequence), num, temp, letters), num,
+            (len(padded.sequence), num, temp, letters), num, atoms=atoms,
         )  # fmt: skip
 
     def decode_for(
@@ -494,7 +508,10 @@ def sample_many(  # noqa: PLR0913, PLR0915
         wide = _width(size(key), count, (*key, size(key) * chunk) in decodes)
         full = group + [group[0]] * (wide - count)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast):
-            encoded = _encode_group(model, [i.padded for i in full], device)
+            encoded = _encode_group(
+                model, [i.padded for i in full], device,
+                [i.atoms for i in full] if full[0].atoms is not None else None,
+            )
             native = _up(
                 torch.stack([encode_sequence(i.padded.sequence, padded) for i in full]), device
             )
@@ -746,11 +763,7 @@ def score_many(  # noqa: PLR0913
             fixed=keep,
         )
         padded = bucketed(structure, BUCKET)
-        atoms = (
-            nearest_ligand_atoms(padded, model.config.atom_context_num)
-            if hasattr(model, "config") and hasattr(model.config, "atom_context_num")
-            else None
-        )
+        atoms = _ligand_atoms(model, padded)
         length = len(structure.sequence)
         drawn = _padded_tail(
             decoding_orders(torch.as_tensor(counted), count, item_seed),

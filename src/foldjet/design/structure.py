@@ -279,13 +279,10 @@ def nearest_ligand_atoms(
     b, d = ca - n, c - ca
     cb = -0.58273431 * np.cross(b, d) + 0.56802827 * b - 0.54067466 * d + ca
     taken = min(count, len(structure.ligand_types))
-    for r in range(length):
-        if structure.residue_mask[r]:
-            distance = ((cb[r] - structure.ligand_coordinates) ** 2).sum(-1)
-            nearest = np.argsort(distance, kind="stable")[:taken]
-            mask[r, :taken] = 1.0
-        else:
-            nearest = np.arange(taken)
-        coordinates[r, :taken] = structure.ligand_coordinates[nearest]
-        types[r, :taken] = structure.ligand_types[nearest]
+    distance = ((cb[:, None, :] - structure.ligand_coordinates[None]) ** 2).sum(-1)  # [L, A]
+    nearest = np.argsort(distance, axis=1, kind="stable")[:, :taken]
+    nearest = np.where(structure.residue_mask[:, None].astype(bool), nearest, np.arange(taken)[None])
+    mask[:, :taken] = structure.residue_mask[:, None].astype(np.float32)
+    coordinates[:, :taken] = structure.ligand_coordinates[nearest]
+    types[:, :taken] = structure.ligand_types[nearest]
     return coordinates, types, mask
