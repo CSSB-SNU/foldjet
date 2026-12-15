@@ -287,3 +287,66 @@ def _within_group_index(a: Any, group: str) -> np.ndarray:  # noqa: ANN401
 def within_chain_res_idx(a: Any) -> np.ndarray:  # noqa: ANN401
     group = "chain_iid" if "chain_iid" in a.get_annotation_categories() else "chain_id"
     return _within_group_index(a, group)
+
+
+# --- stereochemistry (per-CCD-code reference data, ``aw_stereo.json``)
+_STEREO_UNAVAILABLE = frozenset({"50-120", "<A>", "<G>", "<M>"})  # codes with no CCD entry: skipped, as upstream does
+
+
+@functools.lru_cache(maxsize=1)
+def _stereo_table() -> dict[str, dict]:
+    import json  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    return json.loads((Path(__file__).with_name("aw_stereo.json")).read_text())
+
+
+def _iter_residue_stereo(a: Any):  # noqa: ANN202, ANN401
+    starts = a.get_residue_starts(add_exclusive_stop=True)
+    table = _stereo_table()
+    for start, stop in zip(starts[:-1], starts[1:], strict=True):
+        res = str(a.res_name[start])
+        if res == K.MASKED or res in _STEREO_UNAVAILABLE:
+            continue
+        if res not in table:
+            message = f"no stereochemistry reference for residue {res!r} (foldjet/structure/aw_stereo.json)"
+            raise NotImplementedError(message)
+        yield int(start), int(stop), table[res]
+
+
+@_register_lazy_annotator("chiral_type")
+def chiral_type(a: Any) -> np.ndarray:  # noqa: ANN401
+    out = np.zeros(len(a), np.int8)
+    for start, stop, stereo in _iter_residue_stereo(a):
+        names = a.atom_name[start:stop]
+        for center in stereo["chiral_centers"]:
+            name = center.get("chiral_center_atom_name")
+            if name is None:
+                continue
+            hit = np.flatnonzero(names == name)
+            if len(hit):
+                out[start + hit[0]] = int(center.get("chiral_type", 0))
+    return out
+
+
+@_register_lazy_annotator("stereogenic_bond_atoms")
+def stereogenic_bond_atoms(a: Any) -> np.ndarray:  # noqa: ANN401
+    mask = np.zeros(len(a), bool)
+    if a.bonds is None:
+        return mask
+    for start, stop, stereo in _iter_residue_stereo(a):
+        if not stereo["double_bonds"]:
+            continue
+        by_name = dict(zip(a.atom_name[start:stop], range(start, stop), strict=True))
+        if len(by_name) != stop - start:
+            message = "Double-bond stereo requires unique atom names within each residue"
+            raise ValueError(message)
+        for bond in stereo["double_bonds"]:
+            names = bond["atom_names"][:2]
+            if any(n not in by_name for n in names):
+                continue
+            left, right = (by_name[n] for n in names)
+            neighbours, types = a.bonds.get_bonds(left)
+            if np.any((neighbours == right) & (types == 2)):  # BondType.DOUBLE
+                mask[[left, right]] = True
+    return mask
