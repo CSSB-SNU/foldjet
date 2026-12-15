@@ -1,0 +1,321 @@
+"""``AtomArray`` and ``BondList``: the container the design paths (and, through compat adapters,
+upstream code written for biotite) work on.
+
+The semantics follow ``biotite.structure`` for what upstream uses: columnar numpy annotations
+reachable as attributes, ``coord`` ``[N, 3]``, an optional ``BondList``, a ``box``, slicing with a
+slice / boolean mask / index array (bonds among the kept atoms are renumbered), concatenation with
+``+`` (the annotation sets must agree), ``copy``, ``get_annotation(_categories)``,
+``set_annotation``/``add_annotation``/``del_annotation``, residue and chain starts.
+
+No biotite import. Hot loops (residue starts, bond renumbering) are numpy; the native layer takes
+the ones that profile as hot.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from enum import IntEnum
+
+import numpy as np
+
+__all__ = ["AtomArray", "BondList", "BondType", "concatenate"]
+
+_DEFAULTS: dict[str, tuple[str, object]] = {
+    "chain_id": ("U4", ""),
+    "res_id": ("i4", 0),
+    "ins_code": ("U1", ""),
+    "res_name": ("U5", ""),
+    "hetero": ("?", False),
+    "atom_name": ("U6", ""),
+    "element": ("U2", ""),
+}
+
+
+class BondType(IntEnum):
+    """``biotite.structure.BondType`` numbering."""
+
+    ANY = 0
+    SINGLE = 1
+    DOUBLE = 2
+    TRIPLE = 3
+    QUADRUPLE = 4
+    AROMATIC_SINGLE = 5
+    AROMATIC_DOUBLE = 6
+    AROMATIC_TRIPLE = 7
+    AROMATIC = 8
+    COORDINATION = 9
+
+
+class BondList:
+    """Bonds as rows ``(atom_i, atom_j, type)`` over ``atom_count`` atoms (``uint32`` / ``uint8`` semantics)."""
+
+    def __init__(self, atom_count: int, bonds: np.ndarray | None = None) -> None:
+        self._atom_count = int(atom_count)
+        if bonds is None:
+            self._bonds = np.zeros((0, 3), np.int64)
+        else:
+            bonds = np.asarray(bonds)
+            if bonds.ndim != 2 or bonds.shape[1] not in (2, 3):
+                message = "bonds must have shape (n, 2) or (n, 3)"
+                raise ValueError(message)
+            if bonds.shape[1] == 2:
+                bonds = np.concatenate([bonds, np.zeros((len(bonds), 1), bonds.dtype)], axis=1)
+            self._bonds = bonds.astype(np.int64).copy()
+            if len(self._bonds) and self._bonds[:, :2].max() >= self._atom_count:
+                message = "Index exceeds the number of atoms"
+                raise ValueError(message)
+            self._canonicalise()
+
+    def _canonicalise(self) -> None:
+        """Pairs as ``(low, high)``, duplicate pairs keep the last type, sorted by pair."""
+        b = self._bonds
+        if len(b) == 0:
+            return
+        low, high = np.minimum(b[:, 0], b[:, 1]), np.maximum(b[:, 0], b[:, 1])
+        order = np.lexsort((np.arange(len(b)), high, low))  # stable within a pair
+        low, high, kind = low[order], high[order], b[order, 2]
+        last = np.ones(len(low), bool)
+        last[:-1] = (low[1:] != low[:-1]) | (high[1:] != high[:-1])
+        self._bonds = np.stack([low[last], high[last], kind[last]], axis=1)
+
+    # -- biotite API subset
+    def as_array(self) -> np.ndarray:
+        """``[M, 3]`` copy of the bond rows."""
+        return self._bonds.copy()
+
+    def get_atom_count(self) -> int:
+        """Number of atoms the list is defined over."""
+        return self._atom_count
+
+    def __len__(self) -> int:
+        return len(self._bonds)
+
+    def copy(self) -> BondList:
+        """Independent copy."""
+        out = BondList(self._atom_count)
+        out._bonds = self._bonds.copy()  # noqa: SLF001
+        return out
+
+    def add_bond(self, i: int, j: int, bond_type: int = BondType.ANY) -> None:
+        """Add (or re-type) one bond."""
+        if max(i, j) >= self._atom_count or min(i, j) < 0:
+            message = "Index exceeds the number of atoms"
+            raise IndexError(message)
+        self._bonds = np.concatenate([self._bonds, np.array([[i, j, int(bond_type)]], np.int64)])
+        self._canonicalise()
+
+    def remove_bond(self, i: int, j: int) -> None:
+        """Remove the bond between ``i`` and ``j`` (either order)."""
+        low, high = min(i, j), max(i, j)
+        keep = ~((self._bonds[:, 0] == low) & (self._bonds[:, 1] == high))
+        self._bonds = self._bonds[keep]
+
+    def get_bonds(self, atom_index: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(partners, types)`` of one atom, in bond-array order."""
+        b = self._bonds
+        first = b[:, 0] == atom_index
+        second = b[:, 1] == atom_index
+        hit = first | second
+        partners = np.where(first[hit], b[hit, 1], b[hit, 0])
+        return partners.astype(np.uint32), b[hit, 2].astype(np.uint8)
+
+    def merge(self, other: BondList) -> BondList:
+        """Union of both lists; the later list's type wins for a shared pair."""
+        if other._atom_count != self._atom_count:  # noqa: SLF001
+            message = "Both bond lists must be defined over the same atom count"
+            raise ValueError(message)
+        out = BondList(self._atom_count)
+        out._bonds = np.concatenate([self._bonds, other._bonds])  # noqa: SLF001
+        out._canonicalise()  # noqa: SLF001
+        return out
+
+    def __add__(self, other: BondList) -> BondList:
+        """Concatenation: ``other``'s atoms follow this list's."""
+        out = BondList(self._atom_count + other._atom_count)  # noqa: SLF001
+        shifted = other._bonds.copy()  # noqa: SLF001
+        shifted[:, :2] += self._atom_count
+        out._bonds = np.concatenate([self._bonds, shifted])
+        return out
+
+    def __getitem__(self, index: object) -> BondList:
+        """Bonds among the selected atoms, renumbered (slice, boolean mask or index array)."""
+        n = self._atom_count
+        if isinstance(index, slice):
+            kept = np.arange(n)[index]
+        else:
+            arr = np.asarray(index)
+            kept = np.flatnonzero(arr) if arr.dtype == bool else arr.astype(np.int64)
+        new = np.full(n, -1, np.int64)
+        # a repeated index keeps its first position, as biotite does for its (unique) selections
+        new[kept[::-1]] = np.arange(len(kept))[::-1]
+        a, b = new[self._bonds[:, 0]], new[self._bonds[:, 1]]
+        ok = (a >= 0) & (b >= 0)
+        out = BondList(len(kept))
+        out._bonds = np.stack([a[ok], b[ok], self._bonds[ok, 2]], axis=1)
+        out._canonicalise()  # noqa: SLF001
+        return out
+
+    def bond_set(self) -> set[tuple[int, int, int]]:
+        """``{(low, high, type)}``."""
+        return {(int(a), int(b), int(t)) for a, b, t in self._bonds}
+
+
+class AtomArray:
+    """Atoms as columns. ``array.coord`` ``[N, 3]``; every other column is an annotation."""
+
+    def __init__(self, length: int) -> None:
+        object.__setattr__(self, "_n", int(length))
+        object.__setattr__(self, "_annot", {})
+        object.__setattr__(self, "coord", np.full((int(length), 3), np.nan, np.float32))
+        object.__setattr__(self, "bonds", None)
+        object.__setattr__(self, "box", None)
+        for name, (dtype, fill) in _DEFAULTS.items():
+            self._annot[name] = np.full(int(length), fill, dtype)
+
+    # -- attribute access: annotations
+    def __getattr__(self, name: str) -> np.ndarray:
+        annot = self.__dict__.get("_annot")
+        if annot is not None and name in annot:
+            return annot[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "coord":
+            value = np.asarray(value, np.float32)
+            if value.shape != (self._n, 3):
+                message = f"coord must have shape ({self._n}, 3), got {value.shape}"
+                raise ValueError(message)
+            object.__setattr__(self, "coord", value)
+        elif name in ("bonds", "box"):
+            object.__setattr__(self, name, value)
+        elif name in self._annot:
+            self.set_annotation(name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    # -- biotite API subset
+    def __len__(self) -> int:
+        return self._n
+
+    def array_length(self) -> int:
+        """Number of atoms."""
+        return self._n
+
+    def stack_depth(self) -> int:
+        """0: a single model (an ``AtomArrayStack`` has the model count)."""
+        return 0
+
+    def get_annotation_categories(self) -> list[str]:
+        """Names of all annotation columns."""
+        return list(self._annot)
+
+    def get_annotation(self, name: str) -> np.ndarray:
+        """One annotation column."""
+        return self._annot[name]
+
+    def set_annotation(self, name: str, values: object) -> None:
+        """Replace or add a column (length must match)."""
+        arr = np.asarray(values)
+        if arr.ndim == 0 or len(arr) != self._n:
+            message = f"annotation {name!r}: {arr.shape} values for {self._n} atoms"
+            raise IndexError(message)
+        self._annot[name] = arr
+
+    def add_annotation(self, name: str, dtype: object) -> None:
+        """Add a zero-filled column of ``dtype`` (biotite semantics)."""
+        if name in self._annot:
+            return
+        self._annot[name] = np.zeros(self._n, np.dtype(dtype))
+
+    def del_annotation(self, name: str) -> None:
+        """Remove a column."""
+        del self._annot[name]
+
+    def copy(self) -> AtomArray:
+        """Deep copy."""
+        out = AtomArray(self._n)
+        object.__setattr__(out, "coord", self.coord.copy())
+        out._annot.clear()
+        out._annot.update({k: v.copy() for k, v in self._annot.items()})
+        object.__setattr__(out, "bonds", None if self.bonds is None else self.bonds.copy())
+        object.__setattr__(out, "box", None if self.box is None else self.box.copy())
+        return out
+
+    def __getitem__(self, index: object) -> AtomArray:
+        if isinstance(index, (int, np.integer)):
+            index = [int(index)]
+        if not isinstance(index, slice):
+            index = np.asarray(index)
+            if index.dtype == bool and len(index) != self._n:
+                message = "boolean mask has the wrong length"
+                raise IndexError(message)
+        coord = self.coord[index]
+        out = AtomArray(len(coord))
+        object.__setattr__(out, "coord", coord)
+        object.__setattr__(out, "coord", self.coord[index])
+        out._annot.clear()
+        out._annot.update({k: v[index] for k, v in self._annot.items()})
+        object.__setattr__(out, "bonds", None if self.bonds is None else self.bonds[index])
+        object.__setattr__(out, "box", None if self.box is None else self.box.copy())
+        return out
+
+    def __add__(self, other: AtomArray) -> AtomArray:
+        return concatenate([self, other])
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, AtomArray) or len(other) != len(self):
+            return False
+        if set(self._annot) != set(other._annot):
+            return False
+        if not np.array_equal(self.coord, other.coord, equal_nan=True):
+            return False
+        if any(not np.array_equal(self._annot[k], other._annot[k]) for k in self._annot):
+            return False
+        a, b = self.bonds, other.bonds
+        return (a is None and b is None) or (a is not None and b is not None and a.bond_set() == b.bond_set())
+
+    __hash__ = None  # type: ignore[assignment]
+
+    # -- structure helpers
+    def get_residue_starts(self, *, add_exclusive_stop: bool = False) -> np.ndarray:
+        """Indices where ``(chain_id, res_id, ins_code, res_name)`` changes (biotite's residue rule)."""
+        n = self._n
+        if n == 0:
+            return np.zeros(1 if add_exclusive_stop else 0, np.int64)
+        change = np.zeros(n, bool)
+        change[0] = True
+        for name in ("chain_id", "res_id", "ins_code", "res_name"):
+            col = self._annot[name]
+            change[1:] |= col[1:] != col[:-1]
+        out = np.flatnonzero(change)
+        return np.append(out, n) if add_exclusive_stop else out
+
+    def get_chain_starts(self, *, add_exclusive_stop: bool = False) -> np.ndarray:
+        """Indices where ``chain_id`` changes."""
+        n = self._n
+        if n == 0:
+            return np.zeros(1 if add_exclusive_stop else 0, np.int64)
+        out = np.concatenate([[0], np.flatnonzero(self.chain_id[1:] != self.chain_id[:-1]) + 1])
+        return np.append(out, n) if add_exclusive_stop else out
+
+
+def concatenate(arrays: Iterable[AtomArray]) -> AtomArray:
+    """Atoms of all arrays in order; the annotation sets must be the same (bonds are joined)."""
+    arrays = list(arrays)
+    names = set(arrays[0]._annot)  # noqa: SLF001
+    for a in arrays[1:]:
+        if set(a._annot) != names:  # noqa: SLF001
+            message = "The annotation categories must be equal for concatenation"
+            raise ValueError(message)
+    out = AtomArray(sum(len(a) for a in arrays))
+    object.__setattr__(out, "coord", np.concatenate([a.coord for a in arrays]))
+    out._annot.clear()  # noqa: SLF001
+    for name in arrays[0]._annot:  # noqa: SLF001
+        out._annot[name] = np.concatenate([a._annot[name] for a in arrays])  # noqa: SLF001
+    if any(a.bonds is not None for a in arrays):
+        bonds = BondList(0)
+        for a in arrays:
+            bonds = bonds + (a.bonds if a.bonds is not None else BondList(len(a)))
+        object.__setattr__(out, "bonds", bonds)
+    object.__setattr__(out, "box", arrays[0].box)
+    return out
