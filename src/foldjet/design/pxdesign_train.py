@@ -307,6 +307,36 @@ def _tree_copy(dst: Any, src: Any) -> None:  # noqa: ANN401
             _tree_copy(v, src[k])
 
 
+@contextlib.contextmanager
+def capturable_scatter() -> Iterator[None]:
+    """Protenix's ``scatter_sum`` sizes its output with ``int(index.max())`` (a host read a CUDA graph cannot capture).
+
+    The first call for an index (the eager warm-up passes) reads it and keeps the answer; the captured call reuses it.
+    Valid because a graph is captured per feature shape, and the atom -> token index of one shape fixes the token count.
+    """
+    from protenix.utils import scatter_utils
+
+    original = scatter_utils.scatter_sum
+    seen: dict[tuple, int] = {}
+
+    def scatter_sum(src, index, dim=-1, out=None, dim_size=None):  # noqa: ANN001, ANN202
+        if out is None and dim_size is None and index.numel():
+            key = (index.data_ptr(), tuple(index.shape))
+            if key not in seen:
+                if torch.cuda.is_current_stream_capturing():
+                    msg = "scatter_sum reached under capture without a warm-up call for this index"
+                    raise RuntimeError(msg)
+                seen[key] = int(index.max()) + 1
+            dim_size = seen[key]
+        return original(src, index, dim, out, dim_size)
+
+    scatter_utils.scatter_sum = scatter_sum
+    try:
+        yield
+    finally:
+        scatter_utils.scatter_sum = original
+
+
 class GraphedMicroStep:
     """Forward + backward of one micro-step as a CUDA graph per (shapes, use_conditioning).
 
@@ -381,6 +411,7 @@ def train(cfg: TrainConfig, items: Sequence[tuple[dict, dict]], *, checkpoint: P
         return out
 
     stack = contextlib.ExitStack()
+    stack.enter_context(capturable_scatter())
     moved: dict[str, int] = {}
     if cfg.engine:
         moved = stack.enter_context(connect_training(model, backend=cfg.backend))
