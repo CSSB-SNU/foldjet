@@ -238,7 +238,6 @@ def _funcs(*names: str):  # noqa: ANN202
 
 
 provide("atomworks.ml.transforms.atom_array")(_funcs("add_global_token_id_annotation", "add_global_atom_id_annotation"))
-provide("atomworks.io.transforms.atom_array")(_funcs("add_iid_annotations"))
 provide("atomworks.ml.transforms.af3_reference_molecule")(_funcs("_encode_atom_names_like_af3"))
 provide("atomworks.ml.transforms.filters")(_funcs("polymer_terminal_oxygen_mask", "remove_protein_terminal_oxygen", "remove_nucleic_acid_terminal_oxygen"))
 provide("atomworks.ml.utils.condition")(_funcs("default_annotations_and_conditions_from_registry"))
@@ -272,3 +271,38 @@ def _bonds_ns() -> dict[str, Any]:
     from foldjet.structure import aw_funcs as M  # noqa: PLC0415
 
     return {**_structure_ns(), "connect_via_residue_names": M.connect_via_residue_names}
+
+
+# --- ChainType helpers upstream code calls (own definitions)
+def _as_enum(cls, value):  # noqa: ANN001, ANN202
+    if isinstance(value, cls):
+        return value
+    if isinstance(value, str):
+        return cls[value.upper()] if value.upper() in cls.__members__ else cls(int(value))
+    return cls(int(value))
+
+
+ChainType.as_enum = classmethod(_as_enum)
+ChainType.is_polymer = lambda self: self in ChainTypeInfo.POLYMERS
+# the atoms that join neighbouring residues: (leaving, entering)
+ChainTypeInfo.ATOMS_AT_POLYMER_BOND = {
+    ChainType.POLYPEPTIDE_D: ("C", "N"), ChainType.POLYPEPTIDE_L: ("C", "N"), ChainType.CYCLIC_PSEUDO_PEPTIDE: ("C", "N"),
+    ChainType.RNA: ("O3'", "P"), ChainType.DNA: ("O3'", "P"), ChainType.DNA_RNA_HYBRID: ("O3'", "P"),
+}
+
+
+@provide("atomworks.ml.utils.expandable_segment")
+def _expseg() -> dict[str, Any]:
+    from foldjet.structure import aw_expseg as M  # noqa: PLC0415
+
+    return {"insert_expandable_segment": M.insert_expandable_segment}
+
+
+def _ids_ns() -> dict[str, Any]:
+    from foldjet.structure import aw_funcs as F  # noqa: PLC0415
+    from foldjet.structure import aw_ids as M  # noqa: PLC0415
+
+    return {"add_iid_annotations": F.add_iid_annotations, "add_id_and_entity_annotations": M.add_id_and_entity_annotations}
+
+
+provide("atomworks.io.transforms.atom_array")(_ids_ns)

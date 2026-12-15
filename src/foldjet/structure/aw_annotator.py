@@ -367,8 +367,8 @@ def chem_comp_type(a: Any) -> np.ndarray:  # noqa: ANN401
             try:
                 cache[name] = get_chem_comp_type(name)
             except KeyError:
-                cache[name] = "OTHER"
-        types[i] = cache[name]
+                cache[name] = None
+        types[i] = cache[name] if cache[name] is not None else _infer_type(set(a.atom_name[s : starts[i + 1]].tolist()))
     return np.repeat(types, sizes)
 
 
@@ -381,3 +381,12 @@ def _unimplemented(name: str) -> None:
 
 for _n in ("is_carbohydrate", "within_chain_source_res_idx"):
     _unimplemented(_n)
+
+
+def _infer_type(names: set[str]) -> str:
+    """Component type of a residue the CCD does not know, from its backbone atom names."""
+    if {"N", "CA", "C"} <= names:
+        return "L-PEPTIDE LINKING"
+    if {"O3'", "P"} <= names:
+        return "RNA LINKING" if "O2'" in names else "DNA LINKING"
+    return "NON-POLYMER"
