@@ -185,30 +185,12 @@ def fused_sampler() -> Iterator[None]:
                             sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
                             guidance_w, guidance_model)
 
-        ts, gt = self.sample_schedule(nsteps=nsteps, sampling_model_args=sampling_model_args)
-        modes = list(self.data_modes)
-        ssps = tuple(sampling_model_args[dm]["simulation_step_params"] for dm in modes)
-        # the host numbers of every step, computed as upstream computes them
-        table = np.zeros((nsteps, len(modes), 3), dtype=np.float32)
-        t_host = np.zeros((nsteps, len(modes)), dtype=np.float32)
-        variants = []
-        for step in range(nsteps):
-            row = []
-            for i, dm in enumerate(modes):
-                dt = ts[dm][step + 1] - ts[dm][step]
-                gt_step = gt[dm][step]
-                ssp = ssps[i]
-                sc = ssp["sc_scale_noise"]
-                if sc < 0 or gt_step < 0:
-                    return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
-                                    sampling_model_args, device, save_trajectory_every,
-                                    dump_noisy_trajectories, guidance_w, guidance_model)
-                std = torch.sqrt(torch.as_tensor(2 * gt_step * sc * dt))
-                table[step, i] = (float(dt), float(gt_step), float(std))
-                t_host[step, i] = float(ts[dm][step])
-                row.append(_variant(ssp, t_host[step, i]))
-            variants.append(tuple(row))
-        p_all = torch.from_numpy(table).pin_memory().to(device, non_blocking=True)
+        plan = _plan(self, nsteps, sampling_model_args, device)
+        if plan is None:
+            return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
+                            sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
+                            guidance_w, guidance_model)
+        modes, ssps, t_host, variants, p_all = plan
 
         with torch.no_grad():
             coord_cond_mask = batch.get("coord_cond_mask")
@@ -349,3 +331,40 @@ def route_chirality(network: torch.nn.Module, batch: dict) -> None:
             module.forward = module._foldjet_upstream_forward  # noqa: SLF001
             del module._foldjet_upstream_forward  # noqa: SLF001
             module._foldjet_graph_safe = False  # noqa: SLF001
+
+
+#: The host numbers of a run's steps, per (schedule, device): the same for every design.
+_PLANS: dict[tuple, tuple | None] = {}
+
+
+def _plan(fm: Any, nsteps: int, sampling_model_args: dict, device: torch.device) -> tuple | None:
+    """The schedule's host numbers as upstream computes them (``None``: a case upstream's loop must run)."""
+    key = (nsteps, repr(sampling_model_args), str(device), tuple(fm.data_modes))
+    if key in _PLANS:
+        return _PLANS[key]
+    ts, gt = fm.sample_schedule(nsteps=nsteps, sampling_model_args=sampling_model_args)
+    modes = list(fm.data_modes)
+    ssps = tuple(sampling_model_args[dm]["simulation_step_params"] for dm in modes)
+    table = np.zeros((nsteps, len(modes), 3), dtype=np.float32)
+    t_host = np.zeros((nsteps, len(modes)), dtype=np.float32)
+    variants = []
+    plan: tuple | None
+    for step in range(nsteps):
+        row = []
+        for i, dm in enumerate(modes):
+            dt = ts[dm][step + 1] - ts[dm][step]
+            gt_step = gt[dm][step]
+            ssp = ssps[i]
+            sc = ssp["sc_scale_noise"]
+            if sc < 0 or gt_step < 0:
+                _PLANS[key] = None
+                return None
+            std = torch.sqrt(torch.as_tensor(2 * gt_step * sc * dt))
+            table[step, i] = (float(dt), float(gt_step), float(std))
+            t_host[step, i] = float(ts[dm][step])
+            row.append(_variant(ssp, t_host[step, i]))
+        variants.append(tuple(row))
+    p_all = torch.from_numpy(table).to(device)
+    plan = (modes, ssps, t_host, variants, p_all)
+    _PLANS[key] = plan
+    return plan

@@ -1389,11 +1389,23 @@ def unpinned_batches() -> Iterator[None]:
     def data_loader(*args: Any, **options: Any) -> Any:
         return inner(*args, **{**options, "pin_memory": False})
 
+    # A batch's tensors reach the main process by file descriptor: each one is a request to
+    # the worker's own resource-sharer thread, which waits for that worker's GIL while the
+    # worker builds the next batch (about 40 ms per design with the card idle). Shared-memory
+    # files by name need no answer from the worker.
+    import torch.multiprocessing as mp  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    strategy = mp.get_sharing_strategy()
+    if not switched_off("sharing") and "file_system" in mp.get_all_sharing_strategies():
+        mp.set_sharing_strategy("file_system")
     upstream.DataLoader = data_loader
     try:
         yield
     finally:
         upstream.DataLoader = inner
+        mp.set_sharing_strategy(strategy)
 
 
 #: Upstream's LoRA module. ``rfproteina.proteina`` imports it at its own import, and it
