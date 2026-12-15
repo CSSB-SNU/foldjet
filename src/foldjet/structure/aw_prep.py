@@ -551,6 +551,8 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
                 for n in K.RESIDUE_LEVEL_ANNOTATIONS:
                     if n in cats:
                         piece.set_annotation(n, np.full(len(piece), sub.get_annotation(n)[s]))
+                if "label_alt_id" in cats:  # atoms the reference adds carry the extra-field default, not the residue's conformer
+                    piece.set_annotation("label_alt_id", np.full(len(piece), ".", dtype=sub.label_alt_id.dtype))
             nxt = rank.get(rk)
             nxt = (nxt + 1) if nxt is not None else bisect.bisect_left(sorted_keys, rk)
             if nxt >= len(sorted_keys):
@@ -1018,8 +1020,11 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict
     if ".cif" not in path.name and ".mmcif" not in path.name:
         raise _custom_missing(f"file type of {path.name}")
     block = read_cif_block(_read_bytes(path))
-    if "chem_comp_atom" in block:
-        raise _custom_missing("components defined in the file (chem_comp_atom)")
+    from foldjet.structure.aw_comp import file_component_differences  # noqa: PLC0415
+
+    differ = file_component_differences(block)
+    if differ:
+        raise _custom_missing("components defined in the file that differ from the dictionary: " + ", ".join(differ[:6]))
     kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
     meta = block_metadata(block, path.stem)
     if kind == "list":
