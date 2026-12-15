@@ -172,9 +172,9 @@ def _many_options(function):  # noqa: ANN001, ANN202
             ),
             click.option(
                 "--read-workers",
-                default=4,
-                show_default=True,
-                type=click.IntRange(min=1),
+                default=0,
+                show_default="half the usable cores, 2 to 8",
+                type=click.IntRange(min=0),
                 help="Forked helpers reading structures ahead of the card.",
             ),
             click.option(

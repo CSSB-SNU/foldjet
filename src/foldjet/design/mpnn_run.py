@@ -71,6 +71,16 @@ def _bucket(structure: object) -> int:
     return -(-length // BUCKET) * BUCKET
 
 
+def _workers(asked: int) -> int:
+    """``--read-workers``: 0 means half the cores this process may use, at least 2 and at most 8."""
+    import os  # noqa: PLC0415
+
+    if asked:
+        return asked
+    usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4)
+    return min(8, max(2, usable // 2))
+
+
 def _ligand_hook(checkpoint: Path):  # noqa: ANN202
     """For a LigandMPNN checkpoint, the reader-helper hook that picks each backbone's nearest ligand atoms."""
     import torch  # noqa: PLC0415
@@ -123,7 +133,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
-    reading = Readahead(paths, workers=read_workers, prepare=_ligand_hook(checkpoint))  # before any thread or CUDA context
+    reading = Readahead(paths, workers=_workers(read_workers), prepare=_ligand_hook(checkpoint))  # before any thread or CUDA context
     warming = warm(device) if warm else None
     loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
@@ -277,7 +287,7 @@ def run_score(  # noqa: PLR0913
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
-    reading = Readahead(paths, workers=read_workers, prepare=_ligand_hook(checkpoint))
+    reading = Readahead(paths, workers=_workers(read_workers), prepare=_ligand_hook(checkpoint))
     loading = time.perf_counter()
     model = mpnn.load_model(checkpoint, backend=backend, device=device)
     loaded = time.perf_counter() - loading
