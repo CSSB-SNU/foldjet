@@ -73,6 +73,26 @@ def _category_text(name: str, columns: dict[str, np.ndarray], rows: np.ndarray) 
     return "\n".join(out) + "\n"
 
 
+class _LazyColumns:
+    """The columns of one category of the input file, read when asked for."""
+
+    def __init__(self, block: Any, category: str) -> None:  # noqa: ANN401
+        self._block, self._category = block, category
+        self._names = block.items(category)
+        self._read: dict[str, np.ndarray] = {}
+
+    def __contains__(self, item: object) -> bool:
+        return item in self._names
+
+    def __iter__(self):  # noqa: ANN204
+        return iter(self._names)
+
+    def __getitem__(self, item: str) -> np.ndarray:
+        if item not in self._read:
+            self._read[item] = self._block.strings(self._category, item)
+        return self._read[item]
+
+
 _EXTRA_COLUMNS = ("pdbx_stereo_config", "pdbx_aromatic_flag", "pdbx_leaving_atom_flag", "pdbx_backbone_atom_flag",
                   "pdbx_n_terminal_atom_flag", "pdbx_c_terminal_atom_flag", "alt_atom_id")
 
@@ -83,19 +103,19 @@ def _merged_with_dictionary(code: str, rows: np.ndarray, atom_cols: dict[str, np
 
     d = ccd_index().block(code.upper())
     c = "chem_comp_atom"
-    cols = {k: d.strings(c, k) for k in d.items(c)}
-    lower = {k.lower(): k for k in cols}
-    changed = False
+    lower = {k.lower(): k for k in d.items(c)}
+    replaced: dict[str, np.ndarray] = {}
     for item in _EXTRA_COLUMNS:
         if item not in atom_cols:
             continue
         mine = atom_cols[item][rows]
         key = lower.get(item.lower())
-        if key is None or not np.array_equal(cols[key], mine):
-            cols[key or item] = mine
-            changed = True
-    if not changed:
+        if key is None or not np.array_equal(d.strings(c, key), mine):
+            replaced[key or item] = mine
+    if not replaced:
         return None
+    cols = {k: d.strings(c, k) for k in d.items(c)}
+    cols.update(replaced)
     text = f"data_{code}\n"
     cc = {k: d.text("chem_comp", k) for k in d.items("chem_comp")} if "chem_comp" in d else {"id": code}
     text += "".join(f"_chem_comp.{k} {_quote(v.strip().strip(chr(39)).strip(chr(34)))}\n" for k, v in cc.items())
@@ -120,8 +140,8 @@ def custom_component_blocks(block: Any) -> dict[str, bytes]:  # noqa: ANN401, C9
     types = {}
     if "chem_comp" in block and block.has("chem_comp", "type"):
         types = dict(zip(block.strings("chem_comp", "id").tolist(), block.strings("chem_comp", "type").tolist(), strict=True))
-    atom_cols = {k: block.strings(c, k) for k in block.items(c)}
-    bond_cols = {k: block.strings("chem_comp_bond", k) for k in block.items("chem_comp_bond")} if "chem_comp_bond" in block else {}
+    atom_cols = _LazyColumns(block, c)
+    bond_cols = _LazyColumns(block, "chem_comp_bond") if "chem_comp_bond" in block else {}
     out: dict[str, bytes] = {}
     for code in dict.fromkeys(comp.tolist()):
         rows = np.flatnonzero(comp == code)
