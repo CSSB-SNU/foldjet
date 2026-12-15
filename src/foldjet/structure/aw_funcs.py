@@ -107,23 +107,10 @@ def atom_array_to_encoded_resnames(
 
 
 def get_polymerization_atoms(res_name: str, chain_type: Any = None) -> tuple[str | None, str | None]:  # noqa: ANN401
-    """Names of the two atoms that form polymer bonds for ``res_name`` (e.g. ``('C', 'N')``)."""
-    from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
+    """Names of the two atoms that form polymer bonds for ``res_name`` (e.g. ``('C', 'N')``); see ``aw_link``."""
+    from foldjet.structure.aw_link import polymerization_atoms  # noqa: PLC0415
 
-    try:
-        cct = get_chem_comp_type(str(res_name))
-    except KeyError:
-        cct = "OTHER"  # not in the CCD (masked or custom tokens)
-    canonical = K.CHEM_TYPE_POLYMERIZATION_ATOMS.get(cct)
-    if canonical is None and chain_type is None:
-        return None, None
-    if canonical is None:
-        message = f"polymerisation atoms of {res_name!r} (chem type {cct!r}) need the chain-type table; not native yet"
-        raise NotImplementedError(message)
-    override = K.CCD_POLYMERIZATION_ATOM_OVERRIDES.get(str(res_name).upper())
-    if str(res_name) in K.STANDARD_POLYMER_RESIDUES or override is None:
-        return tuple(canonical)
-    return tuple(override)
+    return polymerization_atoms(str(res_name), chain_type)
 
 
 def _guess_element(name: str) -> str:

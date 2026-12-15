@@ -627,7 +627,7 @@ def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, saniti
 
 
 def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
-    from foldjet.structure.aw_funcs import get_polymerization_atoms  # noqa: PLC0415
+    from foldjet.structure.aw_link import bond_degree, polymerization_atoms, validate_polymer_bond  # noqa: PLC0415
     from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
 
     if atoms.bonds is None or "chain_type" not in atoms.get_annotation_categories():
@@ -638,10 +638,12 @@ def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
     res_of = _residue_of(atoms)
     new = []
     cache: dict[Any, Any] = {}
+    degree = bond_degree(atoms)
+    lg_cache: dict = {}
 
     def sites(code: str, ct: int) -> Any:  # noqa: ANN401
         if (code, ct) not in cache:
-            cache[code, ct] = get_polymerization_atoms(code, ChainType.as_enum(ct))
+            cache[code, ct] = polymerization_atoms(code, ChainType.as_enum(ct))
         return cache[code, ct]
 
     def find(s: int, e: int, nm: str) -> int | None:
@@ -675,6 +677,7 @@ def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
             nb, ty = atoms.bonds.get_bonds(rev_in)
             if np.any((nb == rev_out) & (ty != BondType.COORDINATION)):
                 continue
+        validate_polymer_bond(atoms, idx_out, idx_in, degree, lg_cache)
         new.append((idx_out, idx_in, int(BondType.SINGLE)))
     if new:
         atoms.bonds = atoms.bonds.merge(BondList(len(atoms), np.array(new, np.int64)))
@@ -682,69 +685,10 @@ def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
 
 
 def _resolve_link_chemistry(atoms: AtomArray) -> AtomArray:
-    """Remove the leaving groups of the polymer links and fix the charges; other link chemistry is not native."""
-    from foldjet.structure.aw_funcs import get_polymerization_atoms  # noqa: PLC0415
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+    """Leaving groups, bond orders, valence repair and charges of every bond between residues (see ``aw_link``)."""
+    from foldjet.structure.aw_link import resolve_link_chemistry  # noqa: PLC0415
 
-    inter = _inter_bonds(atoms)
-    if not len(inter):
-        return atoms
-    cats = atoms.get_annotation_categories()
-    names = atoms.atom_name
-    for a, b, t in inter.tolist():
-        site = [get_polymerization_atoms(str(atoms.res_name[x]), ChainType.as_enum(int(atoms.chain_type[x])) if "chain_type" in cats else None) for x in (a, b)]
-        if t != BondType.SINGLE or (names[a], names[b]) not in ((site[0][0], site[1][1]), (site[0][1], site[1][0])):
-            raise _custom_missing(f"link chemistry of a non-polymer bond ({atoms.res_name[a]}/{names[a]} - {atoms.res_name[b]}/{names[b]})")
-    has_nhyd = "nhyd" in cats
-    if has_nhyd:
-        raise _custom_missing("link chemistry with implicit hydrogens (hydrogen_policy='remove')")
-    ends = np.unique(inter[:, :2])
-    linked = np.zeros(len(atoms), bool)
-    linked[ends] = True
-    budget_in = np.bincount(inter[:, :2].ravel(), minlength=len(atoms))  # single bonds: one order each
-    rs = atoms.get_residue_starts(add_exclusive_stop=True)
-    sizes = np.diff(rs)
-    r_start, r_stop = np.repeat(rs[:-1], sizes), np.repeat(rs[1:], sizes)
-    preserved_all = np.isfinite(atoms.coord).all(axis=-1)
-    leaving = np.zeros(len(atoms), bool)
-    cur = -1
-    for ai in ends.tolist():
-        groups = leaving_groups(str(atoms.res_name[ai])).get(str(atoms.atom_name[ai]), ())
-        if not groups:
-            continue
-        s, e = int(r_start[ai]), int(r_stop[ai])
-        if s != cur:
-            rnames = atoms.atom_name[s:e]
-            present = set(rnames.tolist())
-            cur = s
-            link_names = set(rnames[linked[s:e]].tolist())
-        attached = [g for g in groups if not present.isdisjoint(g)]
-        removable = [g for g in attached if linked_ok(g, link_names)]
-        budget = max(0, int(budget_in[ai]) - (len(groups) - len(attached)))
-        for g in removable[:budget]:
-            leaving[s:e] |= np.isin(rnames, list(g))
-    _ = preserved_all  # polymer links displace their leaving groups whether or not the atoms were observed
-    if leaving.any():
-        lb = atoms.bonds.as_array()
-        for a, b, _t in lb.tolist():
-            if leaving[a] != leaving[b] and not (linked[a] or linked[b]):
-                raise ValueError("A leaving atom bonds to an atom that is not the linking parent")
-        atoms = atoms[~leaving]
-    # charges of the link products (atoms with the changed valence)
-    impacted = np.zeros(len(atoms), bool)
-    inter = _inter_bonds(atoms)
-    impacted[np.unique(inter[:, :2])] = True
-    if np.isin(atoms.element, tuple(_H)).any():
-        deg = _bond_degree(atoms)
-        for i in np.flatnonzero(impacted).tolist():
-            key = (str(atoms.element[i]).upper(), int(atoms.charge[i]), int(deg[i]))
-            if key in LINK_PRODUCT_CHARGES:
-                atoms.charge[i] = LINK_PRODUCT_CHARGES[key]
-            elif key == ("O", 0, 3):
-                raise _custom_missing("oxygen link product")
-        if np.any((atoms.element == "N") & (atoms.charge == 1) & impacted):
-            raise _custom_missing("amide normalisation of a charged linked nitrogen")
-    return atoms
+    return resolve_link_chemistry(atoms)
 
 
 def linked_ok(group: tuple[str, ...], linked_names: set[str]) -> bool:
@@ -894,9 +838,14 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
         atoms = atoms[standardize_order(atoms)]
         atoms = add_annotations_from_ccd(atoms)
     if block is not None and "struct_conn" in block:
-        types = {x.lower() for x in block.strings("struct_conn", "conn_type_id")}
-        if types & set(cfg.add_bond_types_from_struct_conn):
-            raise _custom_missing("covalent / metal struct_conn bonds")
+        from foldjet.structure.aw_link import struct_conn_bonds  # noqa: PLC0415
+
+        atoms.bonds = atoms.bonds.merge(struct_conn_bonds(atoms, block, tuple(cfg.add_bond_types_from_struct_conn), cfg.struct_conn_distance_policy,
+                                                          allow_missing_templates=not cfg.add_missing_atoms))
+    if cfg.add_missing_atoms and atoms.bonds is not None and len(atoms.bonds):
+        rows = atoms.bonds.as_array()
+        rows[rows[:, 2] == int(BondType.ANY), 2] = int(BondType.SINGLE)
+        atoms.bonds = BondList(len(atoms), rows)
     custom = _chem_comp_bond_overrides(block) if block is not None else None
     atoms = infer_bonds_from_residue_names(atoms, custom, sanitize=cfg.add_missing_atoms)
     if atoms.bonds is not None:
