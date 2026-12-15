@@ -18,6 +18,7 @@ import abc
 import importlib
 import importlib.abc
 import importlib.machinery
+import os
 import sys
 import types
 import typing
@@ -26,7 +27,7 @@ from typing import Any
 
 from foldjet.structure.aw_patches import PATCHES
 
-PREFIXES = ("atomworks", "biotite")
+PREFIXES = ("atomworks", "biotite", "gemmi", "anarcii")  # anarcii imports gemmi; only an antibody metric (not selected here) would call it
 # module name -> callable returning {attribute: object}; filled by ``provide`` (see aw_providers).
 PROVIDERS: dict[str, Callable[[], dict[str, Any]]] = {}
 
@@ -173,6 +174,13 @@ def metrics_worker_init(*initargs: Any) -> None:  # noqa: ANN401
     A spawned process starts without the adapter's import finder, and upstream's metrics module imports
     atomworks / biotite by name, so the finder has to be there before that module is imported.
     """
+    if os.environ.get("FOLDJET_DETERMINISTIC") == "1":
+        # the run asked for reproducible results: the worker's GPU metrics (contact molecular surface sums with scatter_add)
+        # must not depend on atomic-add order
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+        import torch  # noqa: PLC0415
+
+        torch.use_deterministic_algorithms(True, warn_only=True)
     install()
     from rfproteina.metrics.utils.metrics_utils import initialize_metrics_worker  # noqa: PLC0415
 
