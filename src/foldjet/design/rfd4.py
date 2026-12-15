@@ -1588,6 +1588,8 @@ def fused() -> Iterator[None]:
                 stack.enter_context(rfd4_sampler.fused_sampler())
             if not switched_off("aegraph"):
                 stack.enter_context(rfd4_sampler.graphed_autoencoder())
+            if not switched_off("outdirs"):
+                stack.enter_context(rfd4_sampler.cached_output_dirs())
             if not switched_off("hostfree"):
                 stack.enter_context(rfd4_sampler.host_free_features())
                 HOST_FREE_FEATURES = True

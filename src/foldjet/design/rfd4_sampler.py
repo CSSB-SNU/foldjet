@@ -425,3 +425,42 @@ def graphed_autoencoder() -> Iterator[None]:
         yield
     finally:
         cls.encode, cls.decode = upstream_init, decode_upstream
+
+
+@contextlib.contextmanager
+def cached_output_dirs() -> Iterator[None]:
+    """``design_output_dir`` without resolving the run's output directory for every design.
+
+    Upstream resolves the base and the design's directory on every call (path components
+    looked up one by one on the shared file system: ~5 ms a design, on the main thread, with
+    the card idle). The base is resolved once per path; the design's directory is a plain
+    child of it unless it is a link (one ``lstat`` tells), and then upstream's own check runs.
+    """
+    import os
+    import sys
+    from pathlib import Path
+
+    from rfproteina.utils import common
+
+    original = common.design_output_dir
+    resolved: dict[str, Path] = {}
+
+    def design_output_dir(base_dir: Any, design_id: str) -> Path:
+        base = Path(base_dir)
+        key = str(base)
+        top = resolved.get(key)
+        child = base / common.validate_design_id(design_id)
+        if top is None or os.path.islink(child):
+            result = original(base_dir, design_id)
+            resolved[key] = base.resolve()
+            return result
+        return child
+
+    patched = [m for m in list(sys.modules.values()) if getattr(m, "design_output_dir", None) is original]
+    for module in patched:
+        module.design_output_dir = design_output_dir
+    try:
+        yield
+    finally:
+        for module in patched:
+            module.design_output_dir = original
