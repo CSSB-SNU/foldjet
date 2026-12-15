@@ -321,6 +321,9 @@ class GraphedStructure:
 
 
 class GraphedNoGrad:
+    shared_stream: Any = None  # BGGRAPH_SHARE=stream|pool|stream,pool: debugging switches for the multi-graph fault
+    shared_pool: Any = None
+
     """A module's forward replayed from a CUDA graph whenever it runs without gradients.
 
     A training step with ``recycling_steps = R`` runs the trunk ``R`` times under
@@ -404,7 +407,10 @@ class GraphedNoGrad:
         graph, static_args, static_kwargs, bindings, out = entry
         for source, target in bindings(args, kwargs):
             target.copy_(source)
-        graph.replay()
+        try:
+            graph.replay()
+        except Exception as exc:
+            raise RuntimeError(f"replay of the {self.name!r} recycle graph failed: {exc}") from exc
         self.replays += 1
         return _clone_tree(out)
 
@@ -441,8 +447,14 @@ class GraphedNoGrad:
                             yield lv, t
 
         try:
+            share = __import__("os").environ.get("BGGRAPH_SHARE", "")
             if self.stream is None:
-                self.stream = torch.cuda.Stream()
+                if "stream" in share:
+                    if GraphedNoGrad.shared_stream is None:
+                        GraphedNoGrad.shared_stream = torch.cuda.Stream()
+                    self.stream = GraphedNoGrad.shared_stream
+                else:
+                    self.stream = torch.cuda.Stream()
             torch.cuda.synchronize()
             self.stream.wait_stream(torch.cuda.current_stream())
             ac_on = torch.is_autocast_enabled()
@@ -459,8 +471,13 @@ class GraphedNoGrad:
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
             graph = torch.cuda.CUDAGraph()
+            pool = None
+            if "pool" in share:
+                if GraphedNoGrad.shared_pool is None:
+                    GraphedNoGrad.shared_pool = torch.cuda.graph_pool_handle()
+                pool = GraphedNoGrad.shared_pool
             with _capture.mutable_weights(), torch.cuda.graph(
-                graph, stream=self.stream, capture_error_mode="thread_local"
+                graph, pool=pool, stream=self.stream, capture_error_mode="thread_local"
             ), torch.no_grad(), ac():
                 out = self.original(*static_args, **static_kwargs)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager

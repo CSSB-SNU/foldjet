@@ -373,11 +373,12 @@ def cast_and_pad(
     single: torch.Tensor | None = None,
     *,
     dtype: torch.dtype | None = None,
+    single_dtype: torch.dtype | None = None,
     multiple: int = 1,
 ) -> Padded:
     """The pair, the ``[B, L]`` mask and the single as the kernels want them.
 
-    ``dtype`` casts them (:func:`activation_dtype`; ``None`` leaves the caller's own),
+    ``dtype`` casts them (:func:`activation_dtype`; ``None`` leaves the caller's own; ``single_dtype`` overrides it for the single),
     and both token axes of the pair are padded up to a whole ``multiple`` -- 1 for a
     backend that takes the call as it comes. The padding is masked out of every
     update's keys, as the folding path masks its buckets, so a call with no mask of
@@ -392,8 +393,8 @@ def cast_and_pad(
         pair = torch.nn.functional.pad(pair, (0, 0, 0, pad, 0, pad))
         mask = torch.nn.functional.pad(mask, (0, pad))
     if single is not None:
-        if dtype is not None:
-            single = single.to(dtype)
+        if (single_dtype or dtype) is not None:
+            single = single.to(single_dtype or dtype)
         if pad:
             single = torch.nn.functional.pad(single, (0, 0, 0, pad))
         single = single.contiguous()

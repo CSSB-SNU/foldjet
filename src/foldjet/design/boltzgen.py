@@ -285,23 +285,18 @@ def _prepare(
     with upstream's own fp32 single.
     """
     dtype = connector.activation_dtype(stack.backend)
-    # opt-in (FOLDJET_BOLTZGEN_SINGLE=fp32): measured confidence single 1.7x upstream error (bf16: 15x) but design_folding then dies with an illegal
-    # address in a later msa/trunk call (not root-caused), so it is not the default
-    wide = single is not None and dtype is not None and os.environ.get("FOLDJET_BOLTZGEN_SINGLE") == "fp32"
+    # the single track stays fp32 as upstream's does (the engine block reads the bf16 pair in the single's dtype)
+    single_dtype = torch.float32 if os.environ.get("FOLDJET_BOLTZGEN_SINGLE", "fp32") == "fp32" else dtype
     if single is not None:
-        single = single.to(torch.float32 if dtype is None or wide else dtype)
-    ready = connector.cast_and_pad(
+        single = single.to(torch.float32 if single_dtype is None else single_dtype)
+    return connector.cast_and_pad(
         pair,
         residue,
-        None if wide else single,
+        single,
         dtype=dtype,
+        single_dtype=single_dtype,
         multiple=1 if stack.backend == "pytorch" else BUCKET,
     )
-    if wide:  # the single track stays fp32 beside the bf16 pair (upstream's own layout; the engine block reads the pair in the single's dtype)
-        pad = ready.pad
-        padded = torch.nn.functional.pad(single, (0, 0, 0, pad)) if pad else single
-        ready = ready._replace(single=padded.contiguous())
-    return ready
 
 
 #: How many captured shapes a connected stack keeps (upstream keeps 2 of its own).
@@ -506,6 +501,8 @@ def _engine_forward(
             s = s + sum(layer.attention.proj_z[0].bias.sum() for layer in upstream.layers) * 0.0
         ready = _prepare(stack, z, residue, s)
         with torch.autocast("cuda", enabled=False):  # the fp32 single track runs without autocast (the engine refuses a mixed region)
+        # the engine blocks cast their own operands (the pair is bf16, the single fp32 as upstream's): no autocast region around them
+        with torch.autocast("cuda", enabled=False):
             pair, single = _checkpointed(stack, upstream, run, ready.pair, ready.mask, ready.single)
         return single[:, :length].float(), pair[:, :length, :length].to(dtype)
 
