@@ -491,6 +491,7 @@ def predictor(
     model: torch.nn.Module,
     *,
     binder_rows: torch.Tensor | None = None,
+    checkpoint_recycles: bool = True,
 ) -> object:
     """Give Boltz-1 the interface the shared hallucination loop folds with.
 
@@ -549,7 +550,61 @@ def predictor(
         }
         # get_distogram returns (dict_out, s, z, s_inputs); the trunk tensors are the
         # confidence stack's inputs and a distogram-only step does not read them
+        if checkpoint_recycles and num_recycles > 0:
+            return Prediction(
+                distogram_logits=_distogram_checkpointed(model, feats, num_recycles)[0]
+            )
         out, _s, _z, _s_inputs = model.get_distogram(feats)
         return Prediction(distogram_logits=out["pdistogram"][0])
 
     return fold
+
+
+def _distogram_checkpointed(
+    model: torch.nn.Module, feats: dict[str, torch.Tensor], recycles: int
+) -> torch.Tensor:
+    """``Boltz1.get_distogram`` with each recycling round checkpointed.
+
+    Upstream (``model.py`` l.255-311) runs ``recycling_steps + 1`` rounds of
+    [recycle projections, MSA module, Pairformer] under ``set_grad_enabled(True)`` and
+    never detaches between them, so the gradient reaches the sequence through **every**
+    round -- which is what BoltzDesign1 descends. Kept as it is, four rounds hold four
+    times the activations and do not fit 80 GB at 224 tokens. This is the same function
+    with ``torch.utils.checkpoint`` around the round: the backward recomputes one round
+    at a time, so the activations of one round are live instead of four, and the
+    numbers are the same ones (the round is deterministic in eval).
+    """
+    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+
+    with torch.set_grad_enabled(True):
+        s_inputs = model.input_embedder(feats)
+        s_init = model.s_init(s_inputs)
+        z_init = (
+            model.z_init_1(s_inputs)[:, :, None] + model.z_init_2(s_inputs)[:, None, :]
+        )
+        z_init = z_init + model.rel_pos(feats)
+        z_init = z_init + model.token_bonds(feats["token_bonds"].float())
+        s = torch.zeros_like(s_init)
+        z = torch.zeros_like(z_init)
+        mask = feats["token_pad_mask"].float()
+        pair_mask = mask[:, :, None] * mask[:, None, :]
+
+        def one_round(
+            s: torch.Tensor,
+            z: torch.Tensor,
+            s_init: torch.Tensor,
+            z_init: torch.Tensor,
+            s_inputs: torch.Tensor,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            s = s_init + model.s_recycle(model.s_norm(s))
+            z = z_init + model.z_recycle(model.z_norm(z))
+            if not model.no_msa:
+                z = z + model.msa_module(z, s_inputs, feats)
+            stack = model.pairformer_module
+            if model.is_pairformer_compiled and not model.training:
+                stack = stack._orig_mod  # noqa: SLF001
+            return stack(s, z, mask=mask, pair_mask=pair_mask)
+
+        for _ in range(recycles + 1):
+            s, z = checkpoint(one_round, s, z, s_init, z_init, s_inputs, use_reentrant=False)
+        return model.distogram_module(z)

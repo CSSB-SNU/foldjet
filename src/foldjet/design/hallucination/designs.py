@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from foldjet.design import seeding
+from foldjet.design.hallucination._nvtx import phase
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -112,7 +113,7 @@ def _serve(queue: Any, out: str, conn: Any) -> None:
         arrays = {
             key: np.asarray(value)
             for key, value in payload.items()
-            if key in ("positions", "atom_mask", "plddt", "params")
+            if key in ("positions", "atom_mask", "atom_coords", "plddt", "params")
             and value is not None
         }
         arrays["sequence"] = np.array(payload["sequence"])
@@ -207,7 +208,11 @@ def _payload(
         "seconds": round(seconds, 3),
         "params": best["params"].float().cpu().numpy(),
     }
-    if positions is not None:
+    if positions is not None and trajectory.atom_mask is None:
+        # a model whose coordinates are not AlphaFold atom37 (ESMFold2: its own atom list)
+        # has no PDB writer here: the coordinates stay in the npz, the sequence is the design
+        row["atom_coords"] = positions.float().cpu().numpy()
+    elif positions is not None:
         row["positions"] = positions.float().cpu().numpy()
         row["atom_mask"] = trajectory.atom_mask.float().cpu().numpy()
         row["plddt_per_residue"] = None
@@ -228,6 +233,7 @@ def run_designs(
     judge: Callable[[Trajectory], Trajectory] | None = None,
     target_sequence: str | None = None,
     on_design: Callable[[int, dict[str, Any]], None] | None = None,
+    timings: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Run ``count`` designs back to back against ``loop``'s one target.
 
@@ -241,25 +247,45 @@ def run_designs(
     seeding.seed_everything(seeding.derive(seed, "process"))
     if graph and count > 0:
         first = stages[0]
-        loop.capture(first, first.values(0), connect=connect)
+        with phase("design.capture"):
+            loop.capture(first, first.values(0), connect=connect)
     rows: list[dict[str, Any]] = []
     for index in range(count):
         started = time.perf_counter()
         child = seeding.derive(seed, "trajectory", index)
-        loop.restart(child)
-        trajectory = loop.run(stages)
+        with phase("design.restart"):
+            loop.restart(child)
+        t_restart = time.perf_counter()
+        with phase("design.run"):
+            trajectory = loop.run(stages)
+        t_run = time.perf_counter()
         if judge is not None:
-            trajectory = judge(trajectory)
-        row = _payload(
-            loop,
-            trajectory,
-            index=index,
-            seed=child,
-            seconds=time.perf_counter() - started,
-            stage_count=len({r.stage for r in trajectory.log}),
-            alphabet_complex=target_sequence,
-        )
-        writer.submit(index, row)
+            with phase("design.judge"):
+                trajectory = judge(trajectory)
+        t_judge = time.perf_counter()
+        with phase("design.payload"):
+            row = _payload(
+                loop,
+                trajectory,
+                index=index,
+                seed=child,
+                seconds=time.perf_counter() - started,
+                stage_count=len({r.stage for r in trajectory.log}),
+                alphabet_complex=target_sequence,
+            )
+        t_payload = time.perf_counter()
+        with phase("design.submit"):
+            writer.submit(index, row)
+        if timings is not None:
+            t_end = time.perf_counter()
+            for key, value in (
+                ("restart", t_restart - started),
+                ("run", t_run - t_restart),
+                ("judge", t_judge - t_run),
+                ("payload", t_payload - t_judge),
+                ("submit", t_end - t_payload),
+            ):
+                timings[key] = timings.get(key, 0.0) + value
         rows.append({key: row[key] for key in _FIELDS})
         if on_design is not None:
             on_design(index, rows[-1])

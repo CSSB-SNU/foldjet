@@ -937,3 +937,37 @@ def test_a_restart_gives_the_next_design_the_first_ones_start_in_the_same_buffer
     assert loop.log == [] and loop.best == {} and loop.step_index == 0
     loop.restart(8)
     assert not torch.equal(loop.params, start)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="a CUDA graph needs a CUDA device"
+)
+def test_a_captured_step_replays_under_the_parameter_set_drawn_each_step():
+    """``swap_models``: ``select_models`` copies the drawn set into the live storage,
+    the graph reads that storage, so the replay folds the draw and not the capture's."""
+    kw = {"device": torch.device("cuda"), "dtype": torch.float32}
+    fields = {"model_count": 2, "num_models": 1, "sample_models": True}
+    eager, e_model, _ = make_loop(DEFAULT_4STAGE, **fields, **kw)
+    graphed, g_model, _ = make_loop(DEFAULT_4STAGE, **fields, **kw)
+    sets = [e_model.proj.clone(), (e_model.proj * -1.7 + 0.3).clone()]
+    for loop, model in ((eager, e_model), (graphed, g_model)):
+        def select(models, model=model):
+            model.proj.copy_(sets[models[0]])
+        loop.select_models = select
+        loop.swap_models = True
+    stage = eager.spec.stages[0]
+    captured = graphed.capture(stage, stage.values(0))
+    try:
+        graphed.rng.set_state(eager.rng.get_state())  # the capture's own draws
+        drawn = []
+        for i in range(6):
+            eager.gradient_step(stage, stage.values(i))
+            graphed.gradient_step(stage, stage.values(i))
+            drawn.append(graphed.log[-1].models)
+        assert {m[0] for m in drawn} == {0, 1}, "the draw must reach both sets"
+        assert [r.models for r in graphed.log] == [r.models for r in eager.log]
+        assert [r.loss for r in graphed.log] == pytest.approx(
+            [r.loss for r in eager.log], rel=1e-4
+        )
+    finally:
+        captured.close()

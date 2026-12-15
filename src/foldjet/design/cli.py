@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import time
 import threading
 from pathlib import Path
 
@@ -917,8 +919,17 @@ def binder_command(
 @click.option("--chain", default="A", show_default=True, help="Target chain (bindcraft).")
 @click.option(
     "--weights",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="bindcraft: params_model_*_multimer_v3.npz; boltzdesign1: Boltz-1's .ckpt.",
+    multiple=True,
+    type=click.Path(exists=True, path_type=Path),
+    help="bindcraft: params_model_*_multimer_v3.npz (repeat for more parameter sets; "
+    "one is drawn per step); boltzdesign1: Boltz-1's .ckpt; ef2inv: an ESMFold2 "
+    "directory (config.json + model.safetensors), repeated for the replicates.",
+)
+@click.option(
+    "--esmc",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="ef2inv: the ESM-C 6B directory (config.json + safetensors); default is the "
+    "Hugging Face id in the ESMFold2 config.",
 )
 @click.option(
     "--ccd",
@@ -944,10 +955,10 @@ def binder_command(
 )
 @click.option(
     "--recycles",
-    default=0,
+    default=3,
     show_default=True,
-    help="boltzdesign1 recycles (upstream default 0; the engine path backpropagates "
-    "through every recycle, which does not fit 80 GB at 3).",
+    help="boltzdesign1 recycling rounds (BoltzDesign1's README: 3). The gradient flows "
+    "through every round, as upstream's; each round is checkpointed to fit 80 GB.",
 )
 @click.option(
     "--dry-run", is_flag=True, help="Print the procedure even when --target is given."
@@ -962,7 +973,8 @@ def hallucinate_command(
     as_json: bool,
     target: Path | None,
     chain: str,
-    weights: Path | None,
+    weights: tuple[Path, ...],
+    esmc: Path | None,
     ccd: Path | None,
     out: Path | None,
     num_designs: int,
@@ -993,6 +1005,7 @@ def hallucinate_command(
             target=target,
             chain=chain,
             weights=weights,
+            esmc=esmc,
             ccd=ccd,
             out=out,
             settings=settings,
@@ -1071,12 +1084,21 @@ def hallucinate_command(
     return 0
 
 
+def _weight_files(weights: tuple[Path, ...]) -> list[Path]:
+    """The files to read ahead: a weight file itself, or a directory's safetensors."""
+    files: list[Path] = []
+    for path in weights:
+        files.extend(sorted(path.glob("*.safetensors")) if path.is_dir() else [path])
+    return files
+
+
 def _hallucinate_designs(
     *,
     model: str,
     target: Path,
     chain: str,
-    weights: Path | None,
+    weights: tuple[Path, ...],
+    esmc: Path | None,
     ccd: Path | None,
     out: Path | None,
     settings: Path | None,
@@ -1097,45 +1119,59 @@ def _hallucinate_designs(
     if out is None:
         message = "--target needs --out (the directory the designs are written to)"
         raise click.UsageError(message)
-    if model == "bindcraft" and weights is None:
+    if model == "bindcraft" and not weights:
         message = "bindcraft needs --weights params_model_N_multimer_v3.npz"
         raise click.UsageError(message)
-    if model == "boltzdesign1" and (weights is None or ccd is None):
+    if model == "ef2inv" and (not weights or ccd is None):
+        message = "ef2inv needs --weights (an ESMFold2 directory, repeatable) and --ccd (ccd.pkl)"
+        raise click.UsageError(message)
+    if model == "boltzdesign1" and (len(weights) != 1 or ccd is None):
         message = "boltzdesign1 needs --weights (Boltz-1 .ckpt) and --ccd (ccd.pkl)"
         raise click.UsageError(message)
 
+    marks = {"entry": time.time()}
     from foldjet.design.hallucination.designs import DesignWriter, run_designs
     from foldjet.design.prefetch import prefetch
 
     writer = DesignWriter(out)  # forked before CUDA exists
-    read_ahead = prefetch(*(p for p in (weights, ccd) if p is not None))
+    read_ahead = prefetch(
+        *_weight_files((*weights, *([esmc] if esmc is not None else []))),
+        *([ccd] if ccd is not None else []),
+    )
 
     import torch
 
     from foldjet.design import generation
     from foldjet.design.hallucination import targets
+    marks["imports"] = time.time()
 
     device = torch.device("cuda")
     try:
         if model == "bindcraft":
             setup = targets.bindcraft_setup(
                 target=target, chain=chain, binder_length=binder_length,
-                params=weights, settings=settings, seed=seed, device=device, graph=graph,
+                params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
             )
         elif model == "boltzdesign1":
             setup = targets.boltzdesign1_setup(
-                target=target, binder_length=binder_length, checkpoint=weights,
+                target=target, binder_length=binder_length, checkpoint=weights[0],
                 ccd=ccd, seed=seed, device=device, graph=graph, recycles=recycles,
             )
         else:
-            setup = targets.ef2inv_setup()
+            setup = targets.ef2inv_setup(
+                target=target, chain=chain, binder_length=binder_length,
+                models=list(weights), esmc=esmc, ccd=ccd, seed=seed, device=device,
+            )
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         writer.close()
         raise click.ClickException(str(error)) from error
+    marks["setup"] = time.time()
     read_ahead.join()
+    marks["prefetch_joined"] = time.time()
     for note in setup.notes:
         click.echo(f"note: {note}", err=True)
 
+    timings: dict[str, float] = {}
     rows = run_designs(
         setup.loop,
         setup.stages,
@@ -1146,8 +1182,22 @@ def _hallucinate_designs(
         connect=setup.connect,
         judge=setup.judge,
         target_sequence=setup.target_sequence,
+        timings=timings,
     )
+    marks["designs"] = time.time()
     report = writer.close()
+    marks["closed"] = time.time()
+    if os.environ.get("FOLDJET_DESIGN_TIMINGS"):
+        click.echo(f"timings (s, summed over designs): {json.dumps(timings)}", err=True)
+        from foldjet.design.hallucination import graph as graph_marks
+
+        marks.update(targets.MARKS)
+        marks.update(graph_marks.MARKS)
+        click.echo(f"marks (epoch s): {json.dumps(marks)}", err=True)
+        click.echo(
+            "design seconds: " + json.dumps([round(float(r.get("seconds", 0)), 3) for r in rows]),
+            err=True,
+        )
     click.echo(
         f"{model}: {len(rows)} designs -> {out} "
         f"({report.get('files', 0)} files, {len(report.get('bad', []))} bad)",

@@ -120,3 +120,35 @@ def test_a_restart_leaves_the_captured_buffer_in_place():
     loop.restart(2)
     assert loop.params is buffer
     assert isinstance(loop.params, torch.Tensor)
+
+
+def test_a_released_parameter_file_names_its_model(tmp_path):
+    from pathlib import Path
+
+    from foldjet.design.hallucination import targets
+
+    assert targets._model_name(Path("x/params_model_3_multimer_v3.npz")) == "model_3_multimer_v3"
+
+
+def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
+    from foldjet.design.cli import _weight_files
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "model.safetensors").write_bytes(b"x")
+    (tmp_path / "a" / "config.json").write_text("{}")
+    single = tmp_path / "w.npz"
+    single.write_bytes(b"y")
+    assert _weight_files((tmp_path / "a", single)) == [tmp_path / "a" / "model.safetensors", single]
+
+
+def test_ef2inv_names_what_it_needs_on_the_command_line():
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import hallucinate_command
+
+    result = CliRunner().invoke(
+        hallucinate_command,
+        ["ef2inv", "--target", __file__, "--out", "o"],
+    )
+    assert result.exit_code != 0
+    assert "--weights" in result.output and "--ccd" in result.output

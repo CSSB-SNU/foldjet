@@ -53,6 +53,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.losses import (
     Layout,
     binder_losses,
@@ -340,6 +341,7 @@ class Hallucination:
         model_count: int | None = None,
         sample_models: bool | None = None,
         select_models: Callable[[list[int]], None] | None = None,
+        swap_models: bool = False,
         extra_gradients: ExtraGradients | None = None,
         seed: int | None = None,
         device: torch.device | None = None,
@@ -347,6 +349,9 @@ class Hallucination:
     ) -> None:
         self.model = model
         self.select_models = select_models
+        #: ``select_models`` writes the chosen parameter set into the live storage in
+        #: place, so a captured step may be replayed under a different draw each step.
+        self.swap_models = swap_models and select_models is not None
         self.extra_gradients = extra_gradients
         self.feats = feats
         self.spec = spec
@@ -456,7 +461,9 @@ class Hallucination:
             ]
         return list(range(count))
 
-    def forward(self, binder_seq: Tensor, *, models: Sequence[int]) -> Predicted:
+    def forward(
+        self, binder_seq: Tensor, *, models: Sequence[int], select: bool = True
+    ) -> Predicted:
         """Fold the complex for one continuous binder sequence.
 
         The predictor contract takes the sequence and the recycle count only, so which
@@ -464,7 +471,7 @@ class Hallucination:
         (BindCraft's ``sample_models``: one of the five, drawn per step; ef2inv's
         ``replicate_choice``: one of two) before the call rather than passed through it.
         """
-        if self.select_models is not None:
+        if select and self.select_models is not None:
             self.select_models(list(models))
         return self.model(
             self.feats,
@@ -662,6 +669,13 @@ class Hallucination:
         """Forget the best-so-far, as BindCraft does between stages."""
         self.best = {}
 
+    def _best_plddt_tensor(self) -> Tensor | None:
+        """The best step's mean binder pLDDT as a device scalar copy (no host read)."""
+        best = self.best or self.last
+        if not best or best.get("plddt") is None:
+            return None
+        return best["plddt"][-self.binder_len :].mean().detach().clone()
+
     def best_plddt(self) -> float:
         """Return the binder pLDDT of the best step, rounded as BindCraft rounds it."""
         self.flush()
@@ -748,7 +762,6 @@ class Hallucination:
             return
         for i in range(stage.iters):
             self.gradient_step(stage, stage.values(i), defer=True)
-        self.flush()
 
     def predict(self, index: Tensor, *, models: Sequence[int]) -> dict[str, Any]:
         """Fold one discrete sequence the way ColabDesign's ``predict`` does.
@@ -877,16 +890,30 @@ class Hallucination:
             gate = self.spec.stage_gate
         stage_plddt: dict[str, float] = {}
         failures: list[str] = []
+        snapshots: list[tuple[str, Tensor | None]] = []
         for stage in stages:
-            self.run_stage(stage)
-            plddt = self.best_plddt()
+            with phase(f"stage:{stage.name}"):
+                self.run_stage(stage)
+            failure = self.spec.gate_failures.get(stage.name)
+            gated = gate is not None and failure is not None
+            if not gated and on_stage is None:
+                # nobody decides on this stage's pLDDT now: keep it on the device and
+                # read every such stage in one transfer at the end, so the host does
+                # not stop the card between stages
+                snapshots.append((stage.name, self._best_plddt_tensor()))
+                continue
+            with phase("stage.gate_read"):
+                plddt = self.best_plddt()
             stage_plddt[stage.name] = plddt
             if on_stage is not None:
                 on_stage(stage.name, plddt)
-            failure = self.spec.gate_failures.get(stage.name)
-            if gate is not None and failure is not None and plddt <= gate:
+            if gated and plddt <= gate:
                 failures.append(failure)
                 break
+        with phase("run.flush"):
+            self.flush()
+        for name, value in snapshots:
+            stage_plddt[name] = 0.0 if value is None else round(float(value), 2)
         return self.finish(stage_plddt, failures)
 
     def finish(

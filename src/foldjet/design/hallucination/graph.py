@@ -59,12 +59,25 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
+import time
 from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
+
+#: Wall-clock marks (epoch s) for ``FOLDJET_DESIGN_TIMINGS``; filled only when it is set.
+MARKS: dict[str, float] = {}
+_TIMED = bool(os.environ.get("FOLDJET_DESIGN_TIMINGS"))
+
+
+def _mark(name: str) -> None:
+    if _TIMED:
+        MARKS[name] = time.time()
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -121,11 +134,16 @@ class CapturedStep:
         connect: Callable[[], contextlib.AbstractContextManager[Any]] | None = None,
         stream: torch.cuda.Stream | None = None,
     ) -> None:
-        if loop.sample_models and loop.num_models < loop.model_count:
+        if (
+            loop.sample_models
+            and loop.num_models < loop.model_count
+            and not loop.swap_models
+        ):
             msg = (
                 "a captured step folds the parameter sets it was captured with: "
                 "sample_models draws a different one each step, so capturing this "
-                "run would silently fold one model for the whole trajectory"
+                "run would silently fold one model for the whole trajectory (unless "
+                "select_models swaps the weights in place: Hallucination(swap_models=True))"
             )
             raise ValueError(msg)
         self.loop = loop
@@ -154,19 +172,34 @@ class CapturedStep:
         # sequence the capture started from is put back before the first replay
         start = self.params.detach().clone()
         try:
+            if loop.swap_models:
+                loop.select_models(loop.model_numbers())
             with torch.cuda.stream(side):
+                _mark("capture.start")
                 if connect is not None:
                     # the connector's sliced views are created on this stream, so the
                     # backward's SliceBackward0 remembers it and not stream 0
                     self.parts = self.stack.enter_context(connect())
-                for _ in range(warmup):
+                _mark("capture.connected")
+                for i in range(warmup):
                     self._run()
+                    if _TIMED:
+                        torch.cuda.synchronize()
+                    _mark(f"capture.warmup{i}")
             torch.cuda.current_stream(device).wait_stream(side)
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
+            weights = contextlib.nullcontext()
+            if loop.swap_models:
+                # the weights change between replays: the engine's packs of them are built
+                # in the graph and rebuilt by every replay, not served from the eager caches
+                from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+
+                weights = mutable_weights()
+            with weights, torch.cuda.graph(
                 graph, stream=side, capture_error_mode="thread_local"
             ):
                 self.body = self._run()
+            _mark("capture.captured")
             self.graph = graph
             with torch.no_grad():
                 self.params.copy_(start)
@@ -190,7 +223,9 @@ class CapturedStep:
             params.grad = None
         seq = loop.sequence(params, self._step_values())
         models = loop.model_numbers()
-        output = loop.forward(seq["pseudo"], models=models)
+        # a swapping run selects its parameter set on the host, before the capture and before
+        # each replay: the copy must not be captured, or every replay would load the capture's
+        output = loop.forward(seq["pseudo"], models=models, select=not loop.swap_models)
         losses = loop.losses(output, seq, self.values["temp"])
         total = weighted_total(losses, loop.spec.weights)
         (grad,) = torch.autograd.grad(total, params)
@@ -235,18 +270,26 @@ class CapturedStep:
             raise RuntimeError(msg)
         for name, tensor in self.values.items():
             tensor.fill_(float(getattr(values, name)))
-        self.graph.replay()
+        models = self.body.models
+        if self.loop.swap_models:
+            # the graph reads the live parameter storage, so a parameter set drawn on the
+            # host is a device-to-device copy into it before the replay
+            models = self.loop.model_numbers()
+            self.loop.select_models(models)
+        with phase("step.replay"):
+            self.graph.replay()
         body = self.body
-        row = self.loop.record(
-            stage,
-            values,
-            body.output,
-            losses=body.losses,
-            total=body.total,
-            models=body.models,
-            params=self.snapshot,
-            defer=defer,
-        )
+        with phase("step.record"):
+            row = self.loop.record(
+                stage,
+                values,
+                body.output,
+                losses=body.losses,
+                total=body.total,
+                models=list(models),
+                params=self.snapshot,
+                defer=defer,
+            )
         self.loop.step_index += 1
         return row
 

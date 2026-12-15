@@ -11,15 +11,15 @@ Three rows, and what each needs on the machine:
   ``params_model_*_multimer_v3.npz``. Everything else is in this repository.
 * ``boltzdesign1``: a Boltz yaml for the target, Boltz-1's checkpoint and CCD pickle,
   and the ``boltz`` package (BoltzDesign1's own featuriser is used as it is).
-* ``ef2inv``: ESMFold2's release. It is not on this machine and its feature builder is the
-  ESM cookbook's, so the row stops with a message naming what is missing instead of
-  folding something else.
+* ``ef2inv``: ESMFold2-Experimental directories, the ESM-C 6B directory and the CCD pickle,
+  and the Biohub `esm` package (its feature builder is the one used).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,12 +29,21 @@ import torch
 
 from foldjet.design import bindcraft as bc
 from foldjet.design.hallucination import Hallucination, spec_for
+from foldjet.design.hallucination._nvtx import phase
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from foldjet.design.hallucination.loop import Trajectory
     from foldjet.design.hallucination.spec import Stage
+
+#: Wall-clock marks (epoch s) the setups leave for ``FOLDJET_DESIGN_TIMINGS``.
+MARKS: dict[str, float] = {}
+
+
+def _mark(name: str) -> None:
+    MARKS[name] = time.time()
+
 
 __all__ = ["Setup", "bindcraft_setup", "boltzdesign1_setup", "ef2inv_setup", "read_chain"]
 
@@ -96,13 +105,18 @@ def bindcraft_setup(
     target: Path,
     chain: str,
     binder_length: int,
-    params: Path,
+    params: list[Path],
     settings: Path | None,
     seed: int,
     device: torch.device,
     graph: bool,
 ) -> Setup:
-    """BindCraft over AlphaFold-Multimer on the engine, one parameter set."""
+    """BindCraft over AlphaFold-Multimer on the engine, one or more parameter sets.
+
+    With several ``params`` one is drawn per step (ColabDesign's ``sample_models``); the
+    model is built once, the sets are held on the device and copied into its live
+    storage, so a captured step replays under whichever was drawn.
+    """
     from foldjet.design.af2 import AF2Multimer, binder_features  # noqa: PLC0415
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
 
@@ -114,12 +128,33 @@ def bindcraft_setup(
     else:
         spec = spec_for("bindcraft")
         stages = list(spec.stages)
-    # a captured step folds the parameter set it was captured with: one set, no sampling
-    spec = dataclasses.replace(spec, model_count=1, num_models=1, sample_models=False)
-    notes.append("one AlphaFold parameter set (a captured step cannot draw one per step)")
+    many = len(params) > 1
+    spec = dataclasses.replace(
+        spec, model_count=len(params), num_models=1, sample_models=many
+    )
+    notes.append(
+        f"{len(params)} AlphaFold parameter set(s)"
+        + (", one drawn per step and swapped into the captured step's storage" if many else "")
+    )
 
     chain_data = read_chain(target, chain)
-    model = AF2Multimer.from_released_params(params).to(device)
+    _mark("bc.target_read")
+    model = AF2Multimer.from_released_params(params[0], _model_name(params[0])).to(device)
+    sets = [model.af.state_dict()]
+    sets = [{k: v.detach().clone() for k, v in sets[0].items()}]
+    for extra in params[1:]:
+        other = AF2Multimer.from_released_params(extra, _model_name(extra))
+        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
+        del other
+    _mark("bc.params_loaded")
+    live = {"index": 0}
+
+    def select(models: list[int]) -> None:
+        index = models[0]
+        if index != live["index"]:
+            model.load_params(sets[index], model_name=_model_name(params[index]))
+            live["index"] = index
+
     feats = binder_features(
         target_aatype=torch.as_tensor(chain_data["aatype"]),
         target_all_atom_positions=torch.as_tensor(chain_data["positions"]),
@@ -128,6 +163,7 @@ def bindcraft_setup(
         target_residue_index=torch.as_tensor(chain_data["residue_index"]),
         device=device,
     )
+    _mark("bc.features")
     loop = Hallucination(
         model,
         feats,
@@ -138,6 +174,8 @@ def bindcraft_setup(
         seed=seed,
         device=device,
         dtype=torch.float32,
+        select_models=select if many else None,
+        swap_models=many,
     )
     model.set_activation_checkpointing(1)  # the backward's memory plan the engine path uses
 
@@ -157,6 +195,12 @@ def bindcraft_setup(
         lambda t: bc.verdict(t, target_len=loop.target_len),
         str(chain_data["sequence"]), False, notes, keep=[ctx],
     )
+
+
+def _model_name(path: Path) -> str:
+    """``params_model_3_multimer_v3.npz`` -> ``model_3_multimer_v3``."""
+    stem = Path(path).stem
+    return stem.removeprefix("params_")
 
 
 def boltzdesign1_setup(
@@ -191,10 +235,12 @@ def boltzdesign1_setup(
     data["sequences"].append(
         {"protein": {"id": binder_id, "sequence": "X" * binder_length, "msa": "empty"}}
     )
+    _mark("bd1.yaml")
     import pickle  # noqa: PLC0415
 
     with ccd.open("rb") as handle:
         ccd_library = pickle.load(handle)  # noqa: S301 - Boltz's own CCD cache
+    _mark("bd1.ccd_unpickled")
     parsed = parse_boltz_schema(target.stem, data, ccd_library)
     structure = parsed.structure
     structure = Structure(
@@ -210,6 +256,7 @@ def boltzdesign1_setup(
     for entry in parsed.record.chains:
         if entry.msa_id != -1:
             msas[entry.chain_id] = BoltzMSA(**np.load(entry.msa_id))
+    _mark("bd1.parsed")
     tokenized = BoltzTokenizer().tokenize(Input(structure, msas))
     batch = BoltzFeaturizer().process(
         tokenized,
@@ -223,6 +270,7 @@ def boltzdesign1_setup(
         inference_binder=None,
         inference_pocket=None,
     )
+    _mark("bd1.featurised")
     feats = {k: v.unsqueeze(0).to(device) for k, v in batch.items()}
     entity = feats["entity_id"][0]
     binder_rows = entity == entity.max()
@@ -244,6 +292,7 @@ def boltzdesign1_setup(
             predict_args={"recycling_steps": recycles, "sampling_steps": 200,
                           "diffusion_samples": 1},
         )
+    _mark("bd1.model_loaded")
     removed = _unwrap_checkpoints(model)
     notes.append(f"fairscale checkpointing removed from {removed} modules")
     model.eval()
@@ -278,14 +327,127 @@ def _free_chain_id(taken: list[str]) -> str:
     raise ValueError(message)
 
 
-def ef2inv_setup(**_: Any) -> Setup:
-    """ef2inv needs ESMFold2's release and the ESM cookbook's feature builder."""
-    message = (
-        "ef2inv needs the ESMFold2 release (biohub/ESMFold2 weights) and the ESM "
-        "cookbook's feature builder, neither of which is installed here; the engine "
-        "trunk is measured by the benchmark harness instead (docs/guides/DESIGN.md)"
+def ef2inv_setup(
+    *,
+    target: Path,
+    chain: str,
+    binder_length: int,
+    models: list[Path],
+    esmc: Path | None,
+    ccd: Path,
+    seed: int,
+    device: torch.device,
+) -> Setup:
+    """ef2inv over the Biohub ``esm`` package's ESMFold2-Experimental, the engine trunk.
+
+    ``models`` are ESMFold2-Experimental directories (``config.json`` +
+    ``model.safetensors``; the cookbook uses two, ``Fast`` and ``Fast-Cutoff2025``, and
+    draws one per step). The ESM-C 6B backbone is loaded once and shared by every
+    replicate and by the pseudo-perplexity term, as the cookbook's ``REUSE_ESMC``.
+
+    The cookbook re-featurises the argmax of the binder every step
+    (``fold_and_get_distogram``): the atom features change with the residue types, so the
+    step cannot be one CUDA graph -- the argmax is a host read and the feature tensors
+    change shape. The trunk, which is nine tenths of the step, is the engine's and
+    recomputed per block as upstream does; the featuriser's result is cached by sequence.
+    """
+    import os  # noqa: PLC0415
+
+    os.environ.setdefault("ESMCFOLD_CCD_PATH", str(ccd))  # read at import
+    from esm.models.esmc import EsmcForMaskedLM  # noqa: PLC0415
+    from esm.models.esmfold2 import (  # noqa: PLC0415
+        ProteinInput,
+        StructurePredictionInput,
+        load_ccd,
+        prepare_esmfold2_input,
     )
-    raise RuntimeError(message)
+    from esm.models.esmfold2.experimental import EsmFold2ExperimentalModel  # noqa: PLC0415
+
+    from foldjet.design import ef2inv  # noqa: PLC0415
+    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+
+    notes = [f"{len(models)} ESMFold2 replicate(s), engine trunk, features per step"]
+    chain_data = read_chain(target, chain)
+    target_sequence = str(chain_data["sequence"])
+    load_ccd()
+    _mark("ef2.ccd_loaded")
+
+    folds = []
+    nets = []
+    lm = None
+    for path in models:
+        net = EsmFold2ExperimentalModel.from_pretrained(str(path), load_esmc=False)
+        if lm is None:
+            lm_source = esmc if esmc is not None else net.config.esmc_id
+            lm = EsmcForMaskedLM.from_pretrained(str(lm_source), dtype=torch.bfloat16)
+            lm = lm.to(device).eval().requires_grad_(False)
+            _mark("ef2.esmc_loaded")
+        net.esmc = lm.esmc
+        net.configure_lm_dropout(0.5, force_lm_dropout_during_inference=True)
+        net = net.to(device=device).eval().requires_grad_(False)
+        net.esmc = lm.esmc
+        net.finalize_esmc()
+        net.set_chunk_size(None)
+        nets.append(net)
+        folds.append(ef2inv.predictor(net, num_sampling_steps=1, seed=seed))
+        _mark(f"ef2.model{len(nets)}_loaded")
+
+    target_len = len(target_sequence)
+    state = {"model": 0}
+    cache: dict[str, dict[str, torch.Tensor]] = {}
+
+    def features(binder: str) -> dict[str, torch.Tensor]:
+        got = cache.get(binder)
+        if got is None:
+            sequences = {s: [str(i)] for i, s in enumerate([target_sequence, binder])}
+            request = StructurePredictionInput(
+                sequences=[
+                    ProteinInput(id=ids, sequence=s, msa=None)
+                    for s, ids in sequences.items()
+                ]
+            )
+            raw, _ = prepare_esmfold2_input(request, seed=None)
+            raw.pop("disto_cond", None)
+            raw.pop("disto_cond_mask", None)
+            got = {k: v.unsqueeze(0).to(device) for k, v in raw.items()}
+            if len(cache) > 4096:
+                cache.clear()
+            cache[binder] = got
+        return got
+
+    letters = np.array(list(AA_ALPHABET))
+
+    def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:
+        del feats  # the features follow the sequence
+        indices = soft_sequence[target_len:].argmax(-1).cpu().numpy()  # the host read
+        binder = "".join(letters[indices])
+        return folds[state["model"]](
+            features(binder), soft_sequence=soft_sequence, num_recycles=num_recycles
+        )
+
+    def select(chosen: list[int]) -> None:
+        state["model"] = chosen[0]
+
+    spec = dataclasses.replace(
+        spec_for("ef2inv"), model_count=len(models), num_models=1,
+        sample_models=len(models) > 1,
+    )
+    loop = Hallucination(
+        fold, {}, spec=spec,
+        target_aatype=torch.as_tensor(chain_data["aatype"], device=device),
+        binder_len=binder_length, seed=seed, device=device, dtype=torch.float32,
+        extra_gradients=ef2inv.pseudo_perplexity_gradient(lm),
+        select_models=select,
+    )
+    contexts = [ef2inv.connect(net, backend="auto") for net in nets]
+    for context in contexts:
+        context.__enter__()
+    _mark("ef2.connected")
+    notes.append("whole-step graph off: the argmax is read on the host each step")
+    return Setup(
+        loop, list(spec.stages), None, None, target_sequence, False, notes,
+        keep=[nets, lm, contexts],
+    )
 
 
 def _unwrap_checkpoints(model: torch.nn.Module) -> int:
