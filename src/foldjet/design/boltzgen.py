@@ -1184,6 +1184,262 @@ _PWA = connector.Leaves(
 
 
 @contextlib.contextmanager
+def connect_transitions(  # noqa: C901
+    model: torch.nn.Module, *, backend: str = "auto", skip_inside: Sequence[str] = ("MiniformerLayer", "MiniformerNoSeqLayer")
+) -> Iterator[dict[str, int]]:
+    """Every square SwiGLU ``Transition`` of ``model`` (the MSA module's pair and MSA transitions, the diffusion
+    conditioning's pair transitions, ...) on the engine's :class:`~foldjet_engine.modules.transition.Transition`.
+
+    Upstream's ``Transition(dim, hidden)`` is ``fc3(silu(fc1 h) * fc2 h)`` with ``h = LayerNorm(x)`` and returns the update;
+    the engine block is that with the residual (``x + update``), same leaves, upstream's own ``Parameter`` objects. The
+    activations go through in fp32 (the engine's fp32 kernels: the TF32 ones where torch allows TF32, else its IEEE fp32
+    chain), so the update is the fp32 ``(x + update) - x`` of the fp32 stream, free of the bf16 rounding of ``x`` that
+    upstream's autocast puts on the GEMM operands. A transition whose output width differs from its input (the token
+    distance encoder's) or one inside a Miniformer layer (which :func:`connect_miniformer` moves as a whole) is left alone;
+    a call the backend refuses runs upstream's.
+    """
+    from foldjet_engine.modules.transition import Transition as EngineTransition  # noqa: PLC0415
+
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    stats = {"modules": 0, "engine": 0, "upstream": 0}
+    leaves = connector.Leaves(
+        {"norm.weight": "ln_in.weight", "norm.bias": "ln_in.bias", "fc1.weight": "expand_a.weight",
+         "fc2.weight": "expand_b.weight", "fc3.weight": "squeeze.weight"}
+    )
+    inside: set[int] = set()
+    for layer in model.modules():
+        if type(layer).__name__ in skip_inside:
+            inside.update(id(m) for m in layer.modules() if type(m).__name__ == "Transition")
+    patched = []
+    for module in model.modules():
+        if type(module).__name__ != "Transition" or id(module) in inside or not hasattr(module, "fc3"):
+            continue
+        d_in, hidden = int(module.fc1.weight.shape[1]), int(module.fc1.weight.shape[0])
+        if int(module.fc3.weight.shape[0]) != d_in or hidden % d_in:
+            continue
+        engine = connector.on_meta(lambda d=d_in, n=hidden // d_in: EngineTransition(d, n, master_weights=True, backend=backend))
+        connector.tie([engine], [module], leaves, upstream_is="BoltzGen's transition", engine_is="transition", unit="transition")
+        engine = connector.real(engine, "transition")
+        original = module.forward
+
+        def forward(x, chunk_size=None, *, engine=engine, original=original):  # noqa: ANN001, ANN202
+            if x.is_cuda and chunk_size is None:
+                xf = x.float()
+                with torch.autocast("cuda", enabled=False):
+                    if engine.unsupported(xf) is None:
+                        stats["engine"] += 1
+                        return engine(xf) - xf
+            stats["upstream"] += 1
+            return original(x, chunk_size)
+
+        module.forward = forward
+        patched.append((module, original))
+        stats["modules"] += 1
+    try:
+        yield stats
+    finally:
+        for module, original in patched:
+            module.forward = original
+
+
+@contextlib.contextmanager
+def connect_distance_encoder(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """Every ``DistanceTokenEncoder`` (the token-distance module's backbone-distance pair feature) on the engine's
+    :class:`~foldjet_engine.modules.token_distance.TokenDistanceEncoder`, tied to upstream's own parameters."""
+    from foldjet_engine.modules.token_distance import TokenDistanceEncoder  # noqa: PLC0415
+
+    backend = backend_for_this_gpu() if backend == "auto" else backend
+    stats = {"modules": 0, "engine": 0, "upstream": 0}
+    leaves = connector.Leaves(
+        {"distance_token_bias_trans.norm.weight": "ln_in.weight", "distance_token_bias_trans.norm.bias": "ln_in.bias",
+         "distance_token_bias_trans.fc1.weight": "expand_a.weight", "distance_token_bias_trans.fc2.weight": "expand_b.weight",
+         "distance_token_bias_trans.fc3.weight": "squeeze.weight"}
+    )
+    patched = []
+    for module in model.modules():
+        if type(module).__name__ != "DistanceTokenEncoder":
+            continue
+        trans = module.distance_token_bias_trans
+        d_in, hidden, d_out = int(trans.fc1.weight.shape[1]), int(trans.fc1.weight.shape[0]), int(trans.fc3.weight.shape[0])
+        n_gauss = int(module.distance_gaussian_smearing.offset.numel())
+        engine = TokenDistanceEncoder(d_in - n_gauss - 1, n_gauss, hidden, d_out, backend=backend)
+        engine = engine.to(trans.fc1.weight.device)
+        connector.tie([engine], [module], leaves, upstream_is="BoltzGen's distance token encoder", engine_is="distance encoder", unit="encoder")
+        original = module.forward
+
+        def forward(relative_position_encoding, feats, *, engine=engine, original=original):  # noqa: ANN001, ANN202
+            B, N = relative_position_encoding.shape[:2]  # noqa: N806
+            r_repr = torch.bmm(feats["token_to_bb4_atoms"].float().view(B, N * 4, -1), feats["coords"].view(B, -1, 3))
+            r_repr = r_repr.reshape(B, N, 4, 3).permute(0, 2, 1, 3)
+            if engine.unsupported(r_repr, relative_position_encoding) is None:
+                stats["engine"] += 1
+                return engine(r_repr, relative_position_encoding)
+            stats["upstream"] += 1
+            return original(relative_position_encoding, feats)
+
+        module.forward = forward
+        patched.append((module, original))
+        stats["modules"] += 1
+    try:
+        yield stats
+    finally:
+        for module, original in patched:
+            module.forward = original
+
+
+@contextlib.contextmanager
+def connect_hoisted(model: torch.nn.Module, *, graph: bool = False) -> Iterator[dict[str, int]]:
+    """Compute the recycle-invariant token-distance and template features once per forward, not once per recycling pass.
+
+    ``Boltz.forward`` hoists ``precompute_distance_features`` / ``precompute_template_features`` out of the recycle loop only
+    for inference (``hoist_recycles``); a training step runs them again in every pass (``recycling_steps + 1`` times, the
+    distance encoder's 4-atom MLP over the pair and the template projections among them). They depend on the batch and the
+    parameters only, so the value of the first call serves every pass: it is computed with gradients on (the last pass is
+    differentiated through it, the earlier passes read it under ``no_grad`` and record nothing), keyed by the pair mask /
+    relative-position tensor ``Boltz.forward`` builds once per forward. Same values, same parameter gradients, no RNG draw.
+    ``graph``: the template stack's no-gradient passes replay from a CUDA graph over the hoisted tensors (a graph per template count).
+    Yields ``{"token_distance": hits, "template": hits}``.
+    """
+    stats = {"token_distance": 0, "template": 0}
+    runner = body = None
+    patched = []
+    td = getattr(model, "token_distance_module", None)
+    if td is not None and getattr(td, "use_token_distance_feats", False) is not None:
+        original = td.forward
+        memo: dict[str, Any] = {}
+
+        def td_forward(z, feats, pair_mask, relative_position_encoding, use_kernels=False, precomputed_a_ij=None):  # noqa: ANN001, ANN202
+            if precomputed_a_ij is None and td.training and not torch.compiler.is_compiling():
+                if memo.get("key") is not relative_position_encoding:
+                    with torch.enable_grad():
+                        memo["a"] = td.precompute_distance_features(feats, relative_position_encoding)
+                    memo["key"] = relative_position_encoding
+                else:
+                    stats["token_distance"] += 1
+                precomputed_a_ij = memo["a"]
+            return original(z, feats, pair_mask, relative_position_encoding, use_kernels=use_kernels, precomputed_a_ij=precomputed_a_ij)
+
+        td.forward = td_forward
+        patched.append((td, original, memo))
+    tm = getattr(model, "template_module", None)
+    if tm is not None:
+        original_t = tm.forward
+        memo_t: dict[str, Any] = {}
+
+        if graph:
+            from foldjet.design.boltzgen_train import GraphedNoGrad  # noqa: PLC0415
+
+            class _Body(torch.nn.Module):
+                """The template stack on the hoisted tensors only: z, a_tij, pair mask, template mask, template count."""
+
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.use_kernels = False
+
+                @property
+                def training(self) -> bool:  # noqa: D102
+                    return tm.training
+
+                @training.setter
+                def training(self, value: bool) -> None:
+                    pass
+
+                def forward(self, z, a_tij, pair_mask_exp, template_mask, num_templates):  # noqa: ANN001, ANN202
+                    pre = {"empty": False, "B": template_mask.shape[0], "T": template_mask.shape[1], "a_tij": a_tij,
+                           "pair_mask": pair_mask_exp, "template_mask": template_mask, "num_templates": num_templates}
+                    return original_t(z, None, None, use_kernels=self.use_kernels, precomputed=pre)
+
+            cached = getattr(tm, "_fj_template_graph", None)  # the graphs outlive one connection (a benchmark / a run connects once)
+            if cached is None:
+                body = _Body()
+                cached = tm._fj_template_graph = (body, GraphedNoGrad(body, "template_body"))  # noqa: SLF001
+            body, runner = cached
+
+        def tm_forward(z, feats, pair_mask, use_kernels=False, precomputed=None):  # noqa: ANN001, ANN202
+            if precomputed is None and tm.training and not torch.compiler.is_compiling():
+                if memo_t.get("key") is not pair_mask:
+                    with torch.enable_grad():
+                        memo_t["p"] = tm.precompute_template_features(feats, pair_mask)
+                    memo_t["key"] = pair_mask
+                else:
+                    stats["template"] += 1
+                precomputed = memo_t["p"]
+                if runner is not None and not torch.is_grad_enabled() and not precomputed["empty"]:
+                    body.use_kernels = use_kernels
+                    return runner(z, precomputed["a_tij"], precomputed["pair_mask"], precomputed["template_mask"], precomputed["num_templates"])
+            return original_t(z, feats, pair_mask, use_kernels=use_kernels, precomputed=precomputed)
+
+        tm.forward = tm_forward
+        patched.append((tm, original_t, memo_t))
+    try:
+        yield stats
+    finally:
+        if runner is not None:
+            print(f"template graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} keys {len(runner.entries)} off: {runner.off[:200]}", flush=True)
+        for module, original_forward, held in patched:
+            module.forward = original_forward
+            held.clear()
+
+
+@contextlib.contextmanager
+def connect_embedder(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+    """The input embedder's atom transformer (3 adaLN-attention blocks over the atom windows) on the engine's atom stack.
+
+    ``InputEmbedder`` projects the atom pair once with ONE ``Sequential(LayerNorm, Linear(atom_z, depth * heads))`` and
+    hands the ``depth * heads`` biases to the transformer; the engine blocks project the pair themselves, so the projection
+    returns the pair unprojected and every block reads its own ``heads`` rows of the SAME weight (a ``Parameter`` over the
+    same storage, its gradient written back by :func:`sync_packed_gradients`) and the same ``LayerNorm`` parameters.
+    Yields ``{"embedder_atom": blocks moved}``; a pair width other than 16 moves nothing.
+    """
+    embedder = getattr(model, "input_embedder", None)
+    moved: dict[str, int] = {"embedder_atom": 0}
+    if embedder is None or not hasattr(embedder, "atom_enc_proj_z"):
+        yield moved
+        return
+    norm, linear = embedder.atom_enc_proj_z[0], embedder.atom_enc_proj_z[1]
+    transformer = embedder.atom_attention_encoder.atom_encoder
+    depth = len(transformer.diffusion_transformer.layers)
+    atom_z = int(linear.weight.shape[1])
+    if atom_z != 16 or linear.weight.shape[0] % depth:
+        yield moved
+        return
+    heads = linear.weight.shape[0] // depth
+    halves, projections = [], []
+    for layer in range(depth):
+        part = torch.nn.Linear(atom_z, heads, bias=False, device="meta")
+        half = torch.nn.Parameter(linear.weight.detach()[layer * heads : (layer + 1) * heads])
+        part.weight = half
+        halves.append(half)
+        projections.append(torch.nn.Sequential(norm, part))
+    start = len(_PACKED)
+    _PACKED.append((linear.weight, tuple(halves)))
+    stack = engine_diffusion_transformer(
+        transformer.diffusion_transformer, projections, kind="atom", backend=backend
+    )
+    original_transformer = transformer.forward
+    original_proj = embedder.atom_enc_proj_z.forward
+    atom_forward = _atom_forward(stack, transformer, projections)
+
+    def proj_forward(x):  # noqa: ANN001, ANN202
+        return x if _engaged(transformer) else original_proj(x)
+
+    def transformer_forward(q, c, bias, to_keys, mask, multiplicity=1):  # noqa: ANN001, ANN202
+        # the embedder runs inside the step's bf16 autocast; the engine blocks take fp32 activations outside it (TF32 kernels)
+        with torch.autocast("cuda", enabled=False):
+            return atom_forward(q.float(), c.float(), bias.float(), to_keys, mask, multiplicity).to(q.dtype)
+
+    embedder.atom_enc_proj_z.forward = proj_forward
+    transformer.forward = transformer_forward
+    moved["embedder_atom"] = depth
+    try:
+        yield moved
+    finally:
+        transformer.forward = original_transformer
+        embedder.atom_enc_proj_z.forward = original_proj
+        del _PACKED[start:]
+
+
+@contextlib.contextmanager
 def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
     """The MSA module's pair-weighted averaging and outer product mean on the engine, for the duration.
 

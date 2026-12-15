@@ -345,9 +345,12 @@ class GraphedNoGrad:
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
         self.stream: Any = None
+        #: the template stack sees one shape per template count (0..4 distinct): all of them stay captured
+        self.max_graphs = 8 if name.startswith("template") else MAX_GRAPHS
+        #: argument -> the keys of its feature dict the module read (known after the first eager call)
+        self.reads: dict[Any, set[str]] = {}
 
-    @staticmethod
-    def _split(args: tuple, kwargs: dict) -> tuple[list, tuple]:
+    def _split(self, args: tuple, kwargs: dict) -> tuple[list, tuple]:
         """The tensors a call hands over (dict values by key), and the rest as a hashable key."""
         import torch
 
@@ -358,7 +361,8 @@ class GraphedNoGrad:
                 tensors.append((where, None, value))
                 shape.append((where, tuple(value.shape), value.dtype))
             elif isinstance(value, dict):
-                shape.append((where, "dict", tuple(sorted((k, tuple(v.shape) if torch.is_tensor(v) else None) for k, v in value.items()))))
+                keep = self.reads.get(where) if self.reads else None  # once known, only the entries the module read name the graph
+                shape.append((where, "dict", tuple(sorted((k, tuple(v.shape) if torch.is_tensor(v) else None) for k, v in value.items() if keep is None or k in keep))))
             elif isinstance(value, (tuple, list)):
                 items = [v for v in value if torch.is_tensor(v)]
                 for i, v in enumerate(value):
@@ -398,7 +402,13 @@ class GraphedNoGrad:
                         wkw[k] = v
                 self.seen[key] = recorders
                 self.fallbacks += 1
-                return self.original(*wrapped, **wkw)
+                result = self.original(*wrapped, **wkw)
+                if recorders and not self.reads:
+                    # from here on a graph is named by the entries the module read, not by every feature of the batch
+                    # (the MSA depth / template count of an unrelated feature must not make a new graph)
+                    self.reads = {where: set(rec.read) for where, rec in recorders.items()}
+                    self.seen[(self._split(args, kwargs)[1], key[1], key[2])] = recorders
+                return result
             entry = self._capture(key, args, kwargs)
             if entry is None:
                 self.fallbacks += 1
@@ -480,10 +490,10 @@ class GraphedNoGrad:
             ), torch.no_grad(), ac():
                 out = self.original(*static_args, **static_kwargs)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
-            self.off = f"{type(exc).__name__}: {exc}"
+            self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
             return None
         self.captures += 1
-        if len(self.entries) >= MAX_GRAPHS:
+        if len(self.entries) >= self.max_graphs:
             self.entries.pop(next(iter(self.entries)))
         entry = (graph, static_args, static_kwargs, bindings, out)
         self.entries[key] = entry
@@ -506,7 +516,7 @@ def _clone_tree(value: Any) -> Any:  # noqa: ANN401
 
 #: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
 # only the Miniformer / Pairformer stack is replayed (the template graph made the step slower; the token-distance stack and the MSA module raised "unspecified launch failure" on replay in the full step, root cause open)
-TRUNK_MODULES = ("pairformer_module", "msa_module", "token_distance_module")
+TRUNK_MODULES = ("pairformer_module", "msa_module", "token_distance_module", "template_module")
 DEFAULT_GRAPHS = ("pairformer_module",)
 
 
@@ -569,6 +579,10 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["mini"] = self.stack.enter_context(boltzgen.connect_miniformer(module, backend=backend))
                 if "ln" not in skip:
                     state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
+                if "embedder" not in skip:
+                    state["embedder"] = self.stack.enter_context(boltzgen.connect_embedder(module, backend=backend))
+                if "hoist" not in skip:
+                    state["hoist"] = self.stack.enter_context(boltzgen.connect_hoisted(module, graph="graph" not in skip))
                 if "loss" not in skip:
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
                 if "graph" not in skip:
