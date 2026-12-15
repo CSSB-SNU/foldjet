@@ -208,7 +208,43 @@ def engine_token_transformer(
         upstream_is="PXDesign's token block",
         engine_is="token",
     )
-    return connector.real(stack, "token")
+    return _maybe_checkpointed(connector.real(stack, "token"))
+
+
+#: Whether the engine stacks built next run each block under activation checkpointing (training only; set by
+#: :func:`checkpointed_blocks`). Upstream's training config checkpoints every block (``blocks_per_ckpt = 1``); the engine's
+#: blocks replace that code, so the stacks have to do it themselves to keep the same memory.
+_CHECKPOINT_BLOCKS = False
+
+
+@contextlib.contextmanager
+def checkpointed_blocks(enabled: bool = True) -> Iterator[None]:  # noqa: FBT001, FBT002
+    """Build the engine stacks inside this block with every block under ``torch.utils.checkpoint`` (one block per segment)."""
+    global _CHECKPOINT_BLOCKS  # noqa: PLW0603
+    held, _CHECKPOINT_BLOCKS = _CHECKPOINT_BLOCKS, enabled
+    try:
+        yield
+    finally:
+        _CHECKPOINT_BLOCKS = held
+
+
+def _maybe_checkpointed(stack: torch.nn.Module) -> torch.nn.Module:
+    """``stack`` with each block's forward checkpointed when :data:`_CHECKPOINT_BLOCKS` is set (no RNG to preserve: no dropout)."""
+    if not _CHECKPOINT_BLOCKS:
+        return stack
+    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+
+    for block in stack.blocks:
+        run = block.forward
+
+        def forward(*args, _run=run, **kwargs):  # noqa: ANN002, ANN003, ANN202
+            if not torch.is_grad_enabled():
+                return _run(*args, **kwargs)
+            return checkpoint(_run, *args, use_reentrant=False, preserve_rng_state=False, **kwargs)
+
+        block.forward = forward
+    return stack
+
 
 
 def engine_atom_transformer(
@@ -249,7 +285,7 @@ def engine_atom_transformer(
         upstream_is="PXDesign's atom block",
         engine_is="atom",
     )
-    return connector.real(stack, "atom")
+    return _maybe_checkpointed(connector.real(stack, "atom"))
 
 
 def token_tile(stack: torch.nn.Module) -> int:

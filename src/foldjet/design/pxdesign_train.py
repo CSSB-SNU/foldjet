@@ -85,6 +85,8 @@ class TrainConfig:
     condition_drop_rate: float = 0.1
     lddt_radius: float = 15.0
     backend: str = "auto"
+    #: activation checkpointing of every engine block, as upstream's training config (``blocks_per_ckpt = 1``)
+    checkpoint: bool = True
     engine: bool = True
     graph: bool = True
     seed: int = 0
@@ -104,11 +106,12 @@ def lr_at(step: int, cfg: TrainConfig) -> float:
 
 @contextlib.contextmanager
 def connect_training(
-    model: torch.nn.Module, *, backend: str = "auto", parts: Sequence[str] = TRAIN_PARTS
+    model: torch.nn.Module, *, backend: str = "auto", parts: Sequence[str] = TRAIN_PARTS, checkpoint: bool = False
 ) -> Iterator[dict[str, int]]:
     """Run ``model``'s (``ProtenixDesign``) diffusion module on the engine for the duration, training-mode.
 
-    ``parts``: which of :data:`TRAIN_PARTS` to move. Yields ``{part: blocks moved}``. The engine backend every stack is built
+    ``parts``: which of :data:`TRAIN_PARTS` to move; ``checkpoint``: every engine block under activation checkpointing (upstream's
+    ``blocks_per_ckpt = 1``). Yields ``{part: blocks moved}``. The engine backend every stack is built
     with is the one named here (``auto``: this GPU's own, ``cuda`` on an H100) and a Triton one is refused; what really
     runs is checked from the kernels of a step (:func:`kernel_names`), not from a name.
     """
@@ -116,7 +119,7 @@ def connect_training(
     if "triton" in resolved:
         msg = f"a Triton backend is connected in a training run: {resolved}"
         raise RuntimeError(msg)
-    with pxdesign.connect(model, backend=backend, parts=parts) as moved:
+    with pxdesign.checkpointed_blocks(checkpoint), pxdesign.connect(model, backend=backend, parts=parts) as moved:
         print(f"pxdesign training: engine parts {moved}; backend {resolved}", flush=True)
         yield moved
 
@@ -497,6 +500,8 @@ def _to_device(x: Any, side: torch.cuda.Stream) -> Any:  # noqa: ANN401
         return x.to("cuda", non_blocking=False)
     if isinstance(x, dict):
         return {k: _to_device(v, side) for k, v in x.items()}
+    if isinstance(x, (tuple, list)):
+        return type(x)(_to_device(v, side) for v in x)
     return x
 
 
@@ -505,6 +510,9 @@ def _record(x: Any, stream: torch.cuda.Stream) -> None:  # noqa: ANN401
         x.record_stream(stream)
     elif isinstance(x, dict):
         for v in x.values():
+            _record(v, stream)
+    elif isinstance(x, (tuple, list)):
+        for v in x:
             _record(v, stream)
 
 
@@ -584,7 +592,7 @@ def train(
     stack.enter_context(capturable_scatter())
     moved: dict[str, int] = {}
     if cfg.engine:
-        moved = stack.enter_context(connect_training(model, backend=cfg.backend))
+        moved = stack.enter_context(connect_training(model, backend=cfg.backend, checkpoint=cfg.checkpoint))
     micro = GraphedMicroStep(run, params) if cfg.graph else None
     trace: list[dict[str, torch.Tensor]] = []
     opt_graph = None
