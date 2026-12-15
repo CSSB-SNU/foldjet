@@ -83,3 +83,17 @@ def format_atom_site(
         out = C.create_string_buffer(got)
         got = d.fjbg_atom_site(*args, serial0, out, got)
     return out.raw[:got].decode()
+
+
+def align(q: list[int], t: list[int], gapo: list[int], match: int, mismatch: int, gapo_open: int, gape: int) -> str:
+    """Match string of ``fjbg_align``."""
+    d = _dll()
+    d.fjbg_align.restype = C.c_size_t
+    d.fjbg_align.argtypes = [C.c_void_p, C.c_int, C.c_void_p, C.c_int, C.c_void_p] + [C.c_int] * 4 + [C.c_void_p, C.c_size_t]
+    qa = np.asarray(q, np.int32)
+    ta = np.asarray(t, np.int32)
+    ga = np.asarray(gapo, np.int32)
+    cap = len(q) + len(t) + 8
+    out = C.create_string_buffer(cap)
+    got = d.fjbg_align(ptr(qa), len(q), ptr(ta), len(t), ptr(ga), match, mismatch, gapo_open, gape, out, cap)
+    return out.raw[:got].decode()

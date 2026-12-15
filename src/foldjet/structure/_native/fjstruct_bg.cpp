@@ -2,6 +2,7 @@
 //   fjbg_intern_*   : span interner (first-occurrence ids).  Same job as fj_span_intern, which returns a wrong id for the
 //                     string that triggers its table growth (rehash invalidates the slot index); this one does not.
 #include <cstdint>
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -186,3 +187,72 @@ size_t fjbg_atom_site(size_t n, size_t nres, const double* x, const double* y, c
 }
 
 }  // extern "C"
+
+// ------------------------------------------------------------------------------------------------
+//   fjbg_align: affine-gap alignment of a polymer onto its full sequence (free end gaps of the sequence),
+//   the same recurrences and traceback as gemmi.align_sequence_to_polymer for the scoring BoltzGen uses.
+//   Writes the match string ('|' match, '.' mismatch, ' ' sequence residue without partner, '-' polymer residue
+//   without partner) into out (cap bytes) and returns its length.
+// ------------------------------------------------------------------------------------------------
+extern "C" size_t fjbg_align(const int32_t* q, int n, const int32_t* t, int m, const int32_t* gapo, int match, int mismatch, int gapo_open,
+                             int gape, char* out, size_t cap) {
+  const int NEG = -1000000000;
+  size_t W = static_cast<size_t>(m) + 1;
+  std::vector<int> H((n + 1) * W, NEG), E((n + 1) * W, NEG), F((n + 1) * W, NEG);
+  auto at = [&](std::vector<int>& v, int i, int j) -> int& { return v[static_cast<size_t>(i) * W + j]; };
+  for (int i = 0; i <= n; ++i) at(H, i, 0) = 0;
+  for (int i = 1; i <= n; ++i) {
+    for (int j = 0; j <= m; ++j) {
+      int best_e = NEG;
+      if (at(H, i - 1, j) > NEG) {
+        bool freeg = j == 0 || j == m;
+        int open_cost = freeg ? 0 : gapo_open + gapo[j];
+        int ext_cost = freeg ? 0 : gape;
+        best_e = at(H, i - 1, j) + open_cost + ext_cost;
+        if (at(E, i - 1, j) > NEG) best_e = std::max(best_e, at(E, i - 1, j) + ext_cost);
+      }
+      at(E, i, j) = best_e;
+      if (j > 0) {
+        int bf = NEG;
+        if (at(H, i, j - 1) > NEG) bf = at(H, i, j - 1) + gapo_open + gapo[j] + gape;
+        if (at(F, i, j - 1) > NEG) bf = std::max(bf, at(F, i, j - 1) + gape);
+        at(F, i, j) = bf;
+        int s = q[i - 1] == t[j - 1] ? match : mismatch;
+        int diag = at(H, i - 1, j - 1) > NEG ? at(H, i - 1, j - 1) + s : NEG;
+        at(H, i, j) = std::max(diag, std::max(at(E, i, j), at(F, i, j)));
+      } else {
+        at(H, i, j) = std::max(at(H, i, j), at(E, i, j));
+      }
+    }
+  }
+  std::string cols;
+  int i = n, j = m;
+  int state = 0;  // 0 H, 1 E, 2 F
+  while (i > 0 || j > 0) {
+    if (state == 0) {
+      if (j > 0 && i > 0 && at(H, i, j) == at(H, i - 1, j - 1) + (q[i - 1] == t[j - 1] ? match : mismatch) && at(H, i - 1, j - 1) > NEG) {
+        cols.push_back(q[i - 1] == t[j - 1] ? '|' : '.');
+        --i;
+        --j;
+      } else if (i > 0 && at(H, i, j) == at(E, i, j)) {
+        state = 1;
+      } else {
+        state = 2;
+      }
+    } else if (state == 1) {
+      cols.push_back(' ');
+      bool freeg = j == 0 || j == m;
+      int ext_cost = freeg ? 0 : gape;
+      if (!(at(E, i, j) == at(E, i - 1, j) + ext_cost && at(E, i - 1, j) > NEG)) state = 0;
+      --i;
+    } else {
+      cols.push_back('-');
+      if (!(at(F, i, j) == at(F, i, j - 1) + gape && at(F, i, j - 1) > NEG)) state = 0;
+      --j;
+    }
+  }
+  size_t len = cols.size();
+  if (len <= cap)
+    for (size_t k = 0; k < len; ++k) out[k] = cols[len - 1 - k];
+  return len;
+}

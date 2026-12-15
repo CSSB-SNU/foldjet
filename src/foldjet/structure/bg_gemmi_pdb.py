@@ -416,65 +416,12 @@ def align_sequence_to_polymer(full_seq, polymer, polymer_type, scoring=None) -> 
     gapo = [sc.bad_gapo] * (m + 1)
     for i in range(1, m):
         gapo[i] = sc.bad_gapo if _connected(polymer[i - 1], polymer[i]) else sc.good_gapo
-    NEG = -(10**9)
-    # H[i][j]: best score aligning q[:i] with t[:j]; end gaps in q are free; E: gap in t (q residue unmatched)
-    H = [[NEG] * (m + 1) for _ in range(n + 1)]
-    E = [[NEG] * (m + 1) for _ in range(n + 1)]  # q[i-1] aligned to a gap
-    F = [[NEG] * (m + 1) for _ in range(n + 1)]  # t[j-1] aligned to a gap
-    for i in range(n + 1):
-        H[i][0] = 0
-    for i in range(1, n + 1):
-        for j in range(0, m + 1):
-            best_e = NEG
-            if H[i - 1][j] > NEG:
-                free = j == 0 or j == m
-                open_cost = 0 if free else sc.gapo + gapo[j]
-                ext_cost = 0 if free else sc.gape
-                best_e = max(H[i - 1][j] + open_cost + ext_cost, E[i - 1][j] + ext_cost if E[i - 1][j] > NEG else NEG)
-            E[i][j] = best_e
-            if j > 0:
-                best_f = max(
-                    H[i][j - 1] + sc.gapo + gapo[j] + sc.gape if H[i][j - 1] > NEG else NEG,
-                    F[i][j - 1] + sc.gape if F[i][j - 1] > NEG else NEG,
-                )
-                F[i][j] = best_f
-                s = sc.match if q[i - 1] == t[j - 1] else sc.mismatch
-                diag = H[i - 1][j - 1] + s if H[i - 1][j - 1] > NEG else NEG
-                H[i][j] = max(diag, E[i][j], F[i][j])
-            else:
-                H[i][j] = max(H[i][j], E[i][j])
-    # traceback from H[n][m]
-    i, j = n, m
-    cols = []
-    state = "H"
-    while i > 0 or j > 0:
-        if state == "H":
-            if j > 0 and i > 0 and H[i][j] == (H[i - 1][j - 1] + (sc.match if q[i - 1] == t[j - 1] else sc.mismatch)):
-                cols.append("|" if q[i - 1] == t[j - 1] else ".")
-                i -= 1
-                j -= 1
-            elif i > 0 and H[i][j] == E[i][j]:
-                state = "E"
-            else:
-                state = "F"
-        elif state == "E":
-            cols.append(" ")
-            free = j == 0 or j == m
-            ext_cost = 0 if free else sc.gape
-            open_cost = 0 if free else sc.gapo + gapo[j]
-            if E[i][j] == E[i - 1][j] + ext_cost and E[i - 1][j] > NEG:
-                pass
-            else:
-                state = "H"
-            i -= 1
-        else:
-            cols.append("-")
-            if F[i][j] == F[i][j - 1] + sc.gape and F[i][j - 1] > NEG:
-                pass
-            else:
-                state = "H"
-            j -= 1
-    return AlignmentResult("".join(reversed(cols)), H[n][m])
+    from foldjet.structure.bg_native import align  # noqa: PLC0415
+
+    ids: dict[str, int] = {}
+    qi = [ids.setdefault(x, len(ids)) for x in q]
+    ti = [ids.setdefault(x, len(ids)) for x in t]
+    return AlignmentResult(align(qi, ti, gapo, sc.match, sc.mismatch, sc.gapo, sc.gape), 0)
 
 
 # ------------------------------------------------------------------------------------ block
