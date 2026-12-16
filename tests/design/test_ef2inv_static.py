@@ -27,7 +27,7 @@ BINDER = 40
 
 
 def test_scatter_mean_equals_upstream_and_restores_it():
-    from esm.models.esmfold2 import layers
+    layers = pytest.importorskip("esm.models.esmfold2.layers")  # the Biohub fork of esm; the stock package has no layers module
 
     upstream = layers.scatter_atom_to_token
     generator = torch.Generator().manual_seed(0)

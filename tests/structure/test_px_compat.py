@@ -93,6 +93,9 @@ def test_cif_columns_mask_dot_and_question_mark() -> None:
 
 
 def test_stub_raises_when_called_not_when_imported() -> None:
+    real = sys.modules.get("biotite")
+    if real is not None and not getattr(real, "__px_compat__", False) and not getattr(real, "__fj_native__", False):
+        pytest.skip("the real biotite was imported at collection time by another test module (tests/design/test_pxdesign.py)")
     undo = P.install()
     try:
         from biotite.structure import sasa  # noqa: PLC0415  (a name PXDesign never calls)
