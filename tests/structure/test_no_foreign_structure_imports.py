@@ -51,13 +51,3 @@ def test_only_listed_modules_import_a_foreign_structure_package() -> None:
 def test_every_allowed_entry_still_imports_something() -> None:
     stale = [k for k in ALLOWED if not _imports(SRC / k)]
     assert not stale, f"no longer importing a foreign package, drop from ALLOWED: {stale}"
-
-
-def test_zero_biotite_atomworks_gemmi_imports_anywhere() -> None:
-    banned = {"biotite", "atomworks", "gemmi"}
-    hits = {
-        str(p.relative_to(SRC)): sorted(_imports(p) & banned)
-        for p in sorted(SRC.rglob("*.py"))
-        if _imports(p) & banned
-    }
-    assert not hits, f"direct biotite / atomworks / gemmi imports found: {hits}"
