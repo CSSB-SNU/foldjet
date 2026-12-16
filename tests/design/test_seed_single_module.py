@@ -45,7 +45,7 @@ def _hits(path: Path) -> list[str]:
         code = line.split("#", 1)[0]
         if '"""' in code or not FORBIDDEN.search(code):
             continue
-        if rel in RANDOMSTATE_FILES and not FORBIDDEN.search(LEGACY_RANDOMSTATE.sub("", code)):
+        if rel in RANDOMSTATE_FILES and not FORBIDDEN.search(LEGACY_RANDOMSTATE.sub("RS_(", code)):
             continue
         out.append(f"{rel}:{number}: {line.strip()}")
     return out
