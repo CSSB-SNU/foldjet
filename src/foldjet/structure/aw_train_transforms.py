@@ -45,8 +45,30 @@ def _spread_segment_wise(segs: np.ndarray, data: np.ndarray) -> np.ndarray:
 
 
 def _apply_and_spread_segment_wise(segs: np.ndarray, data: np.ndarray, fn: Callable) -> np.ndarray:
-    vals = np.array([fn(data[segs[i] : segs[i + 1]]) for i in range(len(segs) - 1)])
-    return np.repeat(vals, np.diff(segs))
+    n_seg = len(segs) - 1
+    if n_seg <= 0:
+        return np.empty(0, dtype=data.dtype)
+    lengths = np.diff(segs)
+    if (
+        isinstance(data, np.ndarray)
+        and data.ndim == 1
+        and segs[0] == 0
+        and segs[-1] == len(data)
+        and (lengths > 0).all()
+    ):
+        starts = segs[:-1]
+        if fn is np.any or fn is any:
+            return np.repeat(np.logical_or.reduceat(data.astype(bool, copy=False), starts), lengths)
+        if fn is np.all or fn is all:
+            return np.repeat(np.logical_and.reduceat(data.astype(bool, copy=False), starts), lengths)
+        if fn is np.sum or fn is sum:
+            return np.repeat(np.add.reduceat(data, starts), lengths)
+        if fn is np.max or fn is max:
+            return np.repeat(np.maximum.reduceat(data, starts), lengths)
+        if fn is np.min or fn is min:
+            return np.repeat(np.minimum.reduceat(data, starts), lengths)
+    vals = np.array([fn(data[segs[i] : segs[i + 1]]) for i in range(n_seg)])
+    return np.repeat(vals, lengths)
 
 
 # ---------------------------------------------------------------------------

@@ -400,7 +400,7 @@ def configured_loader_factory(
         if unpinned:
             kwargs["pin_memory"] = False
         has_workers = bool(kwargs.get("num_workers", 0))
-        if fork and has_workers and not kwargs.get("multiprocessing_context"):
+        if fork and has_workers:
             kwargs["multiprocessing_context"] = FORK_CONTEXT
         if persistent and has_workers:
             kwargs["persistent_workers"] = True

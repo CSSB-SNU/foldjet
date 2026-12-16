@@ -459,7 +459,6 @@ def arguments(
         "log.log_wandb=false",
         "nn_ae.use_torch_compile=false",
         "opt.dist_strategy=auto",
-        "dataloaders.multiprocessing_context=fork",
         "dataloaders.train.dataloader_params.pin_memory=false",
         # batches in the sampler's order: with ``in_order=false`` the arrival order of the workers changes the batch sequence between runs
         "dataloaders.train.dataloader_params.in_order=true",
@@ -486,7 +485,7 @@ def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRun
     previous = sys.argv
     sys.argv = argv
     try:
-        with rfd4_data.fast_data_pipeline(), graph_training_step(graph=graph) as runners:
+        with rfd4_data.fast_data_pipeline(ae_only=True), graph_training_step(graph=graph) as runners:
             upstream()
     finally:
         sys.argv = previous

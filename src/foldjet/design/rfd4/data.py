@@ -265,7 +265,7 @@ def _cached_examples(directory: str, variants: int) -> Callable:
     return getitem
 
 
-def _sampled_validation(upstream: Callable, every: int, first: int = 256) -> Callable:
+def _sampled_validation(upstream: Callable, every: int, first: int = 16) -> Callable:
     """Upstream's batch invariant check on every ``every``-th example of a worker (after its first ``first``).
 
     The check only raises or warns; it never changes an example (a fifth of a worker's time).
@@ -505,8 +505,132 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
     return check
 
 
+#: Tensor keys read by AutoEncoder (encoder, decoder, supervision mask, losses).
+_AE_TRAIN_KEYS: frozenset[str] = frozenset(
+    {
+        "atom37_mask",
+        "canonical_polymer_ordering",
+        "chain_iid",
+        "charge",
+        "condition_sequence_1_residue",
+        "coord_cond_mask",
+        "coords",
+        "element",
+        "ground_truth_element",
+        "incident_bond_type_counts",
+        "is_in_context_conditioning",
+        "is_resolved_mask",
+        "loss_weight",
+        "molecule_entity_id",
+        "molecule_iid",
+        "residue_type",
+        "supports_local_latent",
+        "tok_idx",
+        "token_bond_path_length",
+        "token_type",
+    }
+)
+
+
+def _fast_pad_and_stack(
+    orig_pad_and_stack: Callable,
+    proteina_cls: type,
+    specs: dict,
+    padded_cls: type,
+    *,
+    allowed_keys: frozenset[str] | None = None,
+) -> Callable:
+    """Direct batch allocation for ``ProteinaDataSample`` without per-item ``F.pad`` + ``torch.stack``."""
+    import torch
+
+    spec_meta: dict[str, tuple[torch.dtype, object, tuple[str, ...]]] = {
+        k: (dtype, default_val, tuple(dim_str.split()))
+        for k, (dtype, default_val, dim_str) in specs.items()
+    }
+
+    def pad_and_stack(self):  # noqa: ANN001, ANN202, C901
+        samples = self.data_samples
+        if not samples or type(samples[0]) is not proteina_cls:
+            return orig_pad_and_stack(self)
+        max_lengths = self.get_max_lengths()
+        padding_masks = self.get_padding_masks(max_lengths)
+        batch_size = len(samples)
+        # Filter to allowed_keys only for training batches where atom_array was dropped
+        filter_keys = (
+            allowed_keys
+            if allowed_keys is not None and all(s.atom_array is None for s in samples)
+            else None
+        )
+        all_keys: set[str] = set()
+        for s in samples:
+            all_keys.update(s.tensors.keys())
+        if filter_keys is not None:
+            all_keys &= filter_keys
+            spec_keys = sorted(all_keys | (filter_keys & specs.keys()))
+        else:
+            spec_keys = sorted(all_keys | specs.keys())
+
+        stacked_tensors: dict[str, torch.Tensor] = {}
+        for name in spec_keys:
+            meta = spec_meta.get(name)
+            if meta is not None:
+                dtype, default_val, dims = meta
+                shape = (
+                    batch_size,
+                    *(int(d) if d.isdigit() else max_lengths.get(d, 0) for d in dims),
+                )
+                out = torch.full(shape, default_val, dtype=dtype)
+                for b, s in enumerate(samples):
+                    t = s.tensors.get(name)
+                    if t is None:
+                        continue
+                    if t.ndim == 0:
+                        out[b] = t
+                    elif t.ndim == 1:
+                        out[b, : t.shape[0]] = t
+                    elif t.ndim == 2:
+                        out[b, : t.shape[0], : t.shape[1]] = t
+                    elif t.ndim == 3:
+                        out[b, : t.shape[0], : t.shape[1], : t.shape[2]] = t
+                    else:
+                        slices = (b, *(slice(0, sz) for sz in t.shape))
+                        out[slices] = t
+                stacked_tensors[name] = out
+            else:
+                present = [s.tensors.get(name) for s in samples]
+                first = next((t for t in present if t is not None), None)
+                if first is None:
+                    continue
+                if first.ndim == 0:
+                    stacked_tensors[name] = torch.stack(present, dim=0)
+                else:
+                    pv = False if first.dtype == torch.bool else 0
+                    max_i = max_lengths.get("I", first.shape[0])
+                    out = torch.full(
+                        (batch_size, max_i, *first.shape[1:]), pv, dtype=first.dtype
+                    )
+                    for b, t in enumerate(present):
+                        if t is not None:
+                            out[b, : t.shape[0]] = t
+                    stacked_tensors[name] = out
+
+        stacked_sample = proteina_cls(
+            example_id=[s.example_id for s in samples],
+            tensors=stacked_tensors,
+            atom_array=[s.atom_array for s in samples],
+            task=[s.task for s in samples],
+            metrics_tags=[s.metrics_tags for s in samples],
+            extra_info=[s.extra_info for s in samples],
+            specification=[s.specification for s in samples],
+            dataset_name=[s.dataset_name for s in samples],
+        )
+        return padded_cls(data_samples=stacked_sample, padding_masks=padding_masks)
+
+    return pad_and_stack
+
+
 @contextlib.contextmanager
-def fast_data_pipeline() -> Iterator[None]:
+def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
     """Upstream's training data with the two replacements of the module docstring.
 
     ``FOLDJET_FAST_DATA=0``: upstream's pipeline unchanged.
@@ -542,14 +666,23 @@ def fast_data_pipeline() -> Iterator[None]:
                 invariants.check_sequence_probability_conditioning_violations,
             )
         )
-        invariants.check_sequence_probability_conditioning_violations = _fast_seq_prob_check(
-            invariants
+        invariants.check_sequence_probability_conditioning_violations = (
+            (lambda aa: []) if ae_only else _fast_seq_prob_check(invariants)
         )
     try:
         from rfproteina.transforms import chirality_feature
     except ImportError:
         chirality_feature = None
-    if chirality_feature is not None and hasattr(
+    if chirality_feature is not None and ae_only and hasattr(chirality_feature, "AddChiralityFeature"):
+        restore.append(
+            (
+                chirality_feature.AddChiralityFeature,
+                "forward",
+                chirality_feature.AddChiralityFeature.forward,
+            )
+        )
+        chirality_feature.AddChiralityFeature.forward = lambda self, data: data
+    elif chirality_feature is not None and hasattr(
         chirality_feature, "_pack_chirality_frames"
     ):
         cached_id, wrapped_pack = _dedup_chirality_pack(
@@ -571,6 +704,38 @@ def fast_data_pipeline() -> Iterator[None]:
         )
         chirality_feature.identify_stereogenic_centers = cached_id
         chirality_feature._pack_chirality_frames = wrapped_pack  # noqa: SLF001
+    if ae_only:
+        try:
+            from rfproteina.datapipes import pipeline as rfd4_pipeline
+        except ImportError:
+            rfd4_pipeline = None
+        if rfd4_pipeline is not None:
+            for cls_name in (
+                "CanonicalizeSequenceProbabilityConditions",
+                "FeaturizeNucleicAcidSecondaryStructure",
+                "DropoutCoordinationBonds",
+                "DropoutAromaticFlag",
+            ):
+                cls = getattr(rfd4_pipeline, cls_name, None)
+                if cls is not None and hasattr(cls, "forward"):
+                    restore.append((cls, "forward", cls.forward))
+                    cls.forward = lambda self, data: data
+    try:
+        from rfproteina.datapipes.schema import base as schema_base
+        from rfproteina.datapipes.schema import proteina as schema_proteina
+    except ImportError:
+        schema_base = schema_proteina = None
+    if schema_base is not None and schema_proteina is not None:
+        restore.append(
+            (schema_base.BatchedDataSample, "pad_and_stack", schema_base.BatchedDataSample.pad_and_stack)
+        )
+        schema_base.BatchedDataSample.pad_and_stack = _fast_pad_and_stack(
+            schema_base.BatchedDataSample.pad_and_stack,
+            schema_proteina.ProteinaDataSample,
+            schema_proteina.SPECS,
+            schema_base.PaddedBatchedDataSample,
+            allowed_keys=_AE_TRAIN_KEYS if ae_only else None,
+        )
     try:
         from rfproteina.transforms import unindexing
     except ImportError:

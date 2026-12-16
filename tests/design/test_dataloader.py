@@ -92,7 +92,7 @@ def test_configured_loader_factory_sets_fork_only_with_workers() -> None:
     l0 = factory([1, 2, 3], num_workers=0, pin_memory=True)
     assert l0.pin_memory is False
     assert l0.multiprocessing_context is None
-    l2 = factory([1, 2, 3], num_workers=2, pin_memory=True)
+    l2 = factory([1, 2, 3], num_workers=2, pin_memory=True, multiprocessing_context="spawn")
     assert l2.pin_memory is False
     assert l2.multiprocessing_context.get_start_method() == dl.FORK_CONTEXT
 
