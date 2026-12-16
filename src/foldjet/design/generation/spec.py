@@ -11,7 +11,7 @@ What the user asked, and what the code answers. The table this started from had
 two capabilities. They are not. What separates them is **what a run conditions on**
 and **what comes out** -- a target to bind against versus nothing, a motif or a
 symmetry; a complex whose designed chain already carries a sequence versus a bare
-backbone that still needs :mod:`foldjet.design.mpnn_generate` to put one on it. Both
+backbone that still needs :mod:`foldjet.design.mpnn.generate` to put one on it. Both
 of those are fields (:attr:`GenerationSpec.conditioning`,
 :attr:`GenerationSpec.output`), and no statement of the driver reads either. The
 sampler itself is upstream's in all three cases, so there is not even a loop to

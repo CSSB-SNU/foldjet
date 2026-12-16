@@ -5,7 +5,7 @@ import contextlib
 import numpy as np
 import pytest
 
-rfd4_data = pytest.importorskip("foldjet.design.rfd4_data")
+rfd4_data = pytest.importorskip("foldjet.design.rfd4.data")
 
 
 def _starts(rng, n, segments):
@@ -141,7 +141,7 @@ def test_deferred_logging_writes_every_interval_with_its_step():
     pytest.importorskip("lightning.pytorch")
     if not torch.cuda.is_available():
         pytest.skip("needs a GPU")
-    rfd4_train = pytest.importorskip("foldjet.design.rfd4_train")
+    rfd4_train = pytest.importorskip("foldjet.design.rfd4.train")
 
     def run(deferred):
         trainer = _Trainer()

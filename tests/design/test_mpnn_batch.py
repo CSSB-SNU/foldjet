@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from foldjet.design import inputs
-from foldjet.design._prefetch import Readahead, ReadError, read_backbone
+from foldjet.design.prefetch import Readahead, ReadError, read_backbone
 
 
 def write_pdb(path, residues, seed, *, ligand=False):
@@ -257,7 +257,7 @@ def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, wo
     """Helpers that fill shared slots (no unpickling in the parent) give the same scores bit for bit."""
     pytest.importorskip("torch")
     from foldjet.design import mpnn_batch
-    from foldjet.design.mpnn_fast import Arena, FastReader
+    from foldjet.design.mpnn.fast import Arena, FastReader
 
     paths = inputs.expand([str(folder)])
     names = [p.stem for p in paths]

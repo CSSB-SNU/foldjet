@@ -58,7 +58,7 @@ def configure(  # noqa: PLR0913
 
     ``data``: upstream's ``training_data`` directory (``targets/``, ``msa/``, ``mols/``).
     ``steps``: stop after this many optimiser updates. ``smoke``: the dataset is the
-    few-structure one of :mod:`foldjet.design.boltzgen_data` -- no date / resolution
+    few-structure one of :mod:`foldjet.design.boltzgen.data` -- no date / resolution
     filters, no validation split, no validation loop.
     ``overrides``: further ``key=value`` of upstream's own config (OmegaConf dotlist).
     """

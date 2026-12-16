@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from foldjet.design.rfd4_overlap import RESULT_KEYS, Pending
+from foldjet.design.rfd4.overlap import RESULT_KEYS, Pending
 
 
 def _pending(release: threading.Event) -> Pending:

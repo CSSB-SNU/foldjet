@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from foldjet.design.rfd4_sampler import _variant
+from foldjet.design.rfd4.sampler import _variant
 
 SSP = {"sampling_mode": "vf_tsr", "t_lim_ode": 0.95, "t_lim_ode_below": 0.02}
 

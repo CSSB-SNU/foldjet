@@ -56,7 +56,7 @@ with atomics, which made two same-seed runs differ (structure by up to 3 A);
 
 The model code that runs is upstream's (``esm.models.esmfold2``, MIT): the input embedder's
 atom encoder, ``z_init``, the relative positions, the language-model shim, the MSA encoder
-where a checkpoint has one, the trunk (the engine's, through :func:`foldjet.design.ef2inv
+where a checkpoint has one, the trunk (the engine's, through :func:`foldjet.design.hallucination.ef2inv
 .connect`) and the distogram head; :meth:`StaticComplex.distogram` is
 ``EsmFold2ExperimentalModel.forward`` up to ``distogram_head``, statement for statement.
 """

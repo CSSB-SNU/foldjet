@@ -320,7 +320,7 @@ class NetworkRunner:
                     static.append(leaf)
             batch = tree_unflatten(static, spec)
             if HOST_FREE_FEATURES:
-                from foldjet.design.rfd4_sampler import route_chirality  # noqa: PLC0415
+                from foldjet.design.rfd4.sampler import route_chirality  # noqa: PLC0415
 
                 route_chirality(self.root, batch)
             context = (
@@ -1615,6 +1615,6 @@ def overlapped() -> contextlib.AbstractContextManager:
 
     if switched_off("overlap"):
         return contextlib.nullcontext()
-    from foldjet.design.rfd4_overlap import overlapped_host_work  # noqa: PLC0415
+    from foldjet.design.rfd4.overlap import overlapped_host_work  # noqa: PLC0415
 
     return overlapped_host_work()

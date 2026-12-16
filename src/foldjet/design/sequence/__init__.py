@@ -1,7 +1,7 @@
 """Sequence design: putting a sequence on a backbone, scored or sampled.
 
 ProteinMPNN and LigandMPNN, scoring (:mod:`foldjet.design.mpnn`) and sampling
-(:mod:`foldjet.design.mpnn_generate`) -- one capability, because the decode is the
+(:mod:`foldjet.design.mpnn.generate`) -- one capability, because the decode is the
 scoring path one position at a time. What the two share is
 :mod:`~foldjet.design.sequence.core`; what each owns is its own file.
 

@@ -264,7 +264,7 @@ def build_real(cifs: Sequence[Path], out: Path, *, seed: int, crop: int = 640, w
 class ShardSet(torch.utils.data.Dataset):
     """The shards under ``root`` as ``(features, label)`` CPU tensors (memory-mapped reads, no pinned memory).
 
-    ``pad``: every example grown to its 64-token bucket with the atom capacity of :mod:`foldjet.design.pxdesign_pad`
+    ``pad``: every example grown to its 64-token bucket with the atom capacity of :mod:`foldjet.design.pxdesign.pad`
     (shards whose atoms do not fit the capacity are left out, counted in ``skipped``).
     """
 

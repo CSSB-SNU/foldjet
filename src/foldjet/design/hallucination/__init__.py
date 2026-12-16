@@ -19,9 +19,9 @@ can also hand the whole step to a CUDA graph
 and every later step of that shape is a replay.
 
 Each model's own module holds what is genuinely its own: BindCraft's
-``settings_advanced`` reader and trajectory verdict (:mod:`foldjet.design.bindcraft`),
+``settings_advanced`` reader and trajectory verdict (:mod:`foldjet.design.hallucination.bindcraft`),
 BoltzDesign1's and ef2inv's engine connectors
-(:mod:`foldjet.design.boltzdesign`, :mod:`foldjet.design.ef2inv`).
+(:mod:`foldjet.design.hallucination.boltzdesign`, :mod:`foldjet.design.hallucination.ef2inv`).
 """
 
 from foldjet.design.hallucination.graph import CapturedStep, capture_step

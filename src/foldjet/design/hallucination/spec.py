@@ -346,7 +346,7 @@ _BINDCRAFT_WEIGHTS = MappingProxyType(
 
 #: BindCraft's ``default_4stage_multimer`` schedule at a 1-try greedy stage; the real
 #: ``tries`` scales with the binder length, which
-#: :func:`foldjet.design.bindcraft.schedule_from_settings` works out.
+#: :func:`foldjet.design.hallucination.bindcraft.schedule_from_settings` works out.
 _BINDCRAFT_STAGES = (
     Stage("logits_test", 50, soft=0.0, end_soft=0.9),
     Stage("logits", 25, soft=0.0, end_soft=1.0, clear_best=True),
@@ -427,7 +427,7 @@ BOLTZDESIGN1 = replace(
 #: rather than a re-pointing of ``i_con``; its radius of gyration is measured on the
 #: distogram because its coordinates come out of a no-grad diffusion sampler. The
 #: ESM-C pseudo-perplexity gradient it adds beside the structure gradient is its own
-#: and stays in :mod:`foldjet.design.ef2inv`.
+#: and stays in :mod:`foldjet.design.hallucination.ef2inv`.
 EF2INV = replace(
     BINDCRAFT,
     model="ef2inv",

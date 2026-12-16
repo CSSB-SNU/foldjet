@@ -308,7 +308,7 @@ def _engine_forward(  # noqa: ANN202
             msg = (
                 f"{length} tokens with grad enabled: the H100 TriMul training path "
                 f"serves d_pair 256 up to {MAX_GRAD_TOKENS} tokens "
-                "(foldjet.design.ef2inv.MAX_GRAD_TOKENS); run it on the torch path"
+                "(foldjet.design.hallucination.ef2inv.MAX_GRAD_TOKENS); run it on the torch path"
             )
             raise ValueError(msg)
         residue = _residue_mask(pair_attention_mask, pair)

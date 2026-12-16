@@ -230,9 +230,9 @@ def build() -> click.Group:
 #: options. The hallucination owners fill these in; the contract for them is
 #: ``run(**options) -> int`` with ``options["seed"]`` the RUN seed (not a child).
 HALLUCINATION_HOOKS: dict[str, tuple[str, str]] = {
-    "bindcraft": ("foldjet.design.bindcraft", "run_from_cli"),
-    "boltzdesign1": ("foldjet.design.boltzdesign", "run_from_cli"),
-    "ef2inv": ("foldjet.design.ef2inv", "run_from_cli"),
+    "bindcraft": ("foldjet.design.hallucination.bindcraft", "run_from_cli"),
+    "boltzdesign1": ("foldjet.design.hallucination.boltzdesign", "run_from_cli"),
+    "ef2inv": ("foldjet.design.hallucination.ef2inv", "run_from_cli"),
 }
 
 

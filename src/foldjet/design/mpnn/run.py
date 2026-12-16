@@ -1,6 +1,6 @@
 """``design sample`` / ``design score`` over many backbones: the files and the summary table.
 
-What :mod:`foldjet.design.mpnn_batch` computes, written the way the single-structure
+What :mod:`foldjet.design.mpnn.batch` computes, written the way the single-structure
 commands write it, one set of files per backbone in ``out_dir``:
 
 ``sample``  ``<name>.fa`` (the FASTA ``design sample --out`` writes), ``<name>.npz`` under
@@ -124,7 +124,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
 ) -> dict[str, object]:
     """Sample every backbone of ``backbones`` and write the files; returns the run's own summary."""
     from foldjet.design import mpnn, mpnn_batch, mpnn_generate  # noqa: PLC0415
-    from foldjet.design._prefetch import Readahead  # noqa: PLC0415
+    from foldjet.design.prefetch import Readahead  # noqa: PLC0415
     from foldjet.design.structure import ALPHABET  # noqa: PLC0415
 
     started = time.perf_counter()
@@ -271,7 +271,7 @@ def run_score(  # noqa: PLR0913
 ) -> dict[str, object]:
     """Score every backbone's own sequence; ``summary.tsv`` holds the negative log-likelihoods."""
     from foldjet.design import mpnn, mpnn_batch  # noqa: PLC0415
-    from foldjet.design._prefetch import Readahead  # noqa: PLC0415
+    from foldjet.design.prefetch import Readahead  # noqa: PLC0415
     from foldjet.design.structure import ALPHABET  # noqa: PLC0415
 
     started = time.perf_counter()
@@ -305,7 +305,7 @@ def run_score(  # noqa: PLR0913
 
     fast = tables_dir is None and all(b.options == Options() for b in backbones)
     if fast:  # helpers fill shared slots; the parent never unpickles a backbone
-        from foldjet.design.mpnn_fast import Arena, FastReader  # noqa: PLC0415
+        from foldjet.design.mpnn.fast import Arena, FastReader  # noqa: PLC0415
 
         count = _ligand_count(checkpoint)
         arena = Arena(768 if count else 2048, orders, count)

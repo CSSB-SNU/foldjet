@@ -7,7 +7,7 @@ stacking it into a group. Here the helpers do all of that and write the finished
 receives only ``(index, slot)``, groups by bucket from the message alone, and builds a group by
 copying the slots' rows into pinned buffers. Nothing per backbone is unpickled in the parent.
 
-A slot holds what :func:`foldjet.design.mpnn_batch._score_inputs` stacks, with the same values:
+A slot holds what :func:`foldjet.design.mpnn.batch._score_inputs` stacks, with the same values:
 the bucketed backbone, masks, residue and chain indices, the tokens, the counted mask, the
 decoding orders and (LigandMPNN) the nearest ligand atoms. A helper waits for its next slot to
 be free; the parent frees a slot as soon as the group holding it has been copied out.
@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from foldjet.design._prefetch import ReadError, read_backbone
+from foldjet.design.prefetch import ReadError, read_backbone
 from foldjet.design.inputs import backbone_seed
 from foldjet.design.sequence.core import counted_positions, decoding_orders, encode_sequence
 from foldjet.design.structure import BUCKET, bucketed, nearest_ligand_atoms

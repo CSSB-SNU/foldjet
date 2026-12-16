@@ -21,7 +21,7 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.mpnn_data import Batches, Split, fixed_batches
+from foldjet.design.mpnn.data import Batches, Split, fixed_batches
 from foldjet.utils import seed
 
 try:

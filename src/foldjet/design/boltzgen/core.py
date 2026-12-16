@@ -675,7 +675,7 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
             layer.forward = original
 
 
-#: The diffusion part: the sampler's denoiser step (:mod:`foldjet.design.boltzgen_step`), connected beside the Pairformer stacks.
+#: The diffusion part: the sampler's denoiser step (:mod:`foldjet.design.boltzgen.step`), connected beside the Pairformer stacks.
 DIFFUSION = "diffusion"
 # Opt-in, not a default. H100, 10 samples, real 1g13 fold, CUDA-graph step, fp64 reference, rms of the update (mean of 5 noise levels; median of 7 warm replays):
 # upstream 4.85 ms / 5.4e-2; engine bf16 5.08 ms (0.95x) / 1.6e-1; engine fp32 (TF32) 11.1 ms (0.44x) / 2.6e-2; engine "mixed" (bf16 token stack, atom encoder on the
@@ -719,7 +719,7 @@ def connect(
     parameters, their place in the model): only the ``forward`` the trunk calls is the
     engine's, so upstream's embedder, MSA module, recycling and diffusion sampler are
     untouched. ``"diffusion"`` (:data:`DIFFUSION`) is the sampler's denoiser step, 
-    :mod:`foldjet.design.boltzgen_step`: the three DiT stacks and the row ops between them (the number moved is its blocks; it is
+    :mod:`foldjet.design.boltzgen.step`: the three DiT stacks and the row ops between them (the number moved is its blocks; it is
     only served on the H100 backend, and a model whose decoder predicts residue types keeps upstream's step).
     """
     wanted = set(_default_parts()) if parts is None else set(parts)
@@ -1323,7 +1323,7 @@ class _TensorBody(torch.nn.Module):
 
 def _tensor_graph(owner: torch.nn.Module, name: str, fn):  # noqa: ANN001, ANN202
     """``(body, runner)`` of ``owner``'s hoisted-tensor graph ``name`` (own stream, own pool: one graph per stack, never shared)."""
-    from foldjet.design.boltzgen_train import GraphedNoGrad  # noqa: PLC0415
+    from foldjet.design.boltzgen.train import GraphedNoGrad  # noqa: PLC0415
 
     key = f"_fj_graph_{name}"
     cached = getattr(owner, key, None)  # the graphs outlive one connection (a benchmark / a run connects once)

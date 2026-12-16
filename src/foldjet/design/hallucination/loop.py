@@ -288,7 +288,7 @@ class Trajectory:
     ``"Clashing"`` or ``"LowConfidence"`` otherwise -- and ``failures`` the names it
     would have counted in ``failure_csv.csv``. The loop fills ``failures`` from the
     stage gates the spec declares; the structural verdict is the model's own
-    (:func:`foldjet.design.bindcraft.verdict`), because only BindCraft has one.
+    (:func:`foldjet.design.hallucination.bindcraft.verdict`), because only BindCraft has one.
     """
 
     sequence: str
@@ -318,7 +318,7 @@ class Hallucination:
 
     ``extra_gradients`` is for a program that adds a gradient the losses cannot say
     (ef2inv's ESM-C pseudo-perplexity term: see the module docstring, and
-    :func:`foldjet.design.ef2inv.pseudo_perplexity_gradient` for the one there is).
+    :func:`foldjet.design.hallucination.ef2inv.pseudo_perplexity_gradient` for the one there is).
     It is called after the loss backward, with ``(loop, params, values)``, and returns
     ``(weight, gradient)`` pairs; each gradient is rescaled by :func:`norm_seq_grad`
     on its own -- as upstream rescales each of its two -- and then added.

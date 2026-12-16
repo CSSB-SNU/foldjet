@@ -66,7 +66,7 @@ def test_no_direct_seed_handling_anywhere_in_foldjet():
 
 def test_the_scan_sees_the_files_it_is_about():
     names = {p.relative_to(SRC).as_posix() for p in _files()}
-    assert {"design/rfd4.py", "models/execution.py", "diffusion/geometry/se3.py"} <= names
+    assert {"design/rfd4/core.py", "models/execution.py", "diffusion/geometry/se3.py"} <= names
     assert "utils/seed.py" not in names
     assert not any(VENDORED in n for n in names)
 

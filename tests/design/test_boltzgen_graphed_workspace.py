@@ -7,7 +7,7 @@ released it (docs: ``foldjet.models.execution.own_cublas_workspace``)."""
 import pytest
 import torch
 
-from foldjet.design import boltzgen as b
+from foldjet.design.boltzgen import core as b
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU")
 

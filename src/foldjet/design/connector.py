@@ -1,8 +1,8 @@
 """The contract every design connector shares: upstream's weights on an engine stack.
 
 The connectors in this package (:mod:`~foldjet.design.pxdesign`,
-:mod:`~foldjet.design.boltzgen`, :mod:`~foldjet.design.boltzdesign`,
-:mod:`~foldjet.design.ef2inv`) all do the same four things, and only their
+:mod:`~foldjet.design.boltzgen`, :mod:`~foldjet.design.hallucination.boltzdesign`,
+:mod:`~foldjet.design.hallucination.ef2inv`) all do the same four things, and only their
 declarations differ:
 
 * they pick the engine backend measured for the visible card

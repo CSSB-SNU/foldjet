@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-rfd4_train = pytest.importorskip("foldjet.design.rfd4_train")
+rfd4_train = pytest.importorskip("foldjet.design.rfd4.train")
 
 WEIGHTS = os.environ.get("FOLDJET_RFD4_WEIGHTS")
 #: a directory that holds upstream's ``test_dataset/``

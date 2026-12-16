@@ -4,7 +4,7 @@ The modules are foldjet-engine's. The score of a sequence given a backbone is th
 original's: teacher-forced log-probabilities under a random decoding order, in which
 the residues of the chains that are not scored come first. No sequence is generated.
 
-Scoring and sampling (:mod:`foldjet.design.mpnn_generate`) are one capability: the
+Scoring and sampling (:mod:`foldjet.design.mpnn.generate`) are one capability: the
 mask, the ligand inputs, the encoder pass and the teacher-forced score they both run
 are :mod:`foldjet.design.sequence.core`, and what is here is scoring's own -- the
 average over several decoding orders, and the :class:`Score` it packs.
@@ -109,7 +109,7 @@ def score(
     average to those chains and decodes the others first.
 
     The residues are padded up to a whole design bucket before the model, as
-    :mod:`foldjet.design.mpnn_generate` pads them and for the same reason; the padding
+    :mod:`foldjet.design.mpnn.generate` pads them and for the same reason; the padding
     is masked off, scored by nobody and dropped from every result.
     """
     device = next(model.parameters()).device

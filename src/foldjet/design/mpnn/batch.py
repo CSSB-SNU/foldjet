@@ -19,7 +19,7 @@ most of the run. Here one model serves every backbone, and:
   batch of ``W`` rows may tile differently from a batch of 8, so a draw that is a near tie in
   bf16 can differ; see docs/guides/DESIGN.md for the measured agreement.)
 * **Overlap.** The reads run in forked helpers ahead of the card
-  (:class:`foldjet.design._prefetch.Readahead`); the host prepares the next group while the
+  (:class:`foldjet.design.prefetch.Readahead`); the host prepares the next group while the
   card decodes the current one.
 
 ``sample_many`` and ``score_many`` take ``(index, name, Structure | ReadError)`` triples
@@ -40,7 +40,7 @@ import torch
 from foldjet import env as _env
 from foldjet.design import mpnn_generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
-from foldjet.design.mpnn_fast import FastRef, Shape, gather
+from foldjet.design.mpnn.fast import FastRef, Shape, gather
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -341,7 +341,7 @@ class _Pipeline:
         data (stacking, padding, pinned buffers) is built while the main thread launches the
         previous one.
         """
-        from foldjet.design._prefetch import ReadError  # noqa: PLC0415
+        from foldjet.design.prefetch import ReadError  # noqa: PLC0415
 
         timing = self.timing
         pending: dict[tuple, list[_Item]] = {}

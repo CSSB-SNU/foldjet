@@ -343,7 +343,7 @@ def score_command(
         import numpy as np
 
         from foldjet.design import mpnn
-        from foldjet.design._prefetch import start
+        from foldjet.design.prefetch import start
         from foldjet.design.structure import ALPHABET
 
         reading = start(structure)
@@ -560,7 +560,7 @@ def sample_command(
         import numpy as np
 
         from foldjet.design import mpnn, mpnn_generate
-        from foldjet.design._prefetch import start
+        from foldjet.design.prefetch import start
         from foldjet.design.structure import ALPHABET
 
         reading = start(structure)  # before any thread or CUDA context: it forks
@@ -1456,7 +1456,7 @@ def hallucinate_command(
 
     Each model's own release must be installed; see docs/guides/DESIGN.md. From Python the
     same loop is :class:`foldjet.design.hallucination.Hallucination` over
-    :func:`foldjet.design.ef2inv.predictor`, :func:`foldjet.design.boltzdesign.predictor`
+    :func:`foldjet.design.hallucination.ef2inv.predictor`, :func:`foldjet.design.hallucination.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
     if deterministic is None:

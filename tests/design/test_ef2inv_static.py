@@ -16,7 +16,7 @@ import torch
 
 pytest.importorskip("esm.models.esmfold2")
 
-from foldjet.design.ef2inv_static import deterministic_scatter, mean_by_token  # noqa: E402
+from foldjet.design.hallucination.ef2inv_static import deterministic_scatter, mean_by_token  # noqa: E402
 
 _ENV = ("EF2INV_WEIGHTS", "EF2INV_ESMC", "EF2INV_CCD", "EF2INV_TARGET")
 needs_release = pytest.mark.skipif(

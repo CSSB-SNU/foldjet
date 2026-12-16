@@ -553,13 +553,13 @@ def _ef2inv_graph_setup(
 ) -> Setup:
     """ef2inv's whole step as one CUDA graph: features built on the device, distogram only.
 
-    See :mod:`foldjet.design.ef2inv_static`. The replicates share one live model: the
+    See :mod:`foldjet.design.hallucination.ef2inv_static`. The replicates share one live model: the
     drawn replicate's weights are copied into the first one's storage before the replay
     (``swap_models``), and the structure + confidences of the best step are produced once
     per design, by upstream's whole forward, in ``judge``.
     """
     from foldjet.design import ef2inv  # noqa: PLC0415
-    from foldjet.design.ef2inv_static import (  # noqa: PLC0415
+    from foldjet.design.hallucination.ef2inv_static import (  # noqa: PLC0415
         StaticComplex,
         deterministic_scatter,
     )

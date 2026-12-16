@@ -27,9 +27,9 @@ ALLOWED: dict[str, str] = {
     "data/ccd/fragmented_mol.py": BIOMOL,
     "data/inputs/template_mol.py": BIOMOL,
     "data/inputs/lmdb.py": "Input.af3(): the AF3-format template CIF export of the input builder (biotite CIFFile), not read by a fold",
-    "design/pxdesign.py": DEBUG,
-    "design/pxdesign_data.py": BUILD + " (PXDesign training shards from raw CIF)",
-    "design/rfd4_data.py": "atomworks names, resolved by structure.aw_compat's stand-ins (installed before the import)",
+    "design/pxdesign/core.py": DEBUG,
+    "design/pxdesign/data.py": BUILD + " (PXDesign training shards from raw CIF)",
+    "design/rfd4/data.py": "atomworks names, resolved by structure.aw_compat's stand-ins (installed before the import)",
     "structure/biotite_speed.py": NAMED,
 }
 
