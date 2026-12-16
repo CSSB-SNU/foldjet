@@ -105,6 +105,11 @@ def configure(  # noqa: PLR0913
         cfg.data.datasets = cfg.data.datasets[:1]
         cfg.data.datasets[0].prob = 1
         cfg.data.num_workers = min(int(cfg.data.num_workers), 2)
+    # no pinned host memory: the loader's pin thread allocates a pinned buffer whenever the caching host allocator has none, and a
+    # cudaHostAlloc while another thread's CUDA graph is being captured fails that capture (cudaErrorStreamCaptureUnsupported, whatever
+    # capture_error_mode says). Measured on the small config: 0.211 s/batch without pinning, 0.208 with; ours is the default, an
+    # override (data.pin_memory=true) puts it back.
+    cfg.data.pin_memory = False
     cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(list(overrides)))
     return cfg
 
