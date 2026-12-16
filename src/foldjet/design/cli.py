@@ -751,6 +751,11 @@ def train_command(
     gpus: int,
     nodes: int,
     weights: Path | None,
+    boltzgen_config: str,
+    steps: int | None,
+    seed: int,
+    dtype: str,
+    smoke_data: bool,
     data: Path,
     out: Path,
     experiment: str | None,
@@ -1417,6 +1422,16 @@ def hallucinate_command(
     binder_length: int,
     seed: int,
     as_json: bool,
+    target: Path | None,
+    chain: str,
+    weights: tuple[Path, ...],
+    esmc: Path | None,
+    ccd: Path | None,
+    out: Path | None,
+    num_designs: int,
+    graph: bool,
+    recycles: int,
+    dry_run: bool,
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 

@@ -65,6 +65,8 @@ ALIASES: dict[str, str] = {
     "mpnn-train": "train --model proteinmpnn|ligandmpnn   (proposal; `mpnn-train` stays)",
     "mpnn-prepare": "sequence prepare   (proposal; `mpnn-prepare` stays)",
     "train-smoke-data": "train-smoke-data   (BoltzGen smoke training set; no random draw)",
+    "pxdesign-build-data": "pxdesign-build-data   (PXDesign training shards from raw CIFs; no random draw)",
+    "pxdesign-smoke-data": "pxdesign-smoke-data   (PXDesign smoke training set; no random draw)",
 }
 
 
@@ -218,6 +220,9 @@ def build() -> click.Group:
     group.add_command(commands["mpnn-prepare"])  # no random draw: no --seed
     if "train-smoke-data" in commands:
         group.add_command(commands["train-smoke-data"])  # builds files from CIFs: no --seed
+    for builder in ("pxdesign-build-data", "pxdesign-smoke-data"):
+        if builder in commands:
+            group.add_command(commands[builder])  # builds files from CIFs: no --seed
     return group
 
 

@@ -411,6 +411,12 @@ def cast_and_pad(
 _BAD: dict[torch.device, torch.Tensor] = {}
 
 
+def _capturing() -> bool:
+    """Whether this thread's CUDA stream is being captured (never on a host without a device)."""
+    return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+
+
+
 def _note(bad: torch.Tensor) -> None:
     """OR ``bad`` (a device scalar) into the pending flag: no host synchronisation."""
     held = _BAD.get(bad.device)
@@ -438,14 +444,14 @@ def residue_mask(pair_mask: torch.Tensor, *, defer: bool = False) -> torch.Tenso
     residue = pair_mask.diagonal(dim1=-2, dim2=-1) > 0
     outer = residue[:, :, None] & residue[:, None, :]
     if defer:
-        if not torch.cuda.is_current_stream_capturing():
+        if not _capturing():
             _note((outer != (pair_mask > 0)).any())
         return residue
     # the check is a host synchronisation: not inside a CUDA graph capture (the shapes were checked on the eager calls before it)
     # one check per tensor (a recycling loop hands the same pair mask to every block of every pass)
     seen = _CHECKED_MASKS.get(id(pair_mask))
     verified = seen is not None and seen[0]() is pair_mask and seen[1] == pair_mask._version
-    if not verified and not torch.cuda.is_current_stream_capturing():
+    if not verified and not _capturing():
         if not torch.equal(outer, pair_mask > 0):
             msg = (
                 "the engine blocks take a [B, L] residue mask; this call's pair mask "

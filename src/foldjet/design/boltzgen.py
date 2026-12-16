@@ -60,12 +60,7 @@ from foldjet.design import connector
 from foldjet.utils.seed import RNGState, seed_context
 from foldjet.models.execution import own_cublas_workspace
 
-try:  # the one seed module (derive, sample_generator)
-    from foldjet.utils import seed as seeding
-
-    seeding.sample_generator  # noqa: B018 -- the merged module has derive and sample_generator; until then the design one
-except (ImportError, AttributeError):
-    from foldjet.design import seeding
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -505,7 +500,7 @@ def _engine_forward(
     def forward(s, z, mask, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs
         residue = connector.residue_mask(pair_mask, defer=True)
-        if not torch.cuda.is_current_stream_capturing():
+        if not connector._capturing():
             connector._note((residue != (mask > 0)).any())  # noqa: SLF001  (read by check_masks when the connection ends: no host wait here)
         length, dtype = z.shape[1], z.dtype
         if torch.is_grad_enabled() and stack.training:
@@ -3214,7 +3209,7 @@ def seeded_sampler_noise() -> Iterator[None]:
 def item_scoped_rng() -> Iterator[None]:
     """The featuriser's unseeded ``default_rng`` calls numbered per dataset item, not per process.
 
-    The driver makes ``np.random.default_rng(None)`` a function of the seed by the call's
+    The driver makes the featuriser's unseeded numpy generator a function of the seed by the call's
     ordinal in the process, and a run of 20 designs makes a different number of calls before
     item 1 than a run of 30, so item 1 -- its binder length, its crop -- was not the same
     design. Each item's ``__getitem__`` now runs in :func:`foldjet.utils.seed.rng_scope` of
