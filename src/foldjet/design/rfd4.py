@@ -15,7 +15,6 @@ import types
 import warnings
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import torch
 
 from foldjet.utils import seed as seeding
@@ -493,7 +492,7 @@ def _recycle_condition(network: torch.nn.Module, batch: dict) -> Iterator[None]:
     network.recycle_condition_probability = float(condition)
     try:
         # the forward still draws: its draw decides nothing and must not count
-        with torch.random.fork_rng(devices=[]):
+        with seeding.fork_torch_rng():
             yield
     finally:
         network.recycle_condition_probability = probability
@@ -1258,8 +1257,8 @@ def engine_trunk(
             # make are skipped; what is left of its initialisation draws from the CPU
             # and numpy RNGs, which also draw training's flow times and data
             # transforms, so keep their state
-            numpy_state = np.random.get_state()
-            with torch.random.fork_rng(devices=[]), torch.inference_mode(mode=False):
+            numpy_state = seeding.numpy_global_state()
+            with seeding.fork_torch_rng(), torch.inference_mode(mode=False):
                 config = (
                     RFD4TrunkConfig(tri_hidden=PSK_TRI_HIDDEN, bidir_trimul=True)
                     if PSK
@@ -1283,7 +1282,7 @@ def engine_trunk(
                     module.eval()
                 if compile and not share_parameters:
                     compile_blocks(module)
-            np.random.set_state(numpy_state)
+            seeding.restore_numpy_global_state(numpy_state)
             # not a submodule: the pipeline's state dict stays upstream's
             runner = TrunkRunner(module, graph=graph)
             model.__dict__["_foldjet_trunk"] = runner

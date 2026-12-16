@@ -220,7 +220,7 @@ def generate(
                     # construction inside the program is deterministic, so a run is a
                     # function of the seed
                     seeding.seed_all(seeding.derive(seed, "process"))
-                    # a release's own default_rng(None) draws OS entropy (BoltzGen's
+                    # a release's own unseeded numpy generator draws OS entropy (BoltzGen's
                     # featuriser): make it a function of the seed too
                     stack.enter_context(
                         seeding.seeded_default_rng(seeding.derive(seed, "numpy"))

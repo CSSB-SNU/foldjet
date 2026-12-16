@@ -45,7 +45,7 @@ report):
   EAGER caches.
 * Random numbers (augmentation, noise, dropout, MSA draw, rollout) come from the
   default CUDA generator, which a capture registers with the graph: a replay draws NEW
-  numbers from the generator's current seed / offset (``torch.manual_seed`` before a
+  numbers from the generator's current seed / offset (seeding the generator before a
   replay seeds it). The stream differs from the eager one (other op order), the
   distribution is the same.
 * Activation checkpointing is not special-cased: ``torch.utils.checkpoint``

@@ -289,7 +289,7 @@ def set_default_seed(seed: int | None) -> None:
     _DEFAULT_SEED, _CALLS = seed, 0
 
 
-def _default_rng() -> np.random.Generator:
+def _run_rng() -> np.random.Generator:
     """A private generator derived (``foldjet.utils.seed``) from the run's seed and the number of earlier calls.
 
     The seed is the one given to :func:`set_default_seed`, else the ``seed=N`` override of the generation driver's argv.
@@ -325,7 +325,7 @@ def realize_expandable_segments(array: Any, rng: np.random.Generator | None = No
         return array
     _ensure_seg_uids(array, is_sentinel)
     if rng is None:
-        rng = _default_rng()
+        rng = _run_rng()
     lo, hi = S_SEGMIN.annotation(array), S_SEGMAX.annotation(array)
     n_real = {int(i): int(rng.integers(int(lo[i]), int(hi[i]) + 1)) for i in np.flatnonzero(is_sentinel)}
     result = array

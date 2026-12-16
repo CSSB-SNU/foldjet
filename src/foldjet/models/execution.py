@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from torch._dynamo.utils import counters
 
-from foldjet.utils.seed import RNGState
+from foldjet.utils.seed import RNGState, fork_torch_rng
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -209,7 +209,7 @@ class _Graph:
         # conditioning inputs keep their contents for the life of the graph (see
         # `epoch_key`).
         hoist = _static_inputs(static_inputs)
-        with hoist, torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        with hoist, fork_torch_rng([torch.cuda.current_device()]):
             stream = torch.cuda.Stream()
             stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(stream):
