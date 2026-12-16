@@ -835,8 +835,6 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
     def train_dataloader(self):  # noqa: ANN001, ANN202
         loader = orig_loader(self)
         _dl.configure_loader(loader, fork=True, unpinned=True, prefetch_factor=4)
-        if getattr(loader, "num_workers", 0):
-            loader.persistent_workers = True
         if not torch.cuda.is_available():
             return loader
         device = torch.device("cuda", torch.cuda.current_device())

@@ -149,7 +149,7 @@ def _group_statistics(upstream, batch: dict, mask: torch.Tensor, token_metrics: 
     }
 
 
-def _flush_group_logs(model) -> None:  # noqa: ANN001
+def _flush_group_logs(model, *, on_epoch_end: bool = False) -> None:  # noqa: ANN001
     """Flush any pending async group-metric D2H transfers and log them."""
     pending = model.__dict__.get("_foldjet_pending_groups")
     if not pending:
@@ -179,8 +179,8 @@ def _flush_group_logs(model) -> None:  # noqa: ANN001
                 model.log(
                     f"train_by_token_type/{name}/{key}",
                     value,
-                    on_step=True,
-                    on_epoch=False,
+                    on_step=not on_epoch_end,
+                    on_epoch=on_epoch_end,
                     sync_dist=False,
                 )
 
@@ -407,7 +407,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
     epoch_end = getattr(AutoEncoder, "on_train_epoch_end", None)
 
     def on_train_epoch_end(self) -> None:  # noqa: ANN001
-        _flush_group_logs(self)
+        _flush_group_logs(self, on_epoch_end=True)
         if epoch_end is not None:
             epoch_end(self)
         _log_epoch_sums(self)
