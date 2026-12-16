@@ -20,7 +20,7 @@ import numpy as np
 from scipy.spatial import KDTree
 
 from foldjet.structure import _aw_constants as K
-from foldjet.structure import aw_ccd, aw_query, aw_transforms, bg_biotite, geom
+from foldjet.structure import aw_ccd, aw_query, aw_transforms, geom, radii
 from foldjet.structure import tokens as aw_tokens
 
 logger = logging.getLogger(__name__)
@@ -668,7 +668,7 @@ _ELEMENT_VDW_RADII: dict[str, float] = {
 
 
 def _elem_radius(elem: str) -> float:
-    r = _ELEMENT_VDW_RADII.get(elem) or bg_biotite.vdw_radius_single(elem)
+    r = _ELEMENT_VDW_RADII.get(elem) or radii.vdw_radius_single(elem)
     return float(r) if r is not None else 1.7
 
 
@@ -676,7 +676,7 @@ def _radii_auto(atom_array: Any) -> np.ndarray:  # noqa: ANN401
     triples = list(zip(atom_array.res_name, atom_array.atom_name, atom_array.element, strict=False))
     cache: dict[tuple[str, str, str], float] = {}
     for t in set(triples):
-        r = bg_biotite.vdw_radius_protor(str(t[0]), str(t[1]))
+        r = radii.vdw_radius_protor(str(t[0]), str(t[1]))
         cache[t] = float(r) if r is not None else _elem_radius(str(t[2]))
     return np.array([cache[t] for t in triples], dtype=np.float32)
 

@@ -14,9 +14,12 @@ instances with the same capture-safe, low-overhead invariants:
 
 from __future__ import annotations
 
+import collections
 import contextlib
+import os
 import queue as _queue
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -323,3 +326,79 @@ def deferred_lightning_logging() -> Iterator[None]:  # noqa: C901, PLR0915
             cls.update_train_epoch_metrics = epoch_metrics
         with contextlib.suppress(Exception):
             flush()
+
+
+def configured_loader_factory(
+    loader_cls: Any, *, fork: bool = True, unpinned: bool = True
+) -> Callable[..., Any]:
+    """Wrap an upstream ``DataLoader`` factory with FoldJet's capture-safe defaults."""
+
+    def factory(*args: Any, **kwargs: Any) -> Any:
+        if unpinned:
+            kwargs["pin_memory"] = False
+        if fork and kwargs.get("num_workers", 0) and not kwargs.get("multiprocessing_context"):
+            kwargs["multiprocessing_context"] = FORK_CONTEXT
+        return loader_cls(*args, **kwargs)
+
+    return factory
+
+
+class ParsedStructureCache:
+    """Bounded per-process LRU cache for natively parsed structures (copy-on-read).
+
+    Shared across design loaders (e.g. RFD4 Flow/AE training) so repeated epochs or
+    re-sampled structures do not re-parse raw mmCIF files, biological assemblies,
+    and bond/stereochemistry tables from scratch on every item.
+    """
+
+    def __init__(self, max_entries: int = 512) -> None:
+        self.max_entries = max(0, int(max_entries))
+        self._entries: collections.OrderedDict[tuple[Any, ...], Any] = collections.OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def _file_stamp(path: Path) -> tuple[str, int, int] | None:
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (str(path), st.st_mtime_ns, st.st_size)
+
+    def get_or_parse(
+        self,
+        path: Path,
+        config_key: Any,
+        parse_fn: Callable[[], Any],
+        copy_fn: Callable[[Any], Any],
+    ) -> Any:
+        if self.max_entries <= 0:
+            return parse_fn()
+        stamp = self._file_stamp(path)
+        if stamp is None:
+            return parse_fn()
+        key = (stamp, config_key)
+        cached = self._entries.get(key)
+        if cached is not None:
+            self._entries.move_to_end(key)
+            self.hits += 1
+            return copy_fn(cached)
+        self.misses += 1
+        value = parse_fn()
+        self._entries[key] = value
+        while len(self._entries) > self.max_entries:
+            self._entries.popitem(last=False)
+        return copy_fn(value)
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self.hits = 0
+        self.misses = 0
+
+
+_STRUCTURE_CACHE = ParsedStructureCache()
+
+
+def get_structure_cache() -> ParsedStructureCache:
+    """Return the process-local shared :class:`ParsedStructureCache`."""
+    return _STRUCTURE_CACHE

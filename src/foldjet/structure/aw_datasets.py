@@ -437,7 +437,25 @@ def _base_loader_function(
         row[path_colname], extra_info.get("base_path"), extra_info.get("extension"), sharding_pattern
     )
     cfg = _resolve_parse_config(parser_args, assembly_id, path, altloc_seed=altloc_seed)
-    parsed = aw_prep.parse(path, config=cfg)
+    from foldjet.design.dataloader import get_structure_cache  # noqa: PLC0415
+
+    def _copy_parsed(p: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "assemblies": {
+                k: aw_prep.AtomArrayStack([v[0].copy()]) if isinstance(v, aw_prep.AtomArrayStack) else v.copy()
+                for k, v in p["assemblies"].items()
+            },
+            "chain_info": copy.deepcopy(p["chain_info"]),
+            "ligand_info": copy.deepcopy(p["ligand_info"]),
+            "metadata": copy.deepcopy(p["metadata"]),
+        }
+
+    parsed = get_structure_cache().get_or_parse(
+        path,
+        cfg,
+        lambda: aw_prep.parse(path, config=cfg),
+        _copy_parsed,
+    )
 
     exclude = {example_id_colname, path_colname, "base_path", "extension"}
     if assembly_id_colname:

@@ -3,6 +3,8 @@
 No biotite, atomworks or gemmi: the parsing and formatting are the C++ in ``_native``.
 """
 
+from foldjet.structure import compat
+from foldjet.structure.cif import CIFBlock, CIFCategory, CIFFile
 from foldjet.structure.io import (
     CifBlock,
     read_cif,
@@ -16,7 +18,11 @@ from foldjet.structure.table import AtomTable
 
 __all__ = [
     "AtomTable",
+    "CIFBlock",
+    "CIFCategory",
+    "CIFFile",
     "CifBlock",
+    "compat",
     "read_cif",
     "read_cif_block",
     "read_pdb",

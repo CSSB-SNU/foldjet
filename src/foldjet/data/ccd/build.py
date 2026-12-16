@@ -21,7 +21,7 @@ from rdkit import Chem
 
 from foldjet.data.ccd.lmdb_store import SCHEMA
 from foldjet.data.ccd.mol import CCDMol
-from foldjet.structure.px_compat import CIFBlock, CIFFile
+from foldjet.structure.cif import CIFBlock, CIFFile
 
 if TYPE_CHECKING:
     from rdkit.Chem.rdchem import Mol

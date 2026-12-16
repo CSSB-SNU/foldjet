@@ -1151,7 +1151,7 @@ class _Components:
 
     def _biotite_block(self, code: str):  # noqa: ANN202
         if code not in self._blocks:
-            from foldjet.structure.px_compat import CIFBlock  # noqa: PLC0415
+            from foldjet.structure.cif import CIFBlock  # noqa: PLC0415
 
             self._blocks[code] = CIFBlock(None, _native=self._index.block(code))
         return self._blocks[code]

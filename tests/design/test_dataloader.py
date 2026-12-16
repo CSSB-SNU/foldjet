@@ -85,3 +85,38 @@ def test_deferred_lightning_logging_cpu_noop_restores() -> None:
         assert _LoggerConnector.update_train_epoch_metrics is not orig_epoch
     assert _LoggerConnector.log_metrics is orig_log
     assert _LoggerConnector.update_train_epoch_metrics is orig_epoch
+
+
+def test_configured_loader_factory_sets_fork_only_with_workers() -> None:
+    factory = dl.configured_loader_factory(torch.utils.data.DataLoader)
+    l0 = factory([1, 2, 3], num_workers=0, pin_memory=True)
+    assert l0.pin_memory is False
+    assert l0.multiprocessing_context is None
+    l2 = factory([1, 2, 3], num_workers=2, pin_memory=True)
+    assert l2.pin_memory is False
+    assert l2.multiprocessing_context.get_start_method() == dl.FORK_CONTEXT
+
+
+def test_parsed_structure_cache_copies_on_read_and_evicts(tmp_path) -> None:
+    p1 = tmp_path / "a.cif"
+    p2 = tmp_path / "b.cif"
+    p1.write_text("data_a\n")
+    p2.write_text("data_b\n")
+    cache = dl.ParsedStructureCache(max_entries=1)
+    calls = 0
+
+    def parse() -> list[int]:
+        nonlocal calls
+        calls += 1
+        return [1, 2, 3]
+
+    v1 = cache.get_or_parse(p1, "cfg", parse, list.copy)
+    v1.append(99)
+    v2 = cache.get_or_parse(p1, "cfg", parse, list.copy)
+    assert v2 == [1, 2, 3]
+    assert calls == 1
+    assert cache.hits == 1
+    cache.get_or_parse(p2, "cfg", parse, list.copy)
+    assert calls == 2
+    cache.get_or_parse(p1, "cfg", parse, list.copy)
+    assert calls == 3

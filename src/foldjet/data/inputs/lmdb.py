@@ -372,7 +372,7 @@ class Template:
         """One-chain mmCIF + exact query mapping, retaining partial atom masks."""
         from io import StringIO
 
-        from foldjet.structure.px_compat import CIFBlock, CIFCategory, CIFFile
+        from foldjet.structure.cif import CIFBlock, CIFCategory, CIFFile
 
         _aa_1to3 = {
             "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",

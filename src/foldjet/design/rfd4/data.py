@@ -581,6 +581,14 @@ def fast_data_pipeline() -> Iterator[None]:
     from foldjet.design import dataloader as _dl
     from foldjet.structure import aw_datasets
 
+    try:
+        from rfproteina.utils import datasets as rfd4_datasets
+    except ImportError:
+        rfd4_datasets = None
+    if rfd4_datasets is not None and hasattr(rfd4_datasets, "DataLoader"):
+        restore.append((rfd4_datasets, "DataLoader", rfd4_datasets.DataLoader))
+        rfd4_datasets.DataLoader = _dl.configured_loader_factory(rfd4_datasets.DataLoader)
+
     if rfd4_cfg.parse_cache and hasattr(aw_datasets, "_resolve_parse_config"):
         restore.append((aw_datasets, "_resolve_parse_config", aw_datasets._resolve_parse_config))  # noqa: SLF001
         aw_datasets._resolve_parse_config = _cached_parse(aw_datasets._resolve_parse_config)  # noqa: SLF001

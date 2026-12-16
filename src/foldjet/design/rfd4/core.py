@@ -1442,7 +1442,7 @@ def unpinned_batches() -> Iterator[None]:
     from foldjet.design import dataloader as _dl  # noqa: PLC0415
 
     inner = upstream.DataLoader
-    upstream.DataLoader = _dl.unpinned_loader_factory(inner)
+    upstream.DataLoader = _dl.configured_loader_factory(inner)
     try:
         with _dl.file_system_sharing():
             yield

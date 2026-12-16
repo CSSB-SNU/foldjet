@@ -944,9 +944,9 @@ def train(
     argv: list[str], *, data: Path, engine: bool, graph: bool
 ) -> list[rfd4.TrainStepRunner]:
     """Run upstream training with ``argv``; ``DATA_PATH`` is ``data``."""
-    from foldjet.structure import aw_compat
+    from foldjet.structure import compat
 
-    aw_compat.install()
+    compat.install("rfd4")
     try:
         from rfproteina.train import main as upstream
     except ImportError as error:
