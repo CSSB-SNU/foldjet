@@ -2064,7 +2064,7 @@ def install(ccd: object = None) -> Callable[[], None]:
     an error rather than a silent mix of two ``AtomArray`` classes.
     """
     real = sys.modules.get("biotite")
-    if real is not None and not getattr(real, "__px_compat__", False):
+    if real is not None and not getattr(real, "__px_compat__", False) and not getattr(real, "__fj_native__", False):
         message = "px_compat.install(): the real 'biotite' is already imported in this process"
         raise RuntimeError(message)
     if ccd is not None:
