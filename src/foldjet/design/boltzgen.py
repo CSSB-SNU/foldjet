@@ -58,6 +58,7 @@ import torch
 from foldjet.design import connector
 
 from foldjet.utils.seed import RNGState, seed_context
+from foldjet.models.execution import own_cublas_workspace
 
 try:  # the one seed module (derive, sample_generator)
     from foldjet.utils import seed as seeding
@@ -2085,7 +2086,7 @@ class _DecodeGraphs:
         torch.cuda.current_stream().wait_stream(side)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, capture_error_mode="thread_local"):  # the loader thread copies meanwhile
+        with own_cublas_workspace(), torch.cuda.graph(graph, capture_error_mode="thread_local"):  # the loader thread copies meanwhile
             body()
         return static, graph, counter
 
