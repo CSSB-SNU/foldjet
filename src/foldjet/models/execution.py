@@ -57,6 +57,56 @@ def own_cublas_workspace():
         _clear_cublas_workspaces()
 
 
+def new_graph() -> torch.cuda.CUDAGraph:
+    """An empty ``torch.cuda.CUDAGraph`` (the only place besides :func:`capture_graph` that builds one)."""
+    return torch.cuda.CUDAGraph()
+
+
+@contextlib.contextmanager
+def capture_graph(
+    graph: torch.cuda.CUDAGraph | None = None,
+    *,
+    pool: Any = None,
+    stream: torch.cuda.Stream | None = None,
+    capture_error_mode: str = "thread_local",
+    generator: torch.Generator | None = None,
+):
+    """The one way FoldJet captures a CUDA graph: ``with capture_graph(pool=..., stream=...) as graph: out = fn(...)``.
+
+    * ``own_cublas_workspace`` always surrounds the capture: ``torch.cuda.graph`` runs ``empty_cache`` on entry, which frees torch's per-(handle,
+      stream) cuBLAS workspace, and an earlier graph's fp32 split-K GEMMs then write into the freed memory (Warp illegal address).
+    * ``capture_error_mode`` is ``thread_local``: another thread of the process (a data loader's pin-memory thread, a finishing thread decoding the
+      previous sample) may use CUDA while the capture runs; torch's default ``global`` mode fails that thread's call or the capture. Pass
+      ``"global"`` only for a process known to be single-threaded.
+    * Never put ``torch.autocast`` around the capture of a backward pass (``make_graphed``: it switches autocast off for the capture; a
+      ``torch.autograd`` backward captured under autocast replays the casts of the wrong dtype). A site that captures a forward under autocast
+      enters it itself, with ``cache_enabled=False`` (a cast made during the capture would live in the graph pool).
+    * DataLoader ``pin_memory`` must be off while a graph is captured in the same process (``cudaHostAlloc`` during a capture fails it): the
+      BoltzGen training loader defaults to it.
+
+    ``generator`` registers a custom CUDA generator's state with the graph before the capture. Yields the graph (a new one unless given)."""
+    if graph is None:
+        graph = torch.cuda.CUDAGraph()
+    if generator is not None:
+        graph.register_generator_state(generator)
+    with (
+        own_cublas_workspace(),
+        torch.cuda.graph(graph, pool=pool, stream=stream, capture_error_mode=capture_error_mode),
+    ):
+        yield graph
+
+
+def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any) -> Any:  # noqa: ANN401
+    """``torch.cuda.make_graphed_callables`` (forward AND backward graphs) with its own cuBLAS workspace and autocast OFF.
+
+    The captured backward must not be recorded under autocast (the ``GraphedGradModule`` fix, 32a1f95): the caller enters the autocast of the
+    replay itself, around the call of the returned callable."""
+    with own_cublas_workspace(), torch.autocast("cuda", enabled=False):
+        return torch.cuda.make_graphed_callables(
+            module_or_fn, sample_args, num_warmup_iters=num_warmup_iters, **kwargs
+        )
+
+
 class ExecutionPolicy(Protocol):
     """Configuration supplied by the terminal application."""
 
@@ -217,14 +267,10 @@ class _Graph:
                     fn(*self.args, **self.kwargs)
             torch.cuda.current_stream().wait_stream(stream)
             torch.cuda.synchronize()
-            self.graph = torch.cuda.CUDAGraph()
             # thread_local: another thread of the process (a finishing thread decoding
             # the previous sample, ExecutionConfig.deferred_finish) may use CUDA while
             # this graph is captured; the default "global" mode fails that capture
-            with (
-                own_cublas_workspace(),
-                torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
-            ):
+            with capture_graph() as self.graph:
                 self.output = fn(*self.args, **self.kwargs)
             torch.cuda.synchronize()
         # Freed capture temporaries remain reserved in this private pool. Live

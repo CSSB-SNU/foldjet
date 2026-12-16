@@ -112,7 +112,8 @@ class _Bundle:
     def replay(self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float) -> None:
         graph = self.graphs.get(variants)
         if graph is None:
-            graph = torch.cuda.CUDAGraph()
+            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
             side = torch.cuda.Stream()
             side.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(side):  # kernels warm, nothing written for good
@@ -121,7 +122,7 @@ class _Bundle:
                 for dm, v in saved.items():
                     self.x[dm].copy_(v)
             torch.cuda.current_stream().wait_stream(side)
-            with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+            with capture_graph() as graph:
                 self._step(variants, params, guidance_w)
             self.graphs[variants] = graph
         graph.replay()

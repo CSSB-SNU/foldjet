@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from foldjet.models import sampler_graph
-from foldjet.models.execution import _flatten, _map, own_cublas_workspace
+from foldjet.models.execution import _flatten, _map, capture_graph
 from foldjet.modules.engine import capture as engine_capture
 from foldjet.utils import seed as seedlib
 
@@ -391,13 +391,8 @@ class RolloutGraph:
         # entries the eager warm-up made must not be served to the capture: the capture
         # has to record the packing kernels itself
         torch.autograd.graph.increment_version(list(head.parameters()))
-        graph = torch.cuda.CUDAGraph()
         reserved = torch.cuda.memory_reserved()
-        with (
-            _no_autocast_cache(),
-            own_cublas_workspace(),
-            torch.cuda.graph(graph, capture_error_mode="thread_local"),
-        ):
+        with _no_autocast_cache(), capture_graph() as graph:
             out = rollout_body(model, batch, embeddings, steps)
         torch.cuda.synchronize()
         pool_bytes = max(0, torch.cuda.memory_reserved() - reserved)

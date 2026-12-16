@@ -58,7 +58,7 @@ import torch
 from foldjet.design import connector
 
 from foldjet.utils.seed import RNGState, seed_context
-from foldjet.models.execution import own_cublas_workspace
+from foldjet.models.execution import capture_graph
 
 from foldjet.utils import seed as seeding
 
@@ -398,8 +398,6 @@ class _Graphed:
         return tuple(o.clone() for o in out) if isinstance(out, tuple) else out.clone()
 
     def _capture(self, args: Sequence[torch.Tensor], key: tuple) -> tuple | None:
-        from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
-
         statics = tuple(a.clone() for a in args)
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
@@ -411,7 +409,6 @@ class _Graphed:
                     self.stack(*statics)
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
-            graph = torch.cuda.CUDAGraph()
             # thread_local, not torch's default `global`: a global capture mode makes
             # EVERY thread of the process fail any CUDA call that is not capture-safe
             # for as long as the capture runs, and upstream's prediction dataloader
@@ -420,9 +417,7 @@ class _Graphed:
             # in this thread; the loader's copies have nothing to do with it, and
             # under `global` a capture that happened to overlap a prefetch killed the
             # run with `operation not permitted when stream is capturing`.
-            with own_cublas_workspace(), torch.cuda.graph(
-                graph, stream=self.stream, capture_error_mode="thread_local"
-            ):
+            with capture_graph(stream=self.stream) as graph:
                 out = self.stack(*statics)
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
             # eager from here: a replay is an optimisation, never the arithmetic
@@ -2647,8 +2642,7 @@ class _DecodeGraphs:
         state.restore()
         torch.cuda.current_stream().wait_stream(side)
         torch.cuda.synchronize()
-        graph = torch.cuda.CUDAGraph()
-        with own_cublas_workspace(), torch.cuda.graph(graph, capture_error_mode="thread_local"):  # the loader thread copies meanwhile
+        with capture_graph() as graph:  # the loader thread copies meanwhile
             body()
         return static, graph, counter
 

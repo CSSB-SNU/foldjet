@@ -352,13 +352,12 @@ class NetworkRunner:
                         stubbed.torch = _compiling_torch()
                     if self._pool is None:
                         self._pool = torch.cuda.graph_pool_handle()
-                    graph = torch.cuda.CUDAGraph()
+                    from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
                     # thread_local: the data loader's pinning thread may touch CUDA
                     with (
                         _no_gc(),
-                        torch.cuda.graph(
-                            graph, pool=self._pool, capture_error_mode="thread_local"
-                        ),
+                        capture_graph(pool=self._pool) as graph,
                     ):
                         outputs = self.call(batch)
             finally:
@@ -895,12 +894,11 @@ class TrainStepRunner:
                 scalars.torch = _device_scalar_torch()
                 if self._pool is None:
                     self._pool = torch.cuda.graph_pool_handle()
-                graph = torch.cuda.CUDAGraph()
+                from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
                 with (
                     _no_gc(),
-                    torch.cuda.graph(
-                        graph, pool=self._pool, capture_error_mode="thread_local"
-                    ),
+                    capture_graph(pool=self._pool) as graph,
                 ):
                     # set inside the context: capture_begin itself synchronizes
                     previous = torch.cuda.get_sync_debug_mode()
@@ -980,13 +978,12 @@ class TrunkRunner:
                     self.module(*buffers)
                 if self._pool is None:
                     self._pool = torch.cuda.graph_pool_handle()
-                graph = torch.cuda.CUDAGraph()
+                from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
                 # thread_local: the data loader's pinning thread may touch CUDA
                 with (
                     _no_gc(),
-                    torch.cuda.graph(
-                        graph, pool=self._pool, capture_error_mode="thread_local"
-                    ),
+                    capture_graph(pool=self._pool) as graph,
                 ):
                     outputs = self.module(*buffers)
         return graph, buffers, outputs

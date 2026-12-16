@@ -501,8 +501,9 @@ class GraphedMicroStep:
             # the gradients are the caller's fixed buffers (accumulated into in place, zeroed by the optimizer step)
             for p in self.params:
                 p.grad.zero_()
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=self.pool):
+            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+            with capture_graph(pool=self.pool) as graph:
                 out = self.run(static_f, static_l, use_conditioning)
                 out["loss"].backward()
             entry = (graph, static_f, static_l, out)

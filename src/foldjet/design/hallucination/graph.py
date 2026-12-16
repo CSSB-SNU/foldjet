@@ -187,7 +187,8 @@ class CapturedStep:
                         torch.cuda.synchronize()
                     _mark(f"capture.warmup{i}")
             torch.cuda.current_stream(device).wait_stream(side)
-            graph = torch.cuda.CUDAGraph()
+            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
             weights = contextlib.nullcontext()
             if loop.swap_models:
                 # the weights change between replays: the engine's packs of them are built
@@ -195,9 +196,7 @@ class CapturedStep:
                 from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
 
                 weights = mutable_weights()
-            with weights, torch.cuda.graph(
-                graph, stream=side, capture_error_mode="thread_local"
-            ):
+            with weights, capture_graph(stream=side) as graph:
                 self.body = self._run()
             _mark("capture.captured")
             self.graph = graph

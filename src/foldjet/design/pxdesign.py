@@ -688,12 +688,11 @@ class _GraphedStep:
                     run(statics)
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
-            graph = torch.cuda.CUDAGraph()
+            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
             # thread_local for the same reason the BoltzGen connector needs it: a
             # global capture mode fails any other thread's CUDA call for the duration
-            with torch.cuda.graph(
-                graph, stream=self.stream, capture_error_mode="thread_local"
-            ):
+            with capture_graph(stream=self.stream) as graph:
                 out = run(statics)
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
             # eager from here: a replay is an optimisation, never the arithmetic

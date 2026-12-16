@@ -390,8 +390,9 @@ class _Decode:
                 self.step()
         torch.cuda.current_stream().wait_stream(stream)
         self.reset()
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, capture_error_mode="thread_local"):
+        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+        with capture_graph() as graph:
             self.step()
         self.reset()
         self.graph = graph

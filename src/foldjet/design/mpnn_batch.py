@@ -911,8 +911,9 @@ class _ScoreStep:
         with torch.cuda.stream(side):
             _score_forward(model, self.inputs, orders, cuda=True)  # compiles / tunes
         torch.cuda.current_stream().wait_stream(side)
-        self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph, capture_error_mode="thread_local"):
+        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+        with capture_graph() as self.graph:
             self.outputs = _score_forward(model, self.inputs, orders, cuda=True)
 
     def run(self, fields: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

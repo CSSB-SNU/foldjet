@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import torch
 
-from foldjet.models.execution import _flatten, _map, own_cublas_workspace
+from foldjet.models.execution import _flatten, _map, capture_graph
 from foldjet.modules.engine import capture as engine_capture
 from foldjet.utils import seed as seedlib
 
@@ -292,17 +292,11 @@ class _CapturedStep:
             seedlib.restore_cuda_rng_state(default_state, device)
             if generator is not None:
                 generator.set_state(generator_state)  # pyright: ignore[reportArgumentType]  # read above whenever generator is not None
-            self.graph = torch.cuda.CUDAGraph()
-            if generator is not None:
-                self.graph.register_generator_state(generator)
             reserved = torch.cuda.memory_reserved()
             # a cuBLAS workspace of its own: a cached graph outlives the graphs captured
             # before it (see ``own_cublas_workspace``)
             # thread_local: see `execution._Graph` (a finishing thread may use CUDA)
-            with (
-                own_cublas_workspace(),
-                torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
-            ):
+            with capture_graph(generator=generator) as self.graph:
                 self.out = step(self.coords, self.sigma, self.sigma_next, self.row)
                 self.coords.copy_(self.out)
             torch.cuda.synchronize()

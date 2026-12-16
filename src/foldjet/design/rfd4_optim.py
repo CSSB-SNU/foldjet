@@ -123,10 +123,9 @@ class OptimizerGraph:
             if type(o) is torch.optim.Adam
         ]
         self._fused = self._prepare_fused()
-        self._graph = torch.cuda.CUDAGraph()
-        with torch.no_grad(), torch.cuda.graph(
-            self._graph, pool=pool, capture_error_mode="thread_local"
-        ):
+        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+        with torch.no_grad(), capture_graph(pool=pool) as self._graph:
             self._step()
 
     def __call__(self) -> None:

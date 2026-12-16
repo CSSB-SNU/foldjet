@@ -216,9 +216,10 @@ class Stepper:
             for _ in range(3):
                 self._run(buffers)
         torch.cuda.synchronize()
-        graph = torch.cuda.CUDAGraph()
+        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
         # thread_local: the loader's pin-memory thread also calls CUDA
-        with torch.cuda.graph(graph, pool=self.pool, capture_error_mode="thread_local"):
+        with capture_graph(pool=self.pool) as graph:
             out = self._run(buffers)
         self.graphs[key] = (graph, buffers, out)
         seconds = time.time() - start

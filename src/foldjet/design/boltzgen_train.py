@@ -313,10 +313,9 @@ class GraphedStructure:
             )
             body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
             del probe, used
-            from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
+            from foldjet.models.execution import make_graphed  # noqa: PLC0415
 
-            with own_cublas_workspace():
-                graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
+            graphed = make_graphed(body, sample)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
@@ -492,7 +491,7 @@ class GraphedNoGrad:
             # autocast without its weight-cast cache: a cast made during the capture would live in the graph pool and be cached by the enclosing eager autocast
             ac = lambda: torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False)  # noqa: E731
             from foldjet_engine.kernels import _capture  # noqa: PLC0415
-            from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
+            from foldjet.models.execution import capture_graph  # noqa: PLC0415
 
             # the optimizer changes the weights between replays: a capture is never served the eager forms
             # (``mutable_weights``), it repacks the current weights at every replay
@@ -501,7 +500,6 @@ class GraphedNoGrad:
                     self.original(*static_args, **static_kwargs)
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
-            graph = torch.cuda.CUDAGraph()
             pool = None
             if "pool" in share:
                 if GraphedNoGrad.shared_pool is None:
@@ -509,9 +507,7 @@ class GraphedNoGrad:
                 pool = GraphedNoGrad.shared_pool
             # own_cublas_workspace: a split-K GEMM of the graph reads torch's per-stream cuBLAS workspace; one shared with another graph is freed
             # (and its pages unmapped) when the next capture clears it, and this graph then writes into it (illegal address on replay)
-            with own_cublas_workspace(), _capture.mutable_weights(), torch.cuda.graph(
-                graph, pool=pool, stream=self.stream, capture_error_mode="thread_local"
-            ), torch.no_grad(), ac():
+            with _capture.mutable_weights(), capture_graph(pool=pool, stream=self.stream) as graph, torch.no_grad(), ac():
                 out = self.original(*static_args, **static_kwargs)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
@@ -599,10 +595,10 @@ class GraphedGradModule:
                 used = torch.autograd.grad([o.float().sum() for o in probe if o.requires_grad], list(body.parameters()), allow_unused=True)
             body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
             del probe, used
-            from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
+            from foldjet.models.execution import make_graphed  # noqa: PLC0415
 
-            with own_cublas_workspace(), _capture.mutable_weights(), torch.autocast("cuda", enabled=False):
-                graphed = torch.cuda.make_graphed_callables(body, sample, num_warmup_iters=3)
+            with _capture.mutable_weights():
+                graphed = make_graphed(body, sample)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
             return None
