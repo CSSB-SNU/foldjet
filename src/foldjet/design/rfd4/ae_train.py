@@ -152,9 +152,21 @@ def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
     """What ``log_token_type_metrics`` logs, from :func:`_group_statistics`."""
     from rfproteina.partial_autoencoder import autoencoder
 
-    sums, tokens, rmsd, occupied = (
-        groups[k].cpu() for k in ("metrics", "tokens", "rmsd", "occupied")
-    )
+    metrics = groups["metrics"]
+    n_rows, n_groups = metrics.shape
+    packed = torch.cat(
+        [
+            metrics.float().reshape(-1),
+            groups["tokens"].float().reshape(-1),
+            groups["rmsd"].float().reshape(-1),
+            groups["occupied"].float().reshape(-1),
+        ]
+    ).cpu()
+    n_metrics = n_rows * n_groups
+    sums = packed[:n_metrics].reshape(n_rows, n_groups)
+    tokens = packed[n_metrics : n_metrics + n_groups]
+    rmsd = packed[n_metrics + n_groups : n_metrics + 2 * n_groups]
+    occupied = packed[n_metrics + 2 * n_groups :]
     structure = {"l1": ("struct_l1",), "l2": ("struct_l2",), "l12": ("struct_l1", "struct_l2")}
     objective = ("kl_w", "ce_seq", "atom_presence_bce", *structure[model.cfg_ae.loss.struct.type])
     for index, name in enumerate((*autoencoder.VALIDATION_RESIDUE_GROUPS, "other")):
@@ -171,7 +183,9 @@ def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
             )
 
 
-def _log_scalars(model, examples: int, losses: dict, kl_weight: torch.Tensor) -> None:  # noqa: ANN001
+def _log_scalars(
+    model, examples: int, losses: dict, loss: torch.Tensor, kl_weight: torch.Tensor
+) -> None:  # noqa: ANN001
     """Upstream's per-loss logging (``log_losses``) and the counters, without a ``self.log`` per step.
 
     Lightning clones and reduces every logged tensor on every step (about 25 calls, a
@@ -180,7 +194,7 @@ def _log_scalars(model, examples: int, losses: dict, kl_weight: torch.Tensor) ->
     (``<name>_epoch``, logged at the epoch end from sums kept on the device).
     """
     names = list(losses)
-    values = torch.stack([losses[k].mean() for k in names])
+    values = torch.stack([*(losses[k].mean() for k in names), loss.detach().reshape(())])
     state = model.__dict__.setdefault("_foldjet_epoch_sums", {"sum": None, "n": 0, "names": names})
     state["sum"] = values * examples if state["sum"] is None else state["sum"] + values * examples
     state["n"] += examples
@@ -189,6 +203,17 @@ def _log_scalars(model, examples: int, losses: dict, kl_weight: torch.Tensor) ->
         return
     for index, name in enumerate(names):
         model.log(f"train/loss_{name}_step", values[index], on_step=True, on_epoch=False, batch_size=examples, sync_dist=False)
+    model.log("train/loss_step", loss, on_step=True, on_epoch=False, batch_size=examples, sync_dist=False)
+    model.log(
+        "train_loss_step",
+        loss,
+        on_step=True,
+        on_epoch=False,
+        prog_bar=model.trainer.progress_bar_callback is not None,
+        logger=True,
+        batch_size=examples,
+        sync_dist=False,
+    )
     model.log("kl_weight", kl_weight, on_step=True, on_epoch=False, sync_dist=False)
     model.log("scaling/nsamples_processed", model.nsamples_processed * 1.0, on_step=True, on_epoch=False, batch_size=1, sync_dist=False)
     model.log_nparams()
@@ -201,6 +226,10 @@ def _log_epoch_sums(model) -> None:  # noqa: ANN001
     mean = state["sum"] / state["n"]
     for index, name in enumerate(state["names"]):
         model.log(f"train/loss_{name}_epoch", mean[index], on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
+    total_mean = mean[-1]
+    model.log("train/loss_epoch", total_mean, on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
+    model.log("train_loss_epoch", total_mean, on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
+    model.log("train_loss", total_mean, on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
     state.update(sum=None, n=0)
 
 
@@ -223,11 +252,10 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
                 mask=mask,
                 histogram_every_n=every,
             )
-    _log_scalars(model, examples, read["losses"], kl_weight)
+    _log_scalars(model, examples, read["losses"], loss, kl_weight)
     interval = model.trainer.log_every_n_steps
     if interval > 0 and model.global_step % interval == 0:
         _log_groups(model, read["groups"], group_keys)
-    model.log("train/loss", loss, on_step=True, on_epoch=True, batch_size=examples)
     per_component = None
     if sampled:
         per_component = model._per_component_kl(mean=mean, log_scale=log_scale, mask=mask)
@@ -335,18 +363,6 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         call._call_callback_hooks(self.trainer, "on_after_backward")
 
         _log(self, batch, read, loss, inputs[_KL], runner.step.group_keys)
-        examples = batch["padding_mask"].shape[0]
-        # the progress bar would read this value to the host after every step
-        self.log(
-            "train_loss",
-            loss,
-            on_step=True,
-            on_epoch=True,
-            prog_bar=self.trainer.progress_bar_callback is not None,
-            logger=True,
-            batch_size=examples,
-            sync_dist=False,
-        )
         if side is not None:
             torch.cuda.current_stream().wait_stream(side)
         if (batch_idx + 1) % accumulation == 0:

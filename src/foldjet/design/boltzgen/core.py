@@ -745,7 +745,7 @@ def connect(
             MSA_STATS.append(held.enter_context(connect_msa(model, backend=chosen)))
             moved[MSA] = len(list(model.msa_module.layers))
         if DIFFUSION in wanted:
-            from foldjet.design import boltzgen_step  # noqa: PLC0415
+            from foldjet.design.boltzgen import step as boltzgen_step  # noqa: PLC0415
 
             if chosen == "cuda":
                 step = held.enter_context(boltzgen_step.connected_step(model, backend=chosen))
@@ -2243,6 +2243,29 @@ def _memoised_slotnames() -> None:
     copyreg._slotnames = slotnames  # type: ignore[assignment]
 
 
+def _host_copy_async(value: Any) -> Any:
+    """Queue non-blocking D2H copies on the current CUDA stream (pageable RAM, capture-safe)."""
+    if isinstance(value, torch.Tensor):
+        t = value.detach()
+        return t.to("cpu", non_blocking=True) if t.is_cuda else t
+    if isinstance(value, dict):
+        return {k: _host_copy_async(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_host_copy_async(v) for v in value)
+    return value
+
+
+def _wrap_arrays(value: Any) -> Any:
+    """Wrap already-synchronised CPU tensors as ``_Array`` for fast pickling."""
+    if isinstance(value, torch.Tensor):
+        return value if value.dtype == torch.bfloat16 or value.requires_grad else _Array(value.numpy())
+    if isinstance(value, dict):
+        return {k: _wrap_arrays(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_wrap_arrays(v) for v in value)
+    return value
+
+
 def _host_copy(value: Any) -> Any:
     """``value`` with every tensor in it moved to the host (dicts, lists, tuples walked); NumPy-backed where it can be."""
     if isinstance(value, torch.Tensor):
@@ -2275,7 +2298,11 @@ def _serve_writes(
             with open(path, "rb") as handle:
                 arguments = pickle.load(handle)  # noqa: S301 -- our own parent's file
             os.unlink(path)
-            write(writer, trainer, None, **arguments)
+            if "_batch_group" in arguments:
+                for item_args in arguments["_batch_group"]:
+                    write(writer, trainer, None, **item_args)
+            else:
+                write(writer, trainer, None, **arguments)
             connection.send_bytes(b"ok")
         except BaseException:  # noqa: BLE001 -- reported to the parent, which raises
             connection.send_bytes(traceback.format_exc().encode())
@@ -2371,6 +2398,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     import itertools  # noqa: PLC0415
     import os  # noqa: PLC0415
     import pickle  # noqa: PLC0415
+    import threading  # noqa: PLC0415
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
     from boltzgen.task.predict import writer as released  # noqa: PLC0415
@@ -2378,11 +2406,18 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     counter = itertools.count()
     handing: dict[int, list[Any]] = {}
     executor: list[ThreadPoolExecutor] = []
+    d2h_stream: list[Any] = []
+    in_flight = threading.Semaphore(max(2, WRITER_BACKLOG * processes + 2))
 
     def pool() -> ThreadPoolExecutor:  # one thread: the batches reach the writers in order
         if not executor:
             executor.append(ThreadPoolExecutor(max_workers=1, thread_name_prefix="foldjet-writer-handover"))
         return executor[0]
+
+    def _d2h() -> Any:
+        if not d2h_stream and torch.cuda.is_available():
+            d2h_stream.append(torch.cuda.Stream())
+        return d2h_stream[0] if d2h_stream else None
 
     owners: dict[int, _WriterProcesses] = {}
     patched: list[tuple[type, str, Any]] = []
@@ -2402,43 +2437,105 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
             dataloader_idx=0,  # noqa: ANN001
             sample_id=None,  # noqa: ANN001
         ):
-            exception = prediction.get("exception", False)
-            if isinstance(exception, list):
-                exception = exception[0]
-            if exception:  # upstream counts it and returns: so do we, here
-                self.failed += 1
-                return None
-            arguments = {
-                "prediction": _host_copy(prediction),
-                "batch_indices": batch_indices,
-                "batch": _host_copy(batch),
-                "batch_idx": batch_idx,
-                "dataloader_idx": dataloader_idx,
-                "sample_id": sample_id,
-            }
+            is_group = isinstance(batch, dict) and "_group" in batch and isinstance(prediction, dict) and "_group" in prediction
+            if not is_group:
+                exception = prediction.get("exception", False)
+                if isinstance(exception, list):
+                    exception = exception[0]
+                if exception:  # upstream counts it and returns: so do we, here
+                    self.failed += 1
+                    return None
             _memoised_slotnames()
+            ev = None
+            if torch.cuda.is_available():
+                ev = torch.cuda.Event()
+                ev.record()
+            in_flight.acquire()
 
             def hand_over() -> None:
-                # on the hand-over thread: the host copy is already made, what is left is the
-                # file in /dev/shm (its large writes release the GIL) and the pipe
-                path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
                 try:
-                    with open(path, "wb") as handle:
-                        pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
-                    payload = path.encode()
-                except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
-                    with contextlib.suppress(OSError):
-                        os.unlink(path)
-                    write(
-                        self, trainer, pl_module, prediction=prediction,
-                        batch_indices=batch_indices, batch=batch, batch_idx=batch_idx,
-                        dataloader_idx=dataloader_idx, sample_id=sample_id,
-                    )
-                    return
-                owner = owners.get(id(self))
-                if owner is None:
-                    owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
-                owner.submit(payload)
+                    stream = _d2h()
+                    if is_group:
+                        items: list[dict[str, Any]] = []
+                        if stream is not None and ev is not None:
+                            with torch.cuda.stream(stream):
+                                stream.wait_event(ev)
+                                raw_preds = [_host_copy_async(p) for p in prediction["_group"]]
+                                raw_batches = [_host_copy_async(b) for b in batch["_group"]]
+                            stream.synchronize()
+                            preds_h = [_wrap_arrays(p) for p in raw_preds]
+                            batches_h = [_wrap_arrays(b) for b in raw_batches]
+                        else:
+                            preds_h = [_host_copy(p) for p in prediction["_group"]]
+                            batches_h = [_host_copy(b) for b in batch["_group"]]
+                        for one_pred, one_batch in zip(preds_h, batches_h, strict=True):
+                            exc = one_pred.get("exception", False)
+                            if isinstance(exc, list):
+                                exc = exc[0]
+                            if exc:
+                                self.failed += 1
+                                continue
+                            items.append({
+                                "prediction": one_pred,
+                                "batch_indices": batch_indices,
+                                "batch": one_batch,
+                                "batch_idx": batch_idx,
+                                "dataloader_idx": dataloader_idx,
+                                "sample_id": sample_id,
+                            })
+                        if not items:
+                            return
+                        arguments: dict[str, Any] = {"_batch_group": items}
+                    else:
+                        if stream is not None and ev is not None:
+                            with torch.cuda.stream(stream):
+                                stream.wait_event(ev)
+                                raw_pred = _host_copy_async(prediction)
+                                raw_batch = _host_copy_async(batch)
+                            stream.synchronize()
+                            pred_h = _wrap_arrays(raw_pred)
+                            batch_h = _wrap_arrays(raw_batch)
+                        else:
+                            pred_h = _host_copy(prediction)
+                            batch_h = _host_copy(batch)
+                        arguments = {
+                            "prediction": pred_h,
+                            "batch_indices": batch_indices,
+                            "batch": batch_h,
+                            "batch_idx": batch_idx,
+                            "dataloader_idx": dataloader_idx,
+                            "sample_id": sample_id,
+                        }
+                    # on the hand-over thread: the host copy is already made, what is left is the
+                    # file in /dev/shm (its large writes release the GIL) and the pipe
+                    path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
+                    try:
+                        with open(path, "wb") as handle:
+                            pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
+                        payload = path.encode()
+                    except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
+                        with contextlib.suppress(OSError):
+                            os.unlink(path)
+                        if is_group:
+                            for one_pred, one_batch in zip(prediction["_group"], batch["_group"], strict=True):
+                                write(
+                                    self, trainer, pl_module, prediction=one_pred,
+                                    batch_indices=batch_indices, batch=one_batch, batch_idx=batch_idx,
+                                    dataloader_idx=dataloader_idx, sample_id=sample_id,
+                                )
+                        else:
+                            write(
+                                self, trainer, pl_module, prediction=prediction,
+                                batch_indices=batch_indices, batch=batch, batch_idx=batch_idx,
+                                dataloader_idx=dataloader_idx, sample_id=sample_id,
+                            )
+                        return
+                    owner = owners.get(id(self))
+                    if owner is None:
+                        owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
+                    owner.submit(payload)
+                finally:
+                    in_flight.release()
 
             handing.setdefault(id(self), []).append(pool().submit(hand_over))
             return None
@@ -2942,6 +3039,10 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
     def write_group(self, trainer=None, pl_module=None, prediction=None, batch_indices=None,  # noqa: ANN001, ANN202, PLR0913
                     batch=None, batch_idx=None, dataloader_idx=0, sample_id=None):  # noqa: ANN001
         if isinstance(batch, dict) and "_group" in batch:
+            # When background_writers is active, hand the whole group through in one async D2H + /dev/shm batch.
+            if getattr(write, "__name__", "") == "write_on_batch_end" and getattr(write, "__module__", "") == __name__:
+                return write(self, trainer, pl_module, prediction=prediction, batch_indices=batch_indices,
+                             batch=batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)
             for one_prediction, one_batch in zip(prediction["_group"], batch["_group"], strict=True):
                 write(self, trainer, pl_module, prediction=one_prediction, batch_indices=batch_indices,
                       batch=one_batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)

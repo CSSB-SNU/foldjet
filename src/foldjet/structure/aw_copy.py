@@ -276,6 +276,7 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         sel_atoms = np.isin(rank, m_rank)
         sub_rank = np.searchsorted(m_rank, rank[sel_atoms])  # m_rank is ascending
         const_names: list[str] = []
+        partial_ok: dict[str, np.ndarray] = {}
         flags: dict[str, np.ndarray] = {}
         for k in cand:
             v = full_cols[k]
@@ -288,12 +289,13 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
             if ok.all():
                 const_names.append(k)
             elif ok.any():
-                message = f"native copy: annotation '{k}' is residue-constant in some changed tokens only"
-                raise CopyNotSupported(message)
+                partial_ok[k] = ok
             flags[k] = fv
         for k in ("res_name", "atom_name", "element"):
             if k in const_names:
                 const_names.remove(k)
+            partial_ok.pop(k, None)
+        partial_names = tuple(partial_ok)
         # the full constant set also contains 'original_global_index' (-1 on new atoms)
         input_cats = frozenset(full_cols)
         input_all = frozenset(input_cats | set(system))
@@ -302,7 +304,8 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         gen_names = gen.atom_name.tolist()
         gen_res_first = gen.res_name[g_first][np.searchsorted(g_tokens, m_tok)].tolist()
         sig_cols = [flags[k].tolist() for k in _CHAIN_FLAGS if k in flags]
-        ctx = _CONTEXTS.setdefault((tuple(const_names), input_cats, input_all), len(_CONTEXTS))
+        partial_cols = [partial_ok[k].tolist() for k in partial_names]
+        ctx = _CONTEXTS.setdefault((tuple(const_names), partial_names, input_cats, input_all), len(_CONTEXTS))
         names_of = []
         group_of = np.empty(T, np.int64)
         groups: dict[Any, int] = {}
@@ -311,22 +314,24 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
             idx = missing[i][1]
             nm = {gen_names[j]: int(j) for j in idx.tolist()}
             names_of.append(nm)
-            key = (gen_res_first[i], frozenset(nm), tuple(c[i] for c in sig_cols), ctx)
+            p_sig = tuple(c[i] for c in partial_cols)
+            key = (gen_res_first[i], frozenset(nm), tuple(c[i] for c in sig_cols), p_sig, ctx)
             g = groups.get(key)
             if g is None:
                 piece = _PIECES.get(key)
                 if piece is None:
                     res_annots = {k: flags[k][i] for k in const_names}
+                    for pk, is_const in zip(partial_names, p_sig, strict=True):
+                        if is_const:
+                            res_annots[pk] = flags[pk][i]
                     res_annots["original_global_index"] = np.full_like(0, -1, dtype=int)
                     piece = _PIECES[key] = _build_piece(mod, key, gen_res_first[i], frozenset(nm), res_annots, input_cats, input_all)
                 g = groups[key] = len(group_list)
                 group_list.append(piece)
             group_of[i] = g
-        piece_cols = group_list[0]["cols"].keys()
+        piece_cols = set(group_list[0]["cols"].keys())
         for p in group_list[1:]:
-            if p["cols"].keys() != piece_cols:
-                message = "native copy: template pieces carry different annotation columns"
-                raise CopyNotSupported(message)
+            piece_cols &= p["cols"].keys()
 
         # ---- input and pieces share these columns (upstream: on_annotation_mismatch_policy='drop') ---------
         std_in = _standard_names(set(input_cats) | set(piece_cols))
@@ -356,6 +361,9 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
                 block = np.full(M, -1, dtype=int)
             elif k in const_set:
                 block = full_cols[k][t_first][row_tok]
+            elif k in partial_ok:
+                tpl = np.concatenate([p["cols"][k] for p in group_list])[pool_row]
+                block = np.where(partial_ok[k][row_tok], full_cols[k][t_first][row_tok], tpl)
             else:
                 block = np.concatenate([p["cols"][k] for p in group_list])[pool_row]
             cols_cat[k] = np.concatenate([in_cols[k], block])

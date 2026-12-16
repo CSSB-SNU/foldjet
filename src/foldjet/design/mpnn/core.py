@@ -70,6 +70,7 @@ def load_model(
     *,
     backend: str = "triton",
     device: str | torch.device = "cuda",
+    state: dict | None = None,
 ) -> torch.nn.Module:
     """Load a released checkpoint, in eval mode on ``backend``.
 
@@ -77,7 +78,7 @@ def load_model(
     (``ligandmpnn_v_32_*.pt``) are told apart by their contents. The engine raises
     ``BackendUnsupported`` rather than falling back.
     """
-    released = torch.load(checkpoint, map_location="cpu", weights_only=True)
+    released = torch.load(checkpoint, map_location="cpu", weights_only=True) if state is None else state
     if "model_state_dict" not in released or "num_edges" not in released:
         message = f"{checkpoint}: not a released ProteinMPNN / LigandMPNN checkpoint"
         raise ValueError(message)
