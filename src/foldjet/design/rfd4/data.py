@@ -314,6 +314,11 @@ def _dedup_chirality_pack(orig_pack: Callable, chirality_mod: object) -> Callabl
     active: list[tuple[int, int, list] | None] = [None]
 
     def cached_identify(atom_array):  # noqa: ANN001, ANN202
+        if (
+            "atomize" in atom_array.get_annotation_categories()
+            and not atom_array.atomize.any()
+        ):
+            return []
         slot = active[0]
         key = (id(atom_array), atom_array.array_length())
         if slot is not None and slot[0] == key[0] and slot[1] == key[1]:
@@ -587,7 +592,9 @@ def fast_data_pipeline() -> Iterator[None]:
         rfd4_datasets = None
     if rfd4_datasets is not None and hasattr(rfd4_datasets, "DataLoader"):
         restore.append((rfd4_datasets, "DataLoader", rfd4_datasets.DataLoader))
-        rfd4_datasets.DataLoader = _dl.configured_loader_factory(rfd4_datasets.DataLoader)
+        rfd4_datasets.DataLoader = _dl.configured_loader_factory(
+            rfd4_datasets.DataLoader, cpu_prefetch=True
+        )
 
     if rfd4_cfg.parse_cache and hasattr(aw_datasets, "_resolve_parse_config"):
         restore.append((aw_datasets, "_resolve_parse_config", aw_datasets._resolve_parse_config))  # noqa: SLF001

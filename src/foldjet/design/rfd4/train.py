@@ -483,23 +483,7 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
     transfer = Strategy.batch_to_device
 
     def move(strategy, batch, *args, **kwargs):  # noqa: ANN001, ANN202
-        from lightning.pytorch.core import hooks
-
-        plain = hooks.move_data_to_device
         return transfer(strategy, batch, *args, **kwargs)
-
-        def packed(data, device):  # noqa: ANN001, ANN202
-            try:
-                return _packed_to_device(data, torch.device(device))
-            except (TypeError, RuntimeError, ValueError):
-                _KEPT.clear()
-                return plain(data, device)
-
-        hooks.move_data_to_device = packed
-        try:
-            return transfer(strategy, batch, *args, **kwargs)
-        finally:
-            hooks.move_data_to_device = plain
 
     def batch_to_device(self, batch, *args, **kwargs):  # noqa: ANN001, ANN202
         extra, counts = {}, {}

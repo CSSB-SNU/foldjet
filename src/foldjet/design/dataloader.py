@@ -328,17 +328,86 @@ def deferred_lightning_logging() -> Iterator[None]:  # noqa: C901, PLR0915
             flush()
 
 
+class CpuPrefetchLoader:
+    """Wrap a DataLoader to overlap IPC/unpickling in a background CPU thread.
+
+    Zero CUDA calls run in the worker thread, so it is 100% CUDA-graph capture-safe
+    and drop-in compatible with PyTorch Lightning (delegates ``__len__`` and attributes).
+    """
+
+    def __init__(self, loader: Any, *, maxsize: int = 4) -> None:
+        self._loader = loader
+        self._maxsize = max(1, int(maxsize))
+
+    def __len__(self) -> int:
+        return len(self._loader)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._loader, name)
+
+    def __iter__(self) -> Iterator[Any]:
+        sentinel = object()
+        ready: _queue.Queue[Any] = _queue.Queue(maxsize=self._maxsize)
+        stop = threading.Event()
+
+        def produce() -> None:
+            try:
+                for batch in self._loader:
+                    if stop.is_set():
+                        return
+                    while not stop.is_set():
+                        try:
+                            ready.put(batch, timeout=0.05)
+                            break
+                        except _queue.Full:
+                            continue
+            except BaseException as exc:  # noqa: BLE001
+                with contextlib.suppress(Exception):
+                    ready.put(exc, timeout=1.0)
+                return
+            with contextlib.suppress(Exception):
+                ready.put(sentinel, timeout=1.0)
+
+        thread = threading.Thread(target=produce, daemon=True, name="foldjet-cpu-loader")
+        thread.start()
+        try:
+            while True:
+                item = ready.get()
+                if item is sentinel:
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+        finally:
+            stop.set()
+            with contextlib.suppress(_queue.Empty):
+                while True:
+                    ready.get_nowait()
+            thread.join(timeout=5.0)
+
+
 def configured_loader_factory(
-    loader_cls: Any, *, fork: bool = True, unpinned: bool = True
+    loader_cls: Any,
+    *,
+    fork: bool = True,
+    unpinned: bool = True,
+    persistent: bool = True,
+    cpu_prefetch: bool = False,
 ) -> Callable[..., Any]:
     """Wrap an upstream ``DataLoader`` factory with FoldJet's capture-safe defaults."""
 
     def factory(*args: Any, **kwargs: Any) -> Any:
         if unpinned:
             kwargs["pin_memory"] = False
-        if fork and kwargs.get("num_workers", 0) and not kwargs.get("multiprocessing_context"):
+        has_workers = bool(kwargs.get("num_workers", 0))
+        if fork and has_workers and not kwargs.get("multiprocessing_context"):
             kwargs["multiprocessing_context"] = FORK_CONTEXT
-        return loader_cls(*args, **kwargs)
+        if persistent and has_workers:
+            kwargs["persistent_workers"] = True
+        loader = loader_cls(*args, **kwargs)
+        if cpu_prefetch and has_workers:
+            return CpuPrefetchLoader(loader, maxsize=4)
+        return loader
 
     return factory
 

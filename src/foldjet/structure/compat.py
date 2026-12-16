@@ -26,7 +26,7 @@ def install(model: Literal["rfd4", "boltzgen", "pxdesign"]) -> None:
     elif model == "boltzgen":
         from foldjet.structure import bg_compat  # noqa: PLC0415
 
-        bg_compat.install()
+        bg_compat.enable()
     elif model == "pxdesign":
         from foldjet.structure import px_compat  # noqa: PLC0415
 

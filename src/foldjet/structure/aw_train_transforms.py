@@ -22,6 +22,7 @@ from scipy.spatial import KDTree
 from foldjet.structure import _aw_constants as K
 from foldjet.structure import aw_ccd, aw_query, aw_transforms, geom, radii
 from foldjet.structure import tokens as aw_tokens
+from foldjet.structure.aw_providers import ChainType, ChainTypeInfo
 
 logger = logging.getLogger(__name__)
 Transform = aw_transforms.Transform
@@ -192,9 +193,9 @@ class RandomlyMirrorInputs(Transform):
         aa = data["atom_array"]
         ct = aa.chain_type
         if (
-            (ct == K.ChainType.DNA).any()
-            or (ct == K.ChainType.RNA).any()
-            or (ct == K.ChainType.DNA_RNA_HYBRID).any()
+            (ct == ChainType.DNA).any()
+            or (ct == ChainType.RNA).any()
+            or (ct == ChainType.DNA_RNA_HYBRID).any()
         ):
             return data
         if np.random.rand() > self.mirror_prob:
@@ -278,8 +279,8 @@ class HandleUndesiredResTokens(Transform):
     def _map_to_canonical(
         self, res_name: str, chain_type: int, has_hydrogens: bool, atom_name: tuple[str, ...]
     ) -> tuple[np.ndarray, str]:
-        ct = K.ChainType(chain_type)
-        unknown = "UNK" if ct in K.ChainTypeInfo.PROTEINS else ("DN" if ct == K.ChainType.DNA else "N")
+        ct = ChainType(chain_type)
+        unknown = "UNK" if ct in ChainTypeInfo.PROTEINS else ("DN" if ct == ChainType.DNA else "N")
         candidates = (unknown,)
         for cand in candidates:
             try:
@@ -843,7 +844,7 @@ def _seed_to_tip_atom_seed(seed: int, atom_array: Any, rng: np.random.Generator 
 class SampleTipAtomUniformly(SampleUniformly):
     def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
         if "is_eligible" not in kwargs:
-            prots = [c.value for c in K.ChainType.get_proteins()]
+            prots = [c.value for c in ChainType.get_proteins()]
             kwargs["is_eligible"] = f"(chain_type in {prots}) & (occupancy > 0) & (~has_nan_coord())"
         super().__init__(**kwargs)
 

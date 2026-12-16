@@ -1544,9 +1544,9 @@ def generation_context(
     os.environ.setdefault("WANDB_MODE", "disabled")
     # upstream imports atomworks and biotite by name: the native structure core answers to those names,
     # and it must be in place before the first upstream import
-    from foldjet.structure import aw_compat  # noqa: PLC0415
+    from foldjet.structure import compat  # noqa: PLC0415
 
-    aw_compat.install()
+    compat.install("rfd4")
     trunk = (
         engine_trunk(graph=graph, compile=compile, network=network)
         if engine

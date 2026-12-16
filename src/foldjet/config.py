@@ -87,7 +87,7 @@ class RFD4Config:
     fast_data: bool = True
     parse_cache: bool = True
     fused_opt: bool = True
-    validate_every: int = 1
+    validate_every: int = 64
     example_cache: Path | None = None
     example_variants: int = 4
 
