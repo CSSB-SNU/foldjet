@@ -34,6 +34,7 @@ LEGACY_RANDOMSTATE = re.compile(r"RandomState\(")
 RANDOMSTATE_FILES = {
     "data/features/structural_tokens.py",
     "data/featurise/pipeline.py",
+    "train/recipes.py",  # a message quoting the recipe, not a draw
 }
 
 

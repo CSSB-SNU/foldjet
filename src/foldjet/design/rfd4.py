@@ -352,7 +352,7 @@ class NetworkRunner:
                         stubbed.torch = _compiling_torch()
                     if self._pool is None:
                         self._pool = torch.cuda.graph_pool_handle()
-                    from foldjet.models.execution import capture_graph  # noqa: PLC0415
+                    from foldjet.models.execution import capture_graph
 
                     # thread_local: the data loader's pinning thread may touch CUDA
                     with (
@@ -894,7 +894,7 @@ class TrainStepRunner:
                 scalars.torch = _device_scalar_torch()
                 if self._pool is None:
                     self._pool = torch.cuda.graph_pool_handle()
-                from foldjet.models.execution import capture_graph  # noqa: PLC0415
+                from foldjet.models.execution import capture_graph
 
                 with (
                     _no_gc(),
@@ -978,7 +978,7 @@ class TrunkRunner:
                     self.module(*buffers)
                 if self._pool is None:
                     self._pool = torch.cuda.graph_pool_handle()
-                from foldjet.models.execution import capture_graph  # noqa: PLC0415
+                from foldjet.models.execution import capture_graph
 
                 # thread_local: the data loader's pinning thread may touch CUDA
                 with (

@@ -434,29 +434,29 @@ def restore_cuda_rng_state(
     torch.cuda.set_rng_state(state, device if device is not None else "cuda")
 
 
-def fork_torch_rng(devices: Sequence[int] = ()) -> Any:  # noqa: ANN401
+def fork_torch_rng(devices: Sequence[int] = ()) -> Any:
     """``torch.random.fork_rng(devices=...)``: the block's torch draws (CPU and the listed CUDA devices) are undone on exit."""
     import torch  # noqa: PLC0415
 
     return torch.random.fork_rng(devices=list(devices))
 
 
-def numpy_global_state() -> Any:  # noqa: ANN401
+def numpy_global_state() -> Any:
     """NumPy's global generator state, read without advancing it (pair of :func:`restore_numpy_global_state`)."""
     import numpy as np  # noqa: PLC0415
 
     return np.random.get_state()
 
 
-def restore_numpy_global_state(state: Any) -> None:  # noqa: ANN401
+def restore_numpy_global_state(state: Any) -> None:
     """Put back a state from :func:`numpy_global_state`."""
     import numpy as np  # noqa: PLC0415
 
     np.random.set_state(state)
 
 
-def entropy_numpy_rng() -> Any:  # noqa: ANN401
-    """A private ``numpy.random.Generator`` seeded from OS entropy: for a caller that deliberately has no seed."""
+def entropy_numpy_rng() -> Any:
+    """Return a private ``numpy.random.Generator`` seeded from OS entropy (for a caller that deliberately has no seed)."""
     import numpy as np  # noqa: PLC0415
 
     return np.random.default_rng()

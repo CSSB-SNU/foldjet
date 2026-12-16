@@ -96,7 +96,7 @@ def capture_graph(
         yield graph
 
 
-def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any) -> Any:  # noqa: ANN401
+def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any) -> Any:
     """``torch.cuda.make_graphed_callables`` (forward AND backward graphs) with its own cuBLAS workspace and autocast OFF.
 
     The captured backward must not be recorded under autocast (the ``GraphedGradModule`` fix, 32a1f95): the caller enters the autocast of the

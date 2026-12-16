@@ -501,7 +501,7 @@ class GraphedMicroStep:
             # the gradients are the caller's fixed buffers (accumulated into in place, zeroed by the optimizer step)
             for p in self.params:
                 p.grad.zero_()
-            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+            from foldjet.models.execution import capture_graph
 
             with capture_graph(pool=self.pool) as graph:
                 out = self.run(static_f, static_l, use_conditioning)
