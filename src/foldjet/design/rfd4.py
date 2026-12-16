@@ -1448,8 +1448,6 @@ def unpinned_batches() -> Iterator[None]:
     # files by name need no answer from the worker.
     import torch.multiprocessing as mp  # noqa: PLC0415
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
-
     strategy = mp.get_sharing_strategy()
     if not switched_off("sharing") and "file_system" in mp.get_all_sharing_strategies():
         mp.set_sharing_strategy("file_system")
@@ -1581,6 +1579,10 @@ def fused() -> Iterator[None]:
     from foldjet.design.generation.driver import switched_off
 
     with contextlib.ExitStack() as stack:
+        if not switched_off("streams"):
+            from foldjet.design import rfd4_sampler as _streams  # noqa: PLC0415
+
+            stack.enter_context(_streams.sample_streams())
         if not switched_off("sampler") or not switched_off("hostfree"):
             from foldjet.design import rfd4_sampler  # noqa: PLC0415
 

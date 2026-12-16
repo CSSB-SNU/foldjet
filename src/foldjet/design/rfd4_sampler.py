@@ -464,3 +464,72 @@ def cached_output_dirs() -> Iterator[None]:
     finally:
         for module in patched:
             module.design_output_dir = original
+
+
+#: The run's seed, set when the dataset is built (before any worker starts, so workers inherit it).
+RUN_SEED: int | None = None
+
+
+def sample_index(example_id: str) -> int | None:
+    """``i`` of a replicate id ``<name>_<i>``, or None for an id that is not one."""
+    tail = example_id.rsplit("_", 1)[-1]
+    return int(tail) if tail.isdigit() else None
+
+
+@contextlib.contextmanager
+def sample_streams() -> Iterator[None]:
+    """Every random draw of design ``i`` is a function of ``(run seed, i)`` only.
+
+    Upstream draws the length ("50-120"), the conditioning, the initial noise, the step
+    noise, the encoder's noise and the coordinate groups' permutations from process-wide
+    streams that run on from one design to the next, so design ``i`` depends on how many
+    designs came before it in its worker and in the main process (a run of 32 and a run of
+    128 differ from the first design on). Here the dataset's ``__getitem__`` (the worker's
+    draws: length, conditioning) and ``Proteina.predict_step`` (the main process's draws)
+    each start from ``foldjet.utils.seed.sample_seed(run_seed, i)``. ``i`` is the replicate
+    index of the example id, not a position in the (sorted, sharded, batched) dataset, so
+    the length sort, the bucket padding and the batch composition do not enter. One design
+    to a batch (the command's ``batch_size=1``); a larger batch leaves the stream alone.
+    """
+    from rfproteina import generate
+    from rfproteina.inference_utils.datasets import ConditionSpecDataset
+    from rfproteina.proteina import Proteina
+
+    from foldjet.utils.seed import sample_seed, seed_all
+
+    global RUN_SEED  # noqa: PLW0603
+    build = generate.get_dataset_from_cfg
+    getitem = ConditionSpecDataset.__getitem__
+    predict = Proteina.predict_step
+
+    def get_dataset_from_cfg(cfg: Any, job_id: int) -> Any:
+        global RUN_SEED  # noqa: PLW0603
+        RUN_SEED = int(cfg.seed) if cfg.get("seed") is not None else None
+        return build(cfg, job_id)
+
+    def __getitem__(self: Any, idx: int) -> Any:  # noqa: N807
+        index = sample_index(self.idx_to_id(idx))
+        if RUN_SEED is not None and index is not None:
+            seed_all(sample_seed(RUN_SEED, index))  # a worker's own streams; no restore needed
+        return getitem(self, idx)
+
+    def predict_step(self: Any, batch: dict, batch_idx: int) -> Any:
+        ids = batch.get("example_id_batch") or []
+        if RUN_SEED is not None and len(ids) == 1:
+            index = sample_index(ids[0])
+            if index is not None:
+                seed_all(sample_seed(RUN_SEED, index))
+        return predict(self, batch, batch_idx)
+
+    generate.get_dataset_from_cfg = get_dataset_from_cfg
+    ConditionSpecDataset.__getitem__ = __getitem__
+    Proteina.predict_step = predict_step
+    try:
+        yield
+    finally:
+        generate.get_dataset_from_cfg = build
+        ConditionSpecDataset.__getitem__ = getitem
+        Proteina.predict_step = predict
+        RUN_SEED = None
+
+
