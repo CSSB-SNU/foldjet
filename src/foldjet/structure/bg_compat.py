@@ -154,14 +154,14 @@ def geom_available() -> bool:
 
 
 def native_io_wanted() -> bool:
-    """``FOLDJET_NATIVE_IO=0`` leaves upstream's gemmi / biotite; ``1`` forces the native core; unset: native when
-    the geometry kernels it needs are available."""
+    """The native structure core is the default (and ``1`` says so); only ``FOLDJET_NATIVE_IO=0`` leaves
+    upstream's gemmi / biotite, as a debugging switch -- there is no silent fall-back."""
     import os  # noqa: PLC0415
 
     flag = os.environ.get("FOLDJET_NATIVE_IO")
     if flag == "0":
         return False
-    return True if flag == "1" else geom_available()
+    return True
 
 
 def enable(*, block_real: bool = False) -> None:
