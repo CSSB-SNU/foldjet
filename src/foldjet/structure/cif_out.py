@@ -28,7 +28,6 @@ element symbols.
 from __future__ import annotations
 
 import ctypes as C
-import datetime
 import logging
 import os
 from collections.abc import Sequence
@@ -56,6 +55,10 @@ logger = logging.getLogger("foldjet.structure.cif_out")
 # --------------------------------------------------------------------------------------------
 # ported constant tables
 # --------------------------------------------------------------------------------------------
+#: ``_entry.date`` / ``_entry.time`` of every file written here: constants, so the same seed gives byte-identical files.
+ENTRY_DATE = "1970-01-01"
+ENTRY_TIME = "00:00:00"
+
 _L_PEP = ("L-BETA-PEPTIDE, C-GAMMA LINKING", "L-GAMMA-PEPTIDE, C-DELTA LINKING", "L-PEPTIDE COOH CARBOXY TERMINUS",
           "L-PEPTIDE NH3 AMINO TERMINUS", "L-PEPTIDE LINKING")
 _D_PEP = ("D-BETA-PEPTIDE, C-GAMMA LINKING", "D-GAMMA-PEPTIDE, C-DELTA LINKING", "D-PEPTIDE COOH CARBOXY TERMINUS",
@@ -1110,9 +1113,9 @@ def to_cif_text(
         getter = getattr(structure, "standard_annotations", None)
         standard_annotations = list(getter()) if callable(getter) else []
     sa = list(standard_annotations)
-    now = datetime.datetime.now()  # noqa: DTZ005
-    date = date or now.strftime("%Y-%m-%d")
-    time = time or now.strftime("%H:%M:%S")
+    # fixed, not the wall clock: the same seed must give the same bytes (``date`` / ``time`` still override)
+    date = date or ENTRY_DATE
+    time = time or ENTRY_TIME
     author = _login() if author is None else author
     chem = _Chem(ccd, ccd_entries)
     base = structure

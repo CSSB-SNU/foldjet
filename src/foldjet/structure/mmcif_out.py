@@ -8,7 +8,6 @@ cached text and one native pass over its ``atom_site`` rows.
 
 from __future__ import annotations
 
-import datetime
 import functools
 import getpass
 from pathlib import Path
@@ -16,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from foldjet.structure.ccd import CcdIndex
+from foldjet.structure.cif_out import ENTRY_DATE, ENTRY_TIME
 from foldjet.structure.io import _category_text, _rows, cif_token
 from foldjet.structure.table import AtomTable
 
@@ -128,12 +128,11 @@ def cif_text(table: AtomTable, texts: CcdTexts, *, entry_id: str, author: str | 
     """The file's bytes.  ``table.extra`` may hold ``label_entity_id``, ``label_alt_id``, ``auth_seq_id``,
     ``atom_id``, ``charge`` and ``transformation_id``; a missing one gets atomworks' default."""
     n = len(table)
-    now = datetime.datetime.now(tz=datetime.UTC)
     if author is None:
         author = _user()
     head = (
-        f"data_{entry_id}\n#\n_entry.id {entry_id}\n_entry.author {author}\n_entry.date {now:%Y-%m-%d}\n"
-        f"_entry.time {now:%H:%M:%S}\n#\n"
+        f"data_{entry_id}\n#\n_entry.id {entry_id}\n_entry.author {author}\n_entry.date {ENTRY_DATE}\n"
+        f"_entry.time {ENTRY_TIME}\n#\n"
     )
     codes = sorted(set(table.res_name.tolist()))
     parts = [head, _COMP_HEAD, "".join(texts(c)[0] for c in codes), "#\n", _struct_conn(table)]
