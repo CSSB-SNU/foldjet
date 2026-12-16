@@ -3008,47 +3008,23 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                 yield {"_group": held}
 
         def __iter__(self) -> Iterator[dict[str, Any]]:
-            """Groups, each already on the device: a thread takes the loader's items (the workers'
-            tensors are rebuilt here, 4-5 s of a 100-design step on the main thread), assembles the
-            group and copies it to the device on its own stream, two groups ahead of the decode."""
-            import queue  # noqa: PLC0415
-            import threading  # noqa: PLC0415
-
-            if FOLDJET_IF_PREFETCH < 1:
+            """Groups, each already on the device via shared :class:`SideStreamPrefetch`."""
+            if FOLDJET_IF_PREFETCH < 1 or not torch.cuda.is_available():
                 yield from self._groups()
                 return
+            from foldjet.design import dataloader as _dl  # noqa: PLC0415
+
             device = torch.device("cuda", torch.cuda.current_device())
-            ready: queue.Queue = queue.Queue(maxsize=FOLDJET_IF_PREFETCH)
-            end = object()
 
-            def produce() -> None:
-                try:
-                    stream = torch.cuda.Stream(device)
-                    for g in self._groups():
-                        with torch.cuda.stream(stream):
-                            moved = {"_group": [inner_transfer(None, b, device) for b in g["_group"]]}
-                            ev = torch.cuda.Event()
-                            ev.record(stream)
-                        moved["_on_device"] = True
-                        moved["_ready_event"] = ev
-                        ready.put(moved)
-                    ready.put(end)
-                except BaseException as error:  # noqa: BLE001 -- re-raised in the consumer
-                    ready.put(error)
+            def move_group(g: dict[str, Any]) -> dict[str, Any]:
+                return {
+                    "_group": [inner_transfer(None, b, device) for b in g["_group"]],
+                    "_on_device": True,
+                }
 
-            thread = threading.Thread(target=produce, daemon=True, name="foldjet-if-prefetch")
-            thread.start()
-            while True:
-                got = ready.get()
-                if got is end:
-                    break
-                if isinstance(got, BaseException):
-                    raise got
-                ev = got.pop("_ready_event", None)
-                if ev is not None:
-                    torch.cuda.current_stream(device).wait_event(ev)
-                yield got
-            thread.join()
+            yield from _dl.SideStreamPrefetch(
+                self._groups(), move_group, device=device, maxsize=FOLDJET_IF_PREFETCH
+            )
 
     def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
         _if_next[0] = 0

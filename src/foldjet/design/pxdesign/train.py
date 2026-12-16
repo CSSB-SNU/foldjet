@@ -517,62 +517,22 @@ class GraphedMicroStep:
         return out
 
 
-def _to_device(x: Any, side: torch.cuda.Stream) -> Any:  # noqa: ANN401
-    """``x`` copied to the GPU on ``side`` (a stream of its own: the copy never waits for the step running on the main one)."""
+def _to_device(x: Any, _side: torch.cuda.Stream | None = None) -> Any:  # noqa: ANN401
+    """``x`` copied to the GPU on the active stream."""
     if isinstance(x, torch.Tensor):
         return x.to("cuda", non_blocking=False)
     if isinstance(x, dict):
-        return {k: _to_device(v, side) for k, v in x.items()}
+        return {k: _to_device(v) for k, v in x.items()}
     if isinstance(x, (tuple, list)):
-        return type(x)(_to_device(v, side) for v in x)
+        return type(x)(_to_device(v) for v in x)
     return x
 
 
-def _record(x: Any, stream: torch.cuda.Stream) -> None:  # noqa: ANN401
-    if isinstance(x, torch.Tensor):
-        x.record_stream(stream)
-    elif isinstance(x, dict):
-        for v in x.values():
-            _record(v, stream)
-    elif isinstance(x, (tuple, list)):
-        for v in x:
-            _record(v, stream)
+def GpuPrefetch(source: Iterable[tuple[dict, dict]]) -> Iterator[tuple[dict, dict]]:  # noqa: N802
+    """Prefetch and H2D-transfer ``(features, label)`` via shared :class:`SideStreamPrefetch`."""
+    from foldjet.design import dataloader as _dl
 
-
-class GpuPrefetch:
-    """The next ``(features, label)`` already on the GPU while the current step runs.
-
-    The loader's CPU tensors are copied from pageable memory on a side stream (no pinned memory: the loader forks); the main
-    stream waits for that copy only when it takes the batch, which has been ready since the step before.
-    """
-
-    def __init__(self, source: Iterable[tuple[dict, dict]]) -> None:
-        self.source = iter(source)
-        self.side = torch.cuda.Stream()
-        self.ready: tuple[dict, dict] | None = None
-        self._fill()
-
-    def _fill(self) -> None:
-        try:
-            item = next(self.source)
-        except StopIteration:
-            self.ready = None
-            return
-        with torch.cuda.stream(self.side):
-            self.ready = _to_device(item, self.side)
-
-    def __iter__(self) -> GpuPrefetch:
-        return self
-
-    def __next__(self) -> tuple[dict, dict]:
-        if self.ready is None:
-            raise StopIteration
-        main = torch.cuda.current_stream()
-        main.wait_stream(self.side)
-        item = self.ready
-        _record(item, main)
-        self._fill()
-        return item
+    return iter(_dl.SideStreamPrefetch(source, _to_device, maxsize=2))
 
 
 def train(
