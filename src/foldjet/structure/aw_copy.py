@@ -13,8 +13,8 @@ left is column work done once per call:
 
 Covered exactly: the semantics RFD4's generation exercises (input tokens that are masked or changed residues with
 residue-level annotation sets identical across the changed tokens, one annotation-column set for all pieces, tokens
-sorted, system annotations absent from templates).  Anything else raises :class:`CopyNotSupported`; setting
-``FOLDJET_COPY_FALLBACK=1`` runs the upstream loop instead.
+sorted, system annotations absent from templates).  Anything else raises :class:`CopyNotSupported`, which the installed
+function answers by running upstream's token loop for that call (``FOLDJET_COPY_FALLBACK=1`` does so for every call).
 """
 
 from __future__ import annotations
@@ -217,9 +217,7 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
             state["reg"] = len(mod.ANNOTATOR_REGISTRY)
         return state["excl"]
 
-    def copy_generated_coordinates_to_input(generated_atom_array: Any, input_atom_array: Any) -> Any:  # noqa: ANN401, C901, PLR0912, PLR0915
-        if os.environ.get("FOLDJET_COPY_FALLBACK") == "1":
-            return upstream(generated_atom_array, input_atom_array)
+    def copy_native(generated_atom_array: Any, input_atom_array: Any) -> Any:  # noqa: ANN401, C901, PLR0912, PLR0915
         gen, inp = generated_atom_array, input_atom_array
         for arr in (gen, inp):
             if "token_id" not in arr._annot:  # noqa: SLF001
@@ -392,6 +390,20 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
 
         out = _new_array(AtomArrayPlus, n_out, out_coord, out_cols, bonds, inp.box, system)
         return _finish(mod, out)
+
+    def copy_generated_coordinates_to_input(generated_atom_array: Any, input_atom_array: Any) -> Any:  # noqa: ANN401
+        if os.environ.get("FOLDJET_COPY_FALLBACK") == "1":
+            return upstream(generated_atom_array, input_atom_array)
+        try:
+            return copy_native(generated_atom_array, input_atom_array)
+        except CopyNotSupported as why:
+            # an input the one-pass form does not cover (e.g. an annotation that is residue-constant in some changed
+            # tokens only: the loop gives those tokens different template columns): upstream's own loop, on the same
+            # native structure core, answers for this call
+            if not state.get("warned"):
+                state["warned"] = True
+                warnings.warn(f"copy_generated_coordinates_to_input: {why}; this call runs upstream's token loop", stacklevel=2)
+            return upstream(generated_atom_array, input_atom_array)
 
     copy_generated_coordinates_to_input.__wrapped__ = upstream  # type: ignore[attr-defined]
     return copy_generated_coordinates_to_input
