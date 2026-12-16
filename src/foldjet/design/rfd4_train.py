@@ -934,8 +934,6 @@ def arguments(
         *placement,
         "log.log_wandb=false",
         "nn.use_torch_compile=false",
-        # forked workers inherit the data patches of rfd4_data (upstream's default, spawn, drops them)
-        "dataloaders.multiprocessing_context=fork",
         # batches in the sampler's order: with ``in_order=false`` the arrival order of the workers changes the batch sequence between runs
         "dataloaders.train.dataloader_params.in_order=true",
         *overrides,
