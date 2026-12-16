@@ -1218,3 +1218,110 @@ the MSA row attention, 0.25 shared row-wise on each of the four pair operations,
 checked numerically: two implementations cannot draw the same masks, so there is nothing to compare sample for sample.
 Recycling beyond the first pass, the other four parameter sets, bfloat16, and speed are all unmeasured; this round was
 about the forward and the gradient being right, not fast.
+
+## The native structure core in the design commands
+
+Every design command reads and writes structures on FoldJet's own C++ core (`foldjet.structure`: `libfjstruct_*` for the
+readers, writers, CCD and serialisers; `libfjgeom_*` for cell lists, neighbour queries, SASA and hydrogen bonds), not on
+gemmi, biotite or atomworks. The packages those names belong to are not imported in the default path: upstream code that
+imports them by name (`import biotite...`, `import gemmi`, `atomworks...`) gets FoldJet's stand-in modules, registered
+before the first upstream import (`structure.aw_compat` for RFD4, `structure.px_compat` for PXDesign,
+`structure.bg_compat` for BoltzGen; BoltzGen's `generation/spec.py` row registers `bg_compat` through its `imports=`
+hook). The prediction side uses the same core: `foldjet.data.featurise.cif.parse` / `write` are the native
+`structure.cifdict.parse` / `write`, with no opt-in flag; the Python implementations stay as `parse_python` /
+`write_python` for tests.
+
+* **There is no silent fall-back.** `FOLDJET_NATIVE_IO=0` is the one switch that leaves the stand-ins and runs upstream's
+  own packages (a debugging aid, they must be installed); `FOLDJET_COPY_FALLBACK=1` makes the token-wise coordinate copy
+  (`aw_copy`) run upstream's loop. One input the native copy does not support (`CopyNotSupported`, e.g. a SAM pocket
+  whose annotations are partly constant) runs upstream's token loop for that call only and warns once; it is slower
+  (about 140 ms per design) and gives the same coordinates.
+* **Where the libraries come from.** `bash src/foldjet/structure/_native/build.sh` (inside a CPU job) builds, for each CPU
+  level (`x86-64`, `x86-64-v3`), the two libraries, `MANIFEST.json` (sha256, size, flags, compiler, source digest) and runs
+  `check_portable.sh` (glibc <= 2.28). The loader picks the best level the CPU supports. A platform wheel carries them
+  (`hatch_build.py` refuses a wheel whose MANIFEST does not match the files).
+* **Checked.** Against the upstream implementations on corpora of real structures: the RFD4 writer on 199 PDB arrays
+  (199 equal, 0 mismatches, 5 reference errors), a second corpus (69 equal, 5 mismatches, 20 reference errors), PXDesign
+  and BoltzGen CIF text byte-identical to the originals on the runs checked, and the SAM end-to-end run twice with
+  byte-identical CIFs and no real `biotite` / `gemmi` / `atomworks` module loaded (a guard in the smoke test).
+
+### A deterministic CIF header
+
+`_entry.date` and `_entry.time` of every CIF FoldJet writes are the constants `1970-01-01` and `00:00:00`
+(`ENTRY_DATE` / `ENTRY_TIME` in `structure/cif_out.py`; the prediction writer takes the same). A wall-clock header made
+two runs of the same seed differ in one line of every file, which defeats the seed contract below. Nothing reads these
+fields as a creation time.
+
+## One seed module, and what sample `i` is a function of
+
+All seed handling in `foldjet.design` goes through `foldjet.utils.seed` (the module the prediction side uses too; there is
+no `foldjet.design.seeding`). A scan test (`tests/design/test_seed_single_module.py`) fails on a direct `manual_seed`,
+`default_rng(`, `RandomState(`, `torch.Generator(` and so on in a design source file. The API is `derive(seed, *keys)`
+(SHA-256 of the typed key path), `seed_all`, `seed_context`, `sample_generator`, `sample_noise`, `sample_gumbel` and
+`rng_scope`.
+
+The contract (full text, streams, measured grades: [DESIGN_SEED.md](DESIGN_SEED.md)): **sample `i` of a run is a function
+of `(seed, i)` and the inputs, not of how many samples the run asked for or how they are batched.** Noise rows, the
+featuriser's numpy draws (per dataset item), decoding orders and amino-acid draws all come from `derive(seed, "sample", i,
+...)`; MPNN's `sample` takes `--seed` and gives the same sequence for the same backbone whatever the batch size is.
+
+**The one exception is BoltzGen's schedule.** Upstream defines `step_scale_schedule`, `noise_scale_schedule` and the
+checkpoint split as fractions of the item count, so item `i` of a 20-design run meets a different step scale than item `i`
+of a 30-design run. That is kept as upstream defines it. With one checkpoint and fixed `--step_scale` / `--noise_scale`
+the schedules are constant and design `i` is byte-identical for any number of designs (20 vs 30: 0 of 20 CIFs differ).
+
+## BoltzGen on the engine: fp32 pair stream, bf16 for training
+
+Upstream BoltzGen runs the Pairformer's single track in fp32 and keeps the pair's residual in fp32 while its kernels
+compute in bf16. The glue (`design/boltzgen.py`, `_prepare`) hands the engine blocks the same layout where the engine can
+run it:
+
+| call | pair | single | why |
+|---|---|---|---|
+| inference, H100 kernel backend (default) | fp32 residual stream (bf16 update-only kernels, fp32 adds, fp32 Transition) | fp32 | a bf16 pair costs 5-6x upstream's error on the real trunk; a bf16 single costs 15x on the confidence heads' input |
+| training or a grad-enabled call | bf16 | fp32 | the engine's fp32 pair stream has no backward (`BackendUnsupported` otherwise) |
+| `pytorch` backend, other cards | the call's own dtype | fp32 | |
+
+`FOLDJET_BOLTZGEN_SINGLE=bf16` opts both tracks out (bf16 pair and single). The part that moves the denoiser step
+(`diffusion`) is off by default (`FOLDJET_ON=diffusion` or `parts=[..., "diffusion"]` turn it on): with a bf16 residual
+stream its structures came out about 7x less accurate than upstream's, and the fp32-stream variant is slower than
+upstream's own step. The confidence Pairformer (`confidence`) is likewise opt-in. Mask checks: the outer-product test of a
+pair mask is a host synchronisation, so the connected stacks note the disagreement on the device and raise it once when
+the connection ends (`connector.check_masks`); nothing reads it inside a CUDA graph capture.
+
+## PXDesign-d training
+
+`foldjet design train --model pxdesign --data DIR` trains PXDesign's diffusion module on the engine (the upstream
+loss, one GPU; `--data` is a set built by `design pxdesign-build-data` from CIF files or by `pxdesign-smoke-data` for a
+smoke test). The recipe is the paper's (lr 5e-4, diffusion batch 8, crop 640, distogram heads, sigma < 4 mask).
+
+* **Shape buckets.** Tokens are padded to the next multiple of 64 strictly above the real count and atoms to a fixed
+  capacity of 8 per bucketed token (`design/pxdesign_pad.py`); padding atoms belong to the last (padding) token and every
+  reduction over atoms or tokens is weighted by a mask that is 0 on padding (augmentation centre, rigid alignment, MSE,
+  smooth LDDT, distogram), so a padded example is the same example. An example with more atoms than the capacity is left
+  out and counted by the loader. A run therefore holds a handful of CUDA graphs instead of one per example; the per-example
+  `label_dict` metadata is dropped so a bucket is one graph shape.
+* **Capturable step.** GPU-drawn augmentation, a weighted rigid alignment by Horn's quaternion (no SVD), a distogram by
+  precomputed index, a capture-safe `scatter_sum` and optional per-block activation checkpointing (upstream's
+  `blocks_per_ckpt=1`) keep the micro-step free of host reads; the loader pads in its workers (3 by default) and the loop
+  prefetches batches to the card.
+* Seeds come from `foldjet.utils.seed` only.
+
+## CUDA graph rules for the design models
+
+1. **Every capture site runs under `foldjet.models.execution.own_cublas_workspace()`.** torch keeps one cuBLAS workspace
+   per (handle, stream) and the first capture on a shared capture stream allocates it from that graph's private pool;
+   when that graph is evicted and its pool freed, every later graph still reads and writes the block (non-finite
+   coordinates, or a segmentation fault in `cuGraphLaunch`). The context manager clears the workspaces before and after
+   the capture so each graph owns its own. One wrapper per site; `_Graphed._capture` of BoltzGen, the structure and trunk
+   graphs of BoltzGen training, the recycle graphs and the sampler graphs all use it.
+2. **A stack is wrapped by at most one graph.** BoltzGen training's recycle graphs (`DEFAULT_GRAPHS`) cover the pair
+   stack only (`pairformer_module`); the MSA, token-distance and template stacks are replayed by `connect_hoisted`'s
+   tensor-body graphs, and wrapping them a second time crashed (illegal memory access). Anything that turns a stack's
+   graph on has to check who already owns it; the BoltzGen training loop smoke (10 steps, graph captures and replays
+   counted per stack) is the check.
+3. **A capture does not sync the host.** Checks that would read the device (mask comparisons, finiteness) are skipped while
+   `torch.cuda.is_current_stream_capturing()` (`connector._capturing()`, safe on a host without a device) and deferred to a
+   device flag read when the run ends.
+4. **A graph's inputs are static tensors copied into before each replay**; a stack keeps at most `MAX_GRAPHS` captured shapes
+   and only captures a shape that has come round often enough to pay for the capture.
