@@ -497,8 +497,9 @@ class GraphedNoGrad:
 
             # the optimizer changes the weights between replays: a capture is never served the eager forms
             # (``mutable_weights``), it repacks the current weights at every replay
+            warmups = 1 if self.captures else 3
             with _capture.mutable_weights(), torch.cuda.stream(self.stream), torch.no_grad(), ac():
-                for _ in range(3):
+                for _ in range(warmups):
                     self.original(*static_args, **static_kwargs)
             torch.cuda.current_stream().wait_stream(self.stream)
             torch.cuda.synchronize()
@@ -739,7 +740,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                 state["graph"] = self.stack.enter_context(graph_structure(module))
 
         def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
-            if graph and BUCKET_ATOMS:
+            if graph and BUCKET_ATOMS and not batch.pop("_fj_bucketed", False):
                 bucket_atoms(batch, BUCKET_ATOMS)
 
         def on_train_start(self, trainer, module) -> None:  # noqa: ANN001
@@ -784,6 +785,88 @@ def instantiate(cfg: Any) -> Any:  # noqa: ANN401
         annotations["filters"] = old
 
 
+@contextlib.contextmanager
+def _fast_boltz_norms() -> Iterator[None]:
+    """Replace ``Boltz.gradient_norm`` and ``parameter_norm`` with fused ``_foreach_norm``."""
+    import torch
+    from boltzgen.model.models.boltz import Boltz
+
+    orig_grad = Boltz.gradient_norm
+    orig_param = Boltz.parameter_norm
+
+    def gradient_norm(self, module):  # noqa: ANN001, ANN202
+        grads = [
+            p.grad.detach()
+            for p in module.parameters()
+            if p.requires_grad and p.grad is not None
+        ]
+        if not grads:
+            return torch.tensor(0.0, device=self.device)
+        norms = torch._foreach_norm(grads)  # noqa: SLF001
+        return torch.stack(norms).square().sum().sqrt()
+
+    def parameter_norm(self, module):  # noqa: ANN001, ANN202
+        params = [p.detach() for p in module.parameters() if p.requires_grad]
+        if not params:
+            return torch.tensor(0.0, device=self.device)
+        norms = torch._foreach_norm(params)  # noqa: SLF001
+        return torch.stack(norms).square().sum().sqrt()
+
+    Boltz.gradient_norm = gradient_norm
+    Boltz.parameter_norm = parameter_norm
+    try:
+        yield
+    finally:
+        Boltz.gradient_norm = orig_grad
+        Boltz.parameter_norm = orig_param
+
+
+@contextlib.contextmanager
+def _fast_training_loader(*, graph: bool) -> Iterator[None]:
+    """Configure BoltzGen's training DataLoader with fork/unpinned/file_system and side-stream H2D."""
+    import torch
+    from boltzgen.task.train.data import TrainingDataModule
+
+    from foldjet.design import dataloader as _dl
+
+    orig_loader = TrainingDataModule.train_dataloader
+    orig_transfer = TrainingDataModule.transfer_batch_to_device
+
+    def train_dataloader(self):  # noqa: ANN001, ANN202
+        loader = orig_loader(self)
+        _dl.configure_loader(loader, fork=True, unpinned=True, prefetch_factor=4)
+        if getattr(loader, "num_workers", 0):
+            loader.persistent_workers = True
+        if not torch.cuda.is_available():
+            return loader
+        device = torch.device("cuda", torch.cuda.current_device())
+        bucket = get_config().design.boltzgen.bucket_atoms if graph else 0
+
+        def move_and_bucket(batch: dict) -> dict:
+            moved = orig_transfer(self, batch, device, 0)
+            if bucket and "atom_pad_mask" in moved:
+                bucket_atoms(moved, bucket)
+                moved["_fj_bucketed"] = True
+            moved["_fj_on_device"] = True
+            return moved
+
+        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2)
+
+    def transfer_batch_to_device(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+        if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
+            return batch
+        return orig_transfer(self, batch, device, dataloader_idx)
+
+    TrainingDataModule.train_dataloader = train_dataloader
+    TrainingDataModule.transfer_batch_to_device = transfer_batch_to_device
+    try:
+        with _dl.file_system_sharing():
+            yield
+    finally:
+        TrainingDataModule.train_dataloader = orig_loader
+        TrainingDataModule.transfer_batch_to_device = orig_transfer
+
+
 def train(  # noqa: PLR0913
     cfg: Any,  # noqa: ANN401
     *,
@@ -798,6 +881,7 @@ def train(  # noqa: PLR0913
     """Run upstream's ``Training`` task for ``cfg``; returns what the step timer saw."""
     import torch
 
+    from foldjet.design import dataloader as _dl  # noqa: PLC0415
     from foldjet.utils import seed as _seed  # noqa: PLC0415
 
     _seed.seed_everything(seed, deterministic=False)
@@ -814,7 +898,12 @@ def train(  # noqa: PLR0913
     task.trainer = trainer
     torch.cuda.reset_peak_memory_stats()
     started = time.perf_counter()
-    task.run(cfg)
+    with contextlib.ExitStack() as stack:
+        if fast:
+            stack.enter_context(_dl.deferred_lightning_logging())
+            stack.enter_context(_fast_boltz_norms())
+            stack.enter_context(_fast_training_loader(graph=graph))
+        task.run(cfg)
     total = time.perf_counter() - started
     summary = timer.summary()
     runner = state.get("graph")

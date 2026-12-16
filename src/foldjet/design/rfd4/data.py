@@ -292,6 +292,245 @@ def _cached_parse(resolve: Callable) -> Callable:
     return resolve_parse_config
 
 
+_CCD_WARMED = False
+_STANDARD_AA_3 = (
+    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+    "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+)
+
+
+def _prewarm_biotite_ccd() -> None:
+    """Pre-populate Biotite & AtomWorks CCD caches before forking workers.
+
+    Without pre-warming in the parent, every forked worker linearly scans
+    Biotite's bundled CCD table (~350 ms/worker across 6 workers) on its first
+    few examples. Forked children inherit the warmed caches copy-on-write.
+    """
+    global _CCD_WARMED  # noqa: PLW0603
+    if _CCD_WARMED:
+        return
+    try:
+        from atomworks.ml.utils import annotator as aw_annotator
+        from biotite.structure.info import ccd as bt_ccd
+    except ImportError:
+        return
+    with contextlib.suppress(Exception):
+        bt_ccd._residue_index()  # noqa: SLF001
+        get_stereo = getattr(aw_annotator, "_get_stereochemistry_for_ccd_code", None)
+        if get_stereo is not None:
+            for code in _STANDARD_AA_3:
+                get_stereo(code)
+    _CCD_WARMED = True
+
+
+def _fast_deepcopy_for_unindexing(orig_deepcopy: Callable) -> Callable:
+    """Use native ``AtomArray.copy()`` instead of Python ``copy.deepcopy``."""
+
+    def fast_deepcopy(obj, memo=None):  # noqa: ANN001, ANN202
+        if memo is None and hasattr(obj, "coord") and hasattr(obj, "copy") and hasattr(obj, "array_length"):
+            return obj.copy()
+        return orig_deepcopy(obj, memo)
+
+    return fast_deepcopy
+
+
+def _dedup_chirality_pack(orig_pack: Callable, chirality_mod: object) -> Callable:
+    """Avoid running ``identify_stereogenic_centers`` twice per ``_pack_chirality_frames`` call.
+
+    Upstream calls ``identify_stereogenic_centers(atom_array)`` once directly for
+    tetrahedral vertices and a second time inside ``_iter_idealized_chiral_features``
+    on the exact same ``atom_array``.
+    """
+    orig_identify = chirality_mod.identify_stereogenic_centers  # type: ignore[attr-defined]
+    active: list[tuple[int, int, list] | None] = [None]
+
+    def cached_identify(atom_array):  # noqa: ANN001, ANN202
+        slot = active[0]
+        key = (id(atom_array), atom_array.array_length())
+        if slot is not None and slot[0] == key[0] and slot[1] == key[1]:
+            return slot[2]
+        result = list(orig_identify(atom_array))
+        if slot is not None:
+            active[0] = (key[0], key[1], result)
+        return result
+
+    def wrapped_pack(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        prev = active[0]
+        active[0] = (-1, -1, [])
+        try:
+            return orig_pack(*args, **kwargs)
+        finally:
+            active[0] = prev
+
+    return cached_identify, wrapped_pack
+
+
+def _fast_seq_prob_check(invariants_mod: object) -> Callable:
+    """``check_sequence_probability_conditioning_violations`` without 56x ``get_residue_starts``."""
+    as_aap = invariants_mod.as_atom_array_plus  # type: ignore[attr-defined]
+    get_starts = invariants_mod.get_residue_starts  # type: ignore[attr-defined]
+    seq_conds = invariants_mod.SEQUENCE_PROBABILITY_CONDITIONS  # type: ignore[attr-defined]
+    c_seq = invariants_mod.C_SEQ  # type: ignore[attr-defined]
+    violation_cls = invariants_mod.InvariantViolation  # type: ignore[attr-defined]
+    ensure_ann = invariants_mod.ensure_annotations  # type: ignore[attr-defined]
+    std_aa = invariants_mod.STANDARD_AA  # type: ignore[attr-defined]
+    std_rna = invariants_mod.STANDARD_RNA  # type: ignore[attr-defined]
+    std_dna = invariants_mod.STANDARD_DNA  # type: ignore[attr-defined]
+    std_poly = list(invariants_mod.STANDARD_POLYMER_RESIDUES)  # type: ignore[attr-defined]
+
+    def check(aa):  # noqa: ANN001, ANN202, C901, PLR0912, PLR0915
+        aap = as_aap(aa)
+        bounds = get_starts(aap, add_exclusive_stop=True)
+        residue_starts = bounds[:-1]
+        lengths = np.diff(bounds)
+        n_residues = len(residue_starts)
+        probabilities = np.zeros((n_residues, len(seq_conds)), dtype=np.float32)
+        specified = np.zeros_like(probabilities, dtype=bool)
+        violations: list = []
+
+        for channel, condition in enumerate(seq_conds):
+            if not condition.has_annotation(aap):
+                continue
+            atom_probabilities = condition.annotation(aap, default="raise")
+            atom_mask = condition.mask(aap, default="raise")
+            res_mask = atom_mask[residue_starts]
+            expected_mask = np.repeat(res_mask, lengths)
+            if (atom_mask != expected_mask).any():
+                n_nonuniform_masks = int(
+                    np.logical_or.reduceat(atom_mask != expected_mask, residue_starts).sum()
+                )
+                violations.append(
+                    violation_cls(
+                        check="sequence_probability_nonuniform_residue_mask",
+                        message=f"{condition.name} has a nonuniform mask in {n_nonuniform_masks} residue(s)",
+                        count=n_nonuniform_masks,
+                    )
+                )
+            res_prob = atom_probabilities[residue_starts]
+            expected_values = np.repeat(res_prob, lengths)
+            inconsistent = atom_mask & ~np.isclose(atom_probabilities, expected_values, equal_nan=True)
+            if inconsistent.any():
+                n_nonuniform_values = int(np.maximum.reduceat(inconsistent, residue_starts).sum())
+                violations.append(
+                    violation_cls(
+                        check="sequence_probability_nonuniform_residue_value",
+                        message=f"{condition.name} has nonuniform values in {n_nonuniform_values} residue(s)",
+                        count=n_nonuniform_values,
+                    )
+                )
+            probabilities[:, channel] = res_prob
+            specified[:, channel] = res_mask
+
+        seq_conditioned = c_seq.mask(aap, default="generate")[residue_starts]
+        if not specified.any() and not seq_conditioned.any():
+            return violations
+
+        finite = np.isfinite(probabilities)
+        n_nonfinite = int((specified & ~finite).sum())
+        if n_nonfinite:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_nonfinite",
+                    message=f"{n_nonfinite} specified sequence probability value(s) are not finite",
+                    count=n_nonfinite,
+                )
+            )
+        out_of_range = specified & finite & ((probabilities < 0.0) | (probabilities > 1.0))
+        n_out_of_range = int(out_of_range.sum())
+        if n_out_of_range:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_out_of_range",
+                    message=f"{n_out_of_range} specified sequence probability value(s) fall outside [0, 1]",
+                    count=n_out_of_range,
+                )
+            )
+        ensure_ann(
+            aap,
+            "is_standard_unknown_or_masked_aa",
+            "is_standard_unknown_or_masked_rna",
+            "is_standard_unknown_or_masked_dna",
+        )
+        compatibility_by_token = {
+            token: residue_mask
+            for tokens, residue_mask in (
+                (std_aa, aap.is_standard_unknown_or_masked_aa[residue_starts]),
+                (std_rna, aap.is_standard_unknown_or_masked_rna[residue_starts]),
+                (std_dna, aap.is_standard_unknown_or_masked_dna[residue_starts]),
+            )
+            for token in tokens
+        }
+        compatible = np.column_stack(
+            [compatibility_by_token[condition.token_name] for condition in seq_conds]
+        )
+        wrong_token_type = specified & finite & (probabilities > 0.0) & ~compatible
+        n_wrong_token_type = int(wrong_token_type.sum())
+        if n_wrong_token_type:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_wrong_token_type",
+                    message=(
+                        f"{n_wrong_token_type} positive sequence probability value(s) target identities "
+                        "from a different polymer type"
+                    ),
+                    count=n_wrong_token_type,
+                )
+            )
+        specified_mass = np.where(specified & finite, probabilities, 0.0).sum(axis=-1)
+        exceeds_one = specified_mass > 1.0 + 1e-6
+        n_exceeds_one = int(exceeds_one.sum())
+        if n_exceeds_one:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_sum_exceeds_one",
+                    message=f"specified sequence probabilities sum above 1 on {n_exceeds_one} residue(s)",
+                    count=n_exceeds_one,
+                )
+            )
+        fully_specified = compatible.any(axis=-1) & (specified | ~compatible).all(axis=-1)
+        sequence_targets = c_seq.annotation(aap, default="generate")[residue_starts]
+        noncanonical_exact = seq_conditioned & ~np.isin(sequence_targets, std_poly)
+        missing_mass = fully_specified & ~noncanonical_exact & (specified_mass < 1.0 - 1e-6)
+        n_missing_mass = int(missing_mass.sum())
+        if n_missing_mass:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_sum_below_one",
+                    message=f"fully specified sequence probabilities sum below 1 on {n_missing_mass} residue(s)",
+                    count=n_missing_mass,
+                )
+            )
+        incomplete = seq_conditioned & ~specified.all(axis=-1)
+        n_incomplete = int(incomplete.sum())
+        if n_incomplete:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_incomplete_for_c_seq",
+                    message=(
+                        f"{n_incomplete} C_SEQ-conditioned residue(s) do not have all canonical-polymer "
+                        "probabilities explicitly specified"
+                    ),
+                    count=n_incomplete,
+                )
+            )
+        expected = np.zeros_like(probabilities)
+        for channel, condition in enumerate(seq_conds):
+            expected[:, channel] = sequence_targets == condition.token_name
+        conflicts = seq_conditioned[:, None] & specified & ~np.isclose(probabilities, expected)
+        n_conflicting = int(conflicts.any(axis=-1).sum())
+        if n_conflicting:
+            violations.append(
+                violation_cls(
+                    check="sequence_probability_conflicts_with_c_seq",
+                    message=f"{n_conflicting} residue(s) have sequence probabilities that conflict with C_SEQ",
+                    count=n_conflicting,
+                )
+            )
+        return violations
+
+    return check
+
+
 @contextlib.contextmanager
 def fast_data_pipeline() -> Iterator[None]:
     """Upstream's training data with the two replacements of the module docstring.
@@ -319,6 +558,60 @@ def fast_data_pipeline() -> Iterator[None]:
         invariants.apply_segment_wise = _fast_segment_wise(
             invariants.apply_segment_wise, invariants._segment_has_one_value  # noqa: SLF001
         )
+    if invariants is not None and hasattr(
+        invariants, "check_sequence_probability_conditioning_violations"
+    ):
+        restore.append(
+            (
+                invariants,
+                "check_sequence_probability_conditioning_violations",
+                invariants.check_sequence_probability_conditioning_violations,
+            )
+        )
+        invariants.check_sequence_probability_conditioning_violations = _fast_seq_prob_check(
+            invariants
+        )
+    try:
+        from rfproteina.transforms import chirality_feature
+    except ImportError:
+        chirality_feature = None
+    if chirality_feature is not None and hasattr(
+        chirality_feature, "_pack_chirality_frames"
+    ):
+        cached_id, wrapped_pack = _dedup_chirality_pack(
+            chirality_feature._pack_chirality_frames, chirality_feature  # noqa: SLF001
+        )
+        restore.append(
+            (
+                chirality_feature,
+                "identify_stereogenic_centers",
+                chirality_feature.identify_stereogenic_centers,
+            )
+        )
+        restore.append(
+            (
+                chirality_feature,
+                "_pack_chirality_frames",
+                chirality_feature._pack_chirality_frames,  # noqa: SLF001
+            )
+        )
+        chirality_feature.identify_stereogenic_centers = cached_id
+        chirality_feature._pack_chirality_frames = wrapped_pack  # noqa: SLF001
+    try:
+        from rfproteina.transforms import unindexing
+    except ImportError:
+        unindexing = None
+    if unindexing is not None and hasattr(unindexing, "copy"):
+        import types
+
+        fake_copy = types.SimpleNamespace(
+            deepcopy=_fast_deepcopy_for_unindexing(unindexing.copy.deepcopy)
+        )
+        restore.append((unindexing, "copy", unindexing.copy))
+        unindexing.copy = fake_copy
+    _prewarm_biotite_ccd()
+    from foldjet.design import dataloader as _dl
+
     if rfd4_cfg.parse_cache:
         try:
             from atomworks.ml.datasets.loaders import cif
@@ -351,7 +644,8 @@ def fast_data_pipeline() -> Iterator[None]:
             print(f"EXAMPLE CACHE on: {cache}", flush=True)  # noqa: T201
             wrapper.__getitem__ = _cached_examples(cache, max(1, rfd4_cfg.example_variants))
     try:
-        yield
+        with _dl.file_system_sharing():
+            yield
     finally:
         for owner, name, value in reversed(restore):
             setattr(owner, name, value)

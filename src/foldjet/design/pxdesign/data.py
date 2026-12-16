@@ -308,12 +308,22 @@ def loader(
     root: Path, *, seed: int, epochs: int, workers: int = 3, prefetch: int = 8, limit: int | None = None, pad: bool = False
 ) -> Iterator[tuple[dict, dict]]:
     """``epochs`` passes over the shards through ``workers`` fork workers (``prefetch`` examples ahead each)."""
+    from foldjet.design import dataloader as _dl
+
     data = ShardSet(root, limit, pad=pad)
     order = [i for e in range(epochs) for i in epoch_order(len(data), seed, e)]
-    yield from torch.utils.data.DataLoader(
-        data, batch_size=None, sampler=order, num_workers=workers, prefetch_factor=prefetch if workers else None,
-        pin_memory=False, persistent_workers=False,
+    dl = torch.utils.data.DataLoader(
+        data,
+        batch_size=None,
+        sampler=order,
+        num_workers=workers,
+        prefetch_factor=prefetch if workers else None,
+        pin_memory=False,
+        persistent_workers=False,
     )
+    _dl.configure_loader(dl, fork=True, unpinned=True)
+    with _dl.file_system_sharing():
+        yield from dl
 
 
 def plain_cifs(cif_dir: Path, count: int, scratch: Path, seed: int = 0) -> list[Path]:

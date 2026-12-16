@@ -1961,6 +1961,7 @@ FORK = "fork"
 
 
 _loaders_made = [0]
+_IF_ACTIVE = [False]
 
 
 def _seed_workers(loader: Any) -> None:
@@ -2040,7 +2041,10 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     if workers == "upstream":
         yield
         return
+    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+
     inner = upstream.FromYamlDataModule.predict_dataloader
+    inner_yaml_transfer = upstream.FromYamlDataModule.transfer_batch_to_device
 
     def predict_dataloader(self):  # noqa: ANN001, ANN202
         chosen = None
@@ -2062,13 +2066,23 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             # in the child only, as upstream's spawned worker does it: the mols it
             # sends back keep their properties
             loader.worker_init_fn = upstream._spawn_rdkit_worker_init  # noqa: SLF001
-        if getattr(loader, "num_workers", 0):
-            loader.multiprocessing_context = FORK
-            loader.pin_memory = False  # see UNPINNED
+        _dl.configure_loader(loader, fork=True, unpinned=True)
         _seed_workers(loader)
+        if torch.cuda.is_available() and len(loader) > 1:
+            device = torch.device("cuda", torch.cuda.current_device())
+
+            def move_yaml(batch: dict) -> dict:
+                moved = inner_yaml_transfer(self, batch, device, 0)
+                moved["_fj_on_device"] = True
+                return moved
+
+            return _dl.SideStreamPrefetch(loader, move_yaml, device=device, maxsize=2)
         return loader
 
-    upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
+    def transfer_yaml(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+        if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
+            return batch
+        return inner_yaml_transfer(self, batch, device, dataloader_idx)
 
     # The later steps (inverse folding, the two refolds) read the designs back through
     # ``FromGeneratedDataModule``, whose loader is the same ``spawn`` (4.9 s a step, the
@@ -2079,25 +2093,45 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
 
     inner_generated = generated.FromGeneratedDataModule.predict_dataloader
+    inner_gen_transfer = generated.FromGeneratedDataModule.transfer_batch_to_device
 
     def predict_dataloader_generated(self):  # noqa: ANN001, ANN202
         loader = inner_generated(self)
-        if getattr(loader, "num_workers", 0):
-            loader.multiprocessing_context = FORK
-            loader.pin_memory = False  # see UNPINNED
+        n_items = len(getattr(self, "predict_set", ()))
+        if not getattr(loader, "num_workers", 0) and n_items >= WORKERS_FROM and getattr(self.cfg, "num_workers", 0) > 0:
+            loader.num_workers = min(int(self.cfg.num_workers), 2)
+            loader.prefetch_factor = PREFETCH
+            loader.worker_init_fn = generated._spawn_rdkit_worker_init  # noqa: SLF001
+        _dl.configure_loader(loader, fork=True, unpinned=True)
         _seed_workers(loader)
+        if not _IF_ACTIVE[0] and torch.cuda.is_available() and n_items > 1:
+            device = torch.device("cuda", torch.cuda.current_device())
+
+            def move_gen(batch: dict) -> dict:
+                moved = inner_gen_transfer(self, batch, device, 0)
+                moved["_fj_on_device"] = True
+                return moved
+
+            return _dl.SideStreamPrefetch(loader, move_gen, device=device, maxsize=2)
         return loader
 
-    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+    def transfer_generated(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+        if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
+            return batch
+        return inner_gen_transfer(self, batch, device, dataloader_idx)
 
     upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
+    upstream.FromYamlDataModule.transfer_batch_to_device = transfer_yaml
     generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader_generated
+    generated.FromGeneratedDataModule.transfer_batch_to_device = transfer_generated
     try:
         with _dl.file_system_sharing():
             yield
     finally:
         upstream.FromYamlDataModule.predict_dataloader = inner
+        upstream.FromYamlDataModule.transfer_batch_to_device = inner_yaml_transfer
         generated.FromGeneratedDataModule.predict_dataloader = inner_generated
+        generated.FromGeneratedDataModule.transfer_batch_to_device = inner_gen_transfer
 
 
 #: What the first design step imports from inside itself, in the order it needs them.
@@ -3019,10 +3053,12 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
     def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
         _if_next[0] = 0
         active["on"] = True
+        _IF_ACTIVE[0] = True
         try:
             return run(self, *args, **kwargs)
         finally:
             active["on"] = False
+            _IF_ACTIVE[0] = False
 
     def predict_dataloader(self):  # noqa: ANN001, ANN202
         loader = inner_loader(self)

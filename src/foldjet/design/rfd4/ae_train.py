@@ -149,10 +149,44 @@ def _group_statistics(upstream, batch: dict, mask: torch.Tensor, token_metrics: 
     }
 
 
-def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
-    """What ``log_token_type_metrics`` logs, from :func:`_group_statistics`."""
+def _flush_group_logs(model) -> None:  # noqa: ANN001
+    """Flush any pending async group-metric D2H transfers and log them."""
+    pending = model.__dict__.get("_foldjet_pending_groups")
+    if not pending:
+        return
     from rfproteina.partial_autoencoder import autoencoder
 
+    structure = {"l1": ("struct_l1",), "l2": ("struct_l2",), "l12": ("struct_l1", "struct_l2")}
+    objective = ("kl_w", "ce_seq", "atom_presence_bce", *structure[model.cfg_ae.loss.struct.type])
+    while pending:
+        host, done, n_rows, n_groups, keys = pending.pop(0)
+        if done is not None:
+            done.synchronize()
+        n_metrics = n_rows * n_groups
+        sums = host[:n_metrics].reshape(n_rows, n_groups)
+        tokens = host[n_metrics : n_metrics + n_groups]
+        rmsd = host[n_metrics + n_groups : n_metrics + 2 * n_groups]
+        occupied = host[n_metrics + 2 * n_groups :]
+        for index, name in enumerate((*autoencoder.VALIDATION_RESIDUE_GROUPS, "other")):
+            if not tokens[index]:
+                continue
+            scalars = {key: float(sums[i, index] / tokens[index]) for i, key in enumerate(keys)}
+            if occupied[index]:
+                scalars["rmsd_no_align_a37_ang"] = float(rmsd[index] / occupied[index])
+            scalars["token_count"] = float(tokens[index])
+            scalars["loss"] = sum(scalars[key] for key in objective)
+            for key, value in scalars.items():
+                model.log(
+                    f"train_by_token_type/{name}/{key}",
+                    value,
+                    on_step=True,
+                    on_epoch=False,
+                    sync_dist=False,
+                )
+
+
+def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
+    """What ``log_token_type_metrics`` logs, deferred one interval so the GPU never stalls."""
     metrics = groups["metrics"]
     n_rows, n_groups = metrics.shape
     packed = torch.cat(
@@ -162,26 +196,21 @@ def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
             groups["rmsd"].float().reshape(-1),
             groups["occupied"].float().reshape(-1),
         ]
-    ).cpu()
-    n_metrics = n_rows * n_groups
-    sums = packed[:n_metrics].reshape(n_rows, n_groups)
-    tokens = packed[n_metrics : n_metrics + n_groups]
-    rmsd = packed[n_metrics + n_groups : n_metrics + 2 * n_groups]
-    occupied = packed[n_metrics + 2 * n_groups :]
-    structure = {"l1": ("struct_l1",), "l2": ("struct_l2",), "l12": ("struct_l1", "struct_l2")}
-    objective = ("kl_w", "ce_seq", "atom_presence_bce", *structure[model.cfg_ae.loss.struct.type])
-    for index, name in enumerate((*autoencoder.VALIDATION_RESIDUE_GROUPS, "other")):
-        if not tokens[index]:
-            continue
-        scalars = {key: float(sums[i, index] / tokens[index]) for i, key in enumerate(keys)}
-        if occupied[index]:
-            scalars["rmsd_no_align_a37_ang"] = float(rmsd[index] / occupied[index])
-        scalars["token_count"] = float(tokens[index])
-        scalars["loss"] = sum(scalars[key] for key in objective)
-        for key, value in scalars.items():
-            model.log(
-                f"train_by_token_type/{name}/{key}", value, on_step=True, on_epoch=False, sync_dist=False
-            )
+    )
+    _flush_group_logs(model)
+    if packed.is_cuda:
+        host = torch.empty(packed.numel(), dtype=torch.float32, pin_memory=True)
+        host.copy_(packed, non_blocking=True)
+        done = torch.cuda.Event()
+        done.record()
+        model.__dict__.setdefault("_foldjet_pending_groups", []).append(
+            (host, done, n_rows, n_groups, list(keys))
+        )
+    else:
+        model.__dict__.setdefault("_foldjet_pending_groups", []).append(
+            (packed.cpu(), None, n_rows, n_groups, list(keys))
+        )
+        _flush_group_logs(model)
 
 
 def _log_scalars(
@@ -378,6 +407,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
     epoch_end = getattr(AutoEncoder, "on_train_epoch_end", None)
 
     def on_train_epoch_end(self) -> None:  # noqa: ANN001
+        _flush_group_logs(self)
         if epoch_end is not None:
             epoch_end(self)
         _log_epoch_sums(self)
@@ -430,6 +460,7 @@ def arguments(
         "nn_ae.use_torch_compile=false",
         "opt.dist_strategy=auto",
         "dataloaders.multiprocessing_context=fork",
+        "dataloaders.train.dataloader_params.pin_memory=false",
         # batches in the sampler's order: with ``in_order=false`` the arrival order of the workers changes the batch sequence between runs
         "dataloaders.train.dataloader_params.in_order=true",
         *overrides,

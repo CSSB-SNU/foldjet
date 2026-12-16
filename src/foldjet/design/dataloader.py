@@ -15,14 +15,17 @@ instances with the same capture-safe, low-overhead invariants:
 from __future__ import annotations
 
 import contextlib
+import queue as _queue
+import threading
 from typing import TYPE_CHECKING, Any
 
+import torch
 import torch.multiprocessing as mp
 
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
 #: Fork start method for DataLoader workers.
 FORK_CONTEXT = "fork"
@@ -92,3 +95,231 @@ def unpinned_loader_factory(inner: Callable[..., Any]) -> Callable[..., Any]:
         return inner(*args, **{**options, "pin_memory": False})
 
     return data_loader
+
+
+def _record_stream_tree(value: Any, stream: torch.cuda.Stream) -> None:
+    if isinstance(value, torch.Tensor):
+        if value.is_cuda:
+            value.record_stream(stream)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _record_stream_tree(item, stream)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _record_stream_tree(item, stream)
+
+
+class SideStreamPrefetch:
+    """Capture-safe batch prefetcher: CPU pull thread + main-thread side-stream H2D.
+
+    A background thread pulls CPU batches from ``source`` (overlapping DataLoader
+    IPC/unpickling with GPU compute without making any CUDA calls from the
+    background thread). The main thread enqueues ``transfer_fn`` on a dedicated
+    CUDA side stream one batch ahead, so H2D transfer overlaps with GPU kernels
+    on the main stream and can never race with ``capture_graph()``.
+    """
+
+    def __init__(
+        self,
+        source: Iterable[Any],
+        transfer_fn: Callable[[Any], Any],
+        *,
+        device: torch.device | None = None,
+        maxsize: int = 2,
+    ) -> None:
+        self._source = source
+        self._transfer_fn = transfer_fn
+        self._device = device or torch.device("cuda", torch.cuda.current_device())
+        self._maxsize = max(1, int(maxsize))
+
+    def __len__(self) -> int:
+        return len(self._source)  # type: ignore[arg-type]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._source, name)
+
+    def __iter__(self) -> Iterator[Any]:  # noqa: C901
+        cpu_ready: _queue.Queue[Any] = _queue.Queue(maxsize=self._maxsize)
+        stop = threading.Event()
+        end = object()
+
+        def produce() -> None:
+            try:
+                for item in self._source:
+                    if stop.is_set():
+                        return
+                    while not stop.is_set():
+                        try:
+                            cpu_ready.put(item, timeout=0.1)
+                            break
+                        except _queue.Full:
+                            continue
+                cpu_ready.put(end)
+            except BaseException as error:  # noqa: BLE001
+                cpu_ready.put(error)
+
+        thread = threading.Thread(
+            target=produce, daemon=True, name="foldjet-cpu-prefetch"
+        )
+        thread.start()
+        side = torch.cuda.Stream(self._device)
+
+        def pull_next_to_gpu() -> tuple[Any, torch.cuda.Event] | None:
+            got = cpu_ready.get()
+            if got is end:
+                return None
+            if isinstance(got, BaseException):
+                raise got
+            with torch.cuda.stream(side):
+                moved = self._transfer_fn(got)
+                ev = torch.cuda.Event()
+                ev.record(side)
+            return moved, ev
+
+        try:
+            staged = pull_next_to_gpu()
+            while staged is not None:
+                moved, ev = staged
+                main = torch.cuda.current_stream(self._device)
+                main.wait_event(ev)
+                _record_stream_tree(moved, main)
+                staged = pull_next_to_gpu()
+                yield moved
+        finally:
+            stop.set()
+            with contextlib.suppress(_queue.Empty):
+                while True:
+                    cpu_ready.get_nowait()
+            thread.join(timeout=5.0)
+
+
+def _lightning_logger_connectors() -> list[tuple[Any, Any]]:
+    """Return installed ``(_LoggerConnector, apply_to_collection)`` pairs."""
+    found: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+    candidates = (
+        (
+            "lightning.pytorch.trainer.connectors.logger_connector.logger_connector",
+            "lightning.fabric.utilities.apply_func",
+        ),
+        (
+            "pytorch_lightning.trainer.connectors.logger_connector.logger_connector",
+            "lightning_utilities.core.apply_func",
+        ),
+    )
+    for mod_name, apply_mod_name in candidates:
+        try:
+            mod = __import__(mod_name, fromlist=["_LoggerConnector"])
+            apply_mod = __import__(apply_mod_name, fromlist=["apply_to_collection"])
+        except ImportError:
+            continue
+        cls = getattr(mod, "_LoggerConnector", None)
+        apply_fn = getattr(apply_mod, "apply_to_collection", None)
+        if cls is not None and apply_fn is not None and id(cls) not in seen:
+            seen.add(id(cls))
+            found.append((cls, apply_fn))
+    return found
+
+
+@contextlib.contextmanager
+def deferred_lightning_logging() -> Iterator[None]:  # noqa: C901, PLR0915
+    """Defer Lightning's training-step scalar sync by one logging interval.
+
+    Works with both ``lightning.pytorch`` (RFD4) and ``pytorch_lightning``
+    (BoltzGen). Instead of blocking the GPU on every logging step to convert
+    GPU scalar tensors to Python floats, scalars are copied asynchronously to
+    pinned host memory and flushed at the next logging step (and before
+    validation or epoch end).
+    """
+    connectors = _lightning_logger_connectors()
+    if not connectors:
+        yield
+        return
+
+    pending: list[tuple[Any, Any, Any, Any, list[int], Any, Any, Any]] = []
+
+    def flush() -> None:
+        while pending:
+            orig_log, apply_fn, conn, metrics, step, ids, host, done = pending.pop(0)
+            if done is not None:
+                done.synchronize()
+            known = (
+                dict(zip(ids, host.tolist(), strict=True)) if host is not None else {}
+            )
+            scalars = apply_fn(
+                metrics, torch.Tensor, lambda t, k=known: k.get(id(t), t)
+            )
+            orig_log(conn, scalars, step)
+
+    saved: list[tuple[Any, Any, Any]] = []
+    for cls, apply_fn in connectors:
+        log_metrics = cls.log_metrics
+        epoch_metrics = cls.update_train_epoch_metrics
+        saved.append((cls, log_metrics, epoch_metrics))
+
+        def make_deferred(orig_log: Any, apply_f: Any) -> Any:
+            def deferred(self: Any, metrics: Any, step: Any = None) -> None:
+                if not self.trainer.loggers or not metrics:
+                    return
+                if not self.trainer.training:
+                    flush()
+                    orig_log(self, metrics, step)
+                    return
+                metrics = dict(metrics)
+                if step is None:
+                    step_metric = metrics.pop("step", None)
+                    if step_metric is not None:
+                        step = int(step_metric)
+                    else:
+                        metrics.setdefault("epoch", self.trainer.current_epoch)
+                        step = self.trainer.fit_loop.epoch_loop._batches_that_stepped  # noqa: SLF001
+                leaves: list[torch.Tensor] = []
+                apply_f(metrics, torch.Tensor, leaves.append)
+                gpu = [
+                    t
+                    for t in leaves
+                    if t.is_cuda and t.numel() == 1 and t.is_floating_point()
+                ]
+                host = done = None
+                if gpu:
+                    host = torch.empty(len(gpu), dtype=torch.float32, pin_memory=True)
+                    host.copy_(
+                        torch.stack([t.detach().float().reshape(()) for t in gpu]),
+                        non_blocking=True,
+                    )
+                    done = torch.cuda.Event()
+                    done.record()
+                flush()
+                pending.append(
+                    (
+                        orig_log,
+                        apply_f,
+                        self,
+                        metrics,
+                        step,
+                        [id(t) for t in gpu],
+                        host,
+                        done,
+                    )
+                )
+
+            return deferred
+
+        def make_epoch_end(orig_epoch: Any) -> Any:
+            def epoch_end(self: Any) -> None:
+                orig_epoch(self)
+                flush()
+
+            return epoch_end
+
+        cls.log_metrics = make_deferred(log_metrics, apply_fn)
+        cls.update_train_epoch_metrics = make_epoch_end(epoch_metrics)
+
+    try:
+        yield
+    finally:
+        for cls, log_metrics, epoch_metrics in saved:
+            cls.log_metrics = log_metrics
+            cls.update_train_epoch_metrics = epoch_metrics
+        with contextlib.suppress(Exception):
+            flush()

@@ -284,78 +284,11 @@ def _scalars(data):  # noqa: ANN001, ANN202
 
 @contextlib.contextmanager
 def _deferred_logging() -> Iterator[None]:
-    """Lightning's training-step logging, written one logging interval late.
+    """Lightning's training-step logging, written one logging interval late."""
+    from foldjet.design import dataloader as _dl
 
-    Every ``log_every_n_steps`` Lightning turns the logged GPU scalars into floats,
-    which waits for every kernel queued so far; the GPU then idles while the host
-    prepares the next step (an 11-step period took twice as long as the others).
-    Here the scalars go to pinned host memory by an asynchronous copy, and that
-    interval's metrics reach the loggers at the next logging step, under their own
-    step number, when the copy has long finished. Validation logging, and the end
-    of each epoch, write what is pending first; nothing is lost or reordered.
-    """
-    from lightning.fabric.utilities.apply_func import apply_to_collection
-    from lightning.pytorch.trainer.connectors.logger_connector.logger_connector import (
-        _LoggerConnector,
-    )
-
-    log_metrics, epoch_metrics = (
-        _LoggerConnector.log_metrics,
-        _LoggerConnector.update_train_epoch_metrics,
-    )
-    pending: list = []
-
-    def flush() -> None:
-        while pending:
-            connector, metrics, step, ids, host, done = pending.pop(0)
-            if done is not None:
-                done.synchronize()
-            known = dict(zip(ids, host.tolist(), strict=True)) if host is not None else {}
-            scalars = apply_to_collection(
-                metrics, torch.Tensor, lambda t, known=known: known.get(id(t), t)
-            )
-            log_metrics(connector, scalars, step)
-
-    def deferred(self, metrics, step=None) -> None:  # noqa: ANN001
-        if not self.trainer.loggers or not metrics:
-            return
-        if not self.trainer.training:
-            flush()
-            log_metrics(self, metrics, step)
-            return
-        metrics = dict(metrics)
-        if step is None:  # as Lightning resolves it, at this step
-            step_metric = metrics.pop("step", None)
-            if step_metric is not None:
-                step = int(step_metric)
-            else:
-                metrics.setdefault("epoch", self.trainer.current_epoch)
-                step = self.trainer.fit_loop.epoch_loop._batches_that_stepped  # noqa: SLF001
-        leaves: list[torch.Tensor] = []
-        apply_to_collection(metrics, torch.Tensor, leaves.append)
-        gpu = [t for t in leaves if t.is_cuda and t.numel() == 1 and t.is_floating_point()]
-        host = done = None
-        if gpu:
-            host = torch.empty(len(gpu), dtype=torch.float32, pin_memory=True)
-            host.copy_(torch.stack([t.detach().float().reshape(()) for t in gpu]), non_blocking=True)
-            done = torch.cuda.Event()
-            done.record()
-        flush()  # the previous interval's: its copy finished long ago
-        pending.append((self, metrics, step, [id(t) for t in gpu], host, done))
-
-    def epoch_end(self) -> None:  # noqa: ANN001
-        epoch_metrics(self)
-        flush()
-
-    _LoggerConnector.log_metrics = deferred
-    _LoggerConnector.update_train_epoch_metrics = epoch_end
-    try:
+    with _dl.deferred_lightning_logging():
         yield
-    finally:
-        _LoggerConnector.log_metrics = log_metrics
-        _LoggerConnector.update_train_epoch_metrics = epoch_metrics
-        with contextlib.suppress(Exception):  # a run that stopped mid-epoch
-            flush()
 
 
 @contextlib.contextmanager
@@ -953,10 +886,14 @@ def _recomputes_pair_updates(rows: int) -> bool:
     where the 80 GB card the recipe is usually run on is the safe assumption.
     """
     if not torch.cuda.is_available():
-        return True
-    _bind_local_gpu()  # the properties of this process's own card, not of device 0
-    card = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
-    return _FINETUNE_BASE_GIB + _FINETUNE_ROW_GIB * rows > card / 2**30
+        card_gib = 80.0
+    else:
+        _bind_local_gpu()  # the properties of this process's own card, not of device 0
+        card_gib = (
+            torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+            / 2**30
+        )
+    return _FINETUNE_BASE_GIB + _FINETUNE_ROW_GIB * rows > card_gib
 
 
 def _batch_rows(overrides: Sequence[str]) -> int:
