@@ -25,11 +25,11 @@ if TYPE_CHECKING:
 
 #: Hugging Face dataset holding the prebuilt database. Until REVISION, SHA256 and
 #: SIZE are all set, FoldJet builds the database locally from components.cif.
-REPO = "CSSB-SNU/foldjet-ccd"
+REPO = "PSK1123/foldjet-ccd"
 FILENAME = "foldjet-ccd-v2.zst"
-REVISION: str | None = None
-SHA256: str | None = None
-SIZE: int | None = None
+REVISION: str | None = "cbea6652f8b13fc7d18cfc3ffa8fa64ad2f0eb7c"
+SHA256: str | None = "a71127ac7018782d38e8f2ba32e67295143faea6548ce617e3aef1bd75737a08"
+SIZE: int | None = 90858996
 
 #: Window of the stream (2**27 = 128 MiB), the largest zstd decoders accept by default.
 _WINDOW_LOG = 27

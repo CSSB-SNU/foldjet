@@ -28,7 +28,7 @@ and chemical-component sets. New databases are `miniworld.ccd.biomol.v2`; v1 dat
 conjugation features that FoldJet does not read) keep working.
 
 `foldjet ccd download` installs the pinned prebuilt database (Hugging Face dataset
-`CSSB-SNU/foldjet-ccd`, SHA-256 checked). Where none is pinned or it cannot be fetched,
+`PSK1123/foldjet-ccd`, SHA-256 checked). Where none is pinned or it cannot be fetched,
 it downloads the pinned wwPDB `components.cif` and builds the database. From a local
 copy, on a compute node:
 
