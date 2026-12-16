@@ -261,6 +261,15 @@ def engine_pairformer(
     return connector.real(stack, what)
 
 
+def _fp32_tracks(stack: torch.nn.Module, dtype: torch.dtype | None) -> bool:
+    """Whether this call's pair goes to the engine as an fp32 residual stream (the H100 kernel backend's default)."""
+    if dtype is None or os.environ.get("FOLDJET_BOLTZGEN_SINGLE") == "bf16":
+        return False
+    if getattr(stack, "backend", None) != "cuda" or not torch.cuda.is_available():
+        return False
+    return torch.cuda.get_device_capability() == (9, 0)
+
+
 def _prepare(
     stack: torch.nn.Module,
     pair: torch.Tensor,
@@ -285,8 +294,11 @@ def _prepare(
     with upstream's own fp32 single.
     """
     dtype = connector.activation_dtype(stack.backend)
-    # the single track stays fp32 as upstream's does (the engine block reads the bf16 pair in the single's dtype)
+    # H100 kernel backend: the pair is an fp32 residual stream (the engine's bf16 update-only kernels + fp32 adds, upstream's layout; a bf16
+    # pair costs 5-6x upstream's error on the real trunk) and the single stays fp32; ``FOLDJET_BOLTZGEN_SINGLE=bf16`` opts both out.
     single_dtype = torch.float32 if os.environ.get("FOLDJET_BOLTZGEN_SINGLE", "fp32") == "fp32" else dtype
+    if _fp32_tracks(stack, dtype):
+        dtype = torch.float32
     if single is not None:
         single = single.to(torch.float32 if single_dtype is None else single_dtype)
     return connector.cast_and_pad(
