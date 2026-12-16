@@ -291,7 +291,9 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
     events: list[list[Any]] = []
     try:
         t_load = time.perf_counter()
-        with load_model(model, resolved, checkpoint=checkpoint) as predictor:
+        with load_model(
+            model, resolved, checkpoint=checkpoint, download=False
+        ) as predictor:
             load_s = time.perf_counter() - t_load
             log(f"model {model} loaded in {load_s:.1f} s")
             log(f"{len(seeds)} seeds x {samples} samples")

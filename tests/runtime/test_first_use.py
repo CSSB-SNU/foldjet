@@ -99,3 +99,81 @@ def test_out_must_not_be_a_file(tmp_path: Path) -> None:
     afile.write_text("")
     with pytest.raises(ValueError, match="is a file"):
         run_directory(afile)
+
+
+# --- no-MSA warning, missing extras, downloads from the Python API ------------------
+
+
+@pytest.mark.parametrize(
+    ("model", "protein", "warns"),
+    [
+        ("boltz2", {"sequence": "MQIF", "unpairedMsa": ""}, True),
+        ("boltz2", {"sequence": "MQIF"}, True),
+        ("boltz2", {"sequence": "MQIF", "unpairedMsa": ">q\nMQIF\n"}, False),
+        ("boltz2", {"sequence": "MQIF", "unpairedMsaPath": "a.a3m"}, False),
+        ("esmfold2", {"sequence": "MQIF", "unpairedMsa": ""}, False),
+    ],
+)
+def test_folding_without_an_msa_is_announced(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    model: str,
+    protein: dict[str, str],
+    *,
+    warns: bool,
+) -> None:
+    from foldjet.models.inference import warn_without_msa
+
+    data = {"name": "x", "sequences": [{"protein": {"id": "A", **protein}}]}
+    path = tmp_path / "input.json"
+    path.write_text(json.dumps(data))
+    for source in (data, path):
+        warn_without_msa(model, source)
+        assert ("--msa-server" in capsys.readouterr().err) is warns
+
+
+def test_no_msa_warning_for_nucleic_acids(capsys: pytest.CaptureFixture[str]) -> None:
+    from foldjet.models.inference import warn_without_msa
+
+    warn_without_msa("boltz2", {"sequences": [{"dna": {"id": "A", "sequence": "AC"}}]})
+    assert not capsys.readouterr().err
+
+
+def test_esmfold2_without_transformers_names_the_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import click
+
+    from foldjet.models import inference
+
+    monkeypatch.setattr(inference, "find_spec", lambda _: None)
+    with pytest.raises(click.ClickException, match="pip install transformers"):
+        inference.check_extras("esmfold2-fast")
+    inference.check_extras("boltz2")
+
+
+@pytest.mark.parametrize("download", [True, False])
+def test_load_model_downloads_on_first_use(
+    monkeypatch: pytest.MonkeyPatch, *, download: bool
+) -> None:
+    import foldjet
+    from foldjet import api
+    from foldjet.models import inference
+
+    calls: list[tuple[str, bool, bool]] = []
+    monkeypatch.setattr(
+        inference,
+        "provision",
+        lambda model, *, weights, ccd: calls.append((model, weights, ccd)),
+    )
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_: object) -> None:
+        raise Stop
+
+    monkeypatch.setattr(api, "_model_options", stop)
+    with pytest.raises(Stop):
+        foldjet.load_model("boltz2", download=download)
+    assert calls == ([("boltz2", True, True)] if download else [])

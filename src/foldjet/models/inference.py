@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -95,8 +97,8 @@ def _say(message: str) -> None:
 def provision(model: str, *, weights: bool, ccd: bool) -> None:
     """Download what a first fold needs: the model's weights, the CCD database.
 
-    The CLI does this on first use (``--no-download`` turns it off); the Python
-    API never downloads implicitly (``foldjet weights download``).
+    The CLI (``--no-download``) and ``foldjet.predict`` / ``foldjet.load_model``
+    (``download=False``) both do this on first use.
     """
     if weights:
         from foldjet.models.checkpoints.download import download_weights
@@ -155,10 +157,58 @@ def check_gpu(device: str | None) -> str | None:
     return device
 
 
+def check_extras(model: str) -> None:
+    """Stop before any download if the model needs an extra that is not installed."""
+    if model.startswith("esmfold2") and find_spec("transformers") is None:
+        message = (
+            f"{model} needs the `language` extra (Hugging Face Transformers), which "
+            "is not installed:\n  pip install transformers==4.57.6"
+        )
+        raise click.ClickException(message)
+
+
+def _lacks_msa(source: dict | Path) -> bool:
+    """Tell whether a FASTA / sequence / AF3 JSON input has a protein with no MSA."""
+    data = source
+    if isinstance(source, Path):
+        if source.suffix.lower() != ".json":
+            return False  # a YAML input states its MSAs itself
+        try:
+            data = json.loads(source.read_text())
+        except (OSError, ValueError):
+            return False  # the loader reports a bad file
+    chains = data.get("sequences") if isinstance(data, dict) else None
+    for chain in chains or []:
+        protein = chain.get("protein") if isinstance(chain, dict) else None
+        if isinstance(protein, dict) and not any(
+            protein.get(key)
+            for key in ("unpairedMsa", "unpairedMsaPath", "pairedMsa", "pairedMsaPath")
+        ):
+            return True
+    return False
+
+
+def warn_without_msa(model: str, source: dict | Path) -> None:
+    """Say so when an MSA-based model is about to fold from the sequence alone."""
+    if model.startswith("esmfold2") or not _lacks_msa(source):
+        return
+    click.secho(
+        "Warning: no MSA for at least one protein chain, so it is folded from its "
+        "sequence alone, which is often much less accurate.\n"
+        "  Add --msa-server to fetch one (sends the sequences to api.colabfold.com), "
+        "or give an .a3m file: >A|protein|chain_A.a3m",
+        fg="yellow",
+        err=True,
+    )
+
+
 def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications."""
     query = _query(arguments)
     output = run_directory(arguments.out, model=arguments.model, name=query.name)
+    check_extras(arguments.model)
+    if not arguments.msa_server:
+        warn_without_msa(arguments.model, query.source)
     device = check_gpu(arguments.device)
     if arguments.download:
         provision(
@@ -183,6 +233,7 @@ def execute(arguments: FoldArguments) -> int:
         out=output,
         samples=samples,
         ccd_db=arguments.ccd_db,
+        download=False,  # provisioned above, or turned off with --no-download
         engine_cache_dir=arguments.engine_cache_dir,
         verbose=True,
         device=device,

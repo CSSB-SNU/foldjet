@@ -121,6 +121,7 @@ class FoldCommand(click.RichCommand):
                         "--samples",
                         "--seed",
                         "--device",
+                        "--cuda-graph",
                     ],
                 },
                 {
@@ -144,7 +145,6 @@ class FoldCommand(click.RichCommand):
                         "--checkpoint",
                         "--ccd-db",
                         "--compile",
-                        "--cuda-graph",
                         "--bucketing",
                         "--tf32",
                         "--execution-scope",
@@ -262,7 +262,10 @@ class FoldCommand(click.RichCommand):
     help="Compile the configured execution boundary.",
 )
 @click.option(
-    "--cuda-graph/--no-cuda-graph", default=None, help="Capture and replay CUDA graphs."
+    "--cuda-graph/--no-cuda-graph",
+    default=None,
+    help="Faster sampling with CUDA graphs; the first fold pays for the capture "
+    "(default: off).",
 )
 @click.option(
     "--bucketing/--no-bucketing",

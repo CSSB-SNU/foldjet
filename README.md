@@ -16,8 +16,10 @@ comes from Sergey Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alp
 Linux, Python 3.12, an NVIDIA GPU with a driver for CUDA 12.9.
 
 ```bash
-pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
+pip install "foldjet @ git+https://github.com/CSSB-SNU/foldjet.git" --extra-index-url https://download.pytorch.org/whl/cu129
 ```
+
+ESMFold2 additionally needs Transformers: `pip install transformers==4.57.6`.
 
 The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt kernels. Without it you get PyPI's CUDA 13
 torch, which a CUDA 12 driver cannot run.
@@ -120,7 +122,8 @@ input each model fits: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md
 | `--samples N` | structures to sample (default 5) |
 | `--seed N` | random seed (default 0) |
 | `--device cuda:1` | which GPU |
-| `--config FILE` | settings file; e.g. [graph-bf16.yaml](docs/examples/inference/graph-bf16.yaml) captures CUDA graphs (slower first fold, faster after) |
+| `--cuda-graph` | faster sampling with CUDA graphs (the first fold pays for the capture) |
+| `--config FILE` | settings file ([CONFIG.md](docs/guides/CONFIG.md)) |
 | `--no-download` | fail instead of downloading missing weights |
 
 `foldjet fold --help` lists the rest. Precision, backends and every config key: [CONFIG.md](docs/guides/CONFIG.md),
@@ -150,16 +153,16 @@ foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
 ```python
 import foldjet
 
-inputs = foldjet.load_inputs("docs/examples/inference/3ptb/3ptb.yaml")
+inputs = foldjet.protein("MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG", name="ubiquitin")
 with foldjet.load_model("boltz2", device="cuda:0") as model:
-    model(inputs).save("results/3ptb")
+    model(inputs).save("results/ubiquitin")
     # sample more structures from one trunk pass
     with model.run_trunk(inputs, seed=0) as trunk:
         for seed in range(10):
-            model.sample_diffusion(trunk, samples=5, seed=seed).save(f"results/3ptb-seed{seed}")
+            model.sample_diffusion(trunk, samples=5, seed=seed).save(f"results/ubiquitin-seed{seed}")
 ```
 
-The Python API does not download anything: run `foldjet weights download boltz2` and `foldjet ccd download` first.
+As with the CLI, weights and the CCD database are downloaded on first use (`download=False` turns this off).
 [PYTHON-API.md](docs/guides/PYTHON-API.md).
 
 ## More

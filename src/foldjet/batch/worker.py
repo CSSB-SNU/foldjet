@@ -502,7 +502,11 @@ def main(argv: list[str] | None = None) -> None:
     exit_code = 0
     busy_s = 0.0
     with ff.load_model(
-        args.model, config=config, checkpoint=args.checkpoint, device="cuda:0"
+        args.model,
+        config=config,
+        checkpoint=args.checkpoint,
+        device="cuda:0",
+        download=False,  # the parent process provisions once, before the workers
     ) as model:
         from foldjet.models.io.request import msa_depth_of
 
