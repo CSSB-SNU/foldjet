@@ -3001,6 +3001,13 @@ hook). The prediction side uses the same core: `foldjet.data.featurise.cif.parse
   (199 equal, 0 mismatches, 5 reference errors), a second corpus (69 equal, 5 mismatches, 20 reference errors), PXDesign
   and BoltzGen CIF text byte-identical to the originals on the runs checked, and the SAM end-to-end run twice with
   byte-identical CIFs and no real `biotite` / `gemmi` / `atomworks` module loaded (a guard in the smoke test).
+* **What still imports the foreign packages.** `tests/structure/test_no_foreign_structure_imports.py` fails on any import of
+  `gemmi`, `biotite`, `atomworks`, `biomol` or DataCooker outside an explicit list with the reason for each entry. What remains:
+  the CCD / template featurisation of the prediction side still uses BioMol containers (`data/ccd/{mol,fragmented_mol,fragment}.py`,
+  `data/inputs/template_mol.py`; no native replacement yet), the AF3-format template export of the input builder
+  (`Input.af3()`, biotite `CIFFile`), the CCD database build tool, PXDesign's training-shard builder, and the
+  `FOLDJET_NATIVE_IO=0` debugging path. The lmdb blob reader (`data/inputs/blob.py`) and BoltzGen's component list no longer
+  need BioMol or gemmi.
 
 ### A deterministic CIF header
 
