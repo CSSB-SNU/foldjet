@@ -129,6 +129,17 @@ def _pxdesign_connect(**options: Any):  # noqa: ANN202
     return pxdesign.connected_models(**options)
 
 
+def _boltzgen_imports():  # noqa: ANN202
+    """The native gemmi / biotite are registered BEFORE ``boltzgen`` is imported: its modules bind ``biotite`` at import."""
+    from contextlib import nullcontext  # noqa: PLC0415
+
+    from foldjet.structure import bg_compat  # noqa: PLC0415
+
+    if bg_compat.native_io_wanted():
+        bg_compat.enable()
+    return nullcontext()
+
+
 def _boltzgen_connect(**options: Any):  # noqa: ANN202
     from foldjet.design import boltzgen  # noqa: PLC0415
 
@@ -177,6 +188,7 @@ BOLTZGEN = GenerationSpec(
     prog="boltzgen",
     invoke="argv",
     connect=_boltzgen_connect,
+    imports=_boltzgen_imports,
     conditioning="target",
     output="complex",
     options=("backend", "parts", "graphs", "workers"),
