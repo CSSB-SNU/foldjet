@@ -12,37 +12,38 @@ The primary database is a directory LMDB, keyed by UTF-8 CCD ID. Each value is
 `CCDMol.to_bytes()` with `atoms`, `residues`, `chains`, `index_table`, `metadata`.
 MiniWorld's original `CCDMol.from_bytes()` reads these records directly. The core
 atom view excludes H/D and keeps CCD **model** coordinates, charge, aromatic and
-stereo flags. Ring/conjugation fields use the prepared sanitized molecular graph.
-`CCDLookup[key]` and `CCDLookup.fragments(key)` follow MiniWorld's lookup and v2
-fragmentation conventions.
+stereo flags. `CCDLookup[key]` follows MiniWorld's lookup.
 
-Full CIF categories, leaving atoms, hydrogen-bearing topology, prepared RDKit
-conformers and their masks are preserved in each record's metadata. These are
-needed by released checkpoints and do not replace the canonical model coordinates.
-AF3 and Biotite differ in multiline text whitespace; sparse AF3 text overrides
-preserve the exact input of each parser. AF3's `data_` key is restored from the
-record ID. Every model derives its chemistry view from the selected LMDB; runtime
-access does not read a separate CIF, RDKit pickle or AF3 pickle database.
+Full CIF categories, leaving atoms and hydrogen-bearing topology are preserved in
+each record's metadata; reference conformers are generated from them at
+featurisation time. The stored fields keep multiline text with stripped lines (as
+Biotite reads it); sparse AF3 text overrides hold the values as FoldJet's CIF parser
+reads them. AF3's `data_` key is restored from the record ID. Every model derives
+its chemistry view from the selected LMDB; runtime access does not read a separate
+CIF or pickle database.
 
-`manifest.json` records source hashes, LMDB hash, entry count and chemical-component
-sets. It also lists components whose source RDKit chemistry cannot support
-fragmentation: these remain present for ordinary CCD lookup, while fragmentation
-raises an explicit error. No fictitious rings or bonds are substituted.
+`manifest.json` records the schema, the `components.cif` hash, LMDB hash, entry count
+and chemical-component sets. New databases are `miniworld.ccd.biomol.v2`; v1 databases
+(built by earlier FoldJet versions, with additional RDKit molecules and ring /
+conjugation features that FoldJet does not read) keep working.
 
-`foldjet ccd download` fetches the pinned source files (OpenDDE's copies of the wwPDB `components.cif` and its RDKit
-molecules, SHA-256 checked) and prepares the database at the default path. From local copies, on a compute node:
+`foldjet ccd download` installs the pinned prebuilt database (Hugging Face dataset
+`CSSB-SNU/foldjet-ccd`, SHA-256 checked). Where none is pinned or it cannot be fetched,
+it downloads the pinned wwPDB `components.cif` and builds the database. From a local
+copy, on a compute node:
 
 ```bash
 source tools/activate_env.sh
 foldjet ccd prepare \
   --components data/ccd/components.cif \
-  --rdkit data/ccd/molecules.pkl \
   --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 foldjet ccd verify --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 ```
 
-The old files above are migration inputs only. Preparation uses a temporary sibling
-directory and renames it after success; an existing destination is never overwritten.
+The download archive is written with `foldjet ccd pack --ccd-db <database> --out <file>`
+and can be installed offline with `foldjet ccd download --archive <file>`. Preparation
+and installation use a temporary sibling directory and rename it after success; an
+existing destination is never overwritten.
 The environment pins remain unchanged; `lmdb` is now a direct locked dependency.
 `FOLDJET_CCD_DB` overrides the CLI default. A plain external MiniWorld LMDB can
 be opened with `CCDLookup`; released-model views additionally require the full

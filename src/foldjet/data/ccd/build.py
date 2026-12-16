@@ -1,47 +1,60 @@
 # Optional chemistry/model dependencies load only at their execution boundary.
 # ruff: noqa: PLC0415
-"""Build MiniWorld CCDMol records without changing atom or conformer identity."""
+"""Build MiniWorld CCDMol records from ``components.cif``.
+
+A record holds the heavy-atom view MiniWorld reads plus the full CIF categories in
+its metadata. Reference conformers are not stored: featurisation generates them
+from those fields (``foldjet.data.featurise.ref``).
+"""
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import logging
-import pickle
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import lmdb
 import numpy as np
 from biomol.core import EdgeFeature, FeatureContainer, IndexTable, NodeFeature
-from biotite.structure.io.pdbx import CIFBlock, CIFFile
-from rdkit import Chem
 
 from foldjet.data.ccd.lmdb_store import SCHEMA
 from foldjet.data.ccd.mol import CCDMol
 
 if TYPE_CHECKING:
-    from rdkit.Chem.rdchem import Mol
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 
 logger = logging.getLogger(__name__)
 
+SERIALIZATION = "biomol-zstd-with-content-size"
 
-def record(  # noqa: C901, PLR0912, PLR0915 - retain atom identity, bond and metadata serialization together
-    name: str,
-    block: CIFBlock,
-    molecule: Mol | None,
-    af3_fields: dict[str, list[str]] | None = None,
-) -> CCDMol:
-    """Keep canonical heavy atoms in views and lossless raw chemistry in metadata."""
-    raw = {
-        f"_{cat}.{col}": block[cat][col].as_array().tolist()
-        for cat in block
-        for col in block[cat]
-    }
+
+def _text_value(value: str) -> str:
+    """One value in the whitespace convention of the stored ``ccd_cif`` fields.
+
+    The records keep a ``;`` text field as Biotite reads it (every line stripped,
+    empty continuation lines dropped); only such fields contain a newline.
+    """
+    if "\n" not in value:
+        return value
+    first, *rest = value.split("\n")
+    return "\n".join([first.strip(), *(s for s in map(str.strip, rest) if s)])
+
+
+def record(name: str, fields: Mapping[str, Sequence[str]]) -> CCDMol:
+    """Keep canonical heavy atoms in views and lossless raw chemistry in metadata.
+
+    ``fields`` is one component as ``foldjet.data.featurise.cif`` parses it
+    (``{"_category.item": [values]}``). Where the stored fields' text whitespace
+    differs from it, the parsed value is kept in ``af3_text_overrides``.
+    """
+    parsed = {key: list(value) for key, value in fields.items() if key != "data_"}
+    raw = {key: [_text_value(v) for v in value] for key, value in parsed.items()}
 
     def values(
         category: str, column: str, length: int = 0, default: str = "?"
@@ -86,94 +99,26 @@ def record(  # noqa: C901, PLR0912, PLR0915 - retain atom identity, bond and met
     )
     src = np.array([index[a] for a in src_names[bond_keep]], dtype=np.int64)
     dst = np.array([index[a] for a in dst_names[bond_keep]], dtype=np.int64)
-
-    def edge(v: np.ndarray) -> EdgeFeature:
-        """Compute edge."""
-        return EdgeFeature(value=np.asarray(v), src_indices=src, dst_indices=dst)
-
     for feature, column in [
         ("bond_type", "value_order"),
         ("bond_aromatic", "pdbx_aromatic_flag"),
         ("bond_stereo", "pdbx_stereo_config"),
     ]:
-        nodes[feature] = edge(
-            values("chem_comp_bond", column, len(src_names))[bond_keep]
+        nodes[feature] = EdgeFeature(
+            value=values("chem_comp_bond", column, len(src_names))[bond_keep],
+            src_indices=src,
+            dst_indices=dst,
         )
-    metadata = {"ccd_cif": raw, "reference": None, "fragmentation_available": False}
-    if af3_fields is not None:
-        metadata["af3_text_overrides"] = {
-            key: list(value)
-            for key, value in af3_fields.items()
-            if key != "data_" and list(value) != raw.get(key)
-        }
-    if molecule is not None and molecule.GetNumAtoms():
-        atom_map = molecule.atom_map
-        if set(atom_map) != set(all_ids) or sorted(atom_map.values()) != list(
-            range(molecule.GetNumAtoms())
-        ):
-            msg = f"CIF/RDKit atom identity mismatch: {name}"
-            raise ValueError(msg)
-        molecule.GetConformer(molecule.ref_conf_id)
-        if len(molecule.ref_mask) != molecule.GetNumAtoms():
-            msg = f"Invalid reference mask: {name}"
-            raise ValueError(msg)
-        props = dict(molecule.__dict__)
-        for key, value in props.items():
-            if isinstance(value, np.ndarray):
-                props[key] = value.tolist()
-        metadata["reference"] = {
-            "rdkit_binary": base64.b64encode(
-                molecule.ToBinary(Chem.PropertyPickleOptions.AllProps)
-            ).decode(),
-            "properties": props,
-        }
-        # Ring membership/conjugation use the prepared, sanitized topology;
-        # no new embedding or altered coordinates are generated.
-        if getattr(molecule, "sanitized", False):
-            rings = list(Chem.GetSymmSSSR(molecule))
-            memberships = [[] for _ in ids]
-            reverse = {atom_map[a]: i for i, a in enumerate(ids)}
-            for ring_id, ring in enumerate(rings):
-                for atom in ring:
-                    if atom in reverse:
-                        memberships[reverse[atom]].append(ring_id)
-            sssr = np.full(
-                (n, max(1, max(map(len, memberships), default=0))), -1, dtype=np.int16
-            )
-            for i, membership in enumerate(memberships):
-                sssr[i, : len(membership)] = membership
-            nodes["sssr_idx"] = NodeFeature(sssr)
-            nodes["hybridization"] = NodeFeature(
-                np.asarray(
-                    [
-                        str(molecule.GetAtomWithIdx(atom_map[a]).GetHybridization())
-                        for a in ids
-                    ]
-                )
-            )
-            bonds = [
-                molecule.GetBondBetweenAtoms(atom_map[ids[a]], atom_map[ids[b]])
-                for a, b in zip(src, dst, strict=True)
-            ]
-            if any(b is None for b in bonds):
-                msg = f"CIF/RDKit bond identity mismatch: {name}"
-                raise ValueError(msg)
-            nodes["bond_conjugation"] = edge(
-                np.asarray([b.GetIsConjugated() for b in bonds], dtype=bool)
-            )
-            nodes["bond_aromaticity"] = edge(
-                np.asarray([b.GetIsAromatic() for b in bonds], dtype=bool)
-            )
-            metadata["fragmentation_available"] = True
-    # Missing chemistry is explicit: do not fabricate ring/conjugation values.
+    metadata = {
+        "ccd_cif": raw,
+        "af3_text_overrides": {
+            key: value for key, value in parsed.items() if value != raw[key]
+        },
+    }
     residue = {
         "id": NodeFeature(values("chem_comp", "name", 1)),
         "formula": NodeFeature(values("chem_comp", "formula", 1)),
     }
-    if metadata["fragmentation_available"]:
-        residue["rdkit_smiles"] = NodeFeature(
-            np.asarray([Chem.MolToSmiles(Chem.RemoveHs(Chem.Mol(molecule)))])
-        )
     index_table = (
         IndexTable.from_parents(
             np.zeros(n, dtype=np.int64), np.zeros(1, dtype=np.int64)
@@ -203,9 +148,9 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def prepare(components: Path, rdkit: Path, destination: Path) -> None:
-    """Build atomically; old databases and source assets are never overwritten."""
-    destination = destination.expanduser().resolve()
+@contextmanager
+def staged(destination: Path) -> Iterator[Path]:
+    """Yield a temporary sibling directory that becomes ``destination`` on success."""
     if destination.exists():
         raise FileExistsError(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -213,58 +158,82 @@ def prepare(components: Path, rdkit: Path, destination: Path) -> None:
         tempfile.mkdtemp(prefix=destination.name + ".building-", dir=destination.parent)
     )
     try:
-        from foldjet.data.featurise import cif as cif_text
-
-        flat_records = cif_text.parse_blocks(components.read_text())
-        cif = CIFFile.read(components)
-        # Explicit migration from the caller's existing trusted local asset.
-        with rdkit.open("rb") as handle:
-            molecules = pickle.load(handle)  # noqa: S301
-        env = lmdb.open(str(temporary), map_size=32 * 1024**3)
-        glycans = {"glycans_linking": [], "glycans_other": []}
-        unavailable = []
-        try:
-            for start in range(0, len(cif), 256):
-                names = list(cif)[start : start + 256]
-                with env.begin(write=True) as txn:
-                    for name in names:
-                        mol = record(
-                            name, cif[name], molecules.get(name), flat_records[name]
-                        )
-                        txn.put(name.encode(), mol.to_bytes())
-                        if not mol.metadata["fragmentation_available"]:
-                            unavailable.append(name)
-                        kind = (
-                            mol.metadata["ccd_cif"]
-                            .get("_chem_comp.type", [""])[0]
-                            .lower()
-                        )
-                        if "saccharide" in kind:
-                            glycans[
-                                "glycans_linking"
-                                if "linking" in kind
-                                else "glycans_other"
-                            ].append(name)
-                logger.info("%s", f"CCD {min(start + 256, len(cif))}/{len(cif)}")
-            env.sync()
-        finally:
-            env.close()
-        manifest = {
-            "schema": SCHEMA,
-            "serialization": "biomol-zstd-with-content-size",
-            "entries": len(cif),
-            "sources": {
-                "components_sha256": sha256(components),
-                "rdkit_sha256": sha256(rdkit),
-            },
-            "files": {
-                "data": {"path": "data.mdb", "sha256": sha256(temporary / "data.mdb")}
-            },
-            "chemical_component_sets": glycans,
-            "fragmentation_unavailable": unavailable,
-        }
-        (temporary / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        Path(temporary).rename(destination)
+        yield temporary
+        temporary.rename(destination)
     except BaseException:
         shutil.rmtree(temporary)
         raise
+
+
+def write_database(
+    directory: Path,
+    records: Iterable[tuple[str, bytes]],
+    *,
+    entries: int,
+    sources: Mapping[str, str],
+    component_sets: Mapping[str, list[str]],
+) -> None:
+    """Write ``records`` (CCD code, ``CCDMol.to_bytes()``) and the manifest.
+
+    ``component_sets`` may be filled while ``records`` is consumed.
+    """
+    # One sync at the end: the directory is staged, so a partial write is discarded.
+    env = lmdb.open(str(directory), map_size=32 * 1024**3, sync=False)
+    done = 0
+    try:
+        txn = env.begin(write=True)
+        try:
+            for name, value in records:
+                txn.put(name.encode(), value)
+                done += 1
+                if done % 256 == 0:
+                    txn.commit()
+                    txn = env.begin(write=True)
+                    logger.info("%s", f"CCD {done}/{entries}")
+        except BaseException:
+            txn.abort()
+            raise
+        txn.commit()
+        env.sync(True)  # noqa: FBT003 - lmdb's `force`, positional only
+    finally:
+        env.close()
+    if done != entries:
+        msg = f"Expected {entries} CCD entries, wrote {done}"
+        raise ValueError(msg)
+    manifest = {
+        "schema": SCHEMA,
+        "serialization": SERIALIZATION,
+        "entries": entries,
+        "sources": dict(sources),
+        "files": {
+            "data": {"path": "data.mdb", "sha256": sha256(directory / "data.mdb")}
+        },
+        "chemical_component_sets": dict(component_sets),
+    }
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def prepare(components: Path, destination: Path) -> None:
+    """Build atomically; old databases and source assets are never overwritten."""
+    from foldjet.data.featurise import cif as cif_text
+
+    destination = destination.expanduser().resolve()
+    with staged(destination) as temporary:
+        blocks = cif_text.parse_blocks(components.read_text())
+        glycans: dict[str, list[str]] = {"glycans_linking": [], "glycans_other": []}
+
+        def records() -> Iterator[tuple[str, bytes]]:
+            for name, fields in blocks.items():
+                kind = (fields.get("_chem_comp.type") or [""])[0].lower()
+                if "saccharide" in kind:
+                    key = "glycans_linking" if "linking" in kind else "glycans_other"
+                    glycans[key].append(name)
+                yield name, record(name, fields).to_bytes()
+
+        write_database(
+            temporary,
+            records(),
+            entries=len(blocks),
+            sources={"components_sha256": sha256(components)},
+            component_sets=glycans,
+        )

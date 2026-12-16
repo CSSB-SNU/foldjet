@@ -729,7 +729,6 @@ source tools/activate_env.sh
 # Once for all models, independently of their checkpoints:
 foldjet ccd prepare \
   --components $FOLDJET_HOME/checkpoints/opendde/common/components.cif \
-  --rdkit $FOLDJET_HOME/checkpoints/opendde/common/components.cif.rdkit_mol.pkl \
   --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 foldjet ccd verify --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 
@@ -752,7 +751,7 @@ samples. Use `--backend pytorch` for the corresponding ported reference equation
 Protenix/OpenDDE templates are opt-in (`--templates`). `--no-msa` is a smoke-test
 option. All commands use `--ccd-db` (default `FOLDJET_CCD_DB`, otherwise `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb`).
 The former model-specific `--assets` options are replaced. The database is MiniWorld-compatible BioMol LMDB. Per-record metadata preserves
-full CCD categories and prepared references, with a lazy AF3 mapping over those
+full CCD categories, with a lazy AF3 mapping over those
 same records. There are no runtime CIF/pickle database fallbacks. See
 [MiniWorld formats](MINIWORLD-FORMAT.md) for the standard YAML entry point;
 the JSON commands below remain explicit checkpoint-compatibility interfaces.

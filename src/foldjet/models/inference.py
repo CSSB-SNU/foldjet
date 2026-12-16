@@ -126,7 +126,7 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
         from foldjet.data.ccd.prepare import main as ccd_main
 
         if not default_path().exists():
-            _say("First use: downloading the chemical component database (~630 MB)")
+            _say("First use: setting up the chemical component database")
             ccd_main(["download"])
 
 

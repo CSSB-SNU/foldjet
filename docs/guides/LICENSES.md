@@ -44,5 +44,5 @@ read its terms before using it. In particular:
 
 ## Data
 
-The CCD database built by `foldjet ccd download` comes from the wwPDB Chemical Component Dictionary (as redistributed with OpenDDE);
+The CCD database `foldjet ccd download` installs is built from the wwPDB Chemical Component Dictionary (`components.cif`);
 the wwPDB data are free of all copyright restrictions ([wwPDB usage policy](https://www.wwpdb.org/about/usage-policies)).

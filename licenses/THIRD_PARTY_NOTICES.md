@@ -178,9 +178,9 @@ Some data-loading, input and training files come from MiniWorld, the author's ea
 
 ## Data
 
-The CCD database built by `foldjet ccd download` comes from the wwPDB Chemical Component Dictionary (free of copyright restrictions,
-https://www.wwpdb.org/about/usage-policies), downloaded as the preprocessed CCD and RDKit molecules that OpenDDE redistributes
-(Protenix's preprocessing).
+The CCD database `foldjet ccd download` installs is built from the wwPDB Chemical Component Dictionary (free of copyright
+restrictions, https://www.wwpdb.org/about/usage-policies). The local build downloads `components.cif` from the copy that OpenDDE
+redistributes.
 
 ## Benchmarks and evaluation (repository only, not in the package)
 

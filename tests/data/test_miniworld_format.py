@@ -147,21 +147,23 @@ def test_real_miniworld_ccdmol_reads_new_records(key):
     np.testing.assert_array_equal(mol.atoms.element.value, ours.atom_elements)
     assert list(mol.chains.id.value) == [key]
     assert not set(ours.atom_elements) & {"H", "D"}
-    # RDKit metadata is independent of canonical model coordinates.
-    assert db.molecule(key).atom_map
     assert db.cif[key]["chem_comp"]["id"].as_item() == key
     assert db.chem_comps()[key]["_chem_comp.id"] == [key]
 
 
 def test_empty_heavy_atom_record():
-    from biotite.structure.io.pdbx import CIFBlock, CIFCategory
-
     from foldjet.data.ccd.build import record
 
-    b = CIFBlock()
-    b["chem_comp"] = CIFCategory({"id": ["H"], "name": ["hydrogen"], "formula": ["H"]})
-    b["chem_comp_atom"] = CIFCategory({"atom_id": ["H"], "type_symbol": ["H"]})
-    m = record("H", b, None)
+    m = record(
+        "H",
+        {
+            "_chem_comp.id": ["H"],
+            "_chem_comp.name": ["hydrogen"],
+            "_chem_comp.formula": ["H"],
+            "_chem_comp_atom.atom_id": ["H"],
+            "_chem_comp_atom.type_symbol": ["H"],
+        },
+    )
     assert len(m.atoms) == 0
     assert list(m.chains.id.value) == ["H"]
 
@@ -198,18 +200,6 @@ def test_lmdb_fork_and_spawn_readers():
 def _read_ala(reader) -> list[str]:
     # Pool transport also checks that no live LMDB handle is pickled.
     return reader["ALA"].n_atoms
-
-
-@pytest.mark.skipif(not DATABASE.exists(), reason="prepared integration database")
-def test_fragmentation_levels_and_missing_chemistry():
-    from foldjet.data.ccd import CCDLookup
-
-    reader = CCDLookup(DATABASE)
-    levels = reader.fragments("ATP")
-    assert len(levels[0].residues) == reader["ATP"].n_atoms
-    assert len(levels[max(levels)].residues) == 1
-    with pytest.raises(ValueError, match="fragmentation chemistry"):
-        reader.fragments("UNL")
 
 
 def test_common_msa_limit_is_applied_before_adapter(tmp_path):
@@ -260,17 +250,20 @@ def test_af3_adapter_uses_installed_input_dialect(tmp_path):
 
 
 def test_serialization_is_readable_by_older_miniworld_biomol():
-    from biotite.structure.io.pdbx import CIFBlock, CIFCategory
     from zstandard import ZstdDecompressor
 
     from foldjet.data.ccd.build import record
 
-    block = CIFBlock()
-    block["chem_comp"] = CIFCategory(
-        {"id": ["ZN"], "name": ["ZINC ION"], "formula": ["Zn"]}
+    mol = record(
+        "ZN",
+        {
+            "_chem_comp.id": ["ZN"],
+            "_chem_comp.name": ["ZINC ION"],
+            "_chem_comp.formula": ["Zn"],
+            "_chem_comp_atom.atom_id": ["ZN"],
+            "_chem_comp_atom.type_symbol": ["ZN"],
+        },
     )
-    block["chem_comp_atom"] = CIFCategory({"atom_id": ["ZN"], "type_symbol": ["ZN"]})
-    mol = record("ZN", block, None)
     # Older BioMol calls decompress() without max_output_size, rather than a
     # streaming reader. Test that actual historical API, not only a round trip.
     payload = ZstdDecompressor().decompress(mol.to_bytes())

@@ -4,6 +4,9 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 
 ## Unreleased
 
+- The CCD database is built from `components.cif` alone (the RDKit pickle and `--rdkit` are gone), and `foldjet ccd download`
+  installs a prebuilt database when one is published. Model inputs are unchanged; existing databases keep working.
+
 ## [0.2.0] - 2026-12-13
 
 - Runs on foldjet-engine 1.0.3 (faster A100 inference).

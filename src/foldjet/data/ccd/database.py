@@ -8,7 +8,6 @@ choose reference-coordinate policy; they never choose an independent database.
 
 from __future__ import annotations
 
-import base64
 import functools
 import hashlib
 import json
@@ -16,11 +15,10 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from biotite.structure.io.pdbx import CIFBlock
-    from rdkit.Chem.rdchem import Mol
 
     from foldjet.data.featurise.ccd import ChemComps
 
@@ -42,12 +40,16 @@ class CCDDatabase:
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
-        from foldjet.data.ccd.lmdb_store import SCHEMA, CCDLookup
+        from foldjet.data.ccd.lmdb_store import READABLE_SCHEMAS, CCDLookup
 
         manifest = self.root / "manifest.json"
         data = json.loads(manifest.read_text())
-        if data.get("schema") != SCHEMA:
-            msg = "CCD must use MiniWorld BioMol LMDB; migrate with foldjet ccd prepare"
+        if data.get("schema") not in READABLE_SCHEMAS:
+            msg = (
+                f"{self.root} has CCD schema {data.get('schema')!r}; this FoldJet "
+                f"reads {', '.join(sorted(READABLE_SCHEMAS))}. Move it away and run "
+                "`foldjet ccd download`"
+            )
             raise ValueError(msg)
         self.manifest = data
         self.config = CCDConfig(
@@ -77,11 +79,6 @@ class CCDDatabase:
         """Flat mmCIF mapping of components (``"_chem_comp_atom.atom_id": [..]``)."""
         return _FlatView(self)
 
-    @functools.cached_property
-    def molecules(self) -> Mapping:
-        """Lazy references; no whole-database pickle is loaded at runtime."""
-        return _MoleculeView(self)
-
     def chem_comps(self, user_ccd: str | None = None) -> ChemComps:
         """Return the featuriser's components: records, glycan sets, user overrides."""
         from foldjet.data.featurise.ccd import ChemComps
@@ -95,27 +92,6 @@ class CCDDatabase:
             key: frozenset(value)
             for key, value in self.manifest["chemical_component_sets"].items()
         }
-
-    def molecule(self, name: str) -> Any:
-        """Validate atom identities before sharing a prepared reference molecule."""
-        molecule = self.molecules.get(name)
-        if molecule is None or molecule.GetNumAtoms() == 0:
-            return molecule
-        verified = self.cache("verified_molecule")
-        if name not in verified:
-            atom_map = molecule.atom_map
-            names = self.cif[name]["chem_comp_atom"]["atom_id"].as_array()
-            if set(atom_map) != set(names) or set(atom_map.values()) != set(
-                range(molecule.GetNumAtoms())
-            ):
-                message = f"CCD and RDKit atom identities disagree for {name}"
-                raise ValueError(message)
-            molecule.GetConformer(molecule.ref_conf_id)
-            if len(molecule.ref_mask) != molecule.GetNumAtoms():
-                message = f"Invalid CCD reference mask for {name}"
-                raise ValueError(message)
-            verified[name] = True
-        return molecule
 
     def verify(self) -> None:
         """Verify all stored assets against the preparation manifest."""
@@ -142,7 +118,6 @@ class CCDDatabase:
             "schema": self.manifest["schema"],
             "lmdb_sha256": self.manifest["files"]["data"]["sha256"],
             "components_sha256": self.config.source_sha256,
-            "rdkit_sha256": self.manifest["sources"]["rdkit_sha256"],
         }
 
 
@@ -188,29 +163,6 @@ class _CIFView(_RecordView):
             for category, columns in categories.items():
                 block[category] = CIFCategory(columns)
             cache[key] = block
-        return cache[key]
-
-
-class _MoleculeView(_RecordView):
-    """Represent molecule view."""
-
-    def __getitem__(self, key: str) -> Mol | None:
-        import numpy as np
-        from rdkit import Chem
-
-        cache = self.database.cache("rdkit_reference")
-        if key not in cache:
-            reference = self.database.lookup.ccdmol(key).metadata["reference"]
-            if reference is None:
-                cache[key] = None
-            else:
-                # RDKit supports binary construction; its stubs omit this overload.
-
-                from_binary = cast("Callable[[bytes], Mol]", Chem.Mol)
-                mol = from_binary(base64.b64decode(reference["rdkit_binary"]))
-                mol.__dict__.update(reference["properties"])
-                mol.ref_mask = np.asarray(mol.ref_mask, dtype=bool)
-                cache[key] = mol
         return cache[key]
 
 
