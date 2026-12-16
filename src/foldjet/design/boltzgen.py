@@ -258,7 +258,7 @@ def engine_pairformer(
 
 def _fp32_tracks(stack: torch.nn.Module, dtype: torch.dtype | None) -> bool:
     """Whether this call's pair goes to the engine as an fp32 residual stream (the H100 kernel backend's default)."""
-    if dtype is None or os.environ.get("FOLDJET_BOLTZGEN_SINGLE") == "bf16":
+    if dtype is None or os.environ.get("FOLDJET_BOLTZGEN_SINGLE") == "bf16" or stack.training or torch.is_grad_enabled():  # inference only: the engine's fp32 pair stream has no backward
         return False
     if getattr(stack, "backend", None) != "cuda" or not torch.cuda.is_available():
         return False
