@@ -138,6 +138,7 @@ def _connector(trainer):
 
 def test_deferred_logging_writes_every_interval_with_its_step():
     torch = pytest.importorskip("torch")
+    pytest.importorskip("lightning.pytorch")
     if not torch.cuda.is_available():
         pytest.skip("needs a GPU")
     rfd4_train = pytest.importorskip("foldjet.design.rfd4_train")

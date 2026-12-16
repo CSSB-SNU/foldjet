@@ -74,7 +74,8 @@ declarations. The contract is `foldjet.design.connector`; nothing in it knows ab
 * **the bucket.** `connector.BUCKET` is 64 and `connector.GRANULE` 128 (the H100 triangle multiplication's training
   granule, which a call that records a backward takes instead); `connector.cast_and_pad` casts the pair and the single to
   the backend's dtype, pads both token axes up to the multiple and gives back the rows it grew by, with the padding masked
-  out of the keys.
+  out of the keys. A model whose own kernels need a larger multiple pads to it inside its forward and still publishes the
+  design bucket (`pxdesign.token_tile`: the fused H100 token block does not serve a length off its 128 tile at all).
 * **the context.** A model declares a table of `connector.Part(name, path, build, wrap)` and its `connect` is one call of
   `connector.connected(...)`: the names it takes, a part that needs another, a part a release has not got, `{part: blocks
   moved}`, and upstream's own `forward` back in a `finally`. `connector.on_first_use` is the same for a run that builds its
@@ -141,12 +142,36 @@ own `score` of a sample — and that is the `negative_log_likelihood` printed an
 | `--precision bf16\|fp32` | `fp32` is the original's arithmetic; the Triton kernels have no fp32 range, so it needs `--backend pytorch` |
 | `--out`, `--probs` | the sequences as FASTA (chains split by `/`); the per-position probabilities as `.npz` |
 
-The step runs on `[B, 1, K]` tensors: the engine's decoder preactivation kernel (`kernels/mpnn_decoder_preact`), its message
-reduction (`kernels/mpnn_message`, ProteinMPNN's 48 neighbours only — LigandMPNN's 32 take the reference reduction), the
-residual transition and the output head. The neighbour tables the preactivation gathers from span every position, while the
+The step runs on `[B, 1, K]` tensors: the decoder projection in its decoding-step form
+(`PackedDecoderProjection.decode_step()` → `DecoderStepProjection`, which takes the query row and the two `[B, L, 128]`
+neighbour tables as separate arguments and reaches `kernels/mpnn_decoder_preact` itself), its message reduction
+(`kernels/mpnn_message`, ProteinMPNN's 48 neighbours only — LigandMPNN's 32 take the reference reduction), the
+residual transition and the output head. The neighbour tables the step gathers from span every position, while the
 query row is the decoded one; they are updated one row per step, so a step costs `O(B·K)` and not `O(B·L)`. The whole step,
-including the draw and the state writes, is captured once in a CUDA graph and replayed `L` times, with the step counter on
-the device — after the capture a decode issues no host work at all.
+including the draw and the state writes, is captured once in a CUDA graph and replayed once per residue, with the step
+counter on the device — after the capture a decode issues no host work at all.
+
+**The bucket.** The residues are padded up to a multiple of 64 — the package's design bucket, `connector.BUCKET`, the
+number the hallucination and the binder paths pad to — before the encoder runs (`structure.bucketed`). The padding is
+masked off (`residue_mask` false) and put in a chain of its own, which is exactly what MPNN already does with a residue
+whose backbone is incomplete, so the neighbour search sorts it behind every real residue and no real position's neighbour
+list, features or sampled residue can see it. Three further rules make the padding free rather than merely harmless:
+
+* the decoding orders are **drawn at the structure's own length** and the padded positions appended after them, so the
+  bucket moves neither the RNG stream nor a real residue's place in the order;
+* the decode **steps the structure's own residue count**, not the bucket's: the padded positions are designed by nobody and
+  read by nobody, so stepping over them would only cost time. The *shapes* are the bucket's, which is what the launch
+  configurations and the captured graph are keyed by; the step count is the structure's;
+* `design score` pads the same way, and both paths trim the padding out of every result.
+
+What the bucket buys is a handful of shapes instead of one per input length: one tuned launch configuration and one
+captured graph serve a 68-residue backbone and a 120-residue one. Measured, it is also a correctness improvement on the
+A5000 — six of the encoder's launch keys at 68 residues had no table entry and ran the decorator default, and the bucketed
+shapes land on tuned entries (see "What the bucket moved" below). What it does **not** buy is a cheaper capture: the
+capture is once per `_Decode`, which owns the tensors the graph writes, and a `foldjet design sample` process reads one
+structure, so there is nothing for a second call to share. A run whose `--num` is not a whole number of `--batch` still
+captures twice, once per batch width; bucketing the batch would change which sequences come out (the draws would move), so
+it is not done.
 
 As with `design score`, the RNG stream is not the original's: the decoding orders come from `--seed` and the amino acids from
 torch's own generator, so a run never reproduces an original run sequence by sequence. Not supported: tied positions and
@@ -158,7 +183,8 @@ connector moves an installed upstream's own modules onto engine stacks: it needs
 upstream's `Parameter` objects, token buckets and a `forward` swapped for the length of a context. Here there is no upstream
 in the process at all — `foldjet_engine.modules.mpnn` *is* the model, the released checkpoint is loaded straight into it
 (`mpnn.load_model`), the backend is the caller's `--backend` and the engine refuses a shape or card itself, and the decode
-runs exact `[B, 1, K]` shapes with nothing padded.
+runs exact `[B, 1, K]` shapes. The one thing it does take from `connector` is the bucket (`BUCKET`, `pad_to`): what length
+a kernel sees is one question for the whole package, and one answer to it is better than two.
 
 ### Checked
 
@@ -222,13 +248,27 @@ exact, teacher-forced log-probabilities 1.25e-2 rms from fp64 against `design sc
 `v_48_020`, `--backend triton` under bf16 autocast against upstream's own `sample` on the same featurised inputs. "Decode"
 is the loop without the encoder; "per step" divides it by the residue count.
 
-| card | input | sequences at once | upstream `sample` | ours, decode | upstream per step | ours per step | ours per step, no graph |
-|---|---|---|---|---|---|---|---|
-| RTX 5090 | 6MRR, 68 residues | 8 | 54.0 ms | 15.9 ms | 759 µs | 234 µs (3.2x) | 1432 µs (0.53x) |
-| RTX 5090 | 6MRR, 68 residues | 32 | 59.7 ms | 17.3 ms | 763 µs | 254 µs (3.0x) | 1460 µs (0.52x) |
-| RTX 5090 | 4GYT, 354 residues | 8 | 273.9 ms | 82.8 ms | 743 µs | 234 µs (3.2x) | 1426 µs (0.52x) |
-| A5000 | 6MRR, 68 residues | 8 | 208.7 ms | 24.8 ms | 2930 µs | 365 µs (8.0x) | 4423 µs (0.66x) |
-| A5000 | 4GYT, 354 residues | 8 | 1061.9 ms | 126.9 ms | 2887 µs | 358 µs (8.1x) | 4352 µs (0.66x) |
+| card | input | sequences at once | upstream `sample` | ours, decode | upstream per step | ours per step |
+|---|---|---|---|---|---|---|
+| RTX 5090 | 6MRR, 68 residues | 8 | 52.5 ms | 15.3 ms | 772 µs | 225 µs (**3.42x**) |
+| RTX 5090 | 6MRR, 68 residues | 32 | 59.6 ms | 16.3 ms | 876 µs | 240 µs (**3.65x**) |
+| RTX 5090 | 4GYT, 354 residues | 8 | 265.8 ms | 79.8 ms | 751 µs | 225 µs (**3.33x**) |
+| RTX 5090 | 4GYT, 354 residues | 16 | 276.5 ms | 81.6 ms | 781 µs | 231 µs (**3.39x**) |
+| RTX 5090 | 2GFB, 3464 residues | 4 | 2610.5 ms | 768.6 ms | 754 µs | 222 µs (**3.40x**) |
+| A5000 | 6MRR, 68 residues | 8 | 214.4 ms | 24.4 ms | 3152 µs | 359 µs (**8.78x**) |
+| A5000 | 6MRR, 68 residues | 32 | 227.4 ms | 24.7 ms | 3344 µs | 363 µs (**9.22x**) |
+| A5000 | 4GYT, 354 residues | 8 | 1065.8 ms | 113.1 ms | 3011 µs | 320 µs (**9.42x**) |
+| A5000 | 4GYT, 354 residues | 16 | 1094.8 ms | 113.9 ms | 3093 µs | 322 µs (**9.61x**) |
+| A5000 | 2GFB, 3464 residues | 4 | 10127.7 ms | 1043.6 ms | 2924 µs | 301 µs (**9.70x**) |
+
+Median of seven timing rounds after three warm-up rounds, engine `integrate-0`. Both sides are given the same structure
+and timed on the decoding alone: ours is the captured step replayed `L` times, with `restart` — the decoding masks,
+rebuilt once a batch, 0.07 ms on the 5090 and 0.27 ms on the A5000 — measured separately and subtracted. The spreads are
+tight on both sides (ours within 0.1 % of its median at every cell bar one; upstream within 1 %).
+
+Without the graph the engine's kernels are *slower* than upstream — 1432 µs a step at 68 residues on the 5090 against
+upstream's 759, and 4423 against 2930 on the A5000, the last row-wise measurement of that column. The whole win is the
+capture, which is why this table and the end-to-end one move together.
 
 Upstream's step costs the same at every length and batch width because it is driven by the host: on the 5090 box one
 68-residue, 8-sequence `sample` issues 24 800 kernel launches for 41 ms of GPU time and 80 ms of CPU time — about 365
@@ -245,26 +285,500 @@ Inside one replayed step (RTX 5090, 4GYT, 8 sequences) there are 103 kernels for
 kernel families are 41 % of it — the decoder preactivation 37 µs, the residual transition 32 µs, the message reduction
 27 µs, three calls each — the per-step gathers and scatters another 21 % (22 `index_elementwise` launches, 50 µs), and the
 rest is the node-side GEMMs (6 calls, 13 µs), the output head, the draw and small element-wise work. So what is left is
-the step's own plumbing, not its arithmetic: fewer, larger index operations would be the next thing to try. Several of the
-decode-step shapes also have no entry in the engine's launch tables on either card
-(`mpnn_decoder_preact_fwd_gemm_gather`, `mpnn_output_fwd`, the LigandMPNN context kernels) and run on the kernels' default
-configurations; pre-tuning them is untried.
+the step's own plumbing, not its arithmetic: fewer, larger index operations are what is left to try. Three of them went
+when the step stopped re-gathering each layer's node row for the sequence table — the row the layer below has already
+written is the one the layer read — 2.2 to 3.4 % of a step (204 → 198 µs at `B = 4`, 3576 residues; 226 → 221 µs at
+`B = 16`, 354; 217 → 210 µs at `B = 8`, 68).
 
-End to end — the whole command against upstream's whole `protein_mpnn_run.py`, same input, same counts, warm caches, on
-the RTX 5090:
+The engine has since tuned `mpnn_decoder_preact_fwd_gemm_gather` and the step's `mpnn_output_fwd` key on both cards
+(`GROUPS=2`: 1.6-1.7x on the whole captured step).
 
-| input | sequences | upstream, whole command | (its sampling) | this command |
+### What the bucket moved
+
+A launch key is a *row bucket* (`_shape_key.BOTH_ROWS`, flooring at 128) or a *length bucket*
+(`_shape_key.TOKEN_SHAPES`, flooring at 128) plus the exact width axes, so padding to 64 does not move every key — it
+moves the ones whose rung the padding crosses. Measured, with `PYTHONWARNINGS=always` reading off the table misses the
+engine already warns about:
+
+| card | input | keys with no table entry, unpadded | bucketed |
+|---|---|---|---|
+| 5090 | 6MRR 68 → 128 | none | none |
+| 5090 | 4GYT 354 → 384 | none | `mpnn_backbone_atoms`, `mpnn_knn_select` at `float32\|M=384` |
+| 5090 | 2GFB 3464 → 3520 | none | none |
+| A5000 | 6MRR 68 → 128 | **nine**, six of them in the encoder's edge path | three (all three untuned at every length) |
+| A5000 | 4GYT 354 → 384 | three | three (two of them re-rung, 256 → 384) |
+| A5000 | 2GFB 3464 → 3520 | three | the same three |
+
+So on the A5000 the bucket *removed* six misses at 68 residues — the tables hold the rungs a 128-row call lands on and
+not the ones a 68-row call lands on. Every remaining miss was then pre-tuned over the real `generate` call on both cards
+and merged as additions only (the pretuner re-times any key no shard of the run holds, which would move measured cells,
+so the records are filtered to the ones the table does not have before the merge):
+
+| card | family | added | changed | version |
 |---|---|---|---|---|
-| 6MRR, 68 residues | 32, batch 8 | 1.54 s | 0.29 s | 2.58 s (2.90 s without the graph) |
-| 4GYT, 354 residues | 64, batch 16 | 2.83 s | 1.35 s | 2.86 s |
-| 2GFB, 3576 residues | 8, batch 4 | 8.87 s | 5.78 s | 7.68 s |
+| 5090 | `mpnn_edge_features` | 2 | 0 | 8 → 9 |
+| 5090 | `mpnn_edge_tail` | 1 | 0 | 7 → 8 |
+| 5090 | `mpnn_message` | 2 | 0 | 5 → 6 |
+| A5000 | `mpnn_decoder_preact` | 4 | 0 | 6 → 7 |
+| A5000 | `mpnn_edge_features` | 6 | 0 | 4 → 5 |
+| A5000 | `mpnn_node_message` | 1 | 0 | 4 → 5 |
+| A5000 | `mpnn_transition` | 2 | 0 | 4 → 5 |
 
-**The decode win only reaches the command on the long chain.** Both commands pay a fixed start-up — about 2.4 s here for
-`import foldjet.design.mpnn_generate` and the checkpoint, against upstream's torch import — and on a 68-residue monomer
-there is not enough decoding to cover it; at 354 residues it is a tie; at 3576 residues the command is 1.16x. The gap
-between that and the decode's 3.2x is the rest of the run, which the graph does not touch: the encoder, the expansion of
-its output to the batch, the decoding masks, and the teacher-forced scoring pass that gives every sequence its score. On
-the long chain those are most of the time, and none of them have been looked at.
+Two of those are not about the bucket at all but about the **batch** width: `mpnn_message_fwd_gemm_gelu_reduce` is keyed
+on `B · 48` rows, so `--num 32` and `--num 64` without `--batch` (the CLI's default, "all of them") reach `M=1024` and
+`M=2048`, which the guide's own `--batch 8` / `--batch 16` runs never do. After the merge **no input of either card
+reports a miss**, at the guide's widths or at the default one.
+
+### What the bucket does to the numbers
+
+Two things are exactly equal and one is not, and the difference between them is the whole of it.
+
+**The features are exactly equal.** Encoding the same backbone padded and unpadded, in the same process, and comparing
+the real rows: the **neighbour indices agree exactly** in every case, on both cards, on both backends — 68 → 128,
+93 → 128, 354 → 384, 3464 → 3520 — and no padded row ever appears in a real position's list. The masking does what it
+does for a residue with an incomplete backbone, which is what it was asked to do.
+
+**The `pytorch` / `fp32` path gives the same sequences, exactly.** 6MRR, 4GYT, 2GFB and 1BC8 under
+`--argmax --seed 0 --backend pytorch --precision fp32 --no-graph`: every sequence byte-identical, the largest difference
+anywhere in the output 1.2e-7 on a `negative_log_likelihood`.
+
+**The `triton` / bf16 path moves a handful of positions, because the launch configuration moves with the shape.** A key
+that changes rung selects a different tile, a different tile sums the neighbours in a different order, and a bf16 sum in
+a different order is a different number. So padded-against-unpadded is not a fair test of the padding — the two runs are
+*keyed to different kernels on purpose* — and what it measures is the retune, not the bucket. With the tables as they now
+stand, against the branch head:
+
+| card | input | sequences | positions moved |
+|---|---|---|---|
+| 5090 | 6MRR 68 → 128 | identical | 0 / 544 |
+| 5090 | 1BC8 93 → 128 | identical | 0 / 744 |
+| 5090 | 4GYT 354 → 384 | differ | 64 / 2832 (2.3 %) |
+| 5090 | 2GFB 3464 → 3520 | differ | 12 / 13856 (0.09 %) |
+| A5000 | 4GYT 354 → 384 | identical | 0 / 2832 |
+| A5000 | 2GFB 3464 → 3520 | identical | 0 / 13856 |
+| A5000 | 6MRR 68 → 128 | differ | 1 / 544 (0.18 %) |
+| A5000 | 1BC8 93 → 128 | differ | 3 / 744 (0.40 %) |
+
+The pattern is the mirror image on the two cards, which is itself the answer: a cell is identical exactly where the two
+runs happen to land on the same launch configuration. And the positions that move are ties. The A5000's single 6MRR
+flip has a **gap of exactly 0.000 between the first and the second log-probability** — two amino acids the model calls
+equally likely, decided by the last bit of a bf16 sum. Measured in the model's own log-probabilities, the median gap at
+an unmoved designed position is 0.70-0.96 nats and at a moved one it is zero.
+
+So the bucket is byte-identical where the kernels are identical and accurate everywhere else, which is the standard this
+repository holds a kernel to (rms and max against a higher-precision reference, not bit-identity). What it is *not* is a
+change a user can ignore: a bf16 run of a bucketed build will not reproduce a bf16 run of an unbucketed one position for
+position at some lengths, and that is recorded here rather than smoothed over.
+
+### End to end
+
+**Every cell in this section is ProteinMPNN** (`v_48_020`) against upstream's whole `protein_mpnn_run.py`, same input,
+same counts, warm caches and warm bytecode; median of five runs with the spread, `--backend triton`, the CUDA graph on.
+LigandMPNN has its own table below, and a different story.
+
+| ProteinMPNN, RTX 5090 | sequences | upstream, whole command | (its sampling) | this command | | ours, the decode loop alone |
+|---|---|---|---|---|---|---|
+| 6MRR, 68 → 128 residues | 32, batch 8 | 1.505 s (1.490-1.585) | 0.29 s | 1.355 s (1.343-1.396) | **1.11x** | 0.014 s |
+| 4GYT, 354 → 384 residues | 64, batch 16 | 2.787 s (2.768-2.793) | 1.36 s | 1.596 s (1.591-1.624) | **1.75x** | 0.311 s |
+| 2GFB, 3464 → 3520 residues | 8, batch 4 | 8.532 s (8.461-8.603) | 5.79 s | 2.676 s (2.667-2.756) | **3.19x** | 1.415 s |
+
+Six runs of each, the first discarded as the cold one; the five that remain are within 20 ms of each other on both sides.
+`--num 64` *without* `--batch` — the CLI's own default, the whole batch at once — is 1.875 s at 354 residues rather than
+2.076 s, so the guide's `--batch 16` is not the fastest way to run it.
+
+Each change in turn, same runs (the three ratios above are the last column):
+
+| 5090, seconds | 6MRR 32/8 | 4GYT 64/16 | 2GFB 8/4 |
+|---|---|---|---|
+| upstream `protein_mpnn_run.py` | 1.524 | 2.820 | 8.556 |
+| this command, before | 2.595 (0.59x) | 2.848 (0.99x) | 4.006 (2.14x) |
+| + the step's three fewer gathers, the array parser | 2.583 | — | — |
+| + the engine's Triton key memo and three tuned launch keys | 2.441 (0.62x) | 2.633 (1.07x) | 3.702 (2.31x) |
+| + the console script's exit | 1.980 (0.77x) | 2.206 (1.28x) | 3.288 (2.60x) |
+| + the warm-up thread | 1.845 (0.82x) | 2.104 (1.35x) | 3.155 (2.72x) |
+| + the 64 bucket and the launch keys it reaches | 1.824 (0.83x) | 2.076 (1.34x) | 3.143 (2.70x) |
+| + the engine imports no compiler (three places, below) | **1.355 (1.11x)** | **1.596 (1.75x)** | **2.676 (3.19x)** |
+
+The bucket itself is worth nothing in time and is not meant to be: it is the same arithmetic on padded shapes, and the
+decode steps the structure's own residue count either way, so the 68-residue cell moves by 20 ms — inside the spread.
+What it buys is one set of shapes (see "What the bucket moved").
+
+The A5000, same inputs and counts (its host is slower, so both commands' fixed cost is larger and upstream's host-bound
+`sample` is slower still):
+
+| input | sequences | upstream, whole command | before | after | |
+|---|---|---|---|---|---|
+| 6MRR, 68 → 128 residues | 32, batch 8 | 3.639 s (3.613-3.673) | 6.361 s | 3.448 s (3.341-3.519) | **1.06x** |
+| 4GYT, 354 → 384 residues | 64, batch 16 | 8.170 s (8.086-8.241) | 6.770 s | 3.817 s (3.716-3.889) | **2.14x** |
+| 2GFB, 3464 → 3520 residues | 8, batch 4 | 27.99 s | 8.455 s | 5.474 s (5.283-5.493) | **5.11x** |
+
+The A5000 gains more because `triton_key()` reads `libtriton.so` over an NFS home there.
+Measured inside `generate` with the memo switched off (`FOLDJET_TRITON_KEY_CACHE=0`) against
+the default, counting every call:
+
+| one-off host cost, inside `generate` | 5090 | A5000 (NFS home) |
+|---|---|---|
+| `triton.runtime.cache.triton_key`, memo off | 0.181 s (20 calls) | **1.693 s** (19 calls) |
+| the same, memo on | not reached | not reached |
+| JSON decode of the launch tables | 0.002 s (49 calls) | **0.139 s** (47 calls) |
+| `ast.parse` (Triton's JIT reading its own source) | 0.005 s (23 calls) | 0.010 s (28 calls) |
+
+The first row is what the memo is for and is already gone. The second was tried in the
+warm-up thread and **dropped**: it moved the median 68-residue command by 22 ms on the
+A5000 and by nothing on the 5090, because a JSON decode is Python holding the GIL and the
+checkpoint load and structure read it would hide behind need the same GIL. The third is
+7-10 ms and not worth a thread. `_warm_the_card`'s docstring records both.
+
+#### LigandMPNN
+
+Same command, `ligandmpnn_v_32_010_25`, T=0.3, the originals' own inputs. **The upstream column is in "Re-measured per model" below**: dauparas/LigandMPNN's `run.py` loads once its vendored OpenFold's
+dependencies (`ml_collections`, `absl-py`, `dm-tree`) are on the path and `np.int` is aliased from outside its source tree
+(an earlier version of this section said the comparison could not be made; that was a missing environment).
+
+| LigandMPNN, 32 ligand neighbours | sequences | RTX 5090 | A5000 |
+|---|---|---|---|
+| 1BC8, 93 → 128 residues, 406 ligand atoms | 32, batch 8 | 1.371 s (1.369-1.380) | 3.667 s (3.624-3.710) |
+| 4GYT, 354 → 384 residues | 64, batch 16 | 1.603 s (1.589-1.614) | 3.932 s (3.891-3.963) |
+| 2GFB, 3464 → 3520 residues | 8, batch 4 | 2.610 s (2.596-2.720) | 5.441 s (5.409-5.467) |
+
+LigandMPNN's 32 neighbours do not match the engine's message kernels, which take exactly 48, so its decoding step falls
+back to the reference reduction (see "Sample"). That is the whole of why the ligand rows sit above the protein ones at
+the same length: 1.603 s against 1.596 s at 354 residues is a coincidence of the fixed cost dominating, while at 3464
+residues it is 2.610 s against 2.676 s — the ligand model is *not* slower there, because at that length both are decode-
+bound and the ligand model's encoder does less pair work per residue than its 406 ligand atoms suggest.
+
+### Training
+
+`foldjet design mpnn-train`, one step of 10 000 tokens — the recipe's batch — with forward and backward captured as one
+CUDA graph and the optimizer step outside it, which is what the command does. The original has no capture, so it is
+timed eager; that is the comparison. `B = 10000 / L`, so a short length is a wide batch. Median of seven rounds of
+twenty replays, random weights and synthetic backbones at matched shapes on both sides.
+
+| ProteinMPNN, 48 neighbours | batch | upstream, RTX 5090 | ours, RTX 5090 | | upstream, A5000 | ours, A5000 | |
+|---|---|---|---|---|---|---|---|
+| L = 64 | 156 | 154.9 ms | 17.3 ms | **8.94x** | — | — | — |
+| L = 128 | 78 | 155.6 ms | 17.4 ms | **8.95x** | — | — | — |
+| L = 256 | 39 | 156.3 ms | 17.4 ms | **8.97x** | — | — | — |
+| L = 1024 | 9 | 152.1 ms | 16.3 ms | **9.34x** | — | — | — |
+
+Upstream's step costs the same at every length because the token count is the same and its cost is the host's: the
+batch's shape moves, the number of launches does not. Ours is flat for the same reason and then *falls* at L = 1024,
+where the batch is 9 and the padding waste is smallest.
+
+LigandMPNN trains in the same command (`--model ligand`) at 69.3 / 69.4 / 69.5 / 64.4 ms for the same four lengths on
+the 5090 — four times a ProteinMPNN step, which is the reference reduction again, this time in the backward as well.
+**There is no upstream number at all**: dauparas/LigandMPNN ships no training code; its `training/` directory holds the
+data splits and nothing else.
+
+**Where the command's wall goes.** Every section with a CUDA synchronise either side, in the command's own process; the
+last column is the same `generate` call a second time in that process, so it is the work with every first call paid.
+
+| section | 6MRR 32/8 | 4GYT 64/16 | 2GFB 8/4 | second call | after this work |
+|---|---|---|---|---|---|
+| interpreter start | 0.009 | 0.009 | 0.009 | — | same |
+| `import torch` | 0.532 | 0.530 | 0.530 | — | same |
+| `import foldjet.cli` (click, no torch) | 0.057 | 0.057 | 0.057 | — | same |
+| **`import foldjet_engine.modules`** | **0.504** | **0.511** | **0.510** | — | **0.046** |
+| `import foldjet.design.mpnn*` | 0.005 | 0.005 | 0.006 | — | same |
+| CUDA context + first cuBLAS GEMM | 0.166 | 0.166 | 0.164 | — | same |
+| checkpoint (build, state dict, to device) | 0.021 | 0.021 | 0.021 | — | same |
+| featurisation (`read_structure`) | 0.089 | 0.091 | 0.112 | — | 0.086 / 0.087 / 0.107 |
+| **encoder** (first call) | **0.284** | 0.280 | 0.285 | 0.002 | **0.183** |
+| batch expansion of the encoder's output | 0.000 | 0.000 | 0.000 | 0.000 | same |
+| decode state + **CUDA graph capture** | **0.265** | 0.264 | 0.262 | 0.008 | 0.164 |
+| the decoding masks | 0.001 | 0.001 | 0.000 | 0.000 | same |
+| decode loop | 0.057 | 0.313 | 1.419 | same | 0.055 / 0.311 / 1.415 |
+| the teacher-forced scoring pass | 0.020 | 0.022 | 0.021 | 0.007 | same |
+| writing (FASTA + JSON) | 0.000 | 0.000 | 0.001 | — | same |
+| **interpreter and CUDA teardown** | **0.55** | **0.56** | **0.55** | — | **0** (`os._exit`) |
+
+**The sections the graph does not cover are not the problem.** The expansion is free (a `[B, L, K, 128]` copy is 0.35 ms
+of bandwidth at 3576 residues), the decoding masks cost 0.5 ms a batch, and the teacher-forced scoring pass is 7 ms warm
+— together under 1 % of any of the three commands. `generate` as a whole, warm, is 0.074 / 0.333 / 1.442 s against
+upstream's own 0.29 / 1.36 / 5.79 s of sampling: **3.9x, 4.1x, 4.0x**, which is the decode's own multiplier reaching
+every part of the call.
+
+**What a 68-residue job loses to is fixed cost, and most of it is not the sampler's.** 1.9 s of the original 2.58 s was
+paid before and after any decoding: `import torch` 0.53 s (upstream pays it too), `import foldjet_engine.modules` 0.50 s,
+the CUDA context and the first cuBLAS GEMM 0.17 s, the first call of the Triton kernels 0.55 s (0.28 s in the encoder,
+0.27 s in the graph capture; both are 2-8 ms on the second call in the same process), and 0.55 s of interpreter and CUDA
+teardown after the command has returned. Upstream's own fixed cost is about 1.2 s, and its floor is lower because it
+loads no Triton stack: a bare `python -c "import torch; torch.zeros(1, device='cuda')"` is 0.91 s of wall on this box.
+Of that 1.9 s, 1.34 s has since gone (the last column above); what the Triton stack costs a short job was measured the
+only honest way, with the *same* command on `--backend pytorch`, whose decode loop is seven times slower a step: 2.32 s
+against triton's 2.58 s on the 5090 at the time, and 4.93 s against 6.38 s on the A5000. Triton is now ahead on both.
+(It would not be a switch to make automatically in any case: the two backends round differently, and a flipped argmax on
+a near tie changes the sequence.)
+
+### The floor at 68 residues
+
+Five of the six went. The Triton key memo took 0.18 s out of the encoder's first call, the console script's exit took
+the 0.55 s of teardown, the warm-up thread took about 0.10 s of the capture's and the encoder's first-call work, the
+tuned keys and the step's three fewer gathers took a little of the decode, and **the engine stopped importing a
+compiler**, which took the rest. 2.58 -> 1.36 s, 0.59x -> 1.11x. What is left is the capture's 0.16 s, and it is torch's
+own first-call work rather than anything this command does.
+
+**A run that never compiles was importing `torch._dynamo` anyway, in three places.** Each was found with a meta-path
+finder that records the stack at the first lookup of `torch._dynamo`, `torch._inductor`, `torch.onnx` and
+`torch.export`, run at four points of the command: after `import torch`, after the engine's modules, after the model
+load, and after one kernel launch. Dynamo is 0.40 s, and `torch.onnx` another 0.07 s behind it (Dynamo's polyfill loader
+pulls it in).
+
+| what asked for it | when | how it was answered |
+|---|---|---|
+| `device_constant` calling `torch._dynamo.assume_constant_result` | at DECORATION, so at `import foldjet_engine.modules` (`atom_dit` → `kernels/_device.py`) | that function's whole body is `fn._dynamo_marked_constant = True; return fn`, so set the attribute directly |
+| `@torch.compiler.disable` on `_launch_config.choose` | at import of a module every Triton kernel imports | deferred into the compiling branch, which is the only branch a `disable` is ever about |
+| torch's own `_disable_dynamo` around a `custom_op` launcher | at the FIRST KERNEL LAUNCH, through `CustomOpDef.register_kernel` | the launcher is called straight through; torch's wrapper is kept for a trace and for a disabled kernel |
+
+After all three: **`torch._dynamo`, `torch._inductor` and `torch.onnx` are never looked up**, from interpreter start to
+kernel launch, on either card. `import foldjet_engine.modules` falls from 0.528 s to 0.038 s and the encoder's first
+call from 0.616 s to 0.183 s. The first two changes alone did not help — they moved the import from decoration time to
+launch time and the command's wall did not move (1.728 s against 1.824 s, inside the spread) — which is the honest
+reading of the earlier note in this section that "deferring it does not help, because calling a kernel loads it anyway".
+The third change is what made the other two pay. The argmax sequences of 6MRR, 4GYT, 2GFB and 1BC8 are byte-identical
+to the run before, on both cards, and the engine's CPU suite passes (3865 tests).
+
+Two of the three replace something torch owns, so `tests/cpu/test_dynamo_free.py` pins the names —
+`_dynamo_marked_constant` against torch's own function, `CustomOpDef._backend_fns` against a registered op — and
+asserts the property itself in a subprocess. A torch whose launchers do not live in `_backend_fns` keeps its own
+wrapper: slower, never wrong.
+
+One scoped way out was tried before that and does not work, which is a finding rather than a result. An
+**inference-only registration path** for MPNN's decode kernels — a named `inference_only=True` that skips
+`torch.library.custom_op` — was measured in a copy of the engine with the `custom_op` registration shimmed out *and*
+`modules/__init__` made lazy: `torch._dynamo` was absent after importing the engine and after loading the model, and
+**present after one kernel launch anyway**, because `kernels/_device.py` was then simply imported at that launch. The
+flag was not needed in the end: keeping the custom op and dropping torch's wrapper around its launcher gets the same
+0.47 s without touching how anything is registered. What the same experiment did establish is that a non-`custom_op`
+launch survives a manual CUDA-graph capture (0.024-0.027 s in every variant, replay equal to eager on all four inputs,
+first sampled sequence unchanged) — useful to know, and no longer needed.
+
+**The capture's 0.16 s is torch's own first-call work.** By self time, cProfile over exactly that call: 0.094 s building
+dataclasses (Triton and torch modules imported on demand inside it), 0.048 s in `torch._C._nn.linear` over 36 calls
+(cuBLAS choosing an algorithm per new shape), 0.027 s `torch.embedding`, 0.024 s `torch.multinomial`, 0.015 s custom-op
+dispatch, 0.007 s `softmax`. The same capture a second time in the same process is 0.008 s. None of it is MPNN code and
+none of it is Triton's JIT front end -- a warm `TRITON_CACHE_DIR` plus the key memo already made the Triton part a file
+read.
+
+So the floor, at 68 residues and 32 sequences, with everything above done: **1.355 s against upstream's 1.505 s, 1.11x**
+on the 5090, and 3.448 s against 3.639 s, 1.06x on the A5000. What is left, and what it would take:
+
+| 5090, 68 residues, 32 sequences | seconds | running total | against upstream 1.505 |
+|---|---|---|---|
+| the command as it stands | | 1.355 | 1.11x |
+| − the capture's remaining first-call work (torch's, not ours) | 0.164 | 1.191 | 1.26x |
+| − the CUDA context and the first cuBLAS GEMM | 0.172 | 1.019 | 1.48x |
+| − `import torch` (upstream pays it too, so it cannot be taken) | 0.520 | — | — |
+
+The A5000's margin is the thin one: 3.448 against 3.639 is 191 ms, and its spread is ±90 ms. Its host is slower at
+everything fixed (`import torch` 1.41 s, the checkpoint 0.44 s off an NFS home), which is also why upstream's own short
+command is slower there.
+
+Interpreter and CUDA teardown used to be another 0.45 s and is now zero: the console entry point ends with `os._exit`
+after flushing. `foldjet.cli.main` still returns an int, so every in-process caller — the suite included — is unchanged.
+
+Two launch-table keys on this path had no entry and ran the decorator default, saying so on stderr on every run
+(`mpnn_message_fwd_gemm_gelu_reduce`, `mpnn_output_fwd`). Both are now tuned for the bucketed shapes on both cards; no
+input reports a miss at the guide's widths or at the default one.
+
+**What a second structure in the same process would cost.** Not built — the command takes exactly one STRUCTURE, and
+upstream's `--pdb_path_multi` analogue is an interface change — but measured, by calling `generate` eight times in one
+process over eight backbones (68 to 3464 residues, 8 sequences each) against the same eight as eight separate commands:
+
+| eight backbones, 8 sequences each | 5090 | A5000 |
+|---|---|---|
+| eight separate commands, as the interface stands | 11.744 s (1.468 s each) | 29.860 s (3.733 s each) |
+| one process, eight structures | 2.652 s (**0.332 s each**) | 5.576 s (**0.697 s each**) |
+| of which the opening (imports, context, checkpoint) | 0.743 s | 2.081 s |
+| the eighth structure's own `generate` (3464 residues) | 0.756 s | 1.176 s |
+| the second structure's own `generate` (68 residues) | **0.026 s** | **0.065 s** |
+
+So a 68-residue backbone costs 26 ms on the 5090 and 65 ms on the A5000 once the process is open — 4.4x and 5.4x
+cheaper per structure across the eight. Everything else in this section is the price of opening the process, paid once
+per backbone today.
+
+### Several backbones in one command: the design, not built
+
+Both originals take a list — ProteinMPNN's `--pdb_path_multi` and LigandMPNN's own — and this command takes exactly one
+`STRUCTURE`. The table above is what that costs, so the shape of the answer is worth writing down even though changing
+the interface is not this work's to decide. **Nothing below is implemented.**
+
+*The interface.* `STRUCTURE` becomes variadic and `--out` becomes a directory when more than one is given:
+
+```bash
+foldjet design sample a.pdb b.pdb c.pdb --checkpoint v_48_020.pt --num 8 --out designs/
+foldjet design sample --structures list.txt --checkpoint v_48_020.pt --num 8 --out designs/
+```
+
+One structure keeps today's behaviour exactly — one FASTA and one JSON on stdout or at `--out` — so no existing command
+line changes meaning. With several, each structure writes `<out>/<name>.fa` and `<name>.json`, which is where upstream
+puts them too (`seqs/<name>.fa`).
+
+*What it would actually save, and what it would not.* The opening is 0.743 s on the 5090 and 2.081 s on the A5000, and
+it is paid once instead of once per backbone: imports, the CUDA context, the first cuBLAS GEMM, the checkpoint, and the
+launch tables. On top of that the **bucket makes the capture shareable**: a captured graph is keyed by the padded length
+and the batch width, so backbones that land in the same bucket at the same `--num` reuse one capture instead of paying
+0.164 s each. Eight 68-to-128-residue backbones would capture once, not eight times. What it does not save is the decode
+itself — 26 ms for a short backbone, 756 ms for a 3464-residue one — which is why the win is largest exactly where the
+command is weakest today.
+
+*What must not move.* Seeds. Each structure's decoding orders are drawn from `seed` and the sequence index, so every
+structure must draw from its own stream and get the sequences a single-structure run at the same `--seed` gives it;
+sharing one generator across structures would make the output depend on the order of the list. The test for the change
+is that one command over N structures and N commands over one structure each produce byte-identical FASTA.
+
+*What to watch.* Memory, and only memory: the encoder's tables are per structure and there is no reason to hold more
+than one, so the loop frees each structure's state before reading the next — which is what the measurement above did,
+within the 5090 box's 16 GB cap. A structure that fails to parse should not take the rest of the list down with it; it
+should be reported and skipped, as upstream does.
+
+### Re-measured per model, with the original's own runners (2026-12-15)
+
+Engine `integrate-0` + FoldJet `mpnn3-fj`, `--backend triton`, the CUDA graph on, the original's runner the one upstream ships. Whole
+command wall, same input and counts, interleaved with upstream; six runs, the cold one dropped, median with (min-max). **The two
+models are separate tables.** LigandMPNN's runner now loads (the earlier "no upstream column" was a missing environment, not a missing
+original): it needs `ml_collections`, `absl-py` and `dm-tree` on its path and `np.int` (removed in NumPy 1.24) back as a
+`sitecustomize` alias, all of it outside the original's source tree.
+
+*Sampling, the command against the runner (RTX 5090 / A5000), after the helper-process read below:*
+
+| model | input | sequences | 5090 upstream | 5090 ours | | A5000 upstream | A5000 ours | |
+|---|---|---|---|---|---|---|---|---|
+| ProteinMPNN | 6MRR, 68 res | 32/8 | 1.483 (1.470-1.487) | 1.278 (1.266-1.290) | **1.16x** | 3.608 (3.548-3.656) | 3.139 (3.103-3.160) | **1.15x** |
+| ProteinMPNN | 4GYT, 354 res | 64/16 | 2.776 (2.758-3.039) | 1.511 (1.502-1.519) | **1.84x** | 8.331 (8.134-8.388) | 3.513 (3.473-3.529) | **2.37x** |
+| ProteinMPNN | 2GFB, 3464 res | 8/4 | 8.413 (8.361-8.456) | 2.502 (2.499-2.506) | **3.36x** | 28.19 (n = 1 warm run) | 4.951 (4.918-5.018) | **5.7x** |
+| LigandMPNN | 1BC8, 93 res | 32/8 | 2.099 (2.089-2.107) | 1.318 (1.306-1.323) | **1.59x** | 5.638 (5.622-5.699) | 3.222 (3.185-3.258) | **1.75x** |
+| LigandMPNN | 4GYT, 354 res | 64/16 | 3.386 (3.367-3.403) | 1.623 (1.611-1.626)* | **2.09x** | 10.26 (10.05-10.39) | 4.082 (3.961-4.137)* | **2.51x** |
+| LigandMPNN | 2GFB, 3464 res | 8/4 | 8.273 (8.224-8.357) | 2.635 (2.619-2.645)* | **3.14x** | 28.18 (27.5-28.6) | 5.584 (5.531-5.623)* | **5.0x** |
+
+`*` measured before the helper-process read and so without it (about 0.04-0.06 s on the 5090 and 0.2-0.35 s on the A5000
+lower with it, on the cells measured both ways); the ratio there is a floor. Upstream 2GFB on the A5000 has too few warm runs to
+carry a spread. The decode loop alone against upstream's `sample` (a table that had gone stale) is the one under "Speed": 3.3-3.7x
+on the 5090 and 8.8-9.7x on the A5000, ours 222-240 µs a step on the 5090.
+
+*Scoring, 16 decoding orders (4 on 2GFB) — `design score` against `protein_mpnn_run.py --score_only` / LigandMPNN's `score.py`:*
+
+| model | input | 5090 upstream | 5090 ours | | A5000 upstream | A5000 ours | |
+|---|---|---|---|---|---|---|---|
+| ProteinMPNN | 6MRR, 68 res | 1.221 (1.219-1.258) | 1.129 (1.117-1.132) | **1.08x** | 2.669 (2.645-2.693) | 3.061 (2.969-3.119) | **0.87x** |
+| ProteinMPNN | 4GYT, 354 res | 1.464 (1.457-1.476) | 1.125 (1.117-1.130) | **1.30x** | 3.256 (3.228-3.426) | 3.034 (2.998-3.107) | **1.07x** |
+| ProteinMPNN | 2GFB, 3464 res | 2.752 (2.727-2.776) | 1.536 (1.519-1.542)* | **1.79x** | 6.157 (6.130-6.187) | 3.740 (3.710-3.786)* | **1.65x** |
+| LigandMPNN | 1BC8, 93 res | 1.577 (1.566-1.588) | 1.200 (1.186-1.210) | **1.31x** | 3.934 (3.899-3.953) | 3.148 (3.098-3.196) | **1.25x** |
+| LigandMPNN | 4GYT, 354 res | 1.624 (1.611-1.628) | 1.329 (1.320-1.339)* | **1.22x** | 4.142 (4.102-4.203) | 3.414 (3.350-3.442)* | **1.21x** |
+| LigandMPNN | 2GFB, 3464 res | 2.365 (2.357-2.380) | 1.631 (1.618-1.637)* | **1.45x** | 5.881 (5.820-5.914) | 3.875 (3.848-3.913)* | **1.52x** |
+
+`*` here: measured with only the exit change (no helper) or neither, a floor. One cell fails the 1.05x bar and is not hidden:
+ProteinMPNN scoring of a 68-residue backbone on the A5000, **0.87x** (the same cell is 1.08x on the 5090). It is the fixed-cost
+floor and not the kernels. In-process, from interpreter start to the first scoring call's end:
+5090 `import torch` 0.516 s + CUDA context 0.117 + engine import 0.056 + checkpoint 0.055 + structure 0.086 + first call 0.277 =
+1.11 s, the second call 0.016 s; A5000 1.32 + 0.20 + 0.38 + 0.095 + 0.30 + 0.72 = 3.0 s, the second call 0.054 s. Upstream pays
+the first two terms as well (`import torch` + context are 0.64 s / 1.52 s of a bare `python -c`) and has no Triton cache to
+open, which the engine's first call does (0.28 s / 0.72 s, a warm cache read from NFS on the A5000). What was removed this
+round: the interpreter's teardown (0.37 s / 0.7 s: `design score` now ends with `os._exit` like `sample`) and the structure read
+(0.09 s / 0.30 s, behind the helper): 1.502 -> 1.129 s on the 5090 and 3.745 -> 3.061 s on the A5000 for this cell. Left: the first call's cache read and the engine import, both Python holding the GIL. The
+second structure of a scoring run costs 11 ms (5090) / 36 ms (A5000), which is where the multi-backbone table below wins.
+
+*Training, one step, original at matched shapes (5090 / A5000).* ProteinMPNN: 8.9-9.3x on the 5090 (above) and
+5.0-5.1x on the A5000 (69.4 / 71.3 / 72.0 / 69.2 ms against 350 / 356 / 361 / 356 ms at L = 64 / 128 / 256 / 1024).
+LigandMPNN has no training code upstream; the original's own `score` (the teacher-forced pass the recipe trains through) is
+timed under bf16 autocast, forward + backward, eager and under `torch.compile`, at ~2 900 tokens (the original's activations do
+not fit at 10 000: out of memory on both cards, 32 GB and 24 GB, in a process that also holds ours' graph):
+
+| LigandMPNN, ~2 900 tokens | original eager | original compiled | ours (graph) | vs eager | vs compiled |
+|---|---|---|---|---|---|
+| 5090, L = 64 (B = 46) | 78.9 ms | 48.2 ms | 21.2 ms | **3.7x** | **2.3x** |
+| 5090, L = 128 (B = 23) | 79.0 ms | 48.2 ms | 21.2 ms | **3.7x** | **2.3x** |
+| 5090, L = 256 (B = 11) | 75.7 ms | 46.3 ms | 20.4 ms | **3.7x** | **2.3x** |
+| 5090, L = 1024 (B = 2) | 57.1 ms | 33.7 ms | 15.2 ms | **3.8x** | **2.2x** |
+| A5000, L = 64 (B = 46) | 186.5 ms | 116.6 ms | 66.6 ms | **2.8x** | **1.75x** |
+| A5000, L = 128 (B = 23) | 188.3 ms | 116.6 ms | 67.9 ms | **2.8x** | **1.72x** |
+| A5000, L = 256 (B = 11) | 181.8 ms | 112.2 ms | 65.0 ms | **2.8x** | **1.73x** |
+| A5000, L = 1024 (B = 2) | 140.6 ms | 83.3 ms | 48.1 ms | **2.9x** | **1.73x** |
+
+Spreads are within 1 % everywhere bar one A5000 cell (L = 64 at 10 000 tokens, ours alone: 245.7-251.5 ms). The compiled original
+is the earlier "compiled bf16 once beat ours" case: it does not, at these shapes, on either card. The original's `score` includes
+its own feature extraction, which ours also does inside the step; neither side includes the optimizer.
+
+#### A forked helper reads the structure beside the card's start-up (2026-12-15)
+
+`design sample` and `design score` now start a `fork`ed helper (`design/_prefetch.py`) the moment the engine is imported and
+before the CUDA context exists: it runs `read_structure` and sends the pickled `Structure` back through a pipe while the parent
+opens the card, imports the engine and loads the checkpoint. The helper shares the already-imported torch and foldjet modules (a
+fresh interpreter re-imports them, which is why the earlier child-process attempt lost: 1.5 s for a read that costs 0.09), has a
+GIL of its own and never touches the card. It forks only with no thread and no context in the process; any helper failure makes
+the parent read the file and raise its own error. Isolated finish line (context live, engine imported, checkpoint loaded,
+structure in hand), six interleaved repeats: 5090 0.837 -> 0.757 s (0.750-0.776 against 0.824-0.857, the cold first run dropped), A5000 2.30 -> 2.00 s
+(1.97-2.12 against 2.26-2.56). In the whole commands: 5090 `sample` 1.328 -> 1.278 (68 res), 1.573 -> 1.511 (354), 2.559 -> 2.502
+(3464), A5000 3.319 -> 3.139, 3.825 -> 3.513, 5.303 -> 4.951; every difference is larger than both spreads. The output of both
+commands is byte-identical to the previous code on both cards. What it cannot hide is the part that needs the GIL in the parent:
+the engine import and the first call's cache read.
+
+Not worth keeping (measured, dropped): a page-cache prefetch thread for the checkpoint and the structure. Both files are in the
+page cache on every repeat, so it cannot be measured here without dropping the cache (not permitted on a shared box); a cold NFS
+read is the case it would help and that case was not measured.
+
+### Several backbones in one process: what it is worth, and what the command does not do (2026-12-15)
+
+**`foldjet design sample` and `design score` take exactly one STRUCTURE**: a second backbone is a second process and pays the
+whole fixed cost again. Both originals have a multi-input mode (LigandMPNN `--pdb_path_multi`, ProteinMPNN `--jsonl_path` built by
+`helper_scripts/parse_multiple_chains.py`, whose parse time is excluded). Not built; this is the interface proposal and the gain it
+would carry. **The scale is an assumption**: backbones of 68-354 residues cycled (6MRR, 5L33, 1BC8, 4GYT), 8 sequences or 8 orders
+each, N = 4 / 16 / 48, ours = the existing `generate` / `score` called once per structure in one process (to the end of the loop;
+the CLI's `os._exit` adds nothing after it), upstream = its multi-input mode in one process; two runs each. Wall seconds:
+
+| sampling, 8 sequences per backbone | N = 4 | N = 16 | N = 48 | fixed + per backbone (fit) |
+|---|---|---|---|---|
+| 5090, ProteinMPNN, upstream | 1.71 | 3.51 | 8.23 | 1.12 s + 0.148 s |
+| 5090, ProteinMPNN, ours | 1.42 | 1.89 | 3.20 | 1.26 s + 0.040 s (**3.7x** per backbone) |
+| 5090, LigandMPNN, upstream | 2.30 | 4.22 | 9.34 | 1.66 s + 0.160 s |
+| 5090, LigandMPNN, ours | 1.43 | 1.96 | 3.38 | 1.25 s + 0.044 s (**3.6x**) |
+| A5000, ProteinMPNN, upstream | 4.72 | 11.59 | 29.0 | 2.5 s + 0.55 s |
+| A5000, ProteinMPNN, ours | 3.74 | 4.57 | 7.29 | 3.4 s + 0.081 s (**6.8x**) |
+| A5000, LigandMPNN, upstream | 6.74 | 13.7 | 32.1 | 4.4 s + 0.58 s |
+| A5000, LigandMPNN, ours | 3.66 | 4.78 | 7.86 | 3.3 s + 0.095 s (**6.1x**) |
+
+| scoring, 8 orders per backbone | N = 4 | N = 16 | N = 48 | per backbone, ours / upstream |
+|---|---|---|---|---|
+| 5090, ProteinMPNN, ours vs upstream | 1.20 vs 1.15 | 1.28 vs 1.34 | 1.59 vs 1.88 | 0.0087 s / 0.0166 s |
+| A5000, ProteinMPNN, ours vs upstream | 3.34 vs 2.60 | 3.65 vs 3.13 | 4.70 vs 4.87 | 0.031 s / 0.052 s |
+| 5090, LigandMPNN, ours vs upstream | 1.25 vs 1.67 | 1.39 vs 2.10 | 1.78 vs 3.17 | — |
+| A5000, LigandMPNN, ours vs upstream | 3.48 vs 4.45 | 3.80 vs 5.84 | 5.17 vs 8.54 | — |
+
+(LigandMPNN scoring rows: ours is the shell wall minus the interpreter teardown measured on the same card, 0.37 s / 0.6 s,
+because that script did not use the CLI's exit; upstream is the shell wall. ProteinMPNN scoring upstream on the A5000: first run
+of two.) The fixed cost is the same ~1.2 s (5090) / ~3.5 s (A5000) for every N; it is what a many-backbone user stops paying
+once the command takes a list, and the per-backbone term is where the engine's decode (graph replayed, no per-step launches) is
+3.6-6.8x ahead. Scoring a short ProteinMPNN backbone is the one place upstream's per-structure cost is not far above ours
+(ProteinMPNN's scoring first call is the 0.36 s / 1.0 s above), so the multi-structure form is what turns the 0.87x
+A5000 cell into 1.04x at N = 48 and not before.
+
+*The interface that this would need* (kept from the design above, unchanged): `STRUCTURE...` variadic or `--structures list.txt`,
+`--out` a directory when more than one, seeds drawn per structure from `--seed` and the structure's index so that one command over N
+backbones equals N commands byte for byte, a structure that does not parse reported and skipped. Not built; a decision for the
+interface's owner.
+
+#### GPU idle share (CUDA profiler, kernel + memcpy union against the command's wall, N = 16 of the cycle above)
+
+| | whole command idle | steady state idle (second backbone on) |
+|---|---|---|
+| 5090, ProteinMPNN sampling | 79.9 % | 40.6 % |
+| 5090, LigandMPNN sampling | 79.8 % | 35.5 % |
+| 5090, ProteinMPNN scoring | 98.9 % | 89.5 % |
+| A5000, ProteinMPNN sampling | 86.9 % | 48.8 % |
+| A5000, LigandMPNN sampling | 87.2 % | 52.7 % |
+| A5000, ProteinMPNN scoring | 99.1 % | 92.9 % |
+
+One single-structure sampling command (5090, 6MRR, 32 sequences): 97.2 % idle (profiled, so its wall is inflated). **The 5 % target is
+not reached and is not reachable by this route at these sizes.** The serial chain of one command is: `import torch` 0.52 s (5090) /
+1.3 s (A5000), CUDA context 0.12 / 0.20, engine import 0.06 / 0.38, checkpoint 0.06 / 0.10, then per backbone the read, the
+bucketing, the encoder's launches, the graph capture (8 ms) and the decode. For the idle share to be 5 % the GPU must be busy
+19 times as long as everything that is not GPU work, so on the 5090 (fixed about 1.2 s) a single command needs about 23 s of kernels,
+e.g. 150+ sequences of a 3464-residue backbone (derived, not measured), and a short backbone never gets there. In steady state a
+sampling backbone is 53 ms of wall of which 31 ms is a kernel on the 5090 (A5000: 98 ms of which 50 ms): the rest is the per-backbone host work, which a
+forked read-ahead of the next structures would shorten by the read only, since the bucketing, the encoder's launches and the capture
+need the card's process. Scoring is 10 ms a backbone with 1 ms of kernels: host-bound by construction. Tried and not kept: a
+`--pdb_path_multi`-style interface is not built (above); a thread for the launch tables (22 ms at best, earlier note).
+
 
 ## Generate (RFD4-Proteina)
 
@@ -320,6 +834,231 @@ for the whole command, against 115 s and 140 s for `--engine off` with its compi
 128 changed little there (62 s against 63 s): a third of the designs fit the shorter shape, which has to be compiled too.
 
 On the RTX 5090 the trunk and the graph replay are tested, the full command has not been run.
+
+### Where the command goes (2026-12-14)
+
+Section by section, H100, the PD-L1 binder example, 8 designs, `--no-network-graph` (the default below 64), upstream's own
+sections timed around `run_generation`:
+
+| section | upstream (`--engine off`) | engine |
+|---|---|---|
+| load the checkpoint + configure | 2.73 s (3.5 %) | 16.99 s (4.1 %) |
+| build the dataset | 0.003 s | 0.015 s |
+| `fm.full_simulation` (the sampler) | 66.52 s (**85.0 %**) | 376.55 s (**90.7 %**) |
+| one sampling step, steady | 94.49 ms | **29.28 ms (3.23x)** |
+| sample -> AtomArray | 3.66 s (4.7 %) | 3.87 s (0.9 %) |
+| before the first batch + between batches | 5.94 s (7.6 %) | 32.45 s (7.8 %) |
+| `on_validation_epoch_end` | 0.03 s | 0.05 s |
+| **`run_generation`** | **78.25 s** | **415.01 s** |
+
+The engine column is a cold machine: its first batch is 363 s of it, which is the H100 extension builds at their first
+call (`rfd4_tok_sm90` alone is 126 s) and `torch.compile`; both are cached on disk, and the steady batch is 1.87 s against
+upstream's 6.16 s. Read the steady rows, not the totals.
+
+What the split says is that **there is nothing host-side here to win**. The sampler is 85-91 % of the command and its
+wall is its GPU time to within a per cent (CUDA events against `perf_counter`); the three host sections together are
+9-15 %, and the largest of them -- the gap around the batches -- is mostly the one-off before the first batch
+(the checkpoint load and the compile set-up), not per-batch featurisation. So RFD4 generation was profiled and left alone:
+the 3.2x on the sampling step is what moves this command, and it is already there.
+
+Inside FoldJet's own share of that, timed separately (2 designs, warm):
+
+| | |
+|---|---|
+| `RFD4Trunk(...)` -- builds and **draws** its weights | 2.18 s |
+| `load_rfd4_trunk_state_dict` -- which overwrites every one of them | 0.06 s |
+| `compile_blocks` | 0.01 s |
+
+The draw is real waste -- the other two connectors build their stacks on the meta device and draw nothing -- and the way
+out is neither the meta device (which would need `load_rfd4_trunk_state_dict` to assign rather than copy) nor a change to
+anything the run computes. It is to **skip the draws a strict load replaces** (`undrawn_weights`, 2026-12-15).
+
+The licence to do it is in the two loads themselves. Upstream's `Proteina.from_pretrained` ends in
+`model.load_state_dict(state, strict=True, assign=True)`: strict makes every parameter and persistent buffer of the model
+a key of the checkpoint, and assign replaces each one with the checkpoint's tensor. The engine's
+`load_rfd4_trunk_state_dict` is a strict load too (it copies rather than assigns, which changes nothing about coverage).
+So every random draw either model makes while it is built is thrown away a line later, and a key the checkpoint does not
+hold is still an error from the strict load rather than an undrawn tensor. `DRAWS` therefore does nothing for the
+duration of those two constructions -- `kaiming_uniform_`, `kaiming_normal_`, `xavier_uniform_`, `xavier_normal_`,
+`normal_`, `uniform_` -- while the deterministic initialisations upstream relies on (`zeros_` on a gate, `ones_` on its
+bias, `constant_`) run as they are. Every direct `torch.nn.init` call in the upstream package was read for this: all of
+them write into a parameter or a persistent buffer, including `FourierEmbedding`'s `w` and `b`, and the three
+non-persistent buffers come from deterministic constructors, which no draw touches. The psk variant keeps its draw,
+because its own TriMul weights are the ones no checkpoint holds.
+
+2 designs, H100, three repeats of each arm, interleaved:
+
+| | draws kept | draws skipped | |
+|---|---|---|---|
+| `RFD4Trunk(...)` | 1.92 s (1.78-1.92) | **1.10 s** (0.88-1.18) | -0.82 |
+| `run_generation` | 20.82 s (20.42-20.93) | **18.41 s** (17.83-18.61) | **1.131x** |
+| the whole command, shell wall | 41 s (41-42) | **39 s** (39-40) | **1.051x** |
+
+The 2.41 s off `run_generation` is the engine trunk's 0.82 s plus the rest of upstream's own build, which is where the
+audit's 2.2 s of `kaiming_uniform_` sat. It cannot change a seeded result either way: `engine_trunk` already forks
+torch's CPU generator and restores NumPy's around the construction, for exactly this reason, and what is skipped is
+overwritten regardless.
+
+One more one-off was chased and is **not** reproducible warm (2026-12-15). The audit's
+RFD4 profile puts 4.6 s in a recursive `glob` under `transformer_engine`'s
+`_load_cuda_library_from_system`, which searches `$CUDA_HOME/**/libcudart.so*` -- and
+`CUDA_HOME` here is a whole pixi environment, so the walk covers the entire tree over
+NFS. `CUDART_HOME` and its siblings are tried before `CUDA_HOME`, and
+`$CUDA_HOME/targets/x86_64-linux` holds those libraries directly, so pointing them there
+should remove the walk. Two repeats each, 2 designs: 40 and 41 s either way. With the
+page cache warm the walk is not 4.6 s, so this is a cold-cache cost on a node that has
+not read the environment yet -- worth setting in a launch script, not worth code.
+
+The host section that is left is the export, and a thread does not reach it
+(2026-12-15). With the draws skipped, 2 designs split as: `fm.full_simulation` 9.60 s
+(53.8 %), **`sample -> AtomArray` 2.69 s (15.1 %, 1.3466 s a sample, and the second
+sample is no cheaper than the first)**, the gap around the batches 4.08 s (22.9 %), the
+checkpoint load 1.11 s. So the sampler is no longer the whole command and the export is
+the next thing in it -- but it cannot simply be put on a thread, because
+`format_sample_prots_to_atom_arrays` returns into `validation_step`, which indexes the
+list immediately to build each payload and submit it to upstream's own metrics pool. To
+overlap batch n's export with batch n+1's simulation, upstream's step would have to
+hand the whole post-processing block over, not just the conversion.
+
+The memo the profile seemed to point at is **not there** (measured 2026-12-15). The idea
+was that `process_single_sample_to_atom_array` recomputes `C_IDX.mask`, two
+`apply_token_wise` passes and the indexed/unindexed split of the **input** atom array
+for every sample, and that a run of many designs against one spec hands it the same
+array every time. Both halves are false. The identity of every input array a run
+converts was recorded: at 4 designs, **4 conversions, 4 distinct `id()`**, three
+different lengths (990, 1001, 1035 atoms) -- each item carries its own array, so a memo
+keyed on it would never hit. And those helpers are not where the time is: over the same
+run they are `C_IDX.mask` 0.8 ms, `apply_token_wise` 0.8 ms, `get_token_starts` 0.0 ms,
+`atom_array_from_encoding` 7.6 ms against 0.747 s a conversion. The `_filter` and
+`_unique1d` of the earlier audit are inside the rest of the export (the insertion
+mapping, the coordinate transfer, the CIF write), not in the input-array work.
+
+### Half the command is `import` (2026-12-15)
+
+The sections above all live inside `run_generation`, and the profile that produced them
+started the clock too late. Timed from the shell instead, 4 designs, warm, H100:
+
+| | |
+|---|---|
+| `import torch` | 1.13 s |
+| **`import lightning` + `import rfproteina`** | **16.84 s** |
+| `run_generation` (everything above) | 21.45 s |
+| the interpreter's own teardown, after the command has returned | 3.3 s |
+| **the whole command, shell wall** | **43 s** |
+
+So the host cost that dwarfs every section of the run is the import of upstream's own
+package, and `python -X importtime` over the same command says what it is:
+
+| | self | |
+|---|---|---|
+| `transformer_engine.common` | **6.00 s** | loading TE's shared library |
+| `transformers` | 0.95 s | |
+| `cuequivariance_ops_torch.gated_gemm_torch` | 0.85 s | |
+| `rfproteina.utils.chirals` | 0.74 s | |
+| `torchmetrics.functional.text.bert` | 0.65 s | BERT text metrics, in a design command |
+| everything, 7854 modules | 18.22 s | |
+
+and, read as a tree, `peft` is **8.24 s cumulative**, reached from
+`rfproteina.generate` -> `rfproteina.proteina` -> `rfproteina.utils.lora` -> `peft` ->
+`peft.tuners.lora.te` -> `transformer_engine` (7.56 s of the 8.24). A generation run
+uses none of it: PEFT is LoRA, LoRA is fine-tuning, and upstream reaches it only when a
+run configures an adapter. `deferred_lora` (entered by the driver **before** the
+program's package is imported, which is what the `imports` field of a generation spec
+is for) puts a stub in its place whose three functions import the real module when they
+are called.
+
+4 designs, H100, three repeats an arm, interleaved, the import span timed from the
+shell so the node's load cannot hide in it:
+
+| | PEFT imported | deferred | |
+|---|---|---|---|
+| `import lightning` + `import rfproteina` | 17.04, 17.11 s | **15.14, 15.14, 15.11 s** | **1.13x** |
+| the whole command, shell wall | 43, 43 s | **41, 41, 40 s** | **1.049x** |
+| `run_generation` | 21.45, 21.27 s | 21.50, 21.29, 21.3 s | same |
+
+**It cannot move a design.** An RFD4 command is not bit-reproducible run to run at the
+same seed anyway (two runs of the same arm differ, as this chapter's `--deterministic`
+note says), so file identity proves nothing here and the argument has to be about
+draws: two seeded processes, one importing PEFT and one not, give the same
+`torch.rand`, the same `numpy.random.random` and the same `default_rng(7).random()` to
+the last digit. An import that consumes no random number cannot change a seeded run,
+and what the stub defers is only that import.
+
+**1.9 s, not the 8.24 s the tree promised, and the difference is the lesson.** What
+`transformer_engine.common` spends six seconds on is `dlopen` of its own library and
+the CUDA libraries under it -- `libcudart`, `libcublas`, `libcudnn` -- and a run that
+does not import TE loads those anyway, a little later, through torch. `-X importtime`
+charges a shared cost to whoever reaches it first, so a cumulative time is an upper
+bound on what removing an import saves, never the saving itself. The 1.9 s is what is
+actually PEFT's and TE's own.
+
+The 2.0 s of `torchmetrics` -> `transformers` is left where it is: that one comes from
+`import lightning` itself, which the run genuinely needs.
+
+### A command that stays up: what it would be worth, and why there is not one
+
+What the table above says, read once more, is that a `generate` command spends about
+**half its wall on being a process**: 17.0 s of imports, 3.3 s of interpreter teardown
+after the last file is written, 1.1 s of checkpoint read and about 2 s of model
+construction, against 21.5 s of work. BoltzGen's and PXDesign's commands have the same
+shape at a smaller scale -- 5.8 s of imports and 2.6 s of teardown out of 28 s at 16
+designs; 3.1 s and 2.7 s out of 20 s. A **resident process** -- one interpreter that
+imports, builds and captures once, then takes run after run over a socket or a pipe --
+would pay all of that once instead of per command, and on a sweep of many short runs it
+is the largest single saving left anywhere in this chapter.
+
+It is not here, and the reason is not that it would be hard. It is that it is a
+different interface: a server to start, an address to pass, a protocol to version, a
+lifetime to own, and a failure mode (a stale process holding an old checkpoint, or a
+GPU) that no `foldjet design generate` today can produce. The shape it would take, if
+it is ever wanted:
+
+* **One process per (model, weights, device)**, started on demand, keyed by that
+  triple, so that a second command with different weights gets a second process rather
+  than a reload;
+* **the request is the command line** -- the same argv the CLI builds now, plus the
+  output directory -- and the reply is the exit status and what the run moved to the
+  engine, so nothing about a run's semantics changes;
+* **a fresh seeding per request** (`seeding.seed_everything` and
+  `seeded_default_rng` already run per run inside the driver, so the seed contract
+  survives a reused process as long as every mutable global the releases keep is
+  re-seeded -- which is exactly what would have to be audited before this is believed);
+* **an idle timeout and a weights-mtime check**, so a process does not outlive the
+  files it loaded;
+* and a `--server`/`--no-server` the user asks for, never a default, because a
+  background process the user did not start is not something a design command should
+  leave behind.
+
+The two things it cannot do by itself are the two that were done instead: a resident
+process still pays the imports once (so `deferred_lora` is worth the same seconds to
+it), and it still runs the writer in the step (so overlapping that is orthogonal).
+
+### A command that has written its files is finished (2026-12-15)
+
+The teardown in that table -- 3.3 s for RFD4, 2.6 s for BoltzGen, 2.7 s for PXDesign --
+is the gap between the command returning and the shell getting its prompt back: freeing
+a model, a caching allocator and a CUDA context that the operating system is about to
+reclaim anyway. `foldjet.design.generation.leave` is the last line of
+`foldjet design generate` (and of `design binder`): it flushes the streams, runs the
+registered exit handlers (`atexit._run_exitfuncs`, which is what flushes a logger or a
+compile cache) and leaves through `os._exit`, so nothing of the interpreter's own
+teardown runs. It fires **only when `sys.argv[0]` is FoldJet's console script**, so a
+test, a notebook or a pipeline that calls the CLI in process keeps its interpreter and
+gets the exit code back instead.
+
+Three repeats an arm, interleaved, whole-command shell wall:
+
+| | with the teardown | through `leave` | |
+|---|---|---|---|
+| PXDesign, 8 designs | 19, 18, 20 s | **17, 16, 17 s** | **1.12x** |
+| RFD4, 4 designs | 39-43 s | 39, 38 s | the teardown itself: 2.0-3.9 s -> **0.6 s** |
+
+**Nothing is lost.** The outputs cannot be compared design by design (neither release is
+bit-reproducible run to run: two runs of the *same* arm differ), so completeness is
+what was checked instead: the same 13 files either way, and PXDesign's `.pkl.gz` --
+written last, and the one file a skipped flush would truncate -- is 34,069 bytes from
+the fast exit against 34,068-34,070 from the normal one and passes `gunzip -t` in both
+arms.
 
 ## Train (RFD4-Proteina)
 
@@ -509,21 +1248,41 @@ or, for a whole run of upstream's CLI (it builds the model itself):
 foldjet design binder -- infer -i target.yaml -o out --N_sample 16 --dtype bf16
 ```
 
+That line used to fail with "unknown generation model 'infer'": after a `--` click fills
+the command's optional MODEL from the release's own first word. `model_and_arguments`
+puts a word that is not one of `generation.MODELS` back at the head of the arguments and
+takes the default model; `design generate` is left to refuse an unknown name by name,
+because its own default (rfd4) is spelled in FoldJet's options and has nothing to pass
+through.
+
 The blocks share upstream's parameter objects, so the release's weights are what run and nothing is copied, and only the
 modules' `forward` is replaced: upstream's data pipeline, conditioning, atom pair construction, sampler and output files are
-its own. Tokens are padded up to a whole tile of 128 and the padding masked out of the keys, as the folding path pads its
-buckets; the atoms need no padding (the atom blocks window them themselves).
+its own. Tokens are padded up to a bucket and the padding masked out of the keys, as the folding path pads its buckets --
+the design bucket, 64, with the token path padding to its backend's own tile where that is larger (see "The bucket and the
+tile" below); the atoms need no padding (the atom blocks window them themselves).
 
 The atom blocks hoist one pair bias for all the samples of a call. Upstream builds the trunked atom pair from the reference
 features, the trunk single and the trunk pair, all of which the sampler expands over the samples, so the pair it writes
-repeats over them -- but as a written tensor, not as a broadcast view, so the connector checks the repetition on every call
-and refuses a pair that differs between samples rather than assuming it.
+repeats over them -- but as a written tensor, not as a broadcast view, so the connector checks the repetition rather than
+assuming it. The check is answered **once a shape**, not once a call: it ends in a Python `float`, which is a host read, and
+on the per-step path that drained the launch queue twice a step and made a capture impossible. What it guards against is a
+release whose encoder writes genuinely different values per sample -- a property of how that pair is built, which does not
+change between the steps of a call -- so the first call of each shape answers it for the rest.
 
 `encoder_pair` moves no blocks: it narrows the trunk single and the trunk pair back to one sample before upstream's own
 encoder runs, so that pair is built once a call instead of once a sample. What comes out keeps the samples wherever they
 differ -- the token representation and the atom single are built from the noisy coordinates, which are per sample -- and the
 atom conditioning and the trunked atom pair come back with one sample, which is what the atom blocks take. It refuses an
 input the sampler did not broadcast, and it needs `encoder_atom` and `decoder_atom`, the two parts that read what it narrows.
+
+`conditioning` moves no blocks either. Protenix runs `DiffusionConditioning` (AF3 Algorithm 21) inside `f_forward`, so the
+sampler pays it once a **step**, and most of it has nothing to do with the step: the whole pair branch is the trunk pair
+and the relative position encoding, and the single branch's first projection is the trunk single and the input single.
+Only the noise embedding and the two single transitions after it see `t_hat_noise_level`. The part sends upstream's own
+submodules through in upstream's order and keeps the result of the branch the noise level cannot reach for as long as the
+sampler hands in the same four objects -- identity, with the tensors held and their version counters checked, so an
+in-place write or a new call rebuilds it. `use_conditioning=False` is left to upstream, which zeroes the trunk there and
+may do it in place. The outputs are bit-equal to upstream's at every noise level (`tests/design/test_pxdesign.py`).
 
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
@@ -580,6 +1339,203 @@ inside one job (200 steps each; the loop was 10.55 s and 6.89 s):
 
 What is left upstream's is the conditioning (3.0 ms) and, inside the encoder, the pair construction that `encoder_pair` now
 runs once a call instead of once a sample.
+
+### The conditioning, and what the command is (2026-12-14)
+
+The conditioning was the one named leftover, so it was split before it was touched: each of its children timed on the GPU
+over 200 steps, 64 designs in one call, marked by whether the noise level reaches it.
+
+| | a call | 200 steps | |
+|---|---|---|---|
+| the pair branch (`relpe`, `layernorm_z`, `linear_no_bias_z`, two pair transitions) | 1.49 ms | 298.1 ms | hoistable |
+| the single branch's first projection (`layernorm_s`, `linear_no_bias_s`) | 0.03 ms | 6.3 ms | hoistable |
+| the noise embedding and the two single transitions after it | 1.43 ms | 285.1 ms | **per step** |
+| the function's own `cat`, `unsqueeze` and adds | 0.23 ms | 45.4 ms | |
+| **`diffusion_conditioning`** | **3.17 ms** | 633.0 ms | 0.8 % of upstream's sampler, 6.9 % of the connected one |
+
+So a bit under half of it is hoistable, and the `conditioning` part hoists exactly that: measured with the four other
+parts connected, `diffusion_conditioning` goes **3.25 -> 1.87 ms a call** and its pair branch runs once (n=1) instead of
+200 times. At the step that is **35.5 -> 34.1 ms, 1.04x**; over the whole 200-step loop, 0.28 s of 7.2 s. It is small and
+it is exact, and it is all there is in that path: the remaining 1.43 ms a call is the noise embedding's own transitions,
+which cannot be hoisted because they are what the noise level feeds.
+
+Against the command, the loop is no longer the thing. The same run, end to end in one process:
+
+| section | upstream | engine (all five parts) |
+|---|---|---|
+| build the model | 21.13 s | 21.44 s |
+| load the checkpoint | 0.42 s (warm page cache; 13.2 s cold) | 0.39 s |
+| connect the engine stacks | -- | 1.43 s |
+| the sampling loop | 80.73 s | 6.91 s |
+| write the designs | 1.91 s | 1.40 s |
+| **the command** | **111.15 s** | **38.44 s (2.89x)** |
+
+and with the draw below as well, **21.07 s (5.28x)**: 22.06 -> 3.50 s on the build, the sampler untouched (6.98 against
+6.95 s).
+
+**11.8x on the diffusion loop** (403.1 -> 34.1 ms a step) and 2.89x on the command, and after that the largest single item
+in the path is not the sampler: `ProtenixDesign.__init__` draws initial values for 137.8 M parameters that
+`load_state_dict` then overwrites, **21.4 s, 56 % of the connected command**.
+
+It is slow for one reason, and the fix is **22.06 -> 3.50 s on that section and 39.60 -> 21.07 s on the command (1.88x)**,
+with the sampling loop unchanged (6.98 against 6.95 s) and the 22 s reproduced on a repeat run. Protenix's `Linear`
+initialises through OpenFold's `trunc_normal_init_`, which asks **SciPy**
+for `truncnorm.rvs` and copies the samples in, one `Linear` at a time. `pxdesign.drawn_by_torch` -- entered by
+`connected_models`, so it is on for a whole run through `foldjet design generate pxdesign` -- is the same draw from
+`torch.nn.init.trunc_normal_`: the same truncated normal, the same standard deviation (`sqrt(scale/fan) /
+truncnorm.std(-2, 2)`, written out with `math.erf` so nothing needs SciPy to say what SciPy's number is) and the same
+bounds. Nothing is skipped and nothing is left uninitialised, so a weight the checkpoint happens not to carry still gets
+the initialisation Protenix asked for; what changes is which generator is consumed and how long it takes.
+
+**It does not change any design.** Upstream seeds *after* it builds the runner --
+`pxdesign.runner.inference.main` calls `seed_everything(seed=...)` per seed in `configs.seeds`, after
+`InferenceRunner(configs)` has constructed and loaded the model -- so the sampler starts from the same state either way,
+and the designs of a given seed are the same designs. (SciPy's draw consumes NumPy's global generator and torch's
+consumes torch's, which is why this has to be said rather than assumed.)
+
+The other two releases were checked for the same waste. **BoltzGen already does this itself**, and better:
+`boltzgen.model.layers.initialize.skip_weight_init()` collects `(tensor, scale, fan)` instead of drawing, and
+`Boltz.load_from_checkpoint` draws afterwards only the parameters the checkpoint did not carry -- the same SciPy
+`truncnorm`, skipped rather than made fast. **RFD4's engine trunk** is FoldJet's own and does draw weights that
+`load_rfd4_trunk_state_dict` overwrites a line later (`foldjet.design.rfd4.engine_trunk`, which is why it fences the CPU
+and NumPy generators around the construction) -- but it draws them with the engine's own initialiser, not SciPy's, and it
+is **2.18 s** of a run, measured against 0.06 s for the state-dict load and 0.01 s for `compile_blocks`. It is left
+alone: taking it to zero means building `RFD4Trunk` on the meta device, and filling a meta module from
+`load_rfd4_trunk_state_dict` needs the engine side to assign rather than copy.
+
+### The command around the sampler (2026-12-15)
+
+Timed from the shell, 8 designs, one seed, engine with every part connected, H100:
+
+| | |
+|---|---|
+| `import torch` | 1.23 s |
+| the rest of the imports, to `pxdesign` | 1.81 s |
+| the command itself | 14.23 s |
+| the interpreter's own teardown, after the command returned | 2.65 s |
+| **the whole command, shell wall** | **20 s** |
+
+and inside the command: `init_model` 3.68 s (25.7 %), the engine's own `connect` 1.29 s
+(9.0 %), the checkpoint 0.43 s, the dataset and loader 0.01 s, the inference loop 4.71 s
+(32.9 %, of which `sample_diffusion` is **2.18 s**) and about 4.2 s in the runner's
+other work.
+
+So the sampler this chapter spent its effort on is **11 %** of a small PXDesign command,
+and 29 % of the command is the process rather than the run (3.0 s of imports, 2.7 s of
+teardown). The import side has nothing like RFD4's accident in it -- 4.17 s of self time
+over 4656 modules, the largest single one 0.29 s -- so what is left to take here is the
+teardown (`foldjet.design.generation.leave`) and upstream's own construction.
+
+The 4.2 s has a name. A `cProfile` of the whole command puts **8.1 M calls of
+`biotite.structure.io.pdbx.cif._is_empty` and 7.8 M of `_parse_data_block_name` inside
+two `CIFFile.deserialize` calls** -- the input structure, parsed in Python, twice. That
+is not the engine's and it is not the sampler's, but it is the next host item in this
+command, and the shape of the fix (parse once, hand the second reader the same object)
+belongs to whoever owns the input path.
+
+### The step, replayed (2026-12-14)
+
+PXDesign has no CUDA graph of its own: the sampler calls the diffusion module once a step
+and `N_step` is 200, so at a few designs the step is launch-bound rather than busy --
+the utilisation audit reads 1.45 s of launch-bound host time in a 21 s one-design command
+and 3.2 % of the card busy. `_graphed_step` captures that one call, keyed on the noisy
+coordinates' shape and the identity of the trunk tensors the whole call shares, and
+replays it from the third step of a shape onwards. Every draw of the sampler -- the
+centring augmentation, the noise -- stays in upstream's loop, outside the capture, so a
+replay is the eager call's own kernels on its own data, which
+`test_a_replayed_step_is_the_eager_step` asserts by `torch.equal`.
+
+It needed one thing first: the trunked-pair check ended in a Python `float`, twice a
+step, and a capture cannot contain a host read at all. It is now answered once a shape.
+
+The sampler, median of five warm repeats (`--seeds 101 102 103 104 105`, one process a
+cell, 200 steps, bf16, H100):
+
+| designs | upstream | connected + graph | connected, no graph | engine / upstream |
+|---|---|---|---|---|
+| 1 | 4633 ms (4525-4821) | **808** (795-1081) | 3085 (2898-3220) | **5.73x** |
+| 4 | 7053 (7025-7189) | **1160** (1127-1391) | 3376 (3270-3618) | **6.08x** |
+| 16 | 21640 (21591-21694) | **2148** (2146-2479) | 3417 (3296-3562) | **10.07x** |
+| 48 | 60986 (60797-61081) | **4952** (4943-5188) | 5500 (5482-5766) | **12.31x** |
+
+and the whole command, the same five seeds in one process:
+
+| designs | upstream | connected + graph | connected, no graph | engine / upstream |
+|---|---|---|---|---|
+| 1 | 60.04 s | **21.86** | 34.92 | **2.75x** |
+| 4 | 71.07 | **23.80** | 34.75 | **2.99x** |
+| 16 | 145.27 | **28.82** | 37.07 | **5.04x** |
+| 48 | 344.52 | **42.21** | 53.37 | **8.16x** |
+
+The graph is what makes the small cells: at one design the connected stacks alone are
+1.50x on the sampler and the replay takes it to 5.73x, because what is left there is
+launches and not arithmetic. The first repeat of each engine cell is the one that is
+slower (1081 against 808 ms at one design, 2479 against 2148 at sixteen) and every
+repeat after it is flat; that is the kernels' own first use, not the capture. The
+capture itself is paid once a *call*, because a call's trunk tensors are new objects
+and the key holds the tensors rather than their addresses -- and it costs
+`_STEP_WARMUPS + 1` steps and an instantiate, which is why the repeats are flat anyway.
+
+### Sixteen workers for one JSON entry (2026-12-15)
+
+What is left of a connected command is host-side, and the utilisation audit named it:
+`selectors.py:select` is 0.95-1.53 s of every PXDesign command measured, at every design
+count. It is the inference dataloader. `pxdesign.configs.configs_infer` asks for
+**`num_workers: 16`**, and that dataset holds one item per *target*: the quick-start run
+forks sixteen worker processes out of a CUDA-initialised interpreter to read a single
+JSON entry, and the main process then waits on their pipes to shut them down.
+`chosen_workers` reads the dataset's length and sets the count from `workers_for`, as
+the BoltzGen connector does for its own loader, and `workers="upstream"` leaves
+`--num_workers` alone.
+
+In-process command time at 48 designs, three repeats, medians (the engine arm
+throughout, so this is host waste on top of the 8.16x above):
+
+| | the command | its inference loop |
+|---|---|---|
+| upstream's 16 workers | 17.60 s (17.41-18.23) | 8.07 s |
+| the worker count from the run | **16.22** (16.16-16.27) | 6.80 |
+
+**1.38 s**, with the sampler untouched (5157-5218 ms in both arms).
+
+A writer thread was built next, for the audit's `cif.py:write` (0.66 s) and
+`cif.py:as_array` (0.50 s) frames, and then dropped: **on this path nothing calls
+`DataDumper.dump` at all**. The `infer` command writes one `.pkl.gz` per target, there is
+no `7. dumper.dump` section in its breakdown, and deferring the dump to a thread moved
+nothing -- 36.57 and 36.77 s against 36.66 and 36.80 s at 48 designs with five seeds. So
+the write this command does is not on the critical path, and whatever wrote those cif
+frames in the audit is on a path these runs do not take. The thread is gone rather than
+shipped unused; it changed the error path for nothing.
+
+### The bucket and the tile (2026-12-14)
+
+The bucket this connector publishes is the design bucket, `connector.BUCKET` = 64, as every design model in this package.
+The token path pads further, to 128, and that is the backend's tile rather than the package's bucket: the fused H100
+inference block's gate ends in `single.shape[2] % 128 == 0`
+(`foldjet_engine.kernels.integrations.token_dit.serves`), and a call off that tile is not served more slowly, it is
+**refused**. Sixteen samples, the release's widths (768 / cond 384 / pair 128 / 16 heads), bf16, the 16 blocks, median of
+20 warm calls:
+
+| padded `L` | the block's route | one stack call | a sample-token |
+|---|---|---|---|
+| 128 | fused | 3.251 ms | 1.5876 us |
+| 192 | **`BackendUnsupported`**: "outside the fused H100 inference block's range ... L a multiple of 128" | -- | -- |
+| 256 | fused | 3.376 ms | 0.8242 us |
+| 320 | **`BackendUnsupported`**, same reason | -- | -- |
+| 384 | fused | 3.915 ms | 0.6372 us |
+
+So on this card the tile is a condition of the path existing, not a tuning knob, and there is no torch fallback under it:
+192 and 320 are whole design buckets and the `cuda` backend raises on both. `pxdesign.token_tile` therefore reads the tile
+off the stack's own backend -- 128 for `cuda`, the bucket itself for `pytorch` and for `triton`, whose token block computes
+in torch (`TokenDiTProtenix._forward_triton`) and tiles nothing -- once, when `connect` installs the forward.
+
+Two things follow. At the quick-start target the two rules agree: **196 tokens pad to 256 under either**, which is why the
+command matrix below cannot see the bucket at all, and why the change is a correction to what the module publishes rather
+than a change to what the H100 runs. And where they disagree -- 140 tokens, say, 192 against 256 -- the tile's extra
+padding is nearly free at this scale: 256 costs 3.376 ms against 128's 3.251, 4 % more time for twice the tokens, because
+16 samples of 16 blocks at these widths are bound by the weights and the launches and not by the padded rows. On a card
+whose blocks compute in torch the bucket is now 64 rather than 128, so a length between the two pads to fewer rows than it
+used to; on H100 nothing moves.
 
 On one call of each transformer with the released weights and a real step's inputs, the engine stack on its `pytorch` backend
 is upstream's own block to a relative rms of 1e-6 (token), 2e-6 (encoder atom) and 1e-6 (decoder atom). The H100 kernels
@@ -696,6 +1652,104 @@ Not checked: BoltzDesign1's loop end to end (this is the trunk in isolation, wit
 featurised target), the MSA module (4 more blocks of a different shape -- `PairWeightedAveraging` is not a Pairformer
 block), the confidence stack's own timing, other lengths and cards, and the designs' quality.
 
+**The MSA module is 7 % of the step, and that is why it is still upstream's.** BoltzDesign1's shipped `distogram_only`
+default does not go through `get_distogram_confidence` at all -- it calls `Boltz1.get_distogram` (`model.py` l.255), which
+is the input embedder, then `recycling_steps + 1` rounds of [MSA module, 48-block Pairformer], then the distogram head,
+and `total_loss.backward()`. So the gradient-carrying part of a step is those three modules, and the MSA module is four
+`MSALayer` of it. Measured on an H100 at the released widths, forward + backward, median of 5 (the release's schema parser
+needs rdkit, which is not in this environment, so the features are built at the released widths rather than read off a
+target; `msa_depth` is 1, which is what `boltzdesign_utils` l.794-798 feeds -- the designed sequence as the single row):
+
+| forward + backward, fp32 | L = 100 | share | L = 192 | share |
+|---|---|---|---|---|
+| MSA module (4 blocks) | 23.4 ms, 2.11 GiB | **7.3 %** | 57.9 ms, 6.48 GiB | **8.7 %** |
+| trunk, upstream (48 blocks) | 297.9 ms, 16.40 GiB | 92.6 % | 610.1 ms, 61.81 GiB | 91.3 % |
+| distogram head | 0.2 ms, 1.24 GiB | 0.1 % | 0.3 ms, 1.28 GiB | 0.0 % |
+| *the gradient path* | *321.6 ms* | | *668.3 ms* | |
+| trunk on the engine (`cuda`) | 328.5 ms, 6.35 GiB | 0.91x | 335.5 ms, 20.26 GiB | **1.82x** |
+| *the gradient path, engine trunk* | *352.2 ms* | 0.91x | *393.7 ms* | **1.70x** |
+
+An `MSALayer` is a Pairformer pair block plus an MSA track -- `tri_mul_out`, `tri_mul_in`, `tri_att_start`, `tri_att_end`,
+`z_transition`, and then `outer_product_mean`, `pair_weighted_averaging`, `msa_transition` -- and at L = 100 those eight
+cost 1.09 / 0.91 / 1.29 / 1.38 / 0.68 / 0.80 / 0.97 / 0.44 ms, 7.55 ms a block forward+backward, 30.2 ms over the four
+(2.35 / 2.35 / 2.73 / 2.85 / 1.95 / 1.95 / 1.12 / 0.47 ms at L = 192, 63.1 ms over the four).
+The engine has every one of them (`foldjet_engine.modules.msa` carries `MSAPairWeightedAveraging` and `OuterProductMean`
+beside the AF2 attentions, and Boltz-1's 64 / 128 / 8 x 32 widths are inside their H100 contract), so connecting it is
+possible -- but it would buy at most 7 % of a step, and it would buy it in **bf16**, which is the precision this trunk
+already refuses (the gradient table above: a relative rms of 1.1 means a different descent direction, not a faster one).
+The same backend table says the connected trunk is 0.91x at L = 100 and 0.93x at 128 -- slower, and only ahead from 192
+on. Four more bf16 blocks on a step that is 91 % something else is not worth a connector, so the MSA module stays
+upstream's and this is the number that says why. (At L = 192 the share is 8.7 %, and against the *connected* trunk it is
+14.7 % -- the MSA module is the one part of the gradient path the kernels do not shorten, so it grows as a share of what
+is left. That is the number to come back to if bf16 ever becomes acceptable here.)
+
+**The gradient path captures as one CUDA graph.** `torch.cuda.CUDAGraph` around the MSA module and the 48-block trunk,
+forward *and* backward, at L = 192 on upstream's own fp32 modules: **captured**, warmed on a side stream first. So
+whatever stands between BoltzDesign1 and a graphed step is in upstream's loop -- its per-step `.item()` logging, its two
+`px[0].detach().cpu().numpy()` copies of the whole distogram, the featuriser -- and not in the modules the gradient
+crosses. Nothing was built on that here: the loop is upstream's file, the capture was run to answer whether the
+possibility exists, and it does.
+
+Not checked: BoltzDesign1's loop end to end (this is the modules in isolation, with synthetic activations, not a
+featurised target), the confidence stack's own timing, other lengths and cards, and the designs' quality.
+
+### The step through the shared loop, and what a graph is worth (2026-12-14)
+
+The possibility above was then used. Driven through `foldjet.design.hallucination` -- the shared loop, the
+`boltzdesign1` spec row, `boltzdesign.predictor`'s fold -- the **whole step** captures:
+`loop.capture(stage, values)` takes the sequence draw, the fold, the three live terms, the backward into the
+parameters, `norm_seq_grad` and the SGD update as one `torch.cuda.CUDAGraph`, and every later step is a replay.
+The row is built after the replay from the tensors the capture wrote, which is the one thing that has to stay
+outside it. Median of 5 warm steps, spread in brackets, the input embedder stood in for by three frozen
+projections (no rdkit here), everything from the MSA module on the release's own weights:
+
+| step, L (binder 60) | eager | captured | | peak |
+|---|---|---|---|---|
+| 100, upstream fp32 | 251.12 ms (27.53) | **135.30 ms** (0.24) | **1.86x** | 13.57 -> 13.63 GiB |
+| 150, upstream fp32 | 325.38 ms (5.04) | **292.11 ms** (0.72) | **1.11x** | 31.39 -> 31.45 GiB |
+| 192, upstream fp32 | 515.56 ms (1.45) | **485.05 ms** (5.61) | **1.06x** | 53.39 -> 53.45 GiB |
+
+The loss is the same number to four decimals in both arms at every length, which is the check that the graph is
+the step and not a different one. Two things the table says plainly. The win is **launch time** and nothing
+else, so it is largest where the device work is smallest -- 116 ms at L = 100, 33 at 150, 31 at 192, which is
+about what 52 blocks' worth of kernel launches costs whatever the length. And a captured step is *steady*: the
+eager spread at L = 100 is 27.53 ms and the captured spread is 0.24 ms, because a replay issues one thing.
+
+The capture costs 0.06 GiB on top of a step's peak -- the graph's own pool, not a second copy of the
+activations.
+
+The same step with the trunk on the engine's H100 kernels, which is where launch count and device work pull hardest in
+opposite directions -- bf16, so **this arm is not upstream's descent** (the gradient table above: relative rms 1.1; bf16
+is not a precision this trunk tolerates by anyone's kernels) and the two columns are not interchangeable:
+
+| step, L (binder 60) | engine eager, bf16 | engine captured, bf16 | | peak |
+|---|---|---|---|---|
+| 100 | 297.94 ms (25.23) | **46.15 ms** (0.97) | **6.46x** | 6.72 -> 6.79 GiB |
+| 150 | 313.32 ms (45.11) | **116.45 ms** (0.45) | **2.69x** | 21.95 -> 22.02 GiB |
+| 192 | 312.38 ms (319.39) | **133.28 ms** (0.54) | **2.34x** | 23.68 -> 23.74 GiB |
+
+Eager, the kernels *lose* at L = 100 (297.94 against upstream's 251.12) exactly as the per-module table says they do
+below 192 -- and captured, the same step is 46.15 ms, because what the kernels take off the device the launches were
+paying for anyway. The eager spread at L = 192 is 319 ms on a shared node; the captured spread is 0.54 ms. A replay is
+the only arm here that measures the same thing twice.
+
+**Before the first step: 13 s drawing weights the checkpoint overwrites.** `Boltz1.load_from_checkpoint` constructs the
+model and *then* loads the state dict over it, and the construction runs `boltz.model.layers.initialize` on every matrix
+-- `trunc_normal_init_` goes out to `scipy.stats.truncnorm.rvs` **on the host**, once per tensor. The release's own
+loader pays it (`boltzdesign_utils.get_boltz_model`), so this is not a harness artefact. Building the two modules a step
+crosses -- the 48-block Pairformer and the MSA module -- takes **13.8 s**; inside `boltzdesign.without_random_init`,
+which turns the eight initialisers into no-ops for the duration of a load that is about to overwrite all of them,
+**0.6 s**. 13.2 s off the start of every design run, and nothing else changes: what the parameters hold until the
+checkpoint lands is `torch.nn.Linear`'s own initialisation.
+
+**The bucket: 64 for a pair-only stack, 128 where there is a single track.** Padding a design's tokens to 64 rather than
+128 is the rule the other connectors follow, and the engine's row-padded TriMul training route (`update_rowpadded`) makes
+it free for the pair track. It does **not** carry here: Boltz-1's Pairformer layer updates the single track, and the H100
+`AttentionPairBias` kernel takes whole tiles of 128 with no padded route of its own -- at L = 150 and 192 a bucket of 64
+is refused by name ("`single_attention` (AttentionPairBias): L 192: a multiple of 128 only"). So `_install` reads the
+stack: `no_update_s` set means the design bucket, otherwise `SINGLE_TRACK_BUCKET`. ef2inv's trunk has `d_single = 0` and
+gets 64; this one gets 128 until that kernel takes a ragged length, and then it is one line here.
+
 ## Design binders (BoltzGen)
 
 BoltzGen ([HannesStark/boltzgen](https://github.com/HannesStark/boltzgen), MIT) designs a binder by running a Boltz-2 trunk
@@ -750,6 +1804,30 @@ launch-bound. The engine's blocks are fast enough per launch that the same 64-bl
 stack from a CUDA graph of its own once a shape repeats (`boltzgen.MAX_GRAPHS`, `CAPTURE_AFTER`; `graphs=False` turns it
 off). That is where most of the saving is.
 
+Two things about that capture, both found by measuring a design step rather than a stack:
+
+* **the capture mode, and what it does not fix.** The capture asks for `capture_error_mode="thread_local"`, as every
+  other capture in this repository does. Torch's default is `global`, which makes *every* thread of the process fail any
+  CUDA call that is not capture-safe for as long as the capture runs -- and upstream's predict dataloader has a
+  pin-memory thread doing exactly that (`pin_memory: true` is in BoltzGen's own `design.yaml`). A capture that happened
+  to overlap a prefetch killed the run with `operation not permitted when stream is capturing`, from inside the loader,
+  intermittently. **`thread_local` is not a cure for that, and it was wrong to record it as one (corrected
+  2026-12-15).** It stops the capture from blaming another thread's calls; it cannot make a *pinned host allocation*
+  legal, and that allocation is prohibited device-wide for as long as any capture is in flight. The mode is still right
+  -- it is what keeps unrelated threads from failing -- but a loader that pins has to stop pinning: see the 100-design
+  cell below.
+* **when a capture is worth making.** `CAPTURE_AFTER` is 4, not 2, and only the first capture of a stack pays the full
+  three warm-up passes (`_WARMUPS_AFTER` is 1 after that). A replay saves about half a call and a capture costs a few, so
+  a shape has to come round about four more times before it pays for itself; at 2 a run captured shapes it then used
+  twice -- the odd padded length a target's designs happen to fall into -- and paid for them twice over.
+
+  What those two are worth, honestly: the warm-up cut is **about 0.3 s** a run here (two captures a stack, the second now
+  costing two eager passes fewer, and only the 64-block stack's passes are worth anything), and the higher threshold
+  changed **no** capture on this target -- its designs fall into one or two padded shapes and both recur four times or
+  more, so nothing was captured under 4 that was not captured under 2. It is the pathological case it removes, not a cost
+  that was being paid here. At the step the pair is inside the noise: 36.32 s against 37.79 and 38.11 s for the two
+  before-runs, where repeats of the same arm differ by 1.8 s.
+
 ### Checked
 
 H100, released weights (`boltzgen-1`, `boltzgen1_diverse` + `boltzgen1_adherence`), upstream's quick-start target
@@ -762,7 +1840,7 @@ designs at `--diffusion_batch_size 4` is **4 batches**, so `Boltz.forward` is ca
 | section of the step | wall | share |
 |---|---|---|
 | `Boltz.forward` (4 calls, 2.59 s each) | 10.35 s | 57 % |
-| waiting on the dataloader (featurisation, `num_workers 2`) | 3.50 s | 19 % |
+| waiting on the dataloader (`num_workers 2`; **not** featurisation -- see below) | 3.50 s | 19 % |
 | `DesignWriter.write_on_batch_end` (4 calls, 0.62 s each) | 2.50 s | 14 % |
 | the rest of `predict_step` around `Boltz.forward` | 0.83 s | 5 % |
 | trainer setup, barriers, epoch end | 1.00 s | 5 % |
@@ -857,7 +1935,370 @@ step goes backwards; at 48 it is amortised and the module is in fact faster (5.0
 
 The summary that is supported: 2.99x on the 64-block Pairformer call, 1.49x on the small pair-only one, **1.12x on the
 whole design step at 48 designs**, and a step that goes *backwards* (0.93x) at 16 because the captures and the moved JIT
-have nothing to amortise over.
+have nothing to amortise over. (Re-measured on 2026-12-14 with the worker start-up out of the way: **1.18x** at 48
+designs and flat at 16 -- see "The step, re-measured" below. The 0.93x was the worker start-up and the moved JIT, not the
+captures.)
+
+### What the rest of the step is (2026-12-14)
+
+The step split above named three sections no kernel touches -- the diffusion rollout, "waiting on the dataloader
+(featurisation)" and the writer. Measured one level down, on an H100, same target and flags, `num_workers 2` unless a row
+says otherwise, two of those three are not what their names say.
+
+**The dataloader wait is worker start-up, not featurisation.** One item of the prediction dataset, featurised in the main
+process, is **0.28-0.35 s**, and a 48-design run has 12 of them (a batch of 4 designs is one item). But
+`DataLoader.__iter__` -- where a `spawn` worker is started, and upstream's predict dataloader uses `spawn` whenever CUDA is
+initialised -- costs **10.0 s once** at `num_workers 2` and **39.1 s** at 8: about 5 s a worker, which is a fresh
+interpreter importing torch and `boltzgen`. `transfer_batch_to_device` is 0.002 s a batch and is not in it at all. So the
+wait is a fixed start-up cost, and the whole design step moves with it (48 designs, engine, same build):
+
+| `--num_workers` | worker start-up | the whole gap around the batches | the step |
+|---|---|---|---|
+| 0 | 0.00 s | 6.09 s | **41.73 s** |
+| 2 | 10.0 s | 13.7 s | 47.30 s |
+| 8 | 39.1 s | 43.0 s | 76.81 s |
+
+`--num_workers 0` is worth **1.13x on the whole design step** against the 2 workers these measurements used (41.73 s
+against 47.30 s) and 1.84x against 8. One worker, which is upstream's own default, was not measured, but it is one
+start-up rather than two. Upstream already forces 0 when the dataset has four items or fewer, which is why a 16-design run
+(4 items) has no start-up at all -- the rule is right and its threshold is far too low.
+
+So the connector picks the count instead of leaving it to a flag (`boltzgen.chosen_workers`, `workers="auto"` by default;
+`workers="upstream"` leaves `--num_workers` alone, an integer fixes it). The crossover comes out of the two measured
+costs: a worker is a fixed 4.9 s and saves about 0.20 s an item (featurising an item is 0.37 s, and with workers about
+0.17 s of it still shows in the step), so one worker pays for itself from **25 items** -- 100 designs at the default
+`--diffusion_batch_size 4` -- and a second buys nothing, because the residual already saturates with the first (a batch
+is 1.8 s of GPU against 0.37 s of featurisation, so one worker runs ahead) while costing another 4.9 s. `WORKERS_FROM`
+and `WORKERS` were those two numbers. **The 4.9 s turned out to be the `spawn`, not the worker** (2026-12-15, below):
+forked, a worker is 0.027 s, `WORKERS_FROM` is 2, and the arithmetic in this paragraph is kept only because it is how the
+start-up was measured.
+
+Zero workers also means **no pin-memory thread**: the same pinning then happens inline in the main thread, between steps,
+where a capture can never overlap it. That is not a second line of defence, it is the only one -- see below, where the
+one design count that does take a worker turned out to break the run, and where the pinning is now taken off.
+
+Checked: `--num_workers 2` on the command line, the connector on `auto`, 12 items -- `DataLoader.__iter__` is 0.00 s and
+the step is **36.54 s** at 48 designs against the 47.30 s the same command line gave before, and 19.30 s at 16 (where
+upstream forces 0 anyway).
+
+Featurising an item, for the record, has no hot spot to attack: 0.37 s spread over upstream's `process_atom_features`
+(0.14 s), `process_token_features` (0.12 s), `parse_yaml` (0.07 s) and 553 calls of `center_random_augmentation`
+(0.11 s).
+
+**Half of the writer is the GPU, not the writer.** `write_on_batch_end` is the first thing to touch the predictions, so it
+is where the stream is waited on. Draining the stream before it (48 designs, engine) moves 3.84 s out of it and leaves
+**0.297 s a batch** of host work against 0.60-0.70 s with the wait inside -- so the writer's 14 % share is about 7 % host
+and 7 % GPU that was already paid for. Inside the host half, upstream's `res_from_atom14` is two thirds (a `torch.isin`, a
+per-atom one-hot loop and a `deepcopy` of the feature dict); that is the whole of what a faster writer could win, and it is
+upstream's code.
+
+**The diffusion rollout has no host side left.** Upstream takes its fused CUDA-graph path on every call here
+(`_last_sample_fast_path_used` and `_last_sample_used_cuda_graph` both true, 12/12 calls, 500 steps at `multiplicity` 4,
+0.98-1.2 s a call). It is 28-46 % of the step and all of it is kernel time inside one replayed graph: nothing host-side
+reaches it, and the only way at it is to put its `DiffusionModule` (an atom attention encoder, a token `DiffusionTransformer`
+and an atom attention decoder -- the same three shapes the PXDesign connector already moves for Protenix) on the engine.
+
+**What that module would be worth: a roofline.** The shapes map -- the engine has `TokenDiTStack`/`AtomDiTStack` with a
+`boltz2` flavour and the PXDesign connector already moves the Protenix equivalents -- so the question is only whether
+upstream's 2.79 ms a step is a floor. From BoltzGen's own `score_model_args` (token_s 384 so `tfmr_s` 768, 24 token
+blocks at 16 heads; atom_s 128, 3 + 3 atom blocks at 32-query / 128-key windows) and the run's shapes (249 tokens padded
+to 256, 14 atoms a token, 4 samples a call):
+
+| | |
+|---|---|
+| token transformer | 355.6 GFLOP a step |
+| atom encoder + decoder | 38.3 GFLOP |
+| **a step at A = 4** | **394.0 GFLOP** |
+| weights streamed, pair bias, activations | 313.6 + 58.7 + 503.3 MB |
+| arithmetic intensity | **450 FLOP/byte** -- compute bound, HBM would take 0.31 ms |
+
+| the time an H100 would take | a step | a design-step |
+|---|---|---|
+| peak bf16 (990 TFLOP/s) | 0.40 ms | 0.099 ms |
+| good for GEMMs this shape (500) | 0.79 ms | 0.197 ms |
+| conservative (400) | 0.98 ms | 0.246 ms |
+| pessimistic (300) | 1.31 ms | 0.328 ms |
+| **upstream, measured** | **2.79 ms** | **0.698 ms** |
+
+So upstream's already-fused rollout sits **2.1x to 3.5x above a realistic achievable rate** and 7.0x above peak: it is
+**not** a floor, and the headroom on that module is above 1.3x. What is *not* true is that the engine's existing stacks
+would get it. Those hoist one pair bias for all the samples of a call, and that is worth almost nothing at four: on
+PXDesign at 64 designs in one call the same three transformers are 0.53 ms a design-step, but at upstream's default of
+10 a call the identical loop is **1.69 ms** a design-step -- above upstream's 0.70. The headroom is real and the current
+stacks are the wrong instrument for it; what would collect it is a schedule tuned for small sample counts, where the
+fixed per-call cost of a block, not the pair bias, is what has to come down. Also unmeasured and cheap: upstream's own
+`--diffusion_batch_size`, which amortises its fused rollout too -- but it changes how many designs share a trunk pass,
+so it is its own option and not a like-for-like comparison.
+
+### The step, re-measured (2026-12-14)
+
+With the worker start-up out of the way (`--num_workers 0`, both arms, same job, warm kernel caches), the step and the
+module line up the way the share arithmetic says they should:
+
+| | upstream | engine | |
+|---|---|---|---|
+| **the step** | **42.95 s** | **36.32 s** | **1.18x** |
+| `Boltz.forward`, wall | 26.02 s | 21.23 s | |
+| `Boltz.forward`, GPU | 29.86 s | 24.94 s | |
+| `structure_module.sample`, GPU | 17.31 s (1,428.5 ms a call) | 16.77 s (1,395.9) | untouched |
+| `pairformer_module`, GPU | 9.17 s (191.1 ms a call) | 4.11 s (78.2) | **2.44x** |
+| `token_distance…pairformer`, GPU | 1.62 s (5.55 ms) | 0.62 s (3.35) | |
+| `msa_module`, GPU | 0.82 s (16.6 ms steady, first 38.6) | 2.47 s (17.0 steady, first 1,673) | the moved JIT |
+| writer, wall | 8.37 s | 6.95 s | |
+| gap around the batches, wall | 6.58 s | 5.94 s | |
+
+The two connected stacks give up 6.06 s of GPU time and the step gains 6.63 s: at 0 workers the saving converts about
+1:1, because the writer and the gap are partly the GPU draining and shrink with it. `msa_module`'s **steady** per-call
+time is the same in both arms (17.0 against 16.6 ms) -- the earlier reading that made it look twice as slow was the
+one-off JIT plus run-to-run noise, and all that is left of it is the 1.6 s first call.
+
+### 16 designs sits exactly on a crossover
+
+Five warm repeats a cell, `--num_workers 0`, a warm-up run first, medians with the spread in brackets:
+
+| designs | upstream | engine | engine, `graphs=False` | |
+|---|---|---|---|---|
+| 16 (4 batches) | **18.61 s** (18.55-18.99) | **19.31 s** (19.01-19.95) | 19.48 s (19.32-22.25) | **0.96x** |
+| 48 (12 batches) | **41.58 s** (40.65-47.56) | **38.33 s** (37.76-39.16) | -- | **1.085x** |
+
+The 16-design cell is not noise and it is not the capture -- turning the graphs off makes it worse, so the capture is
+earning its keep even there (116.2 ms a replayed call against 156.3 eager against upstream's 190.0). It is a fixed cost
+against a per-batch saving, and both numbers are measurable on the same run:
+
+| `Boltz.forward` | upstream | engine |
+|---|---|---|
+| the first batch | 4,457 ms | **5,905 ms** (+1,448) |
+| every batch after | 2,289.6 ms | **1,804.4 ms** (-485) |
+| GPU over the whole step | 11.33 s | 11.32 s |
+
+**The engine pays 1.45 s once and saves 485 ms a batch, so it breaks even at 4 batches** -- which is exactly 16 designs at
+`--diffusion_batch_size 4`. That is why every measurement of this cell reads as a tie and why its sign flips between
+jobs. The arithmetic predicts 11 x 0.485 - 1.45 = 3.9 s at 12 batches against 3.25 s measured, so the model holds, and it
+puts the 1.05x line at about **6 batches, 24 designs**.
+
+What the 1.45 s is made of, from the same runs:
+
+| | |
+|---|---|
+| the two captures | ~370 ms (the graph arm's first batch against the eager arm's: 5,905 against 5,534) |
+| `connect` -- two stacks on the meta device, some 1,500 leaves tied | ~320 ms (`predict_step` minus `Boltz.forward`: 1.41 s against upstream's 1.09 s, and the connector's wrapper sits between them) |
+| the kernels' first call | the remaining ~760 ms |
+
+Only the first two are ours to cut, and the captures are already earning more than they cost even here. Upstream pays a
+first-call cost of its own in the same place and it is not small -- its `token_distance.pairformer` first call is
+1,272.6 ms against a 6.07 ms steady -- so what is left to win is the difference between the two, not the whole of it.
+Below about 24 designs this connector is a tie by construction, and that is the honest shape of it: a fixed 1.45 s
+against 485 ms a batch.
+
+Hiding the one-off work behind the first batch's host work does not close it either, and the ceiling is arithmetic rather
+than a measurement: at 16 designs the loader is at zero workers (upstream forces it at four items), so the only host work
+to hide under is the first item's featurisation, **0.37 s**. Even a perfect overlap of connect, capture warm-up and
+kernel warm-up with that is 0.37 s against the 0.9 s the cell is short, and `connect` is Python, which a thread does not
+overlap at all. It is worth doing only once the first two components are smaller than the featurisation they would hide
+behind.
+
+Two cautions for anyone repeating this. Repeats of the same arm differ by up to 1.8 s at 48 designs and 1.0 s at 16, and
+BoltzGen's `run` takes no seed, so successive runs design different binders; a single run is not a measurement. And the
+first run in a fresh process pays the engine's H100 extension builds (97-125 s each, cached afterwards) -- read the steady
+per-call columns, not a cold total.
+
+**The cell is no longer a tie, and what closed it was outside the step (2026-12-15).** The two fixed costs this connector
+used to pay before the loop -- a Hugging Face request for artifacts the cache already held (`cached_artifacts`, 5.7 s) and
+the first step's own imports (`warmed_imports`, 1.5 s) -- are gone, and they were never in the "design step" span the
+table above reads. Three repeats a cell, `--num_workers 0`, a warm-up run first, the whole command's shell wall and the
+in-process step side by side, medians with the spread in brackets:
+
+| designs | | upstream | engine | |
+|---|---|---|---|---|
+| 16 | the whole command | 34 s (34-35) | **28 s** (28) | **1.214x** |
+| 16 | the design step | 18.84 s (17.48-19.10) | 17.96 s (17.91-18.24) | 1.049x |
+| 48 | the whole command | 57 s (56-63) | **47 s** (46-48) | **1.213x** |
+| 48 | the design step | 41.99 s (40.42-45.93) | 37.13 s (36.49-38.70) | 1.131x |
+
+The step at 16 designs is still nearly the tie the arithmetic above predicts -- 1.45 s of fixed cost against 485 ms a
+batch over four batches -- and that part has not changed. What changed is that the command around it no longer carries
+6-7 s the engine arm used to add, so the cell a user sees is 1.21x rather than 0.96x.
+
+| designs | batches | upstream | engine | |
+|---|---|---|---|---|
+| 16 | 4 | 34 s (34-35) | **28 s** (28) | **1.214x** |
+| 24 | 6 | 39 s (39-40) | **34 s** (33-34) | **1.147x** |
+| 48 | 12 | 57 s (56-63) | **47 s** (46-48) | **1.213x** |
+
+### The featurisation thread that broke the run (2026-12-15)
+
+At zero workers upstream featurises each item in the main process, 0.24 s of
+`process_token_features` an item (0.116-0.120 s a call, twice), and the audit put 3.1 s
+of it at 48 designs with the GPU idle for it. A thread was put between the loop and the
+loader to pull item n+1 while item n was predicted -- no spawn, so none of the 4.9 s a
+worker process costs. It was **removed again**, for two reasons, and the second is the
+important one.
+
+It bought nothing. Three repeats a cell, the thread's own counter confirming it was in
+the path (one loader wrapped, 12 batches through it at 48 designs, 6 at 24):
+
+| designs | with the thread | without it |
+|---|---|---|
+| 16 | 28 s (28) | 28 s (27-29) |
+| 48 | 47 s (47-57) | 47 s (46-48) |
+
+The work it hides is Python and NumPy under the GIL, next to a design step that is also
+Python under the GIL -- the step is launch-bound, not waiting on the device -- so there
+is no idle interpreter for it to run in.
+
+### The writer in a process: it deadlocks (2026-12-15)
+
+The obvious answer to "a thread cannot overlap this, the GIL is in the way" is a
+process, and the writer is the natural candidate: `write_on_batch_end` is 2.58 s of a
+16-design step, half of it the GPU it waits on and the rest `res_from_atom14` and
+`to_mmcif`, which are Python over atoms. It was built -- fork at the first write, so the
+child inherits the writer, the trainer and the configuration and only the two tensor
+dicts (moved to the host) go through a queue; the child leaves through `os._exit`, as a
+forked child holding a CUDA context must.
+
+**It hangs.** The run reaches the last batch, the main process puts the sentinel in the
+queue and joins, and the child never finishes: 4 files in the output directory against
+36 from the same run without it, nothing written at all. A `fork` out of this process
+does not come back -- by then the interpreter holds a CUDA context, Lightning's
+progress bar and loggers, the engine's captured graphs, torch's own thread pools, and a
+child that inherits a lock held by one of those threads at the moment of the fork can
+never release it. (PXDesign's loader forks its workers from a CUDA-initialised
+interpreter and is fine, which is why this was worth trying; what is different here is
+*when* the fork happens -- in the middle of a prediction loop rather than before it.)
+
+So: three attempts at overlapping this step's host work, three failures, and they fail
+for two different reasons -- a thread cannot have the GIL the step is already using,
+and a process cannot be forked out of the middle of the loop. What is left, and is not
+done, is a worker started **before** the loop that takes writes over a queue, which is
+the resident-process design in the RFD4 chapter rather than a change to this connector.
+
+### The fourth attempt works: fork the loader's worker (2026-12-15)
+
+A process started before the loop is exactly what a dataloader worker is, and the
+reason this connector asked for none below 25 items was never the worker -- it was the
+**start method**. Upstream's predict dataloader asks for `spawn` whenever CUDA is
+initialised (a fresh interpreter importing torch and `boltzgen`, 4.9 s) and then forces
+the count to 0 below five items because that is what the start-up is worth. Started
+with `multiprocessing_context="fork"`, `DataLoader.__iter__` is **0.027 s**, and the
+run completes: the child featurises on the host and never touches the device, which is
+the same thing PXDesign's loader does out of a CUDA-initialised interpreter.
+
+Three repeats an arm, interleaved, `--num_workers 0` on the command line either way:
+
+| designs | no worker | one forked worker | |
+|---|---|---|---|
+| 48, the whole command | 48, 47, 47 s | **45, 44, 44 s** | **1.068x** |
+| 48, the design step | 37.33, 36.71, 36.21 s | **34.97, 34.48, 33.87 s** | **1.065x** |
+| 100, the whole command | 78, 76 s | **71, 73, 70 s** | **1.085x** |
+| 100, the design step | 68.05, 66.76 s | **61.36, 61.98, 59.70 s** | **1.09x** |
+| 16, the whole command | 28 s | 28 s | same |
+
+Repeated against the connector's own code rather than a harness arm (`chosen_workers`
+on `auto` against a fixed 0, three repeats, interleaved): 48 designs, the step
+**37.29 s** (36.28-37.69) -> **34.76 s** (33.33-35.45), the command 47 s (46-48) -> 45 s
+(43-46); 16 designs 28 s either way, the step 18.00/18.53 -> 18.10/17.61. The step is
+where the saving is clean; on the whole command the node's own load is the same size as
+the effect, which is why both are given.
+
+At 16 designs there are four items and the worker has nothing left to hide by the
+second batch, so it is a wash -- and it is not a loss, which is why the threshold can
+be the honest one (`WORKERS_FROM` 25 -> 2: a run of one item has nothing to fetch
+ahead, a run of two or more has). `WORKERS` stays 1.
+
+Two things are kept from upstream rather than reinvented. The worker runs upstream's
+own `worker_init_fn` (`_spawn_rdkit_worker_init`), which sets RDKit's pickle properties
+**in the child**, so the molecules it sends back carry what a spawned worker's would --
+setting that in the parent instead would change what upstream's writer pickles. And the
+pinning stays off (`UNPINNED` above), because a worker that pins in a thread is what
+broke the 100-design cell in the first place.
+
+### The 100-design cell, and a bug that was there all along (2026-12-15)
+
+The thread also broke the run at 100 designs -- and **so did the connector without it**:
+`cudaErrorStreamCaptureUnsupported`, raised in torch's pin-memory thread, in every
+repeat of both arms, part way through the 25 batches. The thread was a second way into a
+fault that was already there:
+
+* an item is four designs, so **100 designs is 25 items, the first count that asks for a
+  worker** (`WORKERS_FROM`, and upstream's own default is one worker too);
+* a worker makes torch pin each fetched batch **in a thread**, where zero workers pins
+  inline in the main thread, between steps;
+* a pinned host allocation is prohibited device-wide while a graph captures, and this
+  connector captures whenever a shape appears for the first time, which is not only the
+  first batch;
+* so the fetch of the next batch lands on a capture and the pin thread raises. No
+  measurement before this had run the cell that asks for a worker -- 16, 24 and 48
+  designs are all below it.
+
+The fix is in `chosen_workers`: a loader that ends up with a worker has its pinning
+turned off (`UNPINNED` in the docstring). What these batches carry to the device is
+small, and a run that finishes is worth more than a pinned copy. The same audit was run
+across the other two generation connectors:
+
+| connector | its loader | affected |
+|---|---|---|
+| BoltzGen | `pin_memory: true` in `design.yaml`, a worker from 25 items | **yes**, fixed here |
+| RFD4-Proteina | `pin_memory=True` with `num_workers: 4` from `inference.yaml`, always | **yes, latent**, fixed in `rfd4.unpinned_batches` |
+| PXDesign | `get_inference_dataloader` passes no `pin_memory` at all | no, nothing to fix |
+
+RFD4's is latent rather than seen: its runs so far captured inside the first batch, where
+the loader's workers had already fetched, so the collision window was never hit -- but it
+has four pinning workers and captures at each new padded length, so a spec sweep would
+hit it. Both connectors now build their loaders unpinned while the graphs are on.
+
+### The command around the step (2026-12-15)
+
+Every table above measures the design step. Timed from the shell instead, 16 designs,
+engine, H100:
+
+| | |
+|---|---|
+| `import torch` | 1.19 s |
+| the rest of the imports, to `boltzgen.cli` | 4.64 s |
+| the command itself | 19.56 s |
+| the interpreter's own teardown, after the command returned | 2.6 s |
+| **the whole command, shell wall** | **28 s** |
+
+and inside the 18.27 s of `Predict.run`:
+
+| | | |
+|---|---|---|
+| `predict_step` (`Boltz.forward` 8.81 s of it) | 10.03 s | 54.9 % |
+| `writer.write_on_batch_end` | 2.58 s | 14.1 % |
+| writer end -> next `predict_step` (the loader and Lightning) | 4.59 s | 25.1 % |
+| the rest of `Predict.run` | 1.07 s | 5.9 % |
+
+So about **30 % of this command is not the run at all** (5.8 s of imports, 2.6 s of
+teardown), and of the run itself the two host sections are 39 %. Half of the writer's
+share is the GPU it waits on (above), which leaves roughly 1.2 s of host work there at
+this size; the gap is 1.4 s of featurisation (0.34 s an item, four items) and about
+3.2 s of Lightning's own per-batch work.
+
+### The diffusion module stays upstream's, now measured under a graph (2026-12-15)
+
+The one part of BoltzGen the connector does not take is the diffusion module, and the
+figure that argued against it -- 1.69 ms a design-step -- came from the *eager* PXDesign
+connector, so it carried a per-call launch cost upstream's fused Triton rollout does not.
+The engine's own Boltz-2 DiT stacks were therefore captured and replayed at BoltzGen's
+own widths (24 token blocks at d=768, 3+3 atom blocks at d=128, 256 tokens, 3584 atoms)
+and its own `--diffusion_batch_size 4`, random weights, median of 50:
+
+| | eager | captured and replayed |
+|---|---|---|
+| token transformer (24 blocks) | 7.092 ms | |
+| atom encoder (3 blocks) | 1.351 ms | |
+| atom decoder (3 blocks) | 1.356 ms | |
+| **all three** | **10.314 ms** | **3.524 ms** |
+
+The graph takes 6.79 ms of launch cost out of a step, so host overhead is not what is
+wrong -- and the answer is still no: upstream's fused Triton + CUDA-graph rollout is
+**2.79 ms** the same step, so the engine replayed is **0.79x**. A roofline puts the same
+arithmetic at 0.4 ms (peak) to 1.0 ms (achievable), so both are far from the card and
+upstream is the closer of the two. What would change the answer is a faster token-DiT
+kernel at d=768 with 24 blocks, which is engine work rather than connector work; until
+then `parts` leaves the module alone. (A = 1 and A = 16 were run too, 2.670 and 8.637 ms
+replayed, but upstream's 2.79 ms was measured at A = 4 and does not scale as a constant,
+so only the A = 4 row is a comparison.)
 
 Accuracy. Against upstream's own reference composition (`use_kernels=False`, fp32, TF32 off) on released weights and a real
 call's inputs, the engine's `pytorch` backend is upstream's block:
@@ -891,6 +2332,52 @@ Not checked yet: the designs' quality against upstream's, other targets and card
 own step), the diffusion module (left to upstream's fused rollout), and training. The step was measured at 16 and 48
 designs on one target; where exactly `token_distance_module.pairformer` crosses from 5.7 ms to 181 ms, and therefore which
 targets get the 1.12x and which get nothing, has not been mapped.
+
+### The command's lead: a Hugging Face request on a node with no route out (2026-12-14)
+
+The GPU-utilisation audit put 13.4 s of a 53 s 48-design command in the lead, before any
+kernel runs, and 6.7 s of it in `socket.getaddrinfo` under `huggingface_hub`'s
+`http_backoff`. Upstream resolves every checkpoint and the molecule directory through
+`hf_hub_download` (`boltzgen.cli.boltzgen.get_artifact_path`), which asks the hub for the
+file's ETag **even when the cache already holds the file**; on a compute node with no
+route out that is a DNS lookup and a retry schedule, after which the cached file is used
+anyway. `boltzgen.cached_artifacts` asks for the cached copy first (`local_files_only`)
+and calls upstream's own download only when the cache has not got it -- which is also
+what `--force-download` asks for. Three repeats, 16 designs, `--num_workers 0`:
+
+| | the whole command | the design step |
+|---|---|---|
+| upstream's own `hf_hub_download` | 34, 34, 34 s | 18.41, 18.58, 18.80 s |
+| the cache asked first | **28, 29, 28 s** | 18.19, 18.23, 18.60 s |
+
+**5.7 s off the command**, nothing off the step, and the same files from the same cache.
+
+The same command's first step then pays its own one-off work, and most of it is a module
+import: `cuequivariance_torch.primitives.triangle`, which upstream imports **inside** the
+triangle multiplication it calls with `use_kernels=True`
+(`boltzgen.model.layers.triangular`), is 1.28 s the first time. A design command spends
+18.8 s building its models and reading their checkpoints before any step runs, so
+`warmed_imports` imports it, and the engine's `_launch_config` with it, in a daemon
+thread for the duration of that build -- imports only, no CUDA, nothing to collide with a
+capture. Three repeats, 16 designs:
+
+| | the whole command | the design step |
+|---|---|---|
+| the first step imports for itself | 28, 29, 29 s | 18.27, 18.74, 18.75 s |
+| the build imports them first | **27, 28, 27 s** | **17.91, 17.84, 18.01 s** |
+
+about **1.5 s off the command and 0.8 s off the step**, both consistent across the three.
+
+What the connector's own first use costs, measured in the same job (the 64-block
+`pairformer_module` at the release's widths): the meta build, the tie and `real` are
+**0.653 s**, of which 0.525 s is the engine `Pairformer.__init__` itself -- 2304 `Linear`
+constructions under the meta device, 0.359 s of them in the engine's own primitives and
+0.256 s in torch's `Linear.__init__` -- against **18.788 s** for upstream building the
+same 64 blocks. The first call is then 1.104 s against 0.151 s warm, so **0.95 s** is the
+kernels' own first use, and a capture is a further 0.62 s (0.773 s against 0.150); after
+it a replay is **0.062 s**, which is the 2.4x the graph is worth on this stack.
+
+### The masking the stacks do not reproduce
 
 One thing the stacks do not reproduce, on purpose: upstream masks a triangle attention's keys with the **pair** mask, so at
 a *masked* query row every key is masked and the softmax comes out uniform, where the engine's blocks mask the keys with the
@@ -987,11 +2474,89 @@ End to end, one design step, median of 5 after two warm steps:
 The trunk's share is high enough that the module ratio carries almost unchanged to the step, which is the opposite of the
 BoltzGen result above. What is **not** in this step: the cookbook also runs ESM-C 6B once a fold for the language-model
 features and a masked grad-enabled pass for its pseudo-perplexity loss. Neither goes through the folding trunk and neither
-is touched here, so both can only lower these ratios. The feature pass was measured on the side for scale -- 6.35 B
-parameters in bf16, 210 tokens, torch SDPA (this environment has neither flash-attn nor xformers, which the pinned stack
-does): **45.3 ms**, which would take the 210-token step from 374 -> 245 ms (1.53x) to roughly 420 -> 290 ms (1.45x). The
-pseudo-perplexity pass is a batch of masked copies with its own backward and is larger than that; it was not measured
-(this `transformers`' `ESMCForMaskedLM` takes no `inputs_embeds`, so the soft-sequence pass could not be driven here).
+is touched here, so both can only lower these ratios. **Both are measured now** (H100, ESM-C 6B in bf16, torch SDPA --
+this environment has neither flash-attn nor xformers, which the pinned stack does; the checkpoint's leaf names do not map
+onto this `transformers`' `ESMCForMaskedLM`, so the weights are random and the shapes set the time):
+
+| the cookbook's two ESM-C terms, 150-residue target + 60-mer binder | time | peak |
+|---|---|---|
+| the feature forward (whole complex, 214 LM positions, every hidden state, no grad) | 45.3 ms | 12.2 GiB |
+| the pseudo-perplexity pass, forward only | 51.0 ms | 12.0 GiB |
+| **the pseudo-perplexity pass, forward + backward** | **116.8 ms** | 13.7 GiB |
+
+So the pPPL term is the larger of the two, 2.6x the feature pass, and together they are 162 ms a step that the trunk
+ratio above does not see. It is **not** a length story: the pass runs on the binder alone -- `compute_esmc_pseudoperplexity_nll`
+takes `binder_design`, `[B, binder_len, 20]`, and `LM_MASK_PASSES = 4` masked copies of `binder_len + 2` tokens go through
+in one chunk (`LM_LOSS_BATCH_SIZE = 128`) -- and at binder 60 / 100 / 150 it is 116.8 / 114.6 / 131.1 ms. 6.35 B
+parameters read 80 blocks deep for 248 token-positions is weight- and launch-bound, not compute-bound, which is why the
+binder's length barely moves it.
+
+Driving it needed a different door into the model, and the cookbook's own code says which: `ESMCForMaskedLM.forward`
+takes `input_ids` only -- no `inputs_embeds` -- but `compute_esmc_pseudoperplexity_nll` never calls it. It calls the inner
+stack, `esmc.transformer(chunk @ esmc.embed.weight, sequence_id=None, layers_to_collect=[], output_attentions=False)` and
+then `esmc_model.lm_head(hidden)` (binder_design.py l.919-931), which is exactly how a **soft** sequence reaches an
+embedding table. That is the entry point; the earlier "could not be driven here" was looking at the wrong method.
+
+Two things about that 116.8 ms were worth checking, and they answer differently. The pass holds **two host
+synchronisations** -- `pass_masks.nonzero()` to place the mask token and the boolean gather `nlls[pass_masks]` before the
+mean -- which the indices of the draw already give without blocking (the kit's `ef2_loop_pppl` lever is that rewrite,
+proven bitwise). Written without them it is **125.1 ms against 123.4**: no difference. 6.35 B parameters is long enough
+that two stalls on an otherwise full queue cost nothing measurable, so that lever is not worth taking for its own sake
+here. Nor does a graph help: `make_graphed_callables` on the 80-block stack, forward and backward, captures in 0.6 s and
+replays at 35.2 ms against 35.2 ms eager -- 1.00x. What is left is that nothing in the pPPL term reads the structure
+gradient, so it can run *beside* the trunk's backward instead of after it. **That one was measured and it loses**: the
+same step with the pPPL term launched on a side stream right after the fold is **515.3 ms against 496.5**. An H100 that
+is already running a 24-block trunk backward has nothing spare for a 6.35 B language model, so the two serialise anyway
+and the extra stream only costs memory (16.0 GiB against 15.0).
+
+**A whole-region capture of the same term is a different answer: 3.46x.** `make_graphed_callables` wraps every call in
+copies into and out of static buffers, which on an 80-block stack costs what it saves; capturing the term itself --
+`softmax`, the straight-through one-hot, the mask draw, the embedding product, the stack, `lm_head`, the gather and the
+backward, as one `torch.cuda.CUDAGraph` -- has no copies to pay for. Replayed, the term runs at **36.4 ms against
+125.8 ms eager, 3.46x** (3.48x and 3.51x in two further jobs), peak 13.9 GiB, captured in under a second. What is
+launch-bound is not the 80 blocks -- those alone replay at 1.00x -- but the dozens of small kernels around them, which is
+exactly the shape the whole-step capture above exploits. One line had to go first, and it is the same trap as everywhere
+else in this guide: `pass_masks[rows, cols] = True` is an `index_put_` that wraps the Python `True` in a **CPU** tensor,
+so the capture refused it by name; `scatter_` from a device source is the same mask with no host write, and
+`ef2inv.pseudo_perplexity_gradient` is written that way now. The feature forward does **not** capture: it refuses at
+`capture_end` with `cudaErrorStreamCaptureInvalidated` and the cause is not localised, so the 47-54 ms feature pass stays
+eager.
+
+A note for anyone who repeats this. The checkpoint's leaf names do not map onto `ESMCForMaskedLM`, so the weights here
+are a fresh draw: the shapes set the time, which is what is measured, but 80 residual blocks of untamed draws send the
+activations past bf16's range and the gradient comes back non-finite in **eager** as much as in a replay -- rescaled
+(matrices to std 0.02, norms to one) both are finite and `make_graphed_callables` reproduces the stack's gradient
+**exactly**, rms 0.000e+00. The whole-region arm cannot be compared that way unless the mask is pinned: the draw is a
+`torch.rand` on the device and a replay draws a *new* one, which is the intended behaviour of a captured step and not a
+numerical disagreement. **Pinned, the replay is bit-identical** -- `rms 0.000e+00, max 0.000e+00` against the eager
+gradient, at 36.3 ms against 128.6 ms, 3.54x. Left to draw, the same comparison reads `rms 3.4e-10` on a gradient whose
+own rms is `3.0e-10`, which looks like a broken capture and is one fresh mask.
+
+### The whole step, with the pPPL term in it
+
+With both ESM-C terms where the cookbook puts them, the step is no longer 90 % trunk. H100, 210 tokens, median of 5,
+`recompute=True`, every measured step starting from the same sequence (the sampler's Kabsch alignment is skipped --
+random weights refuse its SVD -- and the feature pass is the separately measured 45-48 ms, not in these totals):
+
+| one ef2inv step, 210 tokens | upstream cueq | engine | share (engine) |
+|---|---|---|---|
+| the sequence parameterisation | 0.15 | 0.14 | 0.0 % |
+| the fold's forward | 150.29 | 139.24 | 28.0 % |
+| &nbsp;&nbsp;of which the trunk | 55.67 | 56.23 | 11.3 % |
+| the loss terms | 1.58 | 1.49 | 0.3 % |
+| the structure backward | 234.22 | 235.22 | 47.4 % |
+| &nbsp;&nbsp;of which the trunk | 115.82 | 116.57 | 23.5 % |
+| **the pPPL forward** | 69.75 | 68.60 | 13.8 % |
+| **the pPPL backward** | 51.23 | 50.73 | 10.2 % |
+| `norm_seq_grad` + the update | 0.39 | 0.37 | 0.1 % |
+| `record` | 0.09 | 0.08 | 0.0 % |
+| **the step** | **509.21** | **496.45 (1.03x)** | peak 15.0 GiB |
+
+So the trunk the connector moves is **35 % of this step**, the ESM-C pseudo-perplexity term is **24 %**, and the
+remaining 41 % is the embedder, the sampler, the confidence head and their backward -- none of it the engine's. The
+1.00x at 210 tokens from the trunk table carries straight through: at this length the 128-granule makes the engine run
+256 tokens' work for 210, and the step is 1.03x. The ratios that matter are at 256 and 384, where the trunk table is
+1.19x and 2.59x on the same memory plan.
 
 Accuracy, against an fp64 reference written from ESMFold2's own statements (upstream's own path casts the contraction to
 fp32, so it cannot be its own fp64 control). One block, 256 tokens, random weights:
@@ -1015,6 +2580,56 @@ updates to bf16 and adds them into the pair it was handed, the engine's kernels 
 level the design gradient `d loss / d res_type_soft` is 4.6e-05 rms from upstream's cuEq arm (cosine 0.9999855) where
 upstream's own torch arm is 4.8e-05 from it (cosine 0.9999880): the engine's descent direction is inside upstream's own
 arm-to-arm spread.
+
+### What stopped the step from being captured: one `torch.equal` in the seam
+
+ef2inv's step refused `torch.cuda.CUDAGraph` with `cudaErrorStreamCaptureInvalidated`
+("operation failed due to a previous error during capture"), which names nothing. One
+block at a time names it:
+
+| one connected block, 256 tokens | forward only | forward + backward |
+|---|---|---|
+| `pytorch`, with the pair mask | refused | refused |
+| `cuda`, with the pair mask | refused | refused |
+| `pytorch`, no pair mask | **captured** 8.136 -> 7.995 ms (1.02x) | **captured** 26.366 -> 25.636 ms (1.03x) |
+| `cuda`, no pair mask | **captured** 1.286 -> 0.579 ms (**2.22x**) | **captured** 5.115 -> 2.883 ms (**1.77x**) |
+
+The blocker is neither the kernels nor the backward: it is the same on the reference
+composition and on the forward alone, and it goes away when the mask does.
+`connector.residue_mask` refuses a pair mask that is not the outer product of a token
+mask, and it refuses it with `torch.equal(outer, pair_mask > 0)` -- a device-to-host
+read, run on **every trunk call**. A synchronisation during capture is refused, and
+that one statement is the whole reason a design step could not be replayed.
+
+`ef2inv._residue_mask` now checks a mask **once per tensor** and remembers it by
+identity (address, version, shape). The refusal is the same refusal -- a mask this
+process has not seen is checked as before, blocking once -- and after the warm-up the
+steady state holds no host read. The same `torch.equal` is in every connector that
+calls `connector.residue_mask` (`boltzdesign`, `boltzgen`, `pxdesign`), so the shared
+fix belongs there; this one is in ef2inv's own seam because that is the file this work
+owns.
+
+With that memo in place the masked rows capture, and the table has no refusals left:
+
+| one connected block, 256 tokens, masked | forward only | forward + backward |
+|---|---|---|
+| `pytorch` | **captured** 8.417 -> 8.227 ms (1.02x) | **captured** 27.025 -> 26.246 ms (1.03x) |
+| `cuda` | **captured** 1.367 -> 0.579 ms (**2.36x**) | **captured** 5.654 -> 2.876 ms (**1.97x**) |
+
+-- the same numbers as the unmasked rows to the third digit, which is the check that
+the memo removed a host read and not a mask.
+
+What it is worth: those per-block numbers say the `cuda` trunk's forward+backward would
+go from 5.115 to 2.883 ms a block, so 24 blocks fall from ~123 ms to ~69 ms -- about 54
+ms of a 496 ms step, before any of the rest of the step is graphed.
+
+**The whole ef2inv step still cannot be one graph, and not for the engine's reasons.**
+Upstream's diffusion sampler reads four scalars per sampling step --
+`float(sigma_tm.item())`, `float(gamma.item())`, `float(sigma_t.item())`,
+`per_sample_rmsd.max().item()` (`modeling_esmfold2_common.py` l.1840-1935) -- and the
+sampler is in the step. It is no-grad and its outputs are detached, so what a graphed
+ef2inv step would actually hold is the trunk's forward and backward, which is what the
+table above measures.
 
 `backend="auto"` picks `cuda` on sm_90 and `triton` on sm_120 and raises on anything else; the per-module backend was
 printed on every run above and was `cuda` for both triangle multiplications and the transition in all of them.
@@ -1107,6 +2722,148 @@ Not reproduced: `optimise_beta` (it needs DSSP), and three things that cross the
 module -- dropout, which of the five parameter sets a step runs, and multimer's `pssm_hard`, which puts the *hard*
 sequence in the profile channels of `msa_feat` while `pseudo` goes in the one-hot ones. A single `soft_sequence`
 cannot say both.
+
+### What the loop itself costs: 2 to 3 ms, whichever model it is
+
+`Hallucination.gradient_step` is six statements and only one of them is the predictor, so the other five can be timed
+against a stub whose outputs are the right shapes and whose own cost is one broadcast add. H100, one step, median of 20,
+each row at its own design shape and its own loss set:
+
+| ms a step | bindcraft (L 215, 9 terms) | boltzdesign1 (L 214, 3 terms) | ef2inv (L 210, 4 terms) |
+|---|---|---|---|
+| `soft_sequence` | 0.103 | 0.106 | 0.108 |
+| the loss terms, forward | **1.268** | **0.860** | **1.150** |
+| `weighted_total` | 0.093 | 0.032 | 0.041 |
+| the loss backward into the parameters | 1.005 | 0.550 | 0.861 |
+| `record` (the trajectory row) | 0.060 | 0.045 | 0.049 |
+| `norm_seq_grad` + the update | 0.071 | 0.072 | 0.072 |
+| **the whole step, stub predictor** | **3.17** | **2.10** | **2.74** |
+
+Against the steps those rows actually run -- 1437 ms for bindcraft on the AF2 port, 668 ms for boltzdesign1's gradient
+path at L 192, 374 ms for ef2inv's fold -- **the loop is 0.2 % to 0.7 % of a step**. It is not where the time is, and no
+amount of work on it would show. Two things were tightened anyway because they were free and because one of them is a
+CUDA-graph blocker:
+
+* the distogram bin centres were rebuilt every step, and on the two midpoint rows (Boltz-1, ESMFold2) they were built
+  from a Python list -- `torch.tensor([x], device="cuda")`, a host-to-device copy. `DistogramBins.values` now builds them
+  once per `(device, dtype)` and with `full`/`linspace`, so a step that wants to be captured no longer holds that copy;
+* `record` read the total, every term and the two confidences with a `float()` each -- fourteen synchronisations a step
+  on BindCraft's row -- and now reads them in one transfer (`_read_scalars`, which falls back to one at a time for a list
+  that cannot be stacked, e.g. the float64 checks). 0.111 -> 0.060 ms on BindCraft's row; the same floats, which
+  `tests/design/test_bindcraft.py` asserts term by term.
+
+Both are the kind of saving the table says is invisible. They are recorded here so nobody measures them again.
+
+### All three behind the one loop
+
+`hallucination/spec.py` has had three rows for a while, but only BindCraft's drove the
+shared loop: BoltzDesign1 and ef2inv ran their own upstream loops with the trunk
+connected underneath. What the other two needed turned out to be one function each and
+one thing the loop could not say.
+
+**The one function each** is a predictor: the loop hands `[L, spec.width]` and asks for
+a `foldjet.design.readout.Prediction`.
+
+* `foldjet.design.ef2inv.predictor(model)` -- pad the design by `(2, 11)` onto
+  ESMFold2's 33-token vocabulary and read `distogram_logits`. The padding is the
+  cookbook's own (`binder_design.py` l.676), and it is only a padding because columns
+  2..22 of `PROTEIN_RESIDUE_TO_RES_TYPE` are ALA, ARG, ASN, ASP, CYS, GLN, ... --
+  alphabetical by three-letter code, which **is** AlphaFold's `restypes` order. So the
+  `ef2inv` row's `[L, 20]` over `AA_ALPHABET` is already in the model's own order.
+* `foldjet.design.boltzdesign.predictor(model, binder_rows=...)` -- assign
+  `batch['res_type']`, refresh the single MSA row and the binder's profile from it
+  (detached, `boltzdesign_utils` l.794-798: a feature of the predictor, not of the
+  descent), and call `Boltz1.get_distogram`. No blend and no mask: the `boltzdesign1`
+  row already carries Boltz-1's own `alphabet` and `width = 33`, and the loop
+  concatenates the target's one-hot itself.
+
+**The thing the loop could not say** is ef2inv's, and it is worth stating precisely
+because it is the only one: its step is
+
+```
+logits.grad = norm(structure_grad) + 0.15 * norm(plm_grad)
+```
+
+-- two gradients, each rescaled by `norm_seq_grad` **on its own**, then summed. That is
+not a loss term, and no weighting of one makes it one: `norm(a) + w * norm(b)` is not
+`norm(d(total)/d(params))`, because the rescaling is per gradient and happens after the
+backward. It is also not a reason for a second loop, since everything around it is the
+same procedure -- so `Hallucination` takes `extra_gradients`, a callable returning
+`(weight, gradient)` pairs, `None` for the two programs that have none, and
+`foldjet.design.ef2inv.pseudo_perplexity_gradient` for the one that has one.
+
+Two differences that are **not** blockers and are worth recording as such.
+BoltzDesign1 zeroes its gradient on the non-binder rows and on the fourteen
+non-designable columns before normalising; the shared loop optimises only the binder's
+`[binder_len, 33]` and pushes those columns out with `omit_bias = 1e10` instead, which
+is the same descent (a column at `-1e10` is at zero probability and takes no gradient
+through the softmax). And BoltzDesign1 ramps `num_optimizing_binder_pos` from 1 to 16
+across its stages, which is the contact terms' `num_pos`: `Stage` ramps `soft`, `temp`,
+`hard` and `step`, not that, so running its schedule term for term wants one more ramp
+on `Stage` -- a spec field it does not yet have, not a statement that resists.
+
+Driven for real, that is the same step and not a lookalike: ef2inv's descent through
+`Hallucination` -- `ef2inv.predictor` as the model, `pseudo_perplexity_gradient` as the
+second gradient -- costs **497.83 ms** a step on the engine and **504.42 ms** on
+upstream's cuEquivariance arm at 210 tokens, against the **496.45 / 509.21 ms** of the
+hand-driven step the table above profiles. Same four terms (`con`, `epitope`, `i_con`,
+`rg`), same two gradients. The loop costs nothing to borrow.
+
+A CLI command says what any row will do without needing its release:
+
+```
+foldjet design hallucinate ef2inv
+foldjet design hallucinate bindcraft --settings default_4stage_multimer.json --json
+```
+
+which prints the stages with the options that ramp over them, the loss terms and their
+weights, and the parameterisation. Folding still needs the model's own release and its
+own features, so a trajectory is driven from Python, where the predictor is handed in.
+
+### The whole step replays: 1007 -> 388 ms
+
+With the AF2 port's feature path free of host-to-device copies, `Hallucination.gradient_step` over it -- the sequence
+parameterisation, the network's forward, BindCraft's nine live terms, the backward, and the `norm_seq_grad` update --
+**captures as a single `torch.cuda.CUDAGraph` and replays at 388.09 ms against 1007.07 ms eager, 2.60x**, at L = 215 with
+one recycle, one parameter set, every stack on the engine (48 Evoformer + 4 extra-MSA + 2 template + 104 MSA attentions +
+IPA). Eager, that step is:
+
+| bindcraft step, L 215, 1 recycle, engine | ms | share |
+|---|---|---|
+| `soft_sequence` | 0.33 | 0.0 % |
+| the predictor's forward | 597.47 | 59.3 % |
+| the loss terms, forward | 1.78 | 0.2 % |
+| the backward (network and losses) | 414.27 | 41.1 % |
+| `record` | 0.34 | 0.0 % |
+| `norm_seq_grad` + the update | 0.26 | 0.0 % |
+| **the step** | **1007.07** | peak 38.57 GiB |
+
+That capture is not a probe any more: it is `foldjet.design.hallucination.graph`, and any of the three rows can ask for
+it with `loop.capture(stage, values)` -- one graph per parameter shape, which is one per connector bucket, filed in
+`loop.graphs` and replayed by `gradient_step` from then on. Three things had to change in the loop for a whole step to be
+capturable at all, and each is the kind of thing that is invisible until a capture refuses:
+
+* **The ramped options became device scalars.** `soft`, `temp`, `hard` and `lr_scale` change every step and a graph
+  cannot re-read a Python float, so they are zero-dimensional tensors a replay writes with `fill_` -- a kernel launch
+  carrying the value, not a host-to-device copy. `soft_sequence` multiplies by either, so there is no second
+  parameterisation.
+* **The parameters became one static buffer.** The loop's update rebinds `self.params` to a fresh tensor each step; a
+  graph writes the same memory every time, so the capture holds a leaf and subtracts into it under `no_grad`.
+* **The row is filed against the parameters its loss came from.** An in-place update means `self.params` already holds
+  the *next* step's sequence by the time the row is built, so the capture keeps a copy and `record(..., params=...)`
+  logs that one. Without it a graphed trajectory's `best` sequence is off by one step -- a silent, plausible-looking bug.
+
+A capture also freezes every decision a step makes on the **host**, which is why it is opt-in and why
+`capture` refuses a run with `sample_models` on: BindCraft draws one of AlphaFold's five parameter sets per step, and a
+graph would fold the same one a hundred and fifty times. Device draws are not frozen -- the pseudo-perplexity term's mask
+is a `torch.rand` and replays as a fresh draw.
+
+Two things that cost a queue slot each to learn, and are worth writing down. `record` has to stay **outside** the graph:
+it reads device scalars, and a synchronisation during capture is refused -- a graphed trajectory reads its log after the
+replay, from the device tensors the capture wrote. And the capture must be **warmed on the stream it captures on**:
+`torch.cuda.graph(graph, stream=side)` with the warm-up inside `torch.cuda.stream(side)`. Warming on a side stream and
+then capturing on the default one is the same trap under a different name -- the autograd nodes hold whichever stream
+warmed them.
 
 ## The network: AlphaFold2-Multimer in PyTorch (`foldjet.design.af2`)
 
@@ -1325,3 +3082,714 @@ smoke test). The recipe is the paper's (lr 5e-4, diffusion batch 8, crop 640, di
    device flag read when the run ends.
 4. **A graph's inputs are static tensors copied into before each replay**; a stack keeps at most `MAX_GRAPHS` captured shapes
    and only captures a shape that has come round often enough to pay for the capture.
+
+### On the engine (`foldjet.design.af2.connect`)
+
+`connect(model)` runs the port's blocks on `foldjet_engine`'s AlphaFold 2 variants for the duration of a context and
+puts upstream's `forward` back in a `finally`. The contract is `foldjet.design.connector`'s, the same one the four
+binder connectors share -- `on_meta`, `tie`, `Leaves(whole, packed, as_parameter=False)`, `real`, `residue_mask`,
+`activation_dtype` -- but the parts table is not `connector.Part`: AF2's seam is 54 *blocks* under three stacks and one
+attention inside the structure module, not one trunk module per model, so `connect` replaces each block's own `forward`
+through the seams in `pair_ops` / `msa_ops` and keeps `{part: blocks moved}` and the `finally` restore.
+
+```python
+from foldjet.design.af2 import AF2Multimer, connect
+
+model = AF2Multimer.from_released_params(npz).cuda()
+taken = {}
+with connect(model, report=taken) as moved:     # {'evoformer': 48, 'extra_msa': 4,
+    out = model(feats, soft_sequence=soft)      #  'template': 2, 'msa': 104, 'ipa': 1}
+```
+
+**Nothing is copied.** Every engine leaf is OpenFold's own `Parameter` object; where OpenFold packs the four front
+matrices of a triangle multiplication into two fused `Linear(c_z, 2 c_hidden)` (`linear_ab_p`, `linear_ab_g` -- every
+AlphaFold-Multimer v3 block is the *fused* form), the halves are tied as contiguous row views of upstream's weight and
+its bias, `as_parameter=False`, so the gradient a design step descends lands on upstream's one fused tensor. A leaf
+either side has and the other has not raises by name. That is also why `AF2ParamBank.activate` keeps working inside the
+context: it writes into the module's own tensors, which are the ones the engine runs.
+
+OpenFold's `a` half is the engine's `to_left` in **both** directions: `_combine_projections` contracts `sum_k a_ik b_jk`
+outgoing and `sum_k a_ki b_kj` incoming, which is the engine's einsum as it stands. (The engine's own `load_af2_fused`
+swaps the halves for the incoming direction because it reads AlphaFold's *haiku* layout, whose incoming equation
+`kjc,kic->ijc` is the other way round; OpenFold's converter has already undone that.)
+
+**Three stacks, one leaf map.** The Evoformer and extra-MSA blocks hold the five pair operations in a `PairStack`, a
+template block holds them directly and loops over the templates; both carry the same five names, so one
+`connector.Leaves` (42 whole leaves + 8 packed) covers all 54. The five are swapped **together**, because the engine's
+modules carry AlphaFold's residual and its row/column dropout themselves: the block's residual chain then stays in the
+kernels' dtype and the cast happens once per block instead of once per operation. The two MSA attentions and the IPA
+are swapped one at a time, since AlphaFold's `dropout_wrapper` sits between them and their residual -- the wrapper hands
+back `engine(m) - m`, which is exact (Sterbenz) at these magnitudes.
+
+**The backend is the call's, not the card's.** The card decides only whether a kernel is reachable
+(`backend_for_this_gpu`: AF2's blocks are H100 sm_90a and nothing else -- `triton` is never selected, and another card
+raises rather than falling back). Which operation takes it is `PAIR_KERNEL_WIDTHS` for the pair operations and
+`msa_ops.msa_backend_for` for the MSA ones. On an H100, for a BindCraft design run:
+
+| operation | Evoformer (c_z 128) | extra-MSA (128) | template (c_z 64) |
+|---|---|---|---|
+| `tri_mul_out` / `tri_mul_in` | `cuda` | `cuda` | **`pytorch`** |
+| `tri_att_start` / `tri_att_end` | `cuda` | `cuda` | `cuda` |
+| `pair_transition` | `cuda` | `cuda` | `cuda` |
+| `msa_att_row` / `msa_att_col` | `pytorch` | `pytorch` | -- |
+| IPA | `cuda` (fp32 geometry) | | |
+
+The template stack's triangle multiplication is the one hole, and it is a width: the H100 bias kernels are built for
+`d_pair = d_hidden = 128` (`trimul_h100.AF2_WIDTHS`) and the template stack runs 64. Adding `64` to
+`PAIR_KERNEL_WIDTHS["tri_mul_out"]` is the whole change when a 64-wide biased TriMul lands; the MSA attentions flip by
+themselves, from the depth, the day a run has a real MSA.
+
+#### Checked: the seam is exact, the dtype is what moves
+
+Same oracle, same quantities and the same script as the section above
+(`af2wire/scripts/41_compare.py` is `22_compare.py` with `--connect`), on PD-L1 chain A + a 100-residue binder,
+L = 215, `model_1_multimer_v3`, no recycling. Four runs: the port alone, then connected three ways.
+
+| run | atom37 RMSD | pLDDT rms | pair rms (ref 14.69) | `d(plddt)/d(soft)` vs JAX `highest` | vs the port alone |
+|---|---|---|---|---|---|
+| the port, no engine | 0.031 A | 9.4e-05 | 1.1e-02 | **0.99788** | -- |
+| connected, `backend="pytorch"` | 0.031 A | -- | -- | **0.99788** | cosine 0.999999999999 |
+| connected, IPA only (`cuda`) | 0.031 A | -- | -- | **0.99788** | cosine 0.999999999997 |
+| connected, the 3 pair stacks only (`auto`) | 0.870 A | 2.1e-03 | 3.4e-01 | 0.8372 | cosine 0.8398 |
+| connected, everything (`auto`) | 0.870 A | 2.1e-03 | 3.4e-01 | 0.8374 | cosine 0.8401 |
+
+Read the second and third rows first: **the wiring costs nothing.** With every one of the 54 pair blocks, 104 MSA
+attentions and the IPA moved onto the engine's own reference modules, the gradient is the port's to twelve digits
+(rms 2.7e-09 on a gradient whose rms is 1.8e-03), and with the IPA on its H100 kernel -- which computes the geometry in
+fp32 -- it is the port's to eleven (rms 5.8e-09). The tie, the residual chain, the dropout mirroring, the mask reading,
+the fused-projection halves and the `engine(m) - m` the MSA attentions hand back are all exact.
+
+What moves is **bfloat16**. The engine's AF2 pair kernels are bf16-only by design (`trimul_h100`: "no fp32 TriMul, by
+policy"), so a connected block casts its pair to bf16, runs the five operations there and casts back -- and the pair is
+a *residual stream*: each block's output is rounded to bf16 at a magnitude of |z|, not of the update, so 48 blocks
+accumulate about `sqrt(48) * 2^-9 ~ 1.4%` of |z|. The measured 2.3% (0.34 against 14.69) is that, and it is the dtype,
+not the kernels: each kernel is at or below its own `pytorch` bf16 reference against fp64.
+
+#### Speed: the kernels are 3-5x, the step is host-bound
+
+Measured on one H100 (node01), L = 215, `model_1_multimer_v3`, no recycling. The JAX baseline is BindCraft's own --
+`bc-probe/scripts/probe8.py`, `colabdesign._single`, one jitted `value_and_grad` program -- re-run in the same session:
+**134.0 ms forward, 391.7 ms forward+backward.**
+
+Per module, one Evoformer pair block (c_z 128, 4 heads of 32), forward in ms, OpenFold's own module against the
+engine's, both tied to the same released weights:
+
+| | OpenFold eager | OpenFold graph | engine eager | engine **graph** |
+|---|---|---|---|---|
+| `tri_mul_out` | 0.916 | 0.879 | 1.008 | **0.169** |
+| `tri_mul_in` | 0.920 | 0.879 | 0.943 | **0.169** |
+| `tri_att_start` | 1.222 | 1.167 | 0.512 | **0.221** |
+| `tri_att_end` | 1.223 | 1.167 | 0.503 | **0.222** |
+| `pair_transition` | 0.511 | 0.490 | 0.120 | **0.064** |
+| **the five** | 4.79 | 4.58 | 3.09 | **0.845** |
+
+AF2/XLA at bf16 runs the same five in 2.123 ms, so the engine under graph replay is **2.5x AF2/XLA and 5.4x OpenFold's
+own modules** -- and *eager it is only 1.55x*, because at these sizes the triangle multiplication is six times its own
+kernel time in launch overhead (1.008 ms eager against 0.169 ms replayed). Forward+backward, eager: the five cost 14.55
+ms upstream and 9.63 ms on the engine (1.51x), against AF2/XLA's 5.46 ms -- the engine's own graphed figure for the same
+five is 3.20 ms.
+
+Per step, eager, the whole design step:
+
+| | forward | forward+backward | peak (ckpt 1) |
+|---|---|---|---|
+| JAX AF2 as BindCraft runs it (jit, bf16) | **134.0 ms** | **391.7 ms** | -- |
+| the pure-PyTorch port, no engine | 361.3 ms | 1342.6 ms | 4.38 GiB |
+| the port with the kernels wired | **229.0 ms** (1.58x) | 1437.0 ms (0.93x) | 3.41 GiB |
+
+Say it plainly: **the forward improves by 1.58x and is still 1.71x slower than JAX, and forward+backward gets slightly
+*worse*.** The kernels are not the problem -- 48 Evoformer blocks' pair work is 40.6 ms of replayed kernel time out of a
+229 ms step. The problem is that the step runs **eager**: a thousand-odd launches, plus the engine's own per-call
+Python (a backend `unsupported()` check, a dropout-flag mirror, a dtype cast) on 54 blocks, run once in the forward and
+*again* in the backward because activation checkpointing recomputes it. Against one jitted `value_and_grad` program
+that is not a contest the kernels can win.
+
+#### The graph: what captures and what does not
+
+| | result |
+|---|---|
+| (a) the whole step's forward, one `torch.cuda.CUDAGraph` | **refused**, identically with and without the kernels |
+| (b) the whole step's forward+backward | **refused**, same reason |
+
+Both refuse with `RuntimeError: Cannot copy between CPU and CUDA tensors during CUDA graph capture unless the CPU
+tensor is pinned`. It is **the port's**, not the seam's: the no-kernel run refuses at the same point, so some tensor in
+the feature / indexing path is still built on the host inside `forward`. That is a bounded fix in
+`foldjet.design.af2` (find the copy, build it once on the device) and it is the single thing standing between this
+model and a graphed design step -- the kernel wins above only reach a step that replays.
+
+The arithmetic says how much is on the table. Eager, the 48 Evoformer blocks' five pair operations cost
+`48 x 3.09 = 148 ms` of the 229 ms step; replayed they would cost `48 x 0.845 = 41 ms`. Add the extra-MSA stack's four
+blocks (12.4 ms eager, 3.4 ms replayed) and a graphed step lands near **120 ms -- at or below JAX's 134 ms**, on the
+same kernels, with nothing else changed. That is the whole case for getting this model off the eager path, and it is
+why the CPU-side copy above is worth finding.
+
+**The grad path does replay.** `torch.cuda.make_graphed_callables` on one connected Evoformer pair block (forward and
+backward together) captures in 0.94 s and gives back, against eager, `rms 0.0, max 0.0` on **both** the output and the
+gradient into the pair -- bit for bit. The first attempt said otherwise and was a harness fault: an eager `backward()`
+before the capture leaves `AccumulateGrad` holding the default stream from warm-up, and PyTorch refuses by name
+("run warmup on the same stream, or delete references to the loss / autograd graph"). Graph the callable first. That
+matters beyond this model -- the same claim was used to skip graphs in ef2inv and it does not hold.
+
+What it does *not* buy is time at this grain: eager 3.10 ms, graphed 3.09 ms for one block's forward+backward. The
+block's **forward** is launch-bound (3.09 ms eager against 0.845 ms replayed) and its **backward** is not -- there is
+real GPU work there and little overhead to remove. So per-block grad graphs are not the lever; the whole step is,
+because the 1437 ms step holds only ~150 ms of pair-block work and the rest is hundreds of small eager operations
+elsewhere (104 MSA attentions on the reference, the outer-product means, the structure module, and the checkpoint's
+second forward). The `(d)` memory question -- how many per-block grad graphs fit in 80 GiB -- was not answered: the
+harness registered block 0's parameters on every block, and since per-block graphs are not the lever it was not worth
+another run.
+
+#### The host copies, found and removed
+
+The capture refusal above was not one copy but five, and a `TorchDispatchMode` could not
+see any of them: `torch.tensor(<python list>, device="cuda")` builds the CPU tensor and
+copies it *below* the dispatcher. A `TorchFunctionMode` sees the `torch.tensor` call
+itself, and with one the forward's host traffic is:
+
+| where | what ran per forward | now |
+|---|---|---|
+| `make_atom14_masks`, per `aatype_features` call | 3 list->CUDA builds + a `[21, 37]` mask filled **one scalar at a time** (~160 copies) | `features.restype_atom_tables`, cached per device |
+| `model.py` | `torch.tensor(num_recycles, device=cuda)` | `torch.full` |
+| `embedders.py`, `template.py`, `feats.py` | two `new_tensor([inf])` bin edges, the `new_tensor(i)` template index | `new_full` |
+| `all_atom_multimer.py` | `get_chi_atom_indices` and the chi-angle mask, rebuilt per call | `lru_cache` per device, as `rigid_utils._get_quat` already was |
+| `tensor_utils.batched_gather` | `torch.arange(s)` with **no device** -- a CPU index into a CUDA tensor, on every gather | `torch.arange(s, device=data.device)` |
+
+The detector now reports **0**, and none of it changed a number: the port's gradient
+after all five is `cosine 1.0000000000000002` against the gradient taken before them,
+and `0.99788` against JAX at `highest` -- the same figure as the top of this section.
+They are edits 8-10 in `_openfold/NOTICE.md`.
+
+It also bought speed, because ~165 host round-trips a step is not free: the forward with
+kernels went **229.0 -> 215 ms** and forward+backward **1437 -> 1206 ms**, which is now
+*faster* than the no-kernel port's 1280 ms rather than slower.
+
+**The step still does not capture**, and what is left is not the seam and not the trunk:
+every remaining refusal traces into `loss.py`'s `compute_tm`, the ptm/iptm head. Two of
+its constructs are fixed (Python `max()` on a CUDA tensor -> `clamp`; `nonzero()[0]`,
+whose output shape is data-dependent and can *never* be captured -> `argmax`) and a
+third still surfaces there. That head is a handful of scalars and no measurable part of
+a step, so the sensible shape of the answer is to capture the trunk and leave the head
+outside -- which is what the next round should do rather than chasing it further.
+
+#### The residual switch, and why it is off
+
+`connect(..., residual=...)` (:data:`RESIDUAL_MODES`) chooses where AlphaFold's residual
+between the five pair operations is added. `"engine"`, the default, lets each engine
+module add its own, so the block runs end to end in bf16. `"fp32"` keeps the chain in
+float32 and adds each operation's **update** into it -- which is the shape of the fix,
+because it is the residual stream's rounding at `|z|` that costs the gradient.
+
+`_update` is the one function the engine's opt-in lands in. `TransitionAF2` takes
+`residual=False` today (all three backends); the two triangle modules will use the same
+spelling. Measured end to end, L = 215, against JAX at `highest`:
+
+| | gradient cosine |
+|---|---|
+| `residual="engine"` (bf16 chain) | 0.8374 |
+| `residual="fp32"`, transition on its update-only call | **0.6538** |
+| `residual="fp32"`, every operation's update by subtraction | **0.3843** |
+| *control*: JAX against JAX | 0.98820 |
+
+Both fp32-stream rows are **worse**, and the third one is instructive. Recovering an
+update as `engine(x) - x` is exact in the forward (Sterbenz), but in the backward the
+gradient reaching `x` is `J_out^T g - g`: two bfloat16 terms the size of `g` differencing
+to the much smaller `J_update^T g`. That cancellation injects about `2^-8` of `|g|` per
+operation, and 5 x 48 of them destroy the descent direction. So a module that cannot
+return its update **must keep the engine's residual** -- which is what `_run` now does,
+and why the second row (0.654, transition only) is the honest reading of the switch
+today rather than the third.
+
+That the transition alone does not help either is the measurement the switch was built
+to make: with the chain re-rounded to bf16 by the very next operation, one exact update
+out of five buys nothing. The mode is worth re-measuring when the two triangle modules
+land -- and not before. **It stays off by default.**
+
+#### The step captures, and the kernels reach it
+
+With the host copies gone and `compute_tm`'s two syncs replaced, **a whole AF2 design
+step captures in one `torch.cuda.CUDAGraph`** -- forward and forward+backward, with and
+without the engine's kernels. The section above predicted a graphed forward near 120 ms
+from the per-block arithmetic; measured it is better:
+
+| one design step, L = 215 | eager | **graph replay** | capture cost |
+|---|---|---|---|
+| JAX as BindCraft runs it (jit, bf16) | -- | 134.0 ms fwd / 391.7 ms fwd+bwd | -- |
+| the port, no engine, forward | 354.8 ms | 312.1 ms | 2.8 s |
+| the port, no engine, forward+backward | 1277.8 ms | 1148.2 ms | 4.3 s |
+| **the port with the kernels, forward** | 211.6 ms | **90.7 ms** | 5.7 s |
+
+**90.7 ms against JAX's 134.0 ms: 1.48x, on one captured graph.** Note what the
+no-kernel rows say -- replay alone buys the pure port only 12 % (354.8 -> 312.1), because
+without the kernels the GPU work *is* the cost. It is the two together that win: the
+kernels take the work out and the graph takes the launches out, and neither does it
+alone. Peak memory under capture is 1.35 GiB for the forward and 3.97 GiB for
+forward+backward with `blocks_per_ckpt=1`, so the checkpointing and the graph coexist
+without a memory argument.
+
+The forward+backward row with the kernels is not here: that run died in the engine's
+TriMul training kernel with `nvcc failed on trimul_h100/output/save_k3.cu`, from another
+agent's uncommitted edits in the live engine tree, not from anything in this package.
+
+#### Both halves of the step replay, on the committed engine
+
+Everything above was taken against the live engine working tree, which at the time held
+two other agents' uncommitted kernel edits (and one of them, a half-finished TriMul
+update-only mode, is what killed the first forward+backward run with
+`nvcc: static assertion failed ... BF16 fused training epilogue only`). These are the
+numbers from a clean detached worktree at engine `b5686cb13`, which is the committed
+state and carries `TransitionAF2(residual=False)` and `TriangleAttentionAF2(residual=False)`
+and none of those edits.
+
+| one design step, L = 215 | eager | **graph replay** | capture | vs JAX |
+|---|---|---|---|---|
+| JAX as BindCraft runs it (jit, bf16) | -- | 134.0 / 391.7 ms | -- | -- |
+| forward, no engine | 357.0 ms | 311.8 ms | 2.8 s | 2.33x slower |
+| **forward, with the kernels** | 212.0 ms | **89.7 ms** | 5.5 s | **1.49x faster** |
+| forward+backward, no engine | 1295.6 ms | 1154.0 ms | 1.4 s | 2.95x slower |
+| **forward+backward, with the kernels** | 1169.1 ms | **396.3 ms** | 1.6 s | **parity (1.01x)** |
+
+The graphed backward is the same computation: its gradient norm is 0.15566 with the
+kernels and 0.12034 without, the numbers the eager runs give. Peak memory under capture
+is 2.84 GiB with the kernels (3.85 without), with `blocks_per_ckpt=1` -- so the graph and
+the activation checkpointing coexist, and there was never a memory argument against
+capturing.
+
+**The forward+backward refusal was mine, and worth knowing.** It was
+`autograd node 'SliceBackward0' has a stale reference to the default stream (stream 0)`,
+and the node is the connector's: `connector.tie` hangs the engine's `to_left` / `to_right`
+on contiguous row *views* of OpenFold's fused projection, and those slices are made once,
+at connect time, on whatever stream is current. So **enter `connect` inside the side
+stream the capture will use** and capture on that stream
+(`torch.cuda.graph(g, stream=side)`); then there is no foreign stream for
+`cudaStreamWaitEvent` to pull in. Any connector in this package that ties `packed` leaves
+and wants a graph over its backward needs the same, which is a second thing the
+ef2inv and BoltzDesign1 connectors should know.
+
+Read the two tables together and the shape of the answer is clear: **the kernels take the
+GPU work out and the graph takes the launches out, and neither wins alone.** Replay alone
+buys the pure port 13 % of its forward; the kernels alone buy 1.7x; together they are
+1.49x faster than JAX on the forward and level with it on forward+backward.
+
+#### The update-only modules, and the carrier the design path lives at
+
+`TransitionAF2` and `TriangleAttentionAF2` both take `residual=False` now (engine
+`8dd5eca50`, `b5686cb13`), and `_takes_residual_flag` reads the keyword off the class's
+`_forward_pytorch` signature rather than a hard-coded list, so a module that grows it is
+picked up with no change here. On the clean tree, with the fp32 stream, gradient cosine
+against JAX at `highest`:
+
+| | vs JAX `highest` | vs JAX default | 1 - cosine |
+|---|---|---|---|
+| all `pytorch` (the seam alone) | **0.99788** | 0.98633 | 0.0021 |
+| `residual="engine"`, bf16 stream throughout | 0.8374 | 0.8004 | 0.163 |
+| `residual="fp32"`, transition + triangle attention on the update path | **0.9120** | 0.8709 | **0.088** |
+| *control*: JAX against JAX, two matmul precisions | 0.98820 | -- | 0.0118 |
+
+Two of the five pair operations on the update path cut the error nearly in half. The
+remaining gap is the triangle multiplication, which has no update-only mode committed
+yet, and whose two calls a block carry the largest updates of the five.
+
+**The carrier.** The engine's own sweeps quote the update-only gain against the
+carrier `rms(pair) / rms(update)` -- 1.00 / 1.02 / 1.51 / 5.86 for triangle attention at
+carriers 1 / 8 / 40 / 200. Measured per call on the real design path (54 blocks, one
+forward, L = 215):
+
+| operation | c_z | n | carrier min / median / max |
+|---|---|---|---|
+| `TransitionAF2` | 128 | 52 | 0.36 / **11.4** / 17.2 |
+| `TriangleAttentionAF2` start / end | 128 | 52 each | 15.2 / **22.5** / 48.2 and 18.8 / **28.8** / 60.2 |
+| `TriangleMultiplicationAF2` out / in | 128 | 52 each | 12.3 / **~19** / 33.7 and 8.2 / **17.7** / 33.7 |
+| the same five | 64 (template) | 2 each | 0.06 / 0.4-7.3 / 11.2 |
+
+So the design path sits at a carrier of roughly **10-30**, p90 about 45 -- the part of
+the table where the per-block gain is only 1.0-1.5x. Yet end to end the two modules
+recovered 46 % of the error. **The per-block ratio does not predict the accumulated
+effect**, because what compounds over 54 blocks is not one block's rounding but its
+injection into a stream that 250-odd further operations read; the end-to-end cosine is
+the number to trust, and it is the one to re-measure when the TriMul mode lands.
+
+One row of the carrier table reads 1.19e21 and is not a bug:
+`MSARowAttentionWithPairBias` and `MSAColumnGlobalAttention` at c_z 64 are the
+**extra-MSA** stack, whose design-run input is a single masked-out row -- that *MSA*
+update is zero to the precision the ratio is read at, so the ratio is a division by
+nothing. Those two are off the pair path and run on `pytorch` regardless.
+
+**What this does NOT say** (an earlier draft of this section did, and it was wrong):
+the extra-MSA stack's four blocks are not idle, and they must not be skipped. Even with
+`extra_msa_mask` summing to zero, the stack's *pair* output differs from its input by
+max 245 against a max |z| of 39.6, because the outer product mean's projections carry
+biases and its division is by `n + eps`: at `n = 0` every pair position gets the same
+non-zero constant, which the 4 blocks then propagate through the full pair stack. The
+masked row makes the MSA path dead, not the block.
+
+#### The trade: all three update-only modules, accuracy against speed
+
+All three are committed now -- `TransitionAF2` (engine `8dd5eca50`),
+`TriangleAttentionAF2` (`b5686cb13`), `TriangleMultiplicationAF2` (`c34da5cbc`) -- and
+`_takes_residual_flag` reads the keyword off each class's `_forward_pytorch` signature,
+so no code here changed as they landed. The run log records the form each operation ran
+in (`cuda/update` vs `cuda/residual`, 48 + 4 + 2 blocks), because a silent failure to ask
+would look exactly like an accuracy ceiling. Measured against a clean detached engine
+worktree at `c34da5cbc`, one design step, L = 215, graph replay, JAX = 134.0 / 391.7 ms:
+
+| configuration | cosine vs JAX `highest` | forward | forward+backward |
+|---|---|---|---|
+| no engine (the port alone) | **0.99788** | 311.1 ms | 1153.5 ms |
+| `residual="engine"`, bf16 stream | 0.8374 | **86.6 ms** | **396.7 ms** |
+| `residual="fp32"`, transition only | 0.9120 | -- | -- |
+| `residual="fp32"`, all three modules | **0.9216** | 96.9 ms | 423.4 ms |
+| *control*: JAX against JAX | 0.98820 | -- | -- |
+
+**The fp32 stream costs 12 % of the forward and 7 % of forward+backward** -- 86.6 -> 96.9
+and 396.7 -> 423.4 ms -- for `1 - cosine` from 0.163 to 0.078. That is the design trade,
+and at those prices the fp32 stream is worth taking: still 1.38x faster than JAX on the
+forward and 1.08x its cost on forward+backward. The 10 ms is the standalone
+`pair_f32 += update.float()`, an extra read and write of a `[215, 215, 128]` fp32 tensor
+54 times a forward; fusing it into the next operation's input cast would recover most of
+it and has not been tried.
+
+**But 0.9216 is not 0.998, and the residual stream is no longer the explanation.** The
+third module moved `1 - cosine` only from 0.088 to 0.078, although the TriMul's own
+per-block gain from the update path is 12.8-14.6x at this path's carriers -- by far the
+largest of the three. So most of what is left is **not** the residual rounding: it is
+either the kernels' own bf16 inputs, or something outside the pair stream (the MSA
+attentions, the IPA, the structure module). `connect(..., reference=(...))` holds one
+pair-operation family on the reference while the rest stay on their kernels, which
+bisects that without guessing; the port alone is 0.998, so whatever the gap is, holding
+the responsible family back must show it.
+
+One reference is still missing and it is the one that says whether 0.922 is a defect at
+all: **JAX's own bf16 gradient**, which is what BindCraft runs. The 0.98820 control is
+JAX fp32 against JAX fp32 at two matmul precisions, not JAX's bf16 noise. Four attempts:
+templates off, `use_remat=False` and `bfloat16_output=True` each only moved ColabDesign's
+`hk.scan` carry-dtype clash from the template stack to the extra-MSA stack
+(`carry[0].x[0][0] bfloat16[215,215,64] vs float32`); replacing `_LayerStack.__call__`
+with a Python loop -- af2port's own rewrite -- **cleared the dtype problem** and then ran
+out of memory (58.8 GB, because the unrolled 48 blocks keep every activation). Remat
+inside the loop and a larger XLA memory fraction are the obvious next step and are not
+yet run.
+
+#### Bisecting the remaining 0.078
+
+`connect(..., reference=("tri_mul_out",))` holds one pair-operation family on the
+`pytorch` reference while every other operation keeps its kernel, which answers "what
+does this family cost" without guessing. With the fp32 stream and all three update-only
+modes, against JAX at `highest`:
+
+| held on the reference | cosine | vs all-kernels (0.9216) |
+|---|---|---|
+| nothing (all three modules, all five ops on kernels) | **0.9216** | -- |
+| `tri_mul_out` | 0.8988 | **worse** |
+| `tri_mul_in` | 0.8851 | **worse** |
+| `pair_transition` | 0.8879 | **worse** |
+| MSA attentions and IPA left upstream (`parts` = the three pair stacks) | 0.9217 | unchanged |
+
+Two things fall out, and neither is what a naive reading would expect.
+
+**No single pair family carries the error.** Holding any one of them back makes the
+gradient *worse*, not better -- the kernel on its update path is closer to fp32 than the
+`pytorch` reference re-rounded into a bf16 block is, so removing it loses ground. There
+is no "bad kernel" to find here; the residue is spread across the whole bf16 pair
+computation, which is what the kernels take as input and cannot improve on.
+
+**The MSA attentions and the IPA cost exactly nothing**: moving them back upstream
+changes the cosine by 1e-4 (0.9217 against 0.9216), which is the same answer the IPA-only
+control gave at the top of this section (0.99788, the port's own figure). So the whole
+remaining gap lives in the pair stacks' bf16 arithmetic, and the next thing that could
+move it is not a wiring change but a kernel that takes a wider input.
+
+The two triangle-attention cells of that table are missing, and the reason is an engine
+gap this bisection found. Holding `tri_att_start` or `tri_att_end` on `pytorch` inside a
+block whose other operations are on kernels means a **bf16 pair meeting fp32 master
+parameters**, and
+`_TriangleAttentionBase._forward_pytorch` is the only one of that class's backends that
+does **not** wrap its statements in `master_autocast` -- `_forward_cueq`,
+`_forward_triton`, `_forward_anthropic` and the fp32-softmax variants all do. So the call
+raises `expected mat1 and mat2 to have the same dtype, but got: c10::BFloat16 != float`.
+`TriangleMultiplicationAF2._forward_pytorch` does wrap, which is why the template stack
+already runs its 64-wide triangle multiplications on the reference inside a bf16 block
+without trouble, and why holding the TriMul families back above worked. It is a one-line
+engine fix (`with master_autocast(pair, self):` around `_residual`) and it is not this
+package's to make.
+
+#### The fused stream add and the outer product mean: 1134 -> 348 ms, cosine 0.934
+
+Two things moved after the bisection, both of them measured end to end through
+`connect` itself rather than through a harness monkeypatch (engine `c80f96586` = the
+`StreamAddCast` commit `0872fe4a6` cherry-picked onto `df3230d44`, plus its registry rows;
+L = 215, `model_1_multimer_v3`, 0 recycles, `blocks_per_ckpt=1`, graph replay, 7 warm
+repeats, JAX = 134.0 / 391.7 ms):
+
+**The fp32 stream's add is one kernel now.** Between two operations a block that keeps
+its chain in fp32 and computes in bf16 was doing three or four passes over
+`[B, L, L, c_z]`: the update's cast up, the pair transition's row mask, the add, and the
+cast back down. The engine's `StreamAddCast` is all of them in one, with the sum in fp32
+and `cast` the single rounding of it -- bit-identical to the chain it replaces, which the
+cosine confirms exactly (0.9216 before, 0.9216 after, to all 16 digits).
+
+**The outer product mean moved too**, all 52 of them, tied to upstream's own parameters
+like everything else. Its backend is `pytorch` and `opm_backend_for` says why: AlphaFold 2
+carries a bias on both projections, which the engine's H100 route refuses at `d_msa` 256,
+so what is bought here is not a kernel but the layout -- fp32 masters under a bf16
+activation, which takes the two 256x32 projections and the 1024x128 out-projection to
+bf16 GEMMs while their gradients come back fp32 onto the tensors a design loop descends.
+
+| configuration | cosine vs JAX `highest` | forward (min-max) | forward+backward (min-max) | peak |
+|---|---|---|---|---|
+| no engine (the port alone) | **0.99788** | 305.2 ms (305.18-305.31) | 1134.1 ms (1132.2-1135.2) | 3.82 GiB |
+| `residual="engine"`, bf16 stream | **-0.121** | **75.1 ms** (75.02-75.13) | **317.4 ms** (317.3-317.5) | 2.79 GiB |
+| `residual="fp32"`, fused add + engine OPM | **0.93420** | 80.0 ms (79.90-80.01) | 348.3 ms (348.2-348.5) | 2.83 GiB |
+
+So the step is **3.26x the port** and **1.13x JAX** on forward+backward, 3.82x the port
+and 1.68x JAX on the forward, in 0.74x the port's memory.
+
+**`residual="engine"` is now unusable, and that is a change.** It read 0.8374 before the
+outer product moved; with a bf16 OPM feeding a bf16 pair stream it reads **-0.121** -- the
+gradient points the other way. The reason is the same one the whole residual switch is
+about: the outer product's update is small against the pair it is added into, and a bf16
+stream rounds the sum at the stream's magnitude. `residual="fp32"` is the configuration to
+run, and the all-bf16 one is kept only because it is the control that measures what the
+stream costs.
+
+#### The areas, and one that is slower than upstream
+
+A per-module inclusive device profile of one eager forward (the whole step, profiler
+hooks on each class), port against the connected run:
+
+| area | calls | port | connected | ratio |
+|---|---|---|---|---|
+| `PairStack` (the five pair ops) | 104 | 532.4 ms | 162.8 ms | **3.27x** |
+| `OuterProductMean` | 104 | 64.5 ms | 56.3 ms | **1.15x** |
+| `InvariantPointAttentionMultimer` | 16 | 22.3 ms | 15.6 ms | **1.43x** |
+| `TemplateEmbedderMultimer` | 2 | 16.9 ms | 15.3 ms | **1.11x** |
+| `MSARowAttentionWithPairBias` | 104 | 22.6 ms | 48.4 ms | **0.47x** |
+| `MSAColumnAttention` | 96 | 10.4 ms | 34.0 ms | **0.31x** |
+| `MSAColumnGlobalAttention` | 8 | 0.8 ms | 3.1 ms | **0.25x** |
+
+Read the last three plainly: **the MSA attentions are slower on the engine than
+upstream's own**, and they always were. At a design run's two rows `msa_backend_for`
+answers `pytorch`, so no kernel is reached; what is left is the engine's reference doing
+the same arithmetic with a wrapper and an `out - m` around it. The numbers above are an
+eager forward, where a host-bound step smears device time across module windows, so they
+overstate the effect -- but the sign is not in doubt and the gain is zero by construction.
+Nothing in the pair stacks or the structure module depends on them moving.
+
+**So `connect` no longer moves them.** `_move_msa` asks `_msa_op_backend` first and leaves
+an attention no kernel serves where it is, reporting it as `upstream`; an explicit
+`backend="pytorch"` connect still moves everything, because that is the verification mode.
+The accuracy is unaffected -- the bisection above already measured the MSA attentions and
+the IPA left upstream at 0.9217 against 0.9216 with them moved.
+
+The forward-only profile also *understates* the outer product, whose gain is mostly in
+the backward: 1.15x here against the 422 -> 348 ms the whole step moved when it landed.
+
+On the bucket: an AF2 design trajectory runs one length for all of its steps and the step
+is graph-captured once, so there is nothing for a 64-bucket to protect here -- the pair
+kernels take L = 215 as it is and the engine pads rows to its own TriMul granule inside.
+
+#### The reference the 0.934 is read against: JAX at bf16 manages 0.515
+
+Every cosine above is against JAX at `jax_default_matmul_precision="highest"`, which is
+true fp32 and is **not what BindCraft runs** -- BindCraft sets
+`global_config.bfloat16=True`. So the question the whole residual story turns on is what
+a bf16 *JAX* run itself scores against that fp32 reference, and nobody had the number,
+because a hand-built `hk.transform` at bf16 dies in a `hk.scan` whose carry goes in
+bfloat16 and comes back float32. Four attempts argued with the scan and lost; the fifth
+removed it, replacing `_LayerStack.__call__` by a Python loop over the same parameter
+slices (the rewrite `af2port/scripts/21_oracle.py` already checks against ColabDesign's
+jitted call: 3.3e-04 on pLDDT, 0.020 A on the coordinates), with remat inside the loop and
+the template embedder -- whose `hk.scan` is its own -- off on both sides. The 48 unrolled
+blocks need about 20 minutes of XLA compile each, so the two arms ran as two jobs.
+
+Both arms, same seed, same inputs, templates off, L = 215, 0 recycles:
+
+| | loss | gradient norm |
+|---|---|---|
+| JAX `bfloat16` (what BindCraft runs) | 0.280759 | 0.33759 |
+| JAX `highest` (true fp32) | 0.281184 | 0.28975 |
+
+| comparison | cosine | rms | max |
+|---|---|---|---|
+| **JAX bf16 vs JAX fp32** | **0.5153** | 4.75e-03 | 3.09e-02 |
+| the engine's `residual="fp32"` vs JAX fp32 (templates on) | **0.9342** | -- | -- |
+| the port alone vs JAX fp32 | 0.99788 | -- | -- |
+| *control*: JAX fp32 vs JAX fp32 at two matmul precisions | 0.98820 | -- | -- |
+
+**A bf16 JAX run agrees with fp32 JAX to cosine 0.515.** The loss is the same to three
+decimals and the gradient norm is 17 % too large: bf16 does not break the forward, it
+turns the descent direction. So the connected design step at 0.934 is not merely "inside
+the reference's own spread" -- it is **much closer to the fp32 gradient than the run
+BindCraft itself performs**, and the remaining `1 - 0.934` is not a defect to chase. The
+one thing that *would* be a defect is `residual="engine"`, which at -0.121 is worse than
+anything here.
+
+**The rewrite is not what produced 0.515.** The loop that replaces `hk.scan` had to be
+checked against the scan it replaces, at fp32, where both run: `highest` (loop) against
+`highest_scan` (ColabDesign's own scan) gives cosine **0.9999867**, rms 2.34e-05, max
+2.75e-04, with the loss identical to all 17 digits (0.28118428587913513 both). So the
+baseline the bf16 arm is read against is ColabDesign's own, and the 0.515 is a property
+of bfloat16.
+
+#### The matched run, and an anomaly it found
+
+The two JAX arms have templates **off**, because the template embedder's `hk.scan` is its
+own and is the one a bf16 JAX run cannot get past. So the engine was run in the same
+configuration -- built with the template embedder (the weight importer and
+`_enable_activation_checkpointing` both walk it) and the config flag flipped after the
+weights load, which makes `AlphaFold.forward` skip the stack at call time. Against the
+same two JAX gradients, and against the port's own fp32 gradient in the same harness
+(norm 0.27896, cosine 0.99749 vs JAX fp32):
+
+| run, templates off | gradient norm | vs JAX fp32 | vs JAX bf16 |
+|---|---|---|---|
+| the port alone (fp32) | 0.2790 | **0.99749** | 0.5138 |
+| `residual="engine"` (bf16 stream) | 0.3162 | **0.9554** | 0.6654 |
+| `residual="fp32"` (the fused add) | **2.7889** | 0.2789 | -0.3978 |
+| *reference*: JAX bf16 | 0.3376 | 0.5153 | -- |
+
+**This inverts the templates-on result and must not be swept up.** With templates on,
+`fp32` reads 0.9342 and `engine` reads -0.121; with templates off, `engine` reads 0.9554
+and `fp32` reads 0.279 -- and the fp32-stream gradient's **norm is ten times** the port's
+own, while its loss is right (0.28190 against 0.28118). It compounds across the pair
+stacks rather than sitting in one of them (one part moved at a time, `residual="fp32"`,
+templates off):
+
+| parts moved | gradient norm | cosine vs JAX fp32 |
+|---|---|---|
+| `ipa` | 0.2790 | 0.99749 |
+| `outer_product_mean` (52) | 0.2422 | 0.9293 |
+| `evoformer` (48 blocks) | 0.4796 | 0.5784 |
+| `extra_msa` (4 blocks) | 0.5147 | 0.6221 |
+| `evoformer` + `extra_msa` | 1.4895 | -0.0680 |
+| all of them | 2.7889 | 0.2789 |
+
+So each pair stack inflates by about 1.8x on its own, the two together by 5.3x, all of
+them by 10x, and `outer_product_mean` and `ipa` are clean on their own.
+
+**What this does and does not settle.** It settles that cosine-to-fp32 in the 0.9s is not
+a defect by the standard of the run BindCraft performs: that run is at 0.515. It does not
+settle which residual mode is right -- the only configuration in which both the engine and
+a bf16 JAX arm can be measured is the one where the two modes trade places.
+
+#### Where the 10x actually is: not the fused add, and not the fp32 stream
+
+Three things were suspected -- `StreamAddCast`'s backward, the transition's row mask, and
+the update-only (`residual=False`) path. All three are **cleared by direct measurement**,
+and the measurements are internal consistency checks (a gradient against the same gradient
+computed another way), not another cosine against JAX.
+
+**The op, alone, at the real shape.** `StreamAddCast` on `cuda` against its own `pytorch`
+reference, under autograd, `[1, 215, 215, 128]`, with a loss that reaches *both* outputs
+(which is what a block does -- `new` goes on down the chain, `cast` is the next operation's
+input, so the backward has to sum two incoming gradients):
+
+| mask / cast | `g_chain` ratio | `g_update` ratio | forward max diff |
+|---|---|---|---|
+| no mask, cast | 1.0 | 1.0 | 0.0 |
+| no mask, no cast | 1.0 | 1.0 | 0.0 |
+| mask, cast | 1.0 | 1.0 | 0.0 |
+| mask, no cast | 1.0 | 1.0 | 0.0 |
+
+**One real pair block**, `d(loss)/d(pair)` four ways on the same weights and input: the
+fused chain with the `cuda` stream, with the `pytorch` stream, the unfused `chain + step`
+loop that commit `7a2c34a` ran, and `residual="engine"`:
+
+| comparison | ratio | cosine |
+|---|---|---|
+| cuda stream vs reference stream | **1.0** | **1.0** |
+| fused vs unfused chain | **1.0** | **1.0** |
+| fp32 stream vs engine residual | 1.0012 | 0.9915 |
+
+**And in the model, forcing every block's stream op onto the reference changes the
+gradient by nothing** -- 2.78893 either way, to all six digits, templates off. So the
+fused add is not involved at all.
+
+What the same harness does show, reading **norms** instead of cosines (which are
+scale-blind, and are the reason this was never seen: every figure after `StreamAddCast`
+landed was a cosine):
+
+| | templates ON (port 0.12034) | templates OFF (port 0.27896) |
+|---|---|---|
+| `residual="engine"` | 0.84979 = **7.06x** | 0.31624 = 1.13x |
+| `residual="fp32"` | 0.15523 = **1.29x** | 2.78893 = **10.0x** |
+| `fp32`, stream forced to the reference | 0.15523 = 1.29x | 2.78893 = 10.0x |
+| `fp32`, without `outer_product_mean` | 0.12147 = **1.009x** | 1.48706 = 5.33x |
+| `fp32`, the three pair stacks only | 0.12133 = 1.008x | 1.48951 = 5.34x |
+
+Three things fall out.
+
+**It is not a property of the fp32 stream.** `residual="engine"` inflates **7.06x with
+templates on** -- a figure nobody had, because that mode was only ever read as a cosine
+(-0.121, which is what a 7x misdirected gradient looks like). Both modes inflate; which
+one inflates more is what changes between the two configurations.
+
+**The norm and the cosine are the same phenomenon, not two.** Across all four cells the
+two track each other exactly -- 1.009x goes with the port's own 0.998, 1.29x with 0.934,
+7.06x with -0.121, 10.0x with 0.279. An error vector added to the true gradient both adds
+norm and turns the direction; there is no separate "scale bug" to find.
+
+**The multiplier is the outer product mean, and only in company.** Dropping it takes the
+fp32 stream from 1.290x to **1.009x** with templates on and from 9.998x to 5.331x without,
+while the IPA and the MSA attentions contribute nothing (`fp32_no_opm` and
+`fp32_pair_only` agree to three digits). Yet the outer product **alone** measures 0.242 --
+*below* the port's 0.279. So it is not itself wrong: its bf16 output perturbs `z`, and the
+48 + 4 bf16 pair blocks downstream amplify that perturbation. A 5.3x over 52 blocks is
+1.032 a block; that is error amplification through an iterated Jacobian, which is what a
+deep residual stack does to any perturbation whose direction the Jacobian favours, and not
+a discrete defect in one operation.
+
+**So there is nothing in the wiring to fix**, and the regression this section leaves
+behind is the one that would catch it if there ever were: `_run`'s fused chain and the
+unfused chain must agree on `d(loss)/d(pair)`, not only on the output
+(`test_the_fp32_streams_add_is_the_unfused_chain`). The engine-side equivalent -- the
+`cuda` kernel against its reference in the backward, all four mask / cast combinations --
+belongs in the engine's own GPU tests and is noted on the patch rather than made here.
+
+The real trade the table exposes is the outer product's: it buys about 74 ms of the step
+and it improves the *direction* (0.9216 to 0.9342), while it is also the whole of the
+norm inflation in the configuration that matters (1.009x to 1.290x). It stays in `PARTS`
+and on by default, because after ColabDesign's `_norm_seq_grad` the direction is what a
+step is made of -- but anyone reading a gradient magnitude off this path should know the
+number is 1.29x, not 1.00x.
+
+#### 100 steps of the real loop: the single point was not representative
+
+Every cosine above is read at **one** sequence -- the oracle's, a uniform soft sequence,
+which is where a trajectory starts and not where it spends its time. So the same objective
+(`-mean(pLDDT)`) was descended for 100 steps on both sides under **literally the same
+update rule**: ColabDesign's own `_norm_seq_grad` followed by its step, written once in
+the harness and handed both arms, same seed, same start, templates off on both (the
+configuration a bf16 JAX arm can run in at all).
+
+| | step 0 | step 50 | step 99 | s/step |
+|---|---|---|---|---|
+| JAX bf16 (what BindCraft runs) | -0.28076 | -0.63865 | **-0.73703** | 0.56 |
+| the port + engine, `residual="fp32"` | -0.28190 | -0.81775 | **-0.66895** | 1.38 (eager) |
+
+Both descend, at comparable rates, and both oscillate (JAX: -0.528 at step 30, -0.483 at
+40; ours: -0.818 at 50, -0.745 at 80). The two trajectories separate as any chaotic
+descent does -- final sequences agree on 66.0 % of positions by argmax, an L2 gap of 28.99
+against JAX's own total move of 19.30 -- so a closed loop cannot by itself say whose
+gradient is right.
+
+The **replay** arm can: the port's gradient evaluated at JAX's *own* 100 iterates, so
+nothing has drifted.
+
+| replay vs JAX bf16's gradient | value |
+|---|---|
+| cosine, median over 100 steps | **0.971** |
+| cosine, first step (the oracle's own sequence) | **-0.398** |
+| cosine, minimum | -0.793 |
+| `|loss - loss_jax|`, maximum over 100 steps | 1.03e-02 |
+
+**The first step is the oracle point, and it is the worst one in the trajectory.** Once
+the sequence is anywhere a real run spends its time, our gradient and the bf16 JAX
+gradient agree at a median cosine of 0.971, with a minority of steps where one of them
+flips. That is the number a design loop lives on, and the single-point figures -- 0.9342
+with templates, 0.2789 without -- are measured at a degenerate input that no step after
+the first visits.
+
+It also puts the 10x norm in its place: the optimiser normalises a global scale away every
+step (`_norm_seq_grad`), the direction is what survives, and the direction along a real
+trajectory agrees at 0.971. The section above shows the norm and the direction are one
+phenomenon -- bf16 error amplified through 52 pair blocks -- not a separate defect.
