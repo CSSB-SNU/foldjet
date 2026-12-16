@@ -193,7 +193,8 @@ Two of this document's findings rest on folding the same target with the
 RELEASE, and neither was reachable from reasoning alone. Both are set up here
 so the next person does not rediscover the setup.
 
-**ESMFold2** ships inside `transformers`, so it needs nothing extra:
+**ESMFold2**: the release is `ESMFold2Model` of the Biohub Transformers fork. FoldJet itself does not use Transformers, so this
+control needs an environment of its own with that package:
 
 ```python
 ESMFold2Model.from_pretrained("$FOLDJET_HOME/checkpoints/esmfold2")

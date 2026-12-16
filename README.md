@@ -19,8 +19,6 @@ Linux, Python 3.12, an NVIDIA GPU with a driver for CUDA 12.9.
 pip install "foldjet @ git+https://github.com/CSSB-SNU/foldjet.git" --extra-index-url https://download.pytorch.org/whl/cu129
 ```
 
-ESMFold2 additionally needs Transformers: `pip install transformers==4.57.6`.
-
 The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt kernels. Without it you get PyPI's CUDA 13
 torch, which a CUDA 12 driver cannot run.
 

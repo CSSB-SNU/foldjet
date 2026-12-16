@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -157,16 +156,6 @@ def check_gpu(device: str | None) -> str | None:
     return device
 
 
-def check_extras(model: str) -> None:
-    """Stop before any download if the model needs an extra that is not installed."""
-    if model.startswith("esmfold2") and find_spec("transformers") is None:
-        message = (
-            f"{model} needs the `language` extra (Hugging Face Transformers), which "
-            "is not installed:\n  pip install transformers==4.57.6"
-        )
-        raise click.ClickException(message)
-
-
 def _lacks_msa(source: dict | Path) -> bool:
     """Tell whether a FASTA / sequence / AF3 JSON input has a protein with no MSA."""
     data = source
@@ -206,7 +195,6 @@ def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications."""
     query = _query(arguments)
     output = run_directory(arguments.out, model=arguments.model, name=query.name)
-    check_extras(arguments.model)
     if not arguments.msa_server:
         warn_without_msa(arguments.model, query.source)
     device = check_gpu(arguments.device)

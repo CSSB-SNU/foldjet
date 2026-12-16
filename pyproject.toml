@@ -52,7 +52,6 @@ weights = [
   "omegaconf>=2.3,<3",
   "huggingface-hub>=0.36,<1",
 ]
-language = ["transformers==4.57.6"]
 # Ampere/Ada (A100, A5000, A6000): FlashAttention-2 compiles against the installed torch.
 flash2 = ["flash-attn==2.8.3.post1"]
 
@@ -106,7 +105,7 @@ pre-commit = ">=4.6,<5"
 nodejs = "*"
 
 [tool.pixi.pypi-options]
-# esm asks for a git Transformers; the release it was built on comes from PyPI.
+# FoldJet does not use Transformers. esm (reference and validation tools only) asks for a git Transformers; this pins the PyPI release it was built on.
 dependency-overrides = { transformers = "==4.57.6" }
 # Both environments share registry artifacts. Declare both trusted registries so
 # their provenance is valid in either lock context; Torch itself is pinned per feature.
@@ -116,8 +115,8 @@ index-strategy = "unsafe-best-match"
 [tool.pixi.pypi-dependencies]
 # Retain the validated Torch-provided Triton binary in both CUDA environments.
 triton = { url = "https://download-r2.pytorch.org/whl/triton-3.7.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl" }
-foldjet = { path = ".", editable = true, extras = ["weights", "language"] }
-# Match the reference ESMFold2 input processor.
+foldjet = { path = ".", editable = true, extras = ["weights"] }
+# The reference ESMFold2 input processor, for tools/references and the benchmark kits; FoldJet does not import it.
 esm = { git = "https://github.com/Biohub/esm.git", rev = "fba1e42a8a0f8df2b7e08611c88807aa32a25d9c" }
 
 

@@ -148,7 +148,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 `src/foldjet/modules/esmc/` is vendored from the Biohub fork of Hugging Face Transformers (https://github.com/Biohub/transformers,
 revision `b435f1f92dd5b4a653be57157d4f4f5ddba4f145`, `src/transformers/models/esmc/`; headers: Apache-2.0, Copyright 2026 Biohub),
-changed only in its imports and docstring generator. Hugging Face Transformers itself is Apache-2.0 (Copyright The HuggingFace
+modified to run without Transformers (plain config and `nn.Module` classes; task heads, sparse autoencoders and the FlashAttention varlen
+path removed; the encoder arithmetic unchanged). Transformers is not a dependency. Hugging Face Transformers itself is Apache-2.0 (Copyright The HuggingFace
 Team).
 
 ## ESMFold2 input preparation (MIT)

@@ -12,61 +12,43 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Modified for FoldJet (2026): imports and the docstring generator only.
+# Modified for FoldJet (2026): no dependency on Hugging Face Transformers (nn.Module
+# base classes, a plain output dataclass, stdlib logging); the task heads, the SAE
+# hooks and the flash_attention_2 varlen path are removed. The encoder's arithmetic
+# is unchanged.
 # Source: Biohub/transformers b435f1f92dd5b4a653be57157d4f4f5ddba4f145,
 # src/transformers/models/esmc/.
 """PyTorch ESMC model."""
 
+import logging
 import math
-import re
 from dataclasses import dataclass
-from typing import Optional, cast
+from importlib import metadata
+from typing import Optional
 
 import torch
 import torch.nn as nn
-from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss, MSELoss
 from torch.nn import functional as F
 
-from transformers.modeling_outputs import (  # type: ignore[import]
-    MaskedLMOutput,
-    ModelOutput,
-    SequenceClassifierOutput,
-    TokenClassifierOutput,
-)
-from transformers.modeling_utils import PreTrainedModel  # type: ignore[import]
-from transformers.utils import (  # type: ignore[import]
-    can_return_tuple,
-    is_flash_attn_2_available,
-    logging,
-)
 from .configuration import ESMCConfig
-from .modeling_sae import _ESMCSAELayer
 
 
-def auto_docstring(obj=None, **_kwargs):
-    """No-op stand-in for transformers' docstring generator (FoldJet).
+def _is_flash_attn_2_available() -> bool:
+    """FlashAttention >= 2.1 is installed and a CUDA device is visible."""
+    if not torch.cuda.is_available():
+        return False
+    try:
+        version = metadata.version("flash_attn")
+    except metadata.PackageNotFoundError:
+        return False
+    major, minor = (int(part) for part in version.split(".")[:2])
+    return (major, minor) >= (2, 1)
 
-    PyPI transformers does not register ESM-C, so its generator prints a
-    "Config not found" warning per decorated object; it only writes docs.
-    """
-    if obj is None:
-        return lambda target: target
-    return obj
 
-logger = logging.get_logger(__name__)
-
-_CONFIG_FOR_DOC = "ESMCConfig"
+logger = logging.getLogger(__name__)
 
 # Optional accelerated kernels. Pure-PyTorch fallbacks below if absent.
-if is_flash_attn_2_available():
-    from flash_attn import flash_attn_varlen_qkvpacked_func
-    from flash_attn.bert_padding import pad_input, unpad_input
-
-    _flash_attn_available = True
-else:
-    pad_input = unpad_input = flash_attn_varlen_qkvpacked_func = None
-    _flash_attn_available = False
-
+_flash_attn_available = _is_flash_attn_2_available()
 try:
     from flash_attn.ops.triton.rotary import apply_rotary as apply_triton_rotary
 
@@ -138,119 +120,26 @@ if torch.cuda.is_available() and not _flash_attn_rotary_available:
 
 
 # ---------------------------------------------------------------------------
-# Output dataclasses
+# Output dataclass
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class ESMCOutput(ModelOutput):
+class ESMCOutput:
     """
     Args:
-        last_hidden_state (`torch.FloatTensor` of shape `(batch_size, sequence_length, d_model)`):
-            Sequence of hidden states at the output of the last layer, after layer normalisation.
-        hidden_states (`torch.FloatTensor`, *optional*):
-            Stacked hidden states for all encoder layers.
-            Shape ``(n_layers, batch_size, sequence_length, d_model)``.
-            Returned when ``output_hidden_states=True``.
-        sae_outputs (`dict[str, torch.Tensor]`, *optional*):
-            SAE feature magnitudes keyed by SAE model name (sparse tensors).
-            Only populated when SAE models have been registered via
-            ``add_sae_models`` and ``compute_sae=True``.
-        attentions (`tuple(torch.FloatTensor)`, *optional*):
-            Per-layer attention weights of shape
-            ``(batch_size, num_heads, sequence_length, sequence_length)``.
-            Returned when ``output_attentions=True``.  Not available on the
-            ``flash_attention_2`` path.
+        last_hidden_state: ``(batch_size, sequence_length, d_model)``, after the
+            final layer normalisation.
+        hidden_states: ``(n_layers + 1, batch_size, sequence_length, d_model)``,
+            returned when ``output_hidden_states=True``.
+        attentions: Per-layer attention weights of shape
+            ``(batch_size, num_heads, sequence_length, sequence_length)``,
+            returned when ``output_attentions=True``.
     """
 
-    last_hidden_state: torch.FloatTensor | None = None
-    hidden_states: torch.FloatTensor | None = None
-    sae_outputs: dict[str, torch.Tensor] | None = None
-    attentions: tuple[torch.FloatTensor, ...] | None = None
-
-
-@dataclass
-class ESMCMaskedLMOutput(MaskedLMOutput):
-    """
-    Args:
-        loss (`torch.FloatTensor` of shape `(1,)`, *optional*):
-            Masked language modelling loss. Returned when ``labels`` are provided.
-        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, vocab_size)`):
-            Prediction scores of the language modelling head.
-        last_hidden_state (`torch.FloatTensor` of shape `(batch_size, sequence_length, d_model)`):
-            Final hidden states after layer normalisation.
-        hidden_states (`torch.FloatTensor`, *optional*):
-            Stacked hidden states. Shape ``(n_layers, batch_size, sequence_length, d_model)``.
-        sae_outputs (`dict[str, torch.Tensor]`, *optional*):
-            SAE feature magnitudes keyed by SAE model name (sparse tensors).
-        attentions (`tuple(torch.FloatTensor)`, *optional*):
-            Per-layer attention weights of shape
-            ``(batch_size, num_heads, sequence_length, sequence_length)``.
-            Returned when ``output_attentions=True``.
-    """
-
-    loss: torch.FloatTensor | None = None
-    logits: torch.FloatTensor | None = None
-    last_hidden_state: torch.FloatTensor | None = None
-    hidden_states: torch.FloatTensor | None = None
-    sae_outputs: dict[str, torch.Tensor] | None = None
-    attentions: tuple[torch.FloatTensor, ...] | None = None
-
-
-@dataclass
-class ESMCTokenClassifierOutput(TokenClassifierOutput):
-    """
-    Args:
-        loss (`torch.FloatTensor` of shape `(1,)`, *optional*):
-            Token classification loss. Returned when ``labels`` are provided.
-        logits (`torch.FloatTensor` of shape `(batch_size, sequence_length, num_labels)`):
-            Classification scores (before SoftMax).
-        last_hidden_state (`torch.FloatTensor` of shape `(batch_size, sequence_length, d_model)`):
-            Final hidden states after layer normalisation.
-        hidden_states (`torch.FloatTensor`, *optional*):
-            Stacked hidden states. Shape ``(n_layers, batch_size, sequence_length, d_model)``.
-        sae_outputs (`dict[str, torch.Tensor]`, *optional*):
-            SAE feature magnitudes keyed by SAE model name (sparse tensors).
-        attentions (`tuple(torch.FloatTensor)`, *optional*):
-            Per-layer attention weights of shape
-            ``(batch_size, num_heads, sequence_length, sequence_length)``.
-            Returned when ``output_attentions=True``.
-    """
-
-    loss: torch.FloatTensor | None = None
-    logits: torch.FloatTensor | None = None
-    last_hidden_state: torch.FloatTensor | None = None
-    hidden_states: torch.FloatTensor | None = None
-    sae_outputs: dict[str, torch.Tensor] | None = None
-    attentions: tuple[torch.FloatTensor, ...] | None = None
-
-
-@dataclass
-class ESMCSequenceClassifierOutput(SequenceClassifierOutput):
-    """
-    Args:
-        loss (`torch.FloatTensor` of shape `(1,)`, *optional*):
-            Sequence classification loss. Returned when ``labels`` are provided.
-        logits (`torch.FloatTensor` of shape `(batch_size, num_labels)`):
-            Classification scores (before SoftMax).
-        last_hidden_state (`torch.FloatTensor` of shape `(batch_size, sequence_length, d_model)`):
-            Final hidden states after layer normalisation.
-        hidden_states (`torch.FloatTensor`, *optional*):
-            Stacked hidden states. Shape ``(n_layers, batch_size, sequence_length, d_model)``.
-        sae_outputs (`dict[str, torch.Tensor]`, *optional*):
-            SAE feature magnitudes keyed by SAE model name (sparse tensors).
-        attentions (`tuple(torch.FloatTensor)`, *optional*):
-            Per-layer attention weights of shape
-            ``(batch_size, num_heads, sequence_length, sequence_length)``.
-            Returned when ``output_attentions=True``.
-    """
-
-    loss: torch.FloatTensor | None = None
-    logits: torch.FloatTensor | None = None
-    last_hidden_state: torch.FloatTensor | None = None
-    hidden_states: torch.FloatTensor | None = None
-    sae_outputs: dict[str, torch.Tensor] | None = None
-    attentions: tuple[torch.FloatTensor, ...] | None = None
+    last_hidden_state: torch.Tensor | None = None
+    hidden_states: torch.Tensor | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -442,41 +331,6 @@ class RotaryEmbedding(nn.Module):
             q_rot = _apply_rotary_emb_torch(q, cos, sin, self.interleaved)
             k_rot = _apply_rotary_emb_torch(k, cos, sin, self.interleaved)
         return q_rot, k_rot
-
-
-class _TritonRotaryEmbedding(RotaryEmbedding):
-    """RoPE variant that delegates to the Flash-Attention Triton kernel.
-
-    Only used inside :class:`_FlashMultiHeadAttention` when Flash Attention 2
-    is available.  The ``forward`` signature differs from :class:`RotaryEmbedding`
-    because Flash Attention packs Q, K, V together.
-    """
-
-    def forward(
-        self, qkv: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int
-    ) -> torch.Tensor:  # type: ignore[override]
-        """Apply RoPE in-place to a packed ``(N, 3, n_heads, head_dim)`` tensor."""
-        self._update_cos_sin_cache(max_seqlen, device=qkv.device, dtype=qkv.dtype)
-        assert self._cos_cached is not None and self._sin_cached is not None
-        assert apply_triton_rotary is not None
-
-        apply_triton_rotary(
-            qkv[:, 0],
-            self._cos_cached,
-            self._sin_cached,
-            cu_seqlens=cu_seqlens,
-            max_seqlen=max_seqlen,
-            inplace=True,
-        )
-        apply_triton_rotary(
-            qkv[:, 1],
-            self._cos_cached,
-            self._sin_cached,
-            cu_seqlens=cu_seqlens,
-            max_seqlen=max_seqlen,
-            inplace=True,
-        )
-        return qkv
 
 
 # ---------------------------------------------------------------------------
@@ -758,57 +612,6 @@ class MultiHeadAttention(nn.Module):
         return self.out_proj(context), None
 
 
-class _FlashMultiHeadAttention(MultiHeadAttention):
-    """Flash-Attention 2 variant of :class:`MultiHeadAttention`."""
-
-    def __init__(
-        self, d_model: int, n_heads: int, bias: bool = False, qk_layernorm: bool = True
-    ):
-        super().__init__(
-            d_model=d_model, n_heads=n_heads, bias=bias, qk_layernorm=qk_layernorm
-        )
-        self.rotary = _TritonRotaryEmbedding(d_model // n_heads)
-
-    def forward(
-        self,
-        x: torch.Tensor,
-        seq_id: torch.Tensor | None,
-        output_attentions: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if output_attentions:
-            raise ValueError(
-                "output_attentions=True is not supported with "
-                "attn_implementation='flash_attention_2'. "
-                "Re-load the model with attn_implementation='sdpa' (or 'eager')."
-            )
-        assert seq_id is not None and seq_id.dtype == torch.bool
-
-        seqlens = seq_id.sum(dim=-1, dtype=torch.int32)
-        cu_seqlens = F.pad(torch.cumsum(seqlens, dim=0, dtype=torch.int32), (1, 0))
-        max_seqlen = int(seqlens.max().item())
-
-        qkv = self.layernorm_qkv(x)
-        q, k, v = torch.chunk(qkv, 3, dim=-1)
-        q = self.q_ln(q).to(q.dtype)
-        k = self.k_ln(k).to(q.dtype)
-
-        # ``q``/``k``/``v`` are 2D ``(T, D)`` here: the parent ``ESMCModel.forward``
-        # calls ``unpad_input`` before the transformer stack to produce the
-        # varlen-flat layout that ``flash_attn_varlen_qkvpacked_func`` requires.
-        T = q.shape[0]
-        qkv_packed = torch.stack([q, k, v], dim=1).view(T, 3, self.n_heads, self.d_head)
-        qkv_packed = self.rotary(qkv_packed, cu_seqlens, max_seqlen)
-
-        context = flash_attn_varlen_qkvpacked_func(  # type: ignore[misc]
-            qkv_packed, cu_seqlens, max_seqlen, softmax_scale=self.d_head**-0.5
-        )
-        n_out, h_out, d_out = context.shape  # type: ignore[union-attr]
-        return (
-            self.out_proj(context.reshape(n_out, h_out * d_out)),  # type: ignore[union-attr]
-            None,
-        )
-
-
 # ---------------------------------------------------------------------------
 # Transformer blocks
 # ---------------------------------------------------------------------------
@@ -820,7 +623,6 @@ class UnifiedTransformerBlock(nn.Module):
     Args:
         d_model: Hidden dimension.
         n_heads: Number of attention heads.
-        use_flash_attn: Use Flash Attention 2 kernel if available.
         bias: Whether linear layers include bias terms.
         expansion_ratio: Hidden-dim expansion ratio for the FFN.
         residue_scaling_factor: Scales residual connections to stabilise deep
@@ -833,7 +635,6 @@ class UnifiedTransformerBlock(nn.Module):
         self,
         d_model: int,
         n_heads: int,
-        use_flash_attn: bool = False,
         bias: bool = False,
         expansion_ratio: float = 4.0,
         residue_scaling_factor: float = 1.0,
@@ -842,8 +643,9 @@ class UnifiedTransformerBlock(nn.Module):
     ):
         super().__init__()
 
-        attn_cls = _FlashMultiHeadAttention if use_flash_attn else MultiHeadAttention
-        self.attn = attn_cls(d_model, n_heads, bias=bias, qk_layernorm=qk_layernorm)
+        self.attn = MultiHeadAttention(
+            d_model, n_heads, bias=bias, qk_layernorm=qk_layernorm
+        )
 
         if ffn_type == "swiglu":
             self.ffn = _swiglu_ln_ffn(d_model, expansion_ratio, bias)
@@ -865,11 +667,9 @@ class UnifiedTransformerBlock(nn.Module):
         """
         Args:
             x: ``(batch, seq_len, d_model)``
-            sequence_id: ``(batch, seq_len)`` chain-ID tensor used to restrict
-                attention to tokens within the same chain. SDPA blocks accept
-                an integer tensor (``-1`` marks padding); the flash-attn block
-                takes a ``bool`` padding mask — the caller selects which.
-                ``None`` skips chain-aware masking entirely (fast path).
+            sequence_id: ``(batch, seq_len)`` integer chain-ID tensor used to
+                restrict attention to tokens within the same chain (``-1`` marks
+                padding). ``None`` skips chain-aware masking (fast path).
             output_attentions: When ``True``, returns the per-head attention
                 weights for this block alongside the residual output.
 
@@ -899,7 +699,6 @@ class TransformerStack(nn.Module):
         qk_layernorm: QK LayerNorm flag forwarded to every block.
         ffn_type: FFN activation type (``"swiglu"`` or ``"gelu"``).
         expansion_ratio: FFN expansion ratio.
-        use_flash_attn: Use Flash Attention 2 kernel when available.
     """
 
     def __init__(
@@ -912,7 +711,6 @@ class TransformerStack(nn.Module):
         qk_layernorm: bool = True,
         ffn_type: str = "swiglu",
         expansion_ratio: float = 8 / 3,
-        use_flash_attn: bool = False,
     ):
         super().__init__()
         self.blocks = nn.ModuleList(
@@ -920,7 +718,6 @@ class TransformerStack(nn.Module):
                 UnifiedTransformerBlock(
                     d_model,
                     n_heads,
-                    use_flash_attn=use_flash_attn,
                     residue_scaling_factor=math.sqrt(n_layers / 36)
                     if scale_residue
                     else 1.0,
@@ -984,38 +781,30 @@ class TransformerStack(nn.Module):
 
 
 # ---------------------------------------------------------------------------
-# Pre-trained model base class
+# Base classes
 # ---------------------------------------------------------------------------
 
 
-@auto_docstring
-class ESMCPreTrainedModel(PreTrainedModel):
-    """Base class for ESMC models.
+class ESMCPreTrainedModel(nn.Module):
+    """Base class for ESMC models: the config and the weight initialisation.
 
-    Handles weight initialisation and declares module-level capabilities.
+    Weights are loaded by
+    :func:`foldjet.modules.language_model._load_esmc_weights`.
     """
 
     config_class = ESMCConfig
     base_model_prefix = "esmc"
-    supports_gradient_checkpointing = False
-    _supports_sdpa = True
-    _supports_flash_attn = True
-    _supports_attention_backend = True
-    _no_split_modules = ["UnifiedTransformerBlock"]
-    _keys_to_ignore_on_load_unexpected = [r"\._extra_state$"]
 
-    def post_init(self):
-        super().post_init()
+    def __init__(self, config: ESMCConfig):
+        super().__init__()
+        self.config = config
         self._register_state_dict_hook(_drop_te_extra_state)
 
     def _init_weights(self, module: nn.Module):
-        std = self.config.initializer_range
         if isinstance(module, nn.Linear):
-            module.weight.data.normal_(mean=0.0, std=std)
+            module.weight.data.normal_(mean=0.0, std=self.config.initializer_range)
             if module.bias is not None:
                 module.bias.data.zero_()
-        elif isinstance(module, RotaryEmbedding):
-            module.reset_parameters(device=self.device)
 
 
 # ---------------------------------------------------------------------------
@@ -1023,7 +812,6 @@ class ESMCPreTrainedModel(PreTrainedModel):
 # ---------------------------------------------------------------------------
 
 
-@auto_docstring
 class ESMCModel(ESMCPreTrainedModel):
     """The bare ESMC encoder outputting raw hidden states.
 
@@ -1038,119 +826,14 @@ class ESMCModel(ESMCPreTrainedModel):
 
     def __init__(self, config: ESMCConfig):
         super().__init__(config)
-        self._use_flash_attn = (
-            _flash_attn_available and config._attn_implementation == "flash_attention_2"
-        )
         self.embed = nn.Embedding(config.vocab_size, config.d_model)
         self.transformer = TransformerStack(
             config.d_model,
             config.n_heads,
             config.n_layers,
-            use_flash_attn=self._use_flash_attn,
         )
-        self._sae_models: nn.ModuleDict = nn.ModuleDict()
-        self.post_init()
+        self.apply(self._init_weights)
 
-    def get_input_embeddings(self) -> nn.Embedding:
-        return self.embed
-
-    def set_input_embeddings(self, value: nn.Embedding):
-        self.embed = value
-
-    def add_sae_models(self, sae_models: list[_ESMCSAELayer]) -> None:
-        """Register one or more SAEs obtained from an :class:`ESMCSAEModel`.
-
-        Each is keyed by ``f"layer{N}"`` (the backbone-layer index ``N`` the
-        SAE is trained against, set by
-        :meth:`ESMCSAEModel.initialize_layers`). Attaching two SAEs for the
-        same backbone layer raises — only one SAE per layer can be active.
-
-        Example::
-
-            sae = ESMCSAEModel.from_pretrained(
-                "biohub/esmc-600m-2024-12-sae-k64-codebook16384"
-            )
-            sae.initialize_layers([27, 33])
-            model.add_sae_models([sae.layers["27"], sae.layers["33"]])
-        """
-        for layer in sae_models:
-            assert isinstance(layer, _ESMCSAELayer), (
-                f"Expected an SAE layer (model.layers['<idx>']), got "
-                f"{type(layer).__name__}."
-            )
-            key = f"layer{int(layer.layer)}"
-            if key in self._sae_models:
-                raise ValueError(
-                    f"An SAE is already registered at {key!r}. Only one SAE "
-                    "per backbone layer can be active — pick a different "
-                    "layer on one of them, or attach in a fresh model."
-                )
-            self._sae_models[key] = layer
-
-    _SAE_KEY_RE = re.compile(r"layer(\d+)")
-
-    def _get_sae_layer_num_requested(self, model_name: str) -> int:
-        """Recover the backbone-layer index from a key written by
-        :meth:`add_sae_models` (``"layer{N}"`` → ``N``)."""
-        match = self._SAE_KEY_RE.fullmatch(model_name)
-        assert (
-            match is not None
-        ), f"Unexpected SAE key {model_name!r}; expected 'layer{{N}}'."
-        return int(match.group(1))
-
-    def _validate_sae_inputs(self, input_ids: torch.Tensor) -> None:
-        assert torch.all(input_ids != self.config.mask_token_id), (
-            "SAE inputs must not contain mask tokens. "
-            "SAEs were trained on unmasked sequences."
-        )
-
-    def _get_sae_outputs(
-        self,
-        hidden_states: torch.Tensor,
-        layers_to_collect: list[int],
-        token_mask: torch.Tensor,
-        normalize_sae: bool = False,
-    ) -> dict[str, torch.Tensor]:
-        """Run all registered SAEs and return their feature magnitudes.
-
-        Args:
-            hidden_states: Stacked tensor of shape
-                ``(len(layers_to_collect), batch, seq_len, d_model)``.
-            layers_to_collect: The ESMC layer indices that were collected,
-                in the same order as the first dim of ``hidden_states``.
-            token_mask: Boolean mask ``(batch, seq_len)`` — ``True`` for
-                real (non-padding) tokens.
-            normalize_sae: When ``True``, scale features by ``idf / max``
-                using the per-feature stats trained alongside each SAE.
-        """
-        layer_to_idx = {layer: idx for idx, layer in enumerate(layers_to_collect)}
-        sae_outputs: dict[str, torch.Tensor] = {}
-
-        for model_name, sae_module in self._sae_models.items():
-            # `nn.ModuleDict` only stores `nn.Module`s at the type level;
-            # ``add_sae_models`` enforces that each entry is an ``_ESMCSAELayer``.
-            assert isinstance(sae_module, _ESMCSAELayer)
-            layer: _ESMCSAELayer = sae_module
-            requested_layer = self._get_sae_layer_num_requested(model_name)
-            layer_idx = layer_to_idx[requested_layer]
-            layer_states = hidden_states[layer_idx].clone().to(self.device)
-
-            sae_out = layer.get_sae_output(layer_states, token_mask)
-            features = sae_out.feature_magnitudes.detach()
-
-            if normalize_sae:
-                # ``register_buffer`` is typed as ``Tensor | Module`` on
-                # ``nn.Module``; narrow here since these are Tensors.
-                idf = cast(torch.Tensor, layer.idf)
-                max_val = cast(torch.Tensor, layer.max)
-                features = (features / max_val) * idf
-
-            sae_outputs[model_name] = features.to_sparse()
-
-        return sae_outputs
-
-    @can_return_tuple
-    @auto_docstring
     def forward(
         self,
         input_ids: Optional[torch.Tensor] = None,
@@ -1158,43 +841,18 @@ class ESMCModel(ESMCPreTrainedModel):
         sequence_id: Optional[torch.Tensor] = None,
         output_hidden_states: Optional[bool] = None,
         output_attentions: Optional[bool] = None,
-        return_dict: Optional[bool] = None,
-        compute_sae: bool = True,
-        normalize_sae: bool = False,
-    ) -> tuple[torch.Tensor, ...] | ESMCOutput:
+    ) -> ESMCOutput:
         r"""
         sequence_id (`torch.Tensor` of shape `(batch_size, sequence_length)`, *optional*):
             Integer chain-ID tensor for chain-aware attention masking. Tokens with the same
             non-negative integer value can attend to each other; tokens with different values
             cannot (cross-chain masking). Padding positions should be set to ``-1``.
-            When provided, ``attention_mask`` is ignored. The ``flash_attention_2`` backend
-            only supports single-chain inputs (all non-padding values must be ``0``); pass
-            multi-chain ``sequence_id`` with ``attn_implementation='sdpa'`` (or ``'eager'``).
+            When provided, ``attention_mask`` is ignored.
         output_attentions (`bool`, *optional*):
             Whether to return the per-block attention weights of shape
             ``(batch_size, num_heads, sequence_length, sequence_length)``.
             Forces a manual-SDPA path inside :class:`MultiHeadAttention` so the
-            attention probabilities are observable; raises on the
-            ``flash_attention_2`` path.
-        compute_sae (`bool`, *optional*, defaults to ``True``):
-            Whether to run any SAE models registered via :meth:`add_sae_models`.
-            Has no effect when no SAEs are registered.
-        normalize_sae (`bool`, *optional*, defaults to ``False``):
-            When ``True``, scale SAE feature magnitudes by ``idf / max`` (only
-            applied when the SAE's normalization buffers contain non-trivial values).
-
-        Examples:
-
-        ```python
-        >>> from transformers import AutoTokenizer, ESMCModel
-
-        >>> model = ESMCModel.from_pretrained("biohub/ESMC-600M-2024-12")
-        >>> tokenizer = AutoTokenizer.from_pretrained("biohub/ESMC-600M-2024-12")
-        >>> inputs = tokenizer(["MLKNVQVQLV"], return_tensors="pt")
-        >>> outputs = model(**inputs)
-        >>> outputs.last_hidden_state.shape
-        torch.Size([1, 12, 960])
-        ```
+            attention probabilities are observable.
         """
         output_hidden_states = (
             output_hidden_states
@@ -1206,60 +864,26 @@ class ESMCModel(ESMCPreTrainedModel):
             if output_attentions is not None
             else self.config.output_attentions
         )
-        return_dict = (
-            return_dict if return_dict is not None else self.config.use_return_dict
+
+        layers_to_collect: list[int] = (
+            list(range(self.config.n_layers + 1)) if output_hidden_states else []
         )
 
-        output_sae = compute_sae and len(self._sae_models) > 0
-
-        # Determine which intermediate layers to collect.  When SAEs are
-        # registered we must collect at least the layers they target, even if
-        # the caller did not ask for all hidden states.
-        if output_hidden_states:
-            layers_to_collect: list[int] = list(range(self.config.n_layers + 1))
-        elif output_sae:
-            layers_to_collect = sorted(
-                {self._get_sae_layer_num_requested(name) for name in self._sae_models}
-            )
-        else:
-            layers_to_collect = []
-
-        user_supplied_sequence_id = sequence_id is not None
         if sequence_id is not None:
-            bool_mask = sequence_id >= 0
+            trans_seq_id: torch.Tensor | None = sequence_id
         else:
             if attention_mask is None:
                 attention_mask = input_ids != self.config.pad_token_id
             assert attention_mask is not None
             bool_mask = attention_mask.bool()
-            sequence_id = bool_mask.to(torch.long) - 1
-
-        x = self.embed(input_ids)
-        b, l_ = x.shape[:2]
-
-        if self._use_flash_attn:
-            if user_supplied_sequence_id and (sequence_id > 0).any():
-                raise ValueError(
-                    "Multi-chain ``sequence_id`` (any value > 0) is not "
-                    "supported with attn_implementation='flash_attention_2'. "
-                    "Re-load the model with attn_implementation='sdpa' (or "
-                    "'eager') for chain-aware attention masking."
-                )
-            assert unpad_input is not None
-            x, indices, *_ = unpad_input(x, bool_mask)
-        else:
-            indices = None
-
-        if self._use_flash_attn:
-            trans_seq_id = bool_mask
-        elif user_supplied_sequence_id:
-            trans_seq_id = sequence_id
-        elif bool_mask.all() and not output_attentions:
             # Fused SDPA fast path (xformers / flash) is correct only when the
             # mask is uniform; output_attentions forces the manual branch.
-            trans_seq_id = None
-        else:
-            trans_seq_id = sequence_id
+            if bool_mask.all() and not output_attentions:
+                trans_seq_id = None
+            else:
+                trans_seq_id = bool_mask.to(torch.long) - 1
+
+        x = self.embed(input_ids)
         last_hidden_state, _, collected, attentions = self.transformer(
             x,
             sequence_id=trans_seq_id,
@@ -1267,422 +891,11 @@ class ESMCModel(ESMCPreTrainedModel):
             output_attentions=output_attentions,
         )
 
-        if self._use_flash_attn:
-            assert indices is not None and pad_input is not None
-            last_hidden_state = pad_input(last_hidden_state, indices, b, l_)
-            collected = [pad_input(h, indices, b, l_) for h in collected]
-
-        # Stack once; reused for both SAE and hidden-state output.
-        collected_tensor: torch.Tensor | None = (
-            torch.stack(collected, dim=0) if collected else None  # type: ignore[arg-type]
-        )
-
-        sae_outputs: dict[str, torch.Tensor] | None = None
-        if output_sae and collected_tensor is not None:
-            assert input_ids is not None
-            self._validate_sae_inputs(input_ids)
-            sae_outputs = self._get_sae_outputs(
-                collected_tensor, layers_to_collect, bool_mask, normalize_sae
-            )
-
-        hidden_states_tensor = collected_tensor if output_hidden_states else None
-
-        if not return_dict:
-            return tuple(
-                v
-                for v in [
-                    last_hidden_state,
-                    hidden_states_tensor,
-                    sae_outputs,
-                    attentions,
-                ]
-                if v is not None
-            )
-
         return ESMCOutput(
             last_hidden_state=last_hidden_state,
-            hidden_states=hidden_states_tensor,
-            sae_outputs=sae_outputs,
+            hidden_states=torch.stack(collected, dim=0) if collected else None,
             attentions=attentions,
         )
 
 
-# ---------------------------------------------------------------------------
-# LM head
-# ---------------------------------------------------------------------------
-
-
-def _esmc_lm_head(
-    d_model: int, output_dim: int, hidden_dim: int | None = None
-) -> nn.Sequential:
-    """Linear → GELU → LayerNorm → Linear projection head for masked LM."""
-    hidden_dim = hidden_dim if hidden_dim is not None else d_model
-    return nn.Sequential(
-        nn.Linear(d_model, hidden_dim),
-        nn.GELU(),
-        nn.LayerNorm(hidden_dim),
-        nn.Linear(hidden_dim, output_dim),
-    )
-
-
-# ---------------------------------------------------------------------------
-# Masked language model
-# ---------------------------------------------------------------------------
-
-
-@auto_docstring
-class ESMCForMaskedLM(ESMCPreTrainedModel):
-    """ESMC with a masked language modelling head.
-
-    This is the primary pre-training objective of ESMC.  The LM head consists
-    of a single hidden layer with GELU activation followed by LayerNorm and a
-    linear projection to ``vocab_size``.
-    """
-
-    def __init__(self, config: ESMCConfig):
-        super().__init__(config)
-        self.esmc = ESMCModel(config)
-        self.lm_head = _esmc_lm_head(config.d_model, config.vocab_size)
-        self.post_init()
-
-    def get_output_embeddings(self) -> nn.Linear:
-        return self.lm_head[-1]  # type: ignore[return-value]
-
-    def set_output_embeddings(self, new_embeddings: nn.Linear):
-        self.lm_head[-1] = new_embeddings
-
-    def add_sae_models(self, sae_models: list[_ESMCSAELayer]) -> None:
-        """Proxy to :meth:`ESMCModel.add_sae_models`."""
-        self.esmc.add_sae_models(sae_models)
-
-    @can_return_tuple
-    @auto_docstring
-    def forward(
-        self,
-        input_ids: Optional[torch.Tensor] = None,
-        attention_mask: Optional[torch.Tensor] = None,
-        sequence_id: Optional[torch.Tensor] = None,
-        output_hidden_states: Optional[bool] = None,
-        output_attentions: Optional[bool] = None,
-        return_dict: Optional[bool] = None,
-        labels: Optional[torch.Tensor] = None,
-        compute_sae: bool = True,
-        normalize_sae: bool = False,
-    ) -> tuple[torch.Tensor, ...] | ESMCMaskedLMOutput:
-        r"""
-        sequence_id (`torch.Tensor` of shape `(batch_size, sequence_length)`, *optional*):
-            Integer chain-ID tensor forwarded to the encoder for chain-aware
-            attention masking. See :meth:`ESMCModel.forward` for the encoding.
-        labels (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
-            Labels for masked language modelling loss.  Positions with label ``-100``
-            are ignored.  Other positions must be in ``[0, config.vocab_size)``.
-        output_attentions (`bool`, *optional*):
-            Whether to return per-block attention weights. Forwarded to the
-            backbone; raises on the ``flash_attention_2`` path.
-        compute_sae (`bool`, *optional*, defaults to ``True``):
-            Whether to run registered SAE models. Has no effect when none are registered.
-        normalize_sae (`bool`, *optional*, defaults to ``False``):
-            When ``True``, scale SAE features by ``idf / max`` normalization buffers.
-
-        Examples:
-
-        ```python
-        >>> from transformers import AutoTokenizer, ESMCForMaskedLM
-        >>> import torch
-
-        >>> model = ESMCForMaskedLM.from_pretrained("biohub/ESMC-600M-2024-12")
-        >>> tokenizer = AutoTokenizer.from_pretrained("biohub/ESMC-600M-2024-12")
-        >>> inputs = tokenizer(["MLKNVQ<mask>LV"], return_tensors="pt")
-        >>> outputs = model(**inputs)
-        >>> outputs.logits.shape
-        torch.Size([1, 11, 64])
-        ```
-        """
-        return_dict = (
-            return_dict if return_dict is not None else self.config.use_return_dict
-        )
-
-        encoder_outputs = self.esmc(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            sequence_id=sequence_id,
-            output_hidden_states=output_hidden_states,
-            output_attentions=output_attentions,
-            return_dict=True,
-            compute_sae=compute_sae,
-            normalize_sae=normalize_sae,
-        )
-
-        logits = self.lm_head(encoder_outputs.last_hidden_state)
-
-        loss: torch.Tensor | None = None
-        if labels is not None:
-            loss = CrossEntropyLoss(ignore_index=-100)(
-                logits.view(-1, self.config.vocab_size), labels.view(-1)
-            )
-
-        if not return_dict:
-            return tuple(
-                v
-                for v in [
-                    loss,
-                    logits,
-                    encoder_outputs.last_hidden_state,
-                    encoder_outputs.hidden_states,
-                    encoder_outputs.sae_outputs,
-                    encoder_outputs.attentions,
-                ]
-                if v is not None
-            )
-
-        return ESMCMaskedLMOutput(
-            loss=loss,
-            logits=logits,
-            last_hidden_state=encoder_outputs.last_hidden_state,
-            hidden_states=encoder_outputs.hidden_states,
-            sae_outputs=encoder_outputs.sae_outputs,
-            attentions=encoder_outputs.attentions,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Classification heads
-# ---------------------------------------------------------------------------
-
-
-class _ESMCClassificationHead(nn.Module):
-    """Dense classification head applied to the ``<cls>`` token representation."""
-
-    def __init__(self, config: ESMCConfig):
-        super().__init__()
-        self.dense = nn.Linear(config.d_model, config.d_model)
-        self.dropout = nn.Dropout(config.classifier_dropout)
-        self.out_proj = nn.Linear(config.d_model, config.num_labels)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        x = hidden_states[:, 0, :]  # <cls> token
-        x = self.dropout(x)
-        x = torch.tanh(self.dense(x))
-        x = self.dropout(x)
-        return self.out_proj(x)
-
-
-# ---------------------------------------------------------------------------
-# Sequence classification
-# ---------------------------------------------------------------------------
-
-
-@auto_docstring
-class ESMCForSequenceClassification(ESMCPreTrainedModel):
-    """ESMC with a sequence-level classification head.
-
-    A linear layer is applied to the ``<cls>`` token representation.
-    Supports regression (``num_labels == 1``), single-label classification,
-    and multi-label classification.
-    """
-
-    def __init__(self, config: ESMCConfig):
-        super().__init__(config)
-        self.num_labels = config.num_labels
-        self.esmc = ESMCModel(config)
-        self.classifier = _ESMCClassificationHead(config)
-        self.post_init()
-
-    def add_sae_models(self, sae_models: list[_ESMCSAELayer]) -> None:
-        """Proxy to :meth:`ESMCModel.add_sae_models`."""
-        self.esmc.add_sae_models(sae_models)
-
-    @can_return_tuple
-    @auto_docstring
-    def forward(
-        self,
-        input_ids: Optional[torch.LongTensor] = None,
-        attention_mask: Optional[torch.Tensor] = None,
-        output_hidden_states: Optional[bool] = None,
-        output_attentions: Optional[bool] = None,
-        return_dict: Optional[bool] = None,
-        labels: Optional[torch.Tensor] = None,
-        compute_sae: bool = True,
-        normalize_sae: bool = False,
-    ) -> tuple[torch.Tensor, ...] | ESMCSequenceClassifierOutput:
-        r"""
-        labels (`torch.LongTensor` of shape `(batch_size,)`, *optional*):
-            Labels for sequence classification loss.  Indices must be in
-            ``[0, config.num_labels - 1]``.  For regression pass a float
-            tensor of shape ``(batch_size,)``.
-        output_attentions (`bool`, *optional*):
-            Whether to return per-block attention weights. Forwarded to the
-            backbone; raises on the ``flash_attention_2`` path.
-        compute_sae (`bool`, *optional*, defaults to ``True``):
-            Whether to run registered SAE models. Has no effect when none are registered.
-        normalize_sae (`bool`, *optional*, defaults to ``False``):
-            When ``True``, scale SAE features by ``idf / max`` normalization buffers.
-        """
-        return_dict = (
-            return_dict if return_dict is not None else self.config.use_return_dict
-        )
-
-        encoder_outputs = self.esmc(
-            input_ids,
-            attention_mask=attention_mask,
-            output_hidden_states=output_hidden_states,
-            output_attentions=output_attentions,
-            return_dict=True,
-            compute_sae=compute_sae,
-            normalize_sae=normalize_sae,
-        )
-        logits = self.classifier(encoder_outputs.last_hidden_state)
-
-        loss: torch.Tensor | None = None
-        if labels is not None:
-            labels = labels.to(logits.device)
-
-            if self.config.problem_type is None:
-                if self.num_labels == 1:
-                    self.config.problem_type = "regression"
-                elif self.num_labels > 1 and labels.dtype in (torch.long, torch.int):
-                    self.config.problem_type = "single_label_classification"
-                else:
-                    self.config.problem_type = "multi_label_classification"
-
-            if self.config.problem_type == "regression":
-                loss_fct = MSELoss()
-                loss = loss_fct(
-                    logits.squeeze() if self.num_labels == 1 else logits,
-                    labels.squeeze() if self.num_labels == 1 else labels,
-                )
-            elif self.config.problem_type == "single_label_classification":
-                loss = CrossEntropyLoss()(
-                    logits.view(-1, self.num_labels), labels.view(-1)
-                )
-            elif self.config.problem_type == "multi_label_classification":
-                loss = BCEWithLogitsLoss()(logits, labels)
-
-        if not return_dict:
-            return tuple(
-                v
-                for v in [
-                    loss,
-                    logits,
-                    encoder_outputs.last_hidden_state,
-                    encoder_outputs.hidden_states,
-                    encoder_outputs.sae_outputs,
-                    encoder_outputs.attentions,
-                ]
-                if v is not None
-            )
-
-        return ESMCSequenceClassifierOutput(
-            loss=loss,
-            logits=logits,
-            last_hidden_state=encoder_outputs.last_hidden_state,
-            hidden_states=encoder_outputs.hidden_states,
-            sae_outputs=encoder_outputs.sae_outputs,
-            attentions=encoder_outputs.attentions,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Token classification
-# ---------------------------------------------------------------------------
-
-
-@auto_docstring
-class ESMCForTokenClassification(ESMCPreTrainedModel):
-    """ESMC with a per-token classification head.
-
-    Useful for tasks such as secondary structure prediction, contact-map
-    prediction, or per-residue labelling.
-    """
-
-    def __init__(self, config: ESMCConfig):
-        super().__init__(config)
-        self.num_labels = config.num_labels
-        self.esmc = ESMCModel(config)
-        self.dropout = nn.Dropout(config.classifier_dropout)
-        self.classifier = nn.Linear(config.d_model, config.num_labels)
-        self.post_init()
-
-    def add_sae_models(self, sae_models: list[_ESMCSAELayer]) -> None:
-        """Proxy to :meth:`ESMCModel.add_sae_models`."""
-        self.esmc.add_sae_models(sae_models)
-
-    @can_return_tuple
-    @auto_docstring
-    def forward(
-        self,
-        input_ids: Optional[torch.Tensor] = None,
-        attention_mask: Optional[torch.Tensor] = None,
-        output_hidden_states: Optional[bool] = None,
-        output_attentions: Optional[bool] = None,
-        return_dict: Optional[bool] = None,
-        labels: Optional[torch.Tensor] = None,
-        compute_sae: bool = True,
-        normalize_sae: bool = False,
-    ) -> tuple[torch.Tensor, ...] | ESMCTokenClassifierOutput:
-        r"""
-        labels (`torch.LongTensor` of shape `(batch_size, sequence_length)`, *optional*):
-            Per-token labels.  Indices must be in ``[0, config.num_labels - 1]``.
-            Positions with index ``-100`` are ignored in the loss.
-        output_attentions (`bool`, *optional*):
-            Whether to return per-block attention weights. Forwarded to the
-            backbone; raises on the ``flash_attention_2`` path.
-        compute_sae (`bool`, *optional*, defaults to ``True``):
-            Whether to run registered SAE models. Has no effect when none are registered.
-        normalize_sae (`bool`, *optional*, defaults to ``False``):
-            When ``True``, scale SAE features by ``idf / max`` normalization buffers.
-        """
-        return_dict = (
-            return_dict if return_dict is not None else self.config.use_return_dict
-        )
-
-        encoder_outputs = self.esmc(
-            input_ids=input_ids,
-            attention_mask=attention_mask,
-            output_hidden_states=output_hidden_states,
-            output_attentions=output_attentions,
-            return_dict=True,
-            compute_sae=compute_sae,
-            normalize_sae=normalize_sae,
-        )
-
-        sequence_output = self.dropout(encoder_outputs.last_hidden_state)
-        logits = self.classifier(sequence_output)
-
-        loss: torch.Tensor | None = None
-        if labels is not None:
-            loss = CrossEntropyLoss(ignore_index=-100)(
-                logits.view(-1, self.num_labels), labels.to(logits.device).view(-1)
-            )
-
-        if not return_dict:
-            return tuple(
-                v
-                for v in [
-                    loss,
-                    logits,
-                    encoder_outputs.last_hidden_state,
-                    encoder_outputs.hidden_states,
-                    encoder_outputs.sae_outputs,
-                    encoder_outputs.attentions,
-                ]
-                if v is not None
-            )
-
-        return ESMCTokenClassifierOutput(
-            loss=loss,
-            logits=logits,
-            last_hidden_state=encoder_outputs.last_hidden_state,
-            hidden_states=encoder_outputs.hidden_states,
-            sae_outputs=encoder_outputs.sae_outputs,
-            attentions=encoder_outputs.attentions,
-        )
-
-
-__all__ = [
-    "ESMCModel",
-    "ESMCForMaskedLM",
-    "ESMCForSequenceClassification",
-    "ESMCForTokenClassification",
-    "ESMCPreTrainedModel",
-]
+__all__ = ["ESMCModel", "ESMCPreTrainedModel"]

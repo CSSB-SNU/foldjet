@@ -70,8 +70,8 @@ file that does not match.
 
 ## Language models
 
-The two ESMFold2 models need their own `*.lm.npz` and the shared `esmc-6b/` directory, and running them needs
-`pip install -e '.[language]'`. The shared [ESM-C 6B](https://huggingface.co/biohub/ESMC-6B) release is about **25.4 GB**; asking
+The two ESMFold2 models need their own `*.lm.npz` and the shared `esmc-6b/` directory; no extra package is needed (ESM-C is
+vendored and does not use Transformers). The shared [ESM-C 6B](https://huggingface.co/biohub/ESMC-6B) release is about **25.4 GB**; asking
 for both models downloads it once (config, shard index, every weight shard and the tokenizer files, at a pinned revision).
 
 Revisions: ESMFold2 `8fc3ff471022fdce52c77030685eb775de0c00a3`, Fast `c6c7958d63f5f2f1f0fed0bb9462316f8ccceea6`, ESM-C

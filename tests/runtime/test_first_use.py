@@ -101,7 +101,7 @@ def test_out_must_not_be_a_file(tmp_path: Path) -> None:
         run_directory(afile)
 
 
-# --- no-MSA warning, missing extras, downloads from the Python API ------------------
+# --- no-MSA warning, downloads from the Python API ------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -137,19 +137,6 @@ def test_no_msa_warning_for_nucleic_acids(capsys: pytest.CaptureFixture[str]) ->
 
     warn_without_msa("boltz2", {"sequences": [{"dna": {"id": "A", "sequence": "AC"}}]})
     assert not capsys.readouterr().err
-
-
-def test_esmfold2_without_transformers_names_the_fix(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import click
-
-    from foldjet.models import inference
-
-    monkeypatch.setattr(inference, "find_spec", lambda _: None)
-    with pytest.raises(click.ClickException, match="pip install transformers"):
-        inference.check_extras("esmfold2-fast")
-    inference.check_extras("boltz2")
 
 
 @pytest.mark.parametrize("download", [True, False])

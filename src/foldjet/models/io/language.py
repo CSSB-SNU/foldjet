@@ -150,7 +150,7 @@ def pair_representation(
     release another's reads correlation 0.03 against its native output, which
     is exactly the mistake one shared filename invites.
     """
-    # The tower pulls in a pinned Transformers fork; import it only when a
+    # The tower is the vendored ESM-C; import it only when a
     # family actually asks for one.
     from foldjet.models import checkpoints  # noqa: PLC0415
     from foldjet.modules import language_model as tower  # noqa: PLC0415

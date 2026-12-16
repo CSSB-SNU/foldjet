@@ -667,10 +667,9 @@ def load_model(
 def _provision(model: str, *, ccd: bool) -> None:
     """Download a registered model's missing weights (and the default CCD database)."""
     from foldjet.models import registered_models
-    from foldjet.models.inference import check_extras, provision
+    from foldjet.models.inference import provision
 
     if model in registered_models():  # an unknown name gets _model_options' error
-        check_extras(model)
         provision(model, weights=True, ccd=ccd)
 
 
