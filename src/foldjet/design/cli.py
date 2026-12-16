@@ -13,9 +13,10 @@ from pathlib import Path
 
 import rich_click as click
 
-#: H100, 32 designs: the whole-step graphs save 6.8 ms of 27.5 ms per step but cost
-#: 12 captures of ~1 s, so the wall time breaks even near 32; larger runs gain.
-NETWORK_GRAPH_FROM = 64
+#: The whole-step graphs are on for every run size. They used to start at 64 designs (12 captures of
+#: ~1 s break even near 32), but the trunk-only path rounds some designs differently from the whole-step
+#: path, so a design of a 32-design run and the same design of a 128-design run were not the same
+#: (measured: 7 of the first 32 differ in shape); sample i is a function of (seed, i) only.
 
 #: The model ``design binder`` runs when the line names none: the older command, whose
 #: MODEL is optional in front of a release's own ``-- ...`` arguments.
@@ -1043,7 +1044,8 @@ def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -
     default=None,
     help=(
         "With --graph: replay the whole network call of a sampling step as one graph "
-        f"(default: on from {NETWORK_GRAPH_FROM} designs; a capture costs ~1 s)."
+        "(default: on; a capture costs ~1 s, 12 of them in a run; off rounds some designs "
+        "differently, so a design then depends on the run size)."
     ),
 )
 @click.option(
@@ -1147,7 +1149,7 @@ def generate_command(
             engine=use_engine,
             graph=graph,
             compile=compile_,
-            network=num >= NETWORK_GRAPH_FROM if network is None else network,
+            network=True if network is None else network,
         )
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
