@@ -110,42 +110,154 @@ def _cached_namespaces(upstream: Callable) -> Callable:
     return is_loaded_module_namespace
 
 
-def _skipping_failed(upstream: Callable, failures: int = 2) -> Callable:
-    """The fallback wrapper of atomworks datasets, without retrying an index that always fails.
+def _cached_examples(directory: str, variants: int) -> Callable:
+    """The fallback wrapper of atomworks datasets, drawing from an on-disk pool of examples.
 
-    A few examples of a dataset fail every time they are drawn (a crop with no atoms left);
-    upstream pays the whole attempt, then falls back to the next index. Each loader worker
-    remembers the indices that failed ``failures`` times and never succeeded, and tries the
-    next index straight away: the same index the fallback would have used. The last index
-    of a draw is always tried. ``FOLDJET_SKIP_FAILED=0``: upstream's behaviour.
+    Opt-in (``FOLDJET_EXAMPLE_CACHE=<directory>``, ``FOLDJET_EXAMPLE_VARIANTS=K``, default 4).
+    A draw is the sampler's tuple of indices (the primary one, then its fallbacks). Its
+    variant ``v`` is a function of the tuple only, and the example for ``(index, v)`` is
+    built once, under a seed that is a function of ``(index, v)`` only, and stored. A later
+    draw of the same index and variant reads the file: no parse, crop, unindex, feature or
+    validation work, and the very same example. Each index thus has ``K`` crops/noise
+    draws rather than a new one each time; that is what the cache trades for the loader's
+    time, and why it is off by default.
+
+    An index that fails (a crop with no atoms left) fails for its ``(index, v)`` under that
+    seed, every time: the failure is stored as a marker next to the examples, and a draw
+    meeting it moves on to its next index at once, as upstream's fallback does after the
+    attempt. Which examples a run sees is thereby a function of the sampler's draws, not
+    of the worker or the history that handled them.
+
+    The directory is keyed by what the pool depends on: this module's version, the
+    preprocessing sources' sizes and times, the dataset sizes and ends, and ``K``.
+    ``FOLDJET_EXAMPLE_VERIFY=N``: the first ``N`` hits of each worker are also rebuilt and
+    compared byte for byte (``CACHE VERIFY`` lines).
     """
+    import hashlib
+    import io
     import logging
 
+    import torch
+    import zlib
+    from pathlib import Path
+
+    from foldjet.utils import seed as seeding
+
     log = logging.getLogger("datasets")
-    failed: dict = {}
-    worked: set = set()
+    verify = [int(os.environ.get("FOLDJET_EXAMPLE_VERIFY", "0")), 0, 0]  # left to check, ok, bad
+    keyed: dict = {}
+
+    def folder(self) -> Path:  # noqa: ANN001
+        if "dir" not in keyed:
+            digest = hashlib.sha256(b"foldjet-example-cache-1")
+            try:
+                import rfproteina
+
+                for source in sorted(Path(rfproteina.__file__).parent.rglob("*.py")):
+                    stat = source.stat()
+                    digest.update(f"{source.name}{stat.st_size}{int(stat.st_mtime)}".encode())
+            except ImportError:
+                pass
+            for dataset in (self.dataset, self.fallback_dataset):
+                size = len(dataset)
+                ends = [dataset.idx_to_id(i) for i in (0, size - 1)] if hasattr(dataset, "idx_to_id") and size else []
+                digest.update(f"{size}{ends}".encode())
+            digest.update(str(variants).encode())
+            path = Path(directory).expanduser() / digest.hexdigest()[:16]
+            path.mkdir(parents=True, exist_ok=True)
+            keyed["dir"] = path
+        return keyed["dir"]
+
+    def _diff(a, b, path: str = "item"):  # noqa: ANN001, ANN202, C901, PLR0911
+        """The path of the first difference between two examples (None: identical, bit for bit)."""
+        import dataclasses
+
+        import numpy as np
+
+        if type(a) is not type(b):
+            return f"{path}: {type(a).__name__} vs {type(b).__name__}"
+        if isinstance(a, torch.Tensor):
+            same = a.shape == b.shape and a.dtype == b.dtype and (a.cpu().view(torch.uint8).flatten().equal(b.cpu().view(torch.uint8).flatten()) if a.numel() else True)
+            return None if same else f"{path}: tensor {tuple(a.shape)} {a.dtype}"
+        if isinstance(a, np.ndarray):
+            same = a.shape == b.shape and a.dtype == b.dtype and (a.tobytes() == b.tobytes() if a.dtype != object else all(_diff(x, y, path) is None for x, y in zip(a.flat, b.flat, strict=True)))
+            return None if same else f"{path}: array {a.shape} {a.dtype}"
+        if isinstance(a, dict):
+            if a.keys() != b.keys():
+                return f"{path}: keys {set(a) ^ set(b)}"
+            for key in a:
+                found = _diff(a[key], b[key], f"{path}[{key!r}]")
+                if found:
+                    return found
+            return None
+        if isinstance(a, list | tuple):
+            if len(a) != len(b):
+                return f"{path}: length"
+            for i, (x, y) in enumerate(zip(a, b, strict=True)):
+                found = _diff(x, y, f"{path}[{i}]")
+                if found:
+                    return found
+            return None
+        if dataclasses.is_dataclass(a):
+            for field in dataclasses.fields(a):
+                found = _diff(getattr(a, field.name), getattr(b, field.name), f"{path}.{field.name}")
+                if found:
+                    return found
+            return None
+        if hasattr(a, "get_annotation_categories") and hasattr(a, "coord"):  # a biotite atom array
+            for name in ("coord", *a.get_annotation_categories()):
+                found = _diff(getattr(a, name), getattr(b, name), f"{path}.{name}")
+                if found:
+                    return found
+            return None
+        try:
+            return None if a == b else f"{path}: {type(a).__name__} differs"
+        except (ValueError, TypeError):
+            return f"{path}: {type(a).__name__} not comparable"
+
+    def build(dataset, index: int, primary: bool, variant: int):  # noqa: ANN001, ANN202
+        with seeding.cpu_seed_context(seeding.derive(0, "rfd4-example", int(primary), index, variant)):
+            return dataset[index]
 
     def getitem(self, idxs):  # noqa: ANN001, ANN202
+        if not keyed.get("told"):
+            keyed["told"] = True
+            print(f"EXAMPLE CACHE getitem in pid {os.getpid()}", flush=True)  # noqa: T201
+        variant = zlib.crc32(repr(tuple(idxs)).encode()) % variants
         errors: list = []
-        ids: list = []
-        order = list(enumerate(idxs))
-        for position, (i, idx) in enumerate(order):
-            key = (i == 0, idx)
-            if position < len(order) - 1 and failed.get(key, 0) >= failures and key not in worked:
-                continue
-            dataset = self.dataset if i == 0 else self.fallback_dataset
+        for i, idx in enumerate(idxs):
+            primary = i == 0
+            dataset = self.dataset if primary else self.fallback_dataset
+            stem = folder(self) / f"{int(primary)}_{idx}_{variant}"
+            hit, miss = stem.with_suffix(".pkl"), stem.with_suffix(".fail")
             try:
-                item = dataset[idx]
+                if miss.exists():
+                    raise RuntimeError(miss.read_text())  # noqa: TRY301
+                if hit.exists():
+                    item = torch.load(hit, weights_only=False)  # noqa: S614 - our own cache
+                    if verify[0] > 0:
+                        verify[0] -= 1
+                        found = _diff(build(dataset, idx, primary, variant), item)
+                        same = found is None
+                        verify[1 if same else 2] += 1
+                        print(f"CACHE VERIFY index {idx} variant {variant}: {'identical' if same else 'MISMATCH ' + str(found)} (ok {verify[1]}, bad {verify[2]})", flush=True)  # noqa: T201
+                    return item
+                try:
+                    item = build(dataset, idx, primary, variant)
+                except (KeyboardInterrupt, StopIteration):
+                    raise
+                except Exception as error:
+                    miss.write_text(f"{type(error).__name__}: {error}")
+                    raise
+                temporary = stem.with_suffix(f".tmp{os.getpid()}")
+                torch.save(item, temporary)
+                temporary.replace(hit)
+                return item
             except (KeyboardInterrupt, StopIteration):
                 raise
             except Exception as error:  # noqa: BLE001 - upstream's own catch
-                failed[key] = failed.get(key, 0) + 1
                 errors.append(error)
-                ids.append(f" ({dataset.idx_to_id(idx)})" if hasattr(dataset, "idx_to_id") else "")
-                log.error("(%s): Error (%s) at index %s.%s", "Primary dataset" if i == 0 else f"Fallback {i}", error, idx, ids[-1])
-                continue
-            worked.add(key)
-            return item
+                log.error("(%s): Error (%s) at index %s.", "Primary dataset" if primary else f"Fallback {i}", error, idx)
         msg = f"All attempts failed for indices {idxs}. See error_list for details."
         raise RuntimeError(msg) from ExceptionGroup("All fallback attempts failed", errors)
 
@@ -226,7 +338,8 @@ def fast_data_pipeline() -> Iterator[None]:
         check = invariants.ValidateBatchInvariants
         restore.append((check, "forward", check.forward))
         check.forward = _sampled_validation(check.forward, every)
-    if os.environ.get("FOLDJET_SKIP_FAILED") != "0":
+    cache = os.environ.get("FOLDJET_EXAMPLE_CACHE")
+    if cache:
         try:
             from atomworks.ml.datasets import concat_dataset
         except ImportError:
@@ -234,7 +347,8 @@ def fast_data_pipeline() -> Iterator[None]:
         wrapper = getattr(concat_dataset, "FallbackDatasetWrapper", None)  # noqa: E501
         if wrapper is not None:
             restore.append((wrapper, "__getitem__", wrapper.__getitem__))
-            wrapper.__getitem__ = _skipping_failed(wrapper.__getitem__)
+            print(f"EXAMPLE CACHE on: {cache}", flush=True)  # noqa: T201
+            wrapper.__getitem__ = _cached_examples(cache, max(1, int(os.environ.get("FOLDJET_EXAMPLE_VARIANTS", "4"))))
     try:
         yield
     finally:

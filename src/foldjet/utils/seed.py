@@ -126,6 +126,28 @@ def _deterministic_mode(enabled: bool) -> Iterator[None]:  # noqa: FBT001
 
 
 @contextmanager
+def cpu_seed_context(seed: int) -> Iterator[None]:
+    """Seed Python, NumPy and torch's CPU generator for the block, restore them after.
+
+    For a data-loader worker (a forked process whose CUDA state must not be touched):
+    :func:`seed_context` reads and writes every CUDA stream as well.
+    """
+    import numpy as np  # noqa: PLC0415
+    import torch  # noqa: PLC0415
+
+    saved = (random.getstate(), np.random.get_state(), torch.default_generator.get_state())
+    random.seed(seed)
+    np.random.seed(seed % (1 << 32))
+    torch.default_generator.manual_seed(seed % (1 << 63))
+    try:
+        yield
+    finally:
+        random.setstate(saved[0])
+        np.random.set_state(saved[1])
+        torch.default_generator.set_state(saved[2])
+
+
+@contextmanager
 def seed_context(
     seed: int | None,
     *,

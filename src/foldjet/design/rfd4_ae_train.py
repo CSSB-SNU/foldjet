@@ -411,6 +411,9 @@ def arguments(
         "log.log_wandb=false",
         "nn_ae.use_torch_compile=false",
         "opt.dist_strategy=auto",
+        "dataloaders.multiprocessing_context=fork",
+        # batches in the sampler's order: with ``in_order=false`` the arrival order of the workers changes the batch sequence between runs
+        "dataloaders.train.dataloader_params.in_order=true",
         *overrides,
     ]
 
