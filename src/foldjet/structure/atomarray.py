@@ -326,6 +326,21 @@ class AtomArray:
         out = np.concatenate([[0], np.flatnonzero(self.chain_id[1:] != self.chain_id[:-1]) + 1])
         return np.append(out, n) if add_exclusive_stop else out
 
+    def mask(self, expr: str) -> np.ndarray:
+        from foldjet.structure import aw_query  # noqa: PLC0415
+
+        return aw_query.mask(self, expr)
+
+    def query(self, expr: str) -> AtomArray:
+        from foldjet.structure import aw_query  # noqa: PLC0415
+
+        return aw_query.query(self, expr)
+
+    def idxs(self, expr: str) -> np.ndarray:
+        from foldjet.structure import aw_query  # noqa: PLC0415
+
+        return aw_query.idxs(self, expr)
+
 
 def concatenate(arrays: Iterable[AtomArray]) -> AtomArray:
     """Atoms of all arrays in order; the annotation sets must be the same (bonds are joined)."""

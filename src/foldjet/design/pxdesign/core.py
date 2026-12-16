@@ -1150,18 +1150,10 @@ class _Components:
         return self._index.keys()
 
     def _biotite_block(self, code: str):  # noqa: ANN202
-        import io  # noqa: PLC0415
-
-        if code not in self._blocks and _px_compat_active():
+        if code not in self._blocks:
             from foldjet.structure.px_compat import CIFBlock  # noqa: PLC0415
 
             self._blocks[code] = CIFBlock(None, _native=self._index.block(code))
-        from biotite.structure.io.pdbx import CIFFile  # noqa: PLC0415
-
-        if code not in self._blocks:
-            i = self._index._where[code]  # noqa: SLF001
-            raw = bytes(self._index._array[self._index._starts[i] : self._index._ends[i]])  # noqa: SLF001
-            self._blocks[code] = CIFFile.read(io.StringIO(raw.decode()))[code]
         return self._blocks[code]
 
     def __getitem__(self, code: str):  # noqa: ANN204

@@ -23,7 +23,6 @@ dependencies = [
   "pydantic>=2,<3",
   "numpy>=2,<3",
   "scipy>=1.15,<2",
-  "biotite>=1.4,<2",
   "rdkit>=2025,<2027",
   "pandas>=2.3,<3",
   "zstandard>=0.23,<1",

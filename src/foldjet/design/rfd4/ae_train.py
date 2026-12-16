@@ -469,6 +469,9 @@ def arguments(
 
 def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRunner]:
     """Run upstream's autoencoder training with ``argv``; ``DATA_PATH`` is ``data``."""
+    from foldjet.structure import aw_compat
+
+    aw_compat.install()
     try:
         from rfproteina.partial_autoencoder.train import main as upstream
     except ImportError as error:

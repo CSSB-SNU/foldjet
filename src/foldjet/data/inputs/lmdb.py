@@ -372,18 +372,19 @@ class Template:
         """One-chain mmCIF + exact query mapping, retaining partial atom masks."""
         from io import StringIO
 
-        from biotite.sequence import ProteinSequence
-        from biotite.structure.io.pdbx import CIFBlock, CIFCategory, CIFFile
+        from foldjet.structure.px_compat import CIFBlock, CIFCategory, CIFFile
 
+        _aa_1to3 = {
+            "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
+            "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
+            "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
+            "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
+            "U": "SEC", "O": "PYL", "B": "ASX", "Z": "GLX", "X": "UNK",
+        }
         # Compact out alignment gaps; include sequence positions with no atoms
         # in entity_poly_seq so AF3 preserves their indices and atom masks.
         indices = [i for i, aa in enumerate(self.sequence) if aa != "-"]
-        names = [
-            ProteinSequence.convert_letter_1to3(self.sequence[i])
-            if self.sequence[i] != "X"
-            else "UNK"
-            for i in indices
-        ]
+        names = [_aa_1to3.get(self.sequence[i], "UNK") for i in indices]
         block = CIFBlock()
         block["entry"] = CIFCategory({"id": ["miniworld_template"]})
         # AF3 requires a release date even for explicitly supplied templates.

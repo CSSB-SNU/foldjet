@@ -1050,7 +1050,101 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
     return atoms, info
 
 
-def _assemble(atoms: AtomArray, info: dict, block: Any, cfg: Any, build_assembly: Any, metadata: dict, stack: Any = None) -> dict:  # noqa: ANN401
+def _parse_oper_ids(expr: str) -> list[list[str]]:
+    """Parse mmCIF ``oper_expression`` into lists of operator IDs to compose."""
+    import re  # noqa: PLC0415
+
+    def _expand(part: str) -> list[str]:
+        out: list[str] = []
+        for tok in part.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if "-" in tok:
+                lo, hi = tok.split("-", 1)
+                out.extend(str(i) for i in range(int(lo), int(hi) + 1))
+            else:
+                out.append(tok)
+        return out
+
+    groups = re.findall(r"\(([^)]+)\)", expr)
+    if not groups:
+        return [[op] for op in _expand(expr)]
+    import itertools  # noqa: PLC0415
+
+    return [list(combo) for combo in itertools.product(*(_expand(g) for g in groups))]
+
+
+def _build_assemblies(
+    atoms: AtomArray,
+    gen: dict[str, np.ndarray],
+    oper: dict[str, np.ndarray],
+    build_assembly: Any,  # noqa: ANN401
+) -> dict[str, AtomArray]:
+    """Build requested biological assemblies from ``pdbx_struct_assembly_gen`` and ``pdbx_struct_oper_list``."""
+    from foldjet.structure.aw_funcs import add_iid_annotations, concatenate_any  # noqa: PLC0415
+
+    ops: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    op_ids = [str(x) for x in oper["id"]]
+    for idx, oid in enumerate(op_ids):
+        mat = np.array(
+            [[float(oper[f"matrix[{r}][{c}]"][idx]) for c in (1, 2, 3)] for r in (1, 2, 3)],
+            dtype=np.float64,
+        )
+        vec = np.array([float(oper[f"vector[{r}]"][idx]) for r in (1, 2, 3)], dtype=np.float64)
+        ops[oid] = (mat, vec)
+
+    asm_col = [str(x) for x in gen["assembly_id"]]
+    expr_col = [str(x) for x in gen["oper_expression"]]
+    asym_col = [str(x) for x in gen["asym_id_list"]]
+    all_ids = list(dict.fromkeys(asm_col))
+    if build_assembly == "all":
+        want = all_ids
+    elif build_assembly == "first":
+        want = all_ids[:1]
+    elif isinstance(build_assembly, str):
+        want = [build_assembly]
+    else:
+        want = [str(x) for x in build_assembly]
+
+    result: dict[str, AtomArray] = {}
+    for aid in want:
+        parts: list[AtomArray] = []
+        t_idx = 0
+        for row_aid, expr, asym_str in zip(asm_col, expr_col, asym_col, strict=True):
+            if row_aid != aid:
+                continue
+            asym_set = [c.strip() for c in asym_str.split(",") if c.strip()]
+            sub = atoms[np.isin(atoms.chain_id, asym_set)]
+            if len(sub) == 0:
+                continue
+            for op_chain in _parse_oper_ids(expr):
+                cur = sub.copy()
+                coords = np.asarray(cur.coord, dtype=np.float64)
+                for oid in reversed(op_chain):
+                    mat, vec = ops[oid]
+                    coords = coords @ mat.T + vec
+                cur.coord = coords.astype(cur.coord.dtype)
+                cur.set_annotation("transformation_id", np.full(len(cur), str(t_idx), dtype=object))
+                t_idx += 1
+                parts.append(cur)
+        if not parts:
+            continue
+        merged = parts[0] if len(parts) == 1 else concatenate_any(parts)
+        result[aid] = add_iid_annotations(merged, overwrite=True)
+    return result
+
+
+def _assemble(  # noqa: PLR0913
+    atoms: AtomArray,
+    info: dict,
+    block: Any,  # noqa: ANN401
+    cfg: Any,  # noqa: ANN401
+    build_assembly: Any,  # noqa: ANN401
+    metadata: dict,
+    *,
+    stack: AtomArrayStack | None = None,
+) -> dict:
     from foldjet.structure.aw_funcs import add_iid_annotations  # noqa: PLC0415
 
     extra = {"assembly_gen_category": None, "struct_oper_category": None}
@@ -1059,8 +1153,6 @@ def _assemble(atoms: AtomArray, info: dict, block: Any, cfg: Any, build_assembly
         assemblies = {"1": atoms}
     else:
         if block is not None and "pdbx_struct_oper_list" in block and "pdbx_struct_assembly_gen" in block:
-            if build_assembly is not None:
-                raise _custom_missing("assemblies built from pdbx_struct_assembly_gen / pdbx_struct_oper_list")
             extra["assembly_gen_category"] = _category(block, "pdbx_struct_assembly_gen")
             extra["struct_oper_category"] = _category(block, "pdbx_struct_oper_list")
         else:
@@ -1068,8 +1160,11 @@ def _assemble(atoms: AtomArray, info: dict, block: Any, cfg: Any, build_assembly
             extra["assembly_gen_category"] = {"assembly_id": np.array(["1"]), "oper_expression": np.array(["1"]), "asym_id_list": np.array([",".join(chains)])}
             extra["struct_oper_category"] = _identity_oper()
         if build_assembly is not None:
-            raise _custom_missing("building assemblies from an asymmetric unit")
-        assemblies = {}
+            assemblies = _build_assemblies(
+                atoms, extra["assembly_gen_category"], extra["struct_oper_category"], build_assembly
+            )
+        else:
+            assemblies = {}
     from foldjet.structure.aw_meta import crystallization_details, ligand_of_interest  # noqa: PLC0415
 
     metadata["crystallization_details"] = crystallization_details(block)
@@ -1181,12 +1276,12 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict
     if isinstance(config, str) or kwargs:
         raise _custom_missing("config presets / bare keyword options")
     cfg = config or ParseConfig()
-    if cfg.load_standard_annotations or cfg.return_atom_array_plus:
-        raise _custom_missing("load_standard_annotations / return_atom_array_plus in parse()")
     path = Path(source)
     if ".cif" not in path.name and ".mmcif" not in path.name:
         raise _custom_missing(f"file type of {path.name}")
     block = read_cif_block(_read_bytes(path))
+    if cfg.load_standard_annotations and any(c.startswith("atomworks_") for c in block.categories()):
+        raise _custom_missing("load_standard_annotations with embedded atomworks_* categories in parse()")
     from foldjet.structure.aw_comp import analyse_components  # noqa: PLC0415
 
     differ, texts = analyse_components(block)
@@ -1194,13 +1289,25 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict
         raise _custom_missing("components defined in the file that differ from the dictionary: " + ", ".join(differ[:6]))
     from foldjet.structure.aw_comp import registered_components  # noqa: PLC0415
 
+    def _wrap_plus(res: dict) -> dict:
+        if not cfg.return_atom_array_plus:
+            return res
+        from foldjet.structure.plus import as_atom_array_plus  # noqa: PLC0415
+
+        res["asym_unit"] = AtomArrayStack([as_atom_array_plus(res["asym_unit"][0])])
+        res["assemblies"] = {
+            k: AtomArrayStack([as_atom_array_plus(v[0] if isinstance(v, AtomArrayStack) else v)])
+            for k, v in res["assemblies"].items()
+        }
+        return res
+
     with registered_components(texts):
         kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
         meta = block_metadata(block, path.stem)
         if kind == "list":
-            return [_parse_unit(block, a, a.coord[None], cfg, meta) for a in payload]
+            return [_wrap_plus(_parse_unit(block, a, a.coord[None], cfg, meta)) for a in payload]
         atoms, coords = payload
-        return _parse_unit(block, atoms, coords, cfg, meta)
+        return _wrap_plus(_parse_unit(block, atoms, coords, cfg, meta))
 
 
 def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401

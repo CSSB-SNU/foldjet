@@ -292,37 +292,6 @@ def _cached_parse(resolve: Callable) -> Callable:
     return resolve_parse_config
 
 
-_CCD_WARMED = False
-_STANDARD_AA_3 = (
-    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
-    "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
-)
-
-
-def _prewarm_biotite_ccd() -> None:
-    """Pre-populate Biotite & AtomWorks CCD caches before forking workers.
-
-    Without pre-warming in the parent, every forked worker linearly scans
-    Biotite's bundled CCD table (~350 ms/worker across 6 workers) on its first
-    few examples. Forked children inherit the warmed caches copy-on-write.
-    """
-    global _CCD_WARMED  # noqa: PLW0603
-    if _CCD_WARMED:
-        return
-    try:
-        from atomworks.ml.utils import annotator as aw_annotator
-        from biotite.structure.info import ccd as bt_ccd
-    except ImportError:
-        return
-    with contextlib.suppress(Exception):
-        bt_ccd._residue_index()  # noqa: SLF001
-        get_stereo = getattr(aw_annotator, "_get_stereochemistry_for_ccd_code", None)
-        if get_stereo is not None:
-            for code in _STANDARD_AA_3:
-                get_stereo(code)
-    _CCD_WARMED = True
-
-
 def _fast_deepcopy_for_unindexing(orig_deepcopy: Callable) -> Callable:
     """Use native ``AtomArray.copy()`` instead of Python ``copy.deepcopy``."""
 
@@ -609,17 +578,12 @@ def fast_data_pipeline() -> Iterator[None]:
         )
         restore.append((unindexing, "copy", unindexing.copy))
         unindexing.copy = fake_copy
-    _prewarm_biotite_ccd()
     from foldjet.design import dataloader as _dl
+    from foldjet.structure import aw_datasets
 
-    if rfd4_cfg.parse_cache:
-        try:
-            from atomworks.ml.datasets.loaders import cif
-        except ImportError:
-            cif = None
-        if cif is not None and hasattr(cif, "_resolve_parse_config"):
-            restore.append((cif, "_resolve_parse_config", cif._resolve_parse_config))  # noqa: SLF001
-            cif._resolve_parse_config = _cached_parse(cif._resolve_parse_config)  # noqa: SLF001
+    if rfd4_cfg.parse_cache and hasattr(aw_datasets, "_resolve_parse_config"):
+        restore.append((aw_datasets, "_resolve_parse_config", aw_datasets._resolve_parse_config))  # noqa: SLF001
+        aw_datasets._resolve_parse_config = _cached_parse(aw_datasets._resolve_parse_config)  # noqa: SLF001
     try:
         from hydra._internal import target_policy
     except ImportError:
@@ -634,15 +598,10 @@ def fast_data_pipeline() -> Iterator[None]:
         check.forward = _sampled_validation(check.forward, every)
     cache = str(rfd4_cfg.example_cache) if rfd4_cfg.example_cache is not None else None
     if cache:
-        try:
-            from atomworks.ml.datasets import concat_dataset
-        except ImportError:
-            concat_dataset = None
-        wrapper = getattr(concat_dataset, "FallbackDatasetWrapper", None)  # noqa: E501
-        if wrapper is not None:
-            restore.append((wrapper, "__getitem__", wrapper.__getitem__))
-            print(f"EXAMPLE CACHE on: {cache}", flush=True)  # noqa: T201
-            wrapper.__getitem__ = _cached_examples(cache, max(1, rfd4_cfg.example_variants))
+        wrapper = aw_datasets.FallbackDatasetWrapper
+        restore.append((wrapper, "__getitem__", wrapper.__getitem__))
+        print(f"EXAMPLE CACHE on: {cache}", flush=True)  # noqa: T201
+        wrapper.__getitem__ = _cached_examples(cache, max(1, rfd4_cfg.example_variants))
     try:
         with _dl.file_system_sharing():
             yield

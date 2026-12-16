@@ -17,11 +17,11 @@ from typing import TYPE_CHECKING
 import lmdb
 import numpy as np
 from biomol.core import EdgeFeature, FeatureContainer, IndexTable, NodeFeature
-from biotite.structure.io.pdbx import CIFBlock, CIFFile
 from rdkit import Chem
 
 from foldjet.data.ccd.lmdb_store import SCHEMA
 from foldjet.data.ccd.mol import CCDMol
+from foldjet.structure.px_compat import CIFBlock, CIFFile
 
 if TYPE_CHECKING:
     from rdkit.Chem.rdchem import Mol

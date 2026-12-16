@@ -217,6 +217,8 @@ def get_annotation(array: AtomArray, name: str, n_body: int = 1) -> np.ndarray |
     """The annotation or None when it is absent."""
     if n_body == 0:
         return getattr(array, "_system", {}).get(name)
+    if n_body == 2:
+        return getattr(array, "_annot2d", {}).get(name)
     if n_body != 1:
         message = f"{n_body}-body annotations are not implemented"
         raise NotImplementedError(message)
@@ -226,7 +228,7 @@ def get_annotation(array: AtomArray, name: str, n_body: int = 1) -> np.ndarray |
 def has_annotation(array: AtomArray, name: str, n_body: int | str = 1) -> bool:
     """Whether the annotation is present (``n_body="all"``: at any order)."""
     if n_body == "all":
-        return any(get_annotation(array, name, n) is not None for n in (0, 1))
+        return any(get_annotation(array, name, n) is not None for n in (0, 1, 2))
     return get_annotation(array, name, n_body) is not None
 
 
@@ -356,8 +358,20 @@ class StandardAnnotationBase(metaclass=_Registry):
         return np.asarray(annotation)[idx], np.asarray(mask, dtype=bool)[idx]
 
     @classmethod
-    def set_annotation(cls, array: AtomArray, values: object) -> None:
+    def set_annotation(cls, array: AtomArray, values: object, *, pairs: object = None) -> None:
         """Store the value under the canonical name; an alias already on the array is replaced too."""
+        if cls.n_body == 2:
+            if isinstance(values, AnnotationList2D):
+                ann = values
+            else:
+                p = np.zeros((0, 2), dtype=np.int64) if pairs is None else np.asarray(pairs, dtype=np.int64)
+                v = np.asarray(values, dtype=cls.storage_dtype())
+                ann = AnnotationList2D(len(array), p, v)
+            array.set_annotation(cls.full_name, ann, n_body=2)
+            for alias in cls.aliases:
+                if has_annotation(array, alias, 2):
+                    array.del_annotation(alias, n_body=2)
+            return
         if cls.n_body not in (0, 1):
             message = f"{cls.n_body}-body annotations are not implemented"
             raise NotImplementedError(message)

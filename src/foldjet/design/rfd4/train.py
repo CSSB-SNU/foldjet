@@ -872,6 +872,7 @@ def arguments(
         *placement,
         "log.log_wandb=false",
         "nn.use_torch_compile=false",
+        "dataloaders.train.dataloader_params.pin_memory=false",
         # batches in the sampler's order: with ``in_order=false`` the arrival order of the workers changes the batch sequence between runs
         "dataloaders.train.dataloader_params.in_order=true",
         *overrides,
@@ -943,6 +944,9 @@ def train(
     argv: list[str], *, data: Path, engine: bool, graph: bool
 ) -> list[rfd4.TrainStepRunner]:
     """Run upstream training with ``argv``; ``DATA_PATH`` is ``data``."""
+    from foldjet.structure import aw_compat
+
+    aw_compat.install()
     try:
         from rfproteina.train import main as upstream
     except ImportError as error:

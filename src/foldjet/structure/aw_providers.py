@@ -119,7 +119,14 @@ def _selection() -> dict[str, Any]:
 
 @provide("atomworks.io.utils.scatter")
 def _scatter() -> dict[str, Any]:
-    return {"apply_segment_wise": apply_segment_wise, **_scatter_ns()}
+    from foldjet.structure import aw_train_transforms as T  # noqa: PLC0415
+
+    return {
+        "apply_segment_wise": apply_segment_wise,
+        "spread_segment_wise": T._spread_segment_wise,  # noqa: SLF001
+        "apply_and_spread_segment_wise": T._apply_and_spread_segment_wise,  # noqa: SLF001
+        **_scatter_ns(),
+    }
 
 
 def _structure_ns() -> dict[str, Any]:
@@ -183,7 +190,7 @@ provide("atomworks.io.utils.standard_annotations")(_plus_ns)
 def _aap() -> dict[str, Any]:
     from foldjet.structure import plus as P  # noqa: PLC0415
 
-    return {"AtomArrayPlus": P.AtomArrayPlus, "as_atom_array_plus": P.as_atom_array_plus,
+    return {"AtomArrayPlus": P.AtomArrayPlus, "AnnotationList2D": P.AnnotationList2D, "as_atom_array_plus": P.as_atom_array_plus,
             "has_annotation": P.has_annotation, **_aw_plus_funcs(), "stack_atom_array_plus": _stack_plus(), "as_atom_array_plus_stack": _stack_plus(), "AtomArrayPlusStack": _stack_cls()}
 
 
@@ -239,8 +246,29 @@ def _funcs(*names: str):  # noqa: ANN202
     return ns
 
 
+def _train_t(*names: str):  # noqa: ANN202
+    def ns() -> dict[str, Any]:
+        from foldjet.structure import aw_train_transforms as M  # noqa: PLC0415
+
+        return {n: getattr(M, n) for n in names}
+
+    return ns
+
+
 provide("atomworks.ml.transforms.af3_reference_molecule")(_funcs("_encode_atom_names_like_af3"))
-provide("atomworks.ml.transforms.filters")(lambda: {**_funcs("polymer_terminal_oxygen_mask", "remove_protein_terminal_oxygen", "remove_nucleic_acid_terminal_oxygen")(), **_transform_ns("RemoveHydrogens", "RemoveTerminalOxygen", "RemoveNucleicAcidTerminalOxygen")()})
+provide("atomworks.ml.transforms.filters")(
+    lambda: {
+        **_funcs("polymer_terminal_oxygen_mask", "remove_protein_terminal_oxygen", "remove_nucleic_acid_terminal_oxygen")(),
+        **_transform_ns("RemoveHydrogens", "RemoveTerminalOxygen", "RemoveNucleicAcidTerminalOxygen")(),
+        **_train_t(
+            "FilterToSpecifiedPNUnits",
+            "HandleUndesiredResTokens",
+            "RemovePolymersWithTooFewResolvedResidues",
+            "RemoveUnresolvedPNUnits",
+            "remove_unresolved_pn_units",
+        )(),
+    }
+)
 provide("atomworks.ml.utils.condition")(_funcs("default_annotations_and_conditions_from_registry"))
 provide("atomworks.ml.transforms.encoding")(_funcs("atom_array_to_encoded_resnames", "atom_array_from_encoding"))
 
@@ -347,13 +375,105 @@ def _realize() -> dict[str, Any]:
 
 @provide("atomworks.ml.datasets")
 def _datasets() -> dict[str, Any]:
-    import torch  # noqa: PLC0415
+    from foldjet.structure import aw_datasets as M  # noqa: PLC0415
 
-    class MolecularDataset(torch.utils.data.Dataset):
-        """Base of the datasets that yield one structure example per index (subclasses define ``__len__`` / ``__getitem__``)."""
+    return {
+        "MolecularDataset": M.MolecularDataset,
+        "PandasDataset": M.PandasDataset,
+        "FileDataset": M.FileDataset,
+        "ConcatDatasetWithID": M.ConcatDatasetWithID,
+        "FallbackDatasetWrapper": M.FallbackDatasetWrapper,
+        "get_row_and_index_by_example_id": M.get_row_and_index_by_example_id,
+    }
 
-    MolecularDataset.__module__ = "atomworks.ml.datasets"
-    return {"MolecularDataset": MolecularDataset}
+
+@provide("atomworks.ml.datasets.concat_dataset")
+def _concat_dataset() -> dict[str, Any]:
+    from foldjet.structure import aw_datasets as M  # noqa: PLC0415
+
+    return {
+        "ConcatDatasetWithID": M.ConcatDatasetWithID,
+        "FallbackDatasetWrapper": M.FallbackDatasetWrapper,
+        "get_row_and_index_by_example_id": M.get_row_and_index_by_example_id,
+    }
+
+
+@provide("atomworks.ml.datasets.loaders")
+def _dataset_loaders() -> dict[str, Any]:
+    from foldjet.structure import aw_datasets as M  # noqa: PLC0415
+
+    return {
+        "create_base_loader": M.create_base_loader,
+        "create_structure_loader": M.create_structure_loader,
+    }
+
+
+@provide("atomworks.ml.datasets.loaders.cif")
+def _dataset_loaders_cif() -> dict[str, Any]:
+    from foldjet.structure import aw_datasets as M  # noqa: PLC0415
+
+    return {
+        "create_base_loader": M.create_base_loader,
+        "create_structure_loader": M.create_structure_loader,
+        "_resolve_parse_config": M._resolve_parse_config,  # noqa: SLF001
+    }
+
+
+@provide("atomworks.ml.samplers")
+def _samplers() -> dict[str, Any]:
+    from foldjet.structure import aw_datasets as M  # noqa: PLC0415
+
+    return {
+        "DistributedMixedSampler": M.DistributedMixedSampler,
+        "MixedSampler": M.MixedSampler,
+        "FallbackSamplerWrapper": M.FallbackSamplerWrapper,
+        "LazyWeightedRandomSampler": M.LazyWeightedRandomSampler,
+        "LoadBalancedDistributedSampler": M.LoadBalancedDistributedSampler,
+        "calculate_weights_for_pdb_dataset_df": M.calculate_weights_for_pdb_dataset_df,
+        "calculate_weights_by_inverse_cluster_size": M.calculate_weights_by_inverse_cluster_size,
+        "set_sampler_epoch": M.set_sampler_epoch,
+    }
+
+
+provide("atomworks.ml.transforms.design_task")(_train_t("DesignTaskABC", "SampleDesignTask"))
+provide("atomworks.ml.transforms.bfactor_conditioned_transforms")(_train_t("SetOccToZeroOnBfactor"))
+provide("atomworks.ml.transforms.mirror_transform")(_train_t("RandomlyMirrorInputs"))
+provide("atomworks.ml.transforms.random_atomize_residues")(_train_t("RandomAtomizeResidues"))
+provide("atomworks.ml.transforms.sasa")(_train_t("calculate_atomwise_sasa", "calculate_atomwise_rasa"))
+provide("atomworks.ml.transforms.crop")(
+    lambda: {
+        **_train_t(
+            "CropContiguousLikeAF3",
+            "CropSpatialLikeAF3",
+            "compute_local_hash",
+            "get_spatial_crop_center",
+            "resize_crop_info_if_too_many_atoms",
+            "sample_dynamic_crop_size",
+        )(),
+        "get_token_count": _token_ns()["get_token_count"],
+    }
+)
+provide("atomworks.ml.transforms.mask_generator")(
+    _train_t(
+        "SampleSeed",
+        "SampleUniformly",
+        "SampleWithPotential",
+        "SampleTipAtomUniformly",
+        "SampleTipAtomWithPotential",
+        "GrowMask",
+        "GrowToSegment",
+        "GrowToSegmentIsland",
+        "GrowToTokenIsland",
+        "GrowByHoppingAlongBondGraph",
+        "CheckBudget",
+        "CheckAtomBudget",
+        "CheckResidueBudget",
+        "CheckTokenBudget",
+        "sample_mask_via_seed_grow_merge",
+    )
+)
+provide("atomworks.ml.utils.numpy")(_train_t("unique_by_first_occurrence"))
+provide("atomworks.io.utils.atom_array")(_train_t("apply_and_spread"))
 
 
 def _query_ns(*names: str):  # noqa: ANN202

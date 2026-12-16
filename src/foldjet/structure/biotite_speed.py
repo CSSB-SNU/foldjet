@@ -9,6 +9,7 @@ biotite -- RFD4's ``to_cif_file``, PXDesign's ``CIFWriter`` -- without touching 
 from __future__ import annotations
 
 import contextlib
+import sys
 from collections.abc import Iterator
 
 import numpy as np
@@ -42,17 +43,23 @@ def serialize_looped_native(category, threads: int | None = None) -> list[str] |
 
 @contextlib.contextmanager
 def fast_cif_serialization() -> Iterator[None]:
-    """Use the native looped-category serialiser inside the block (same output, less time)."""
-    from biotite.structure.io.pdbx.cif import CIFCategory  # noqa: PLC0415
-
-    original = CIFCategory._serialize_looped  # noqa: SLF001
+    """Use the native looped-category serialiser if a foreign CIFCategory is loaded."""
+    mod = sys.modules.get("biotite.structure.io.pdbx.cif")
+    if mod is None or getattr(mod, "__px_compat__", False) or getattr(mod, "__fj_native__", False):
+        yield
+        return
+    category_cls = getattr(mod, "CIFCategory", None)
+    if category_cls is None or not hasattr(category_cls, "_serialize_looped"):
+        yield
+        return
+    original = category_cls._serialize_looped  # noqa: SLF001
 
     def _serialize_looped(self):  # noqa: ANN001, ANN202
         lines = serialize_looped_native(self)
         return original(self) if lines is None else lines
 
-    CIFCategory._serialize_looped = _serialize_looped  # noqa: SLF001
+    category_cls._serialize_looped = _serialize_looped  # noqa: SLF001
     try:
         yield
     finally:
-        CIFCategory._serialize_looped = original  # noqa: SLF001
+        category_cls._serialize_looped = original  # noqa: SLF001

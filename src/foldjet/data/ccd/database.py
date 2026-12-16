@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from biotite.structure.io.pdbx import CIFBlock
     from rdkit.Chem.rdchem import Mol
 
     from foldjet.data.featurise.ccd import ChemComps
+    from foldjet.structure.px_compat import CIFBlock
 
 from pydantic import BaseModel, ConfigDict
 
@@ -175,7 +175,7 @@ class _CIFView(_RecordView):
     """Represent c i f view."""
 
     def __getitem__(self, key: str) -> CIFBlock:
-        from biotite.structure.io.pdbx import CIFBlock, CIFCategory
+        from foldjet.structure.px_compat import CIFBlock, CIFCategory
 
         cache = self.database.cache("cif_block")
         if key not in cache:

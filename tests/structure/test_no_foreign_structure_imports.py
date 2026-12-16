@@ -21,16 +21,10 @@ BIOMOL = "BioMol containers of the CCD / template featurisation: still the predi
 #: path under src/foldjet -> why it may import one of the packages
 ALLOWED: dict[str, str] = {
     "data/ccd/build.py": BUILD,
-    "data/ccd/database.py": "the CCD component CIF view (biotite CIFBlock) used by the AF3-format export, not read by a fold",
     "data/ccd/fragment.py": BIOMOL,
     "data/ccd/mol.py": BIOMOL,
     "data/ccd/fragmented_mol.py": BIOMOL,
     "data/inputs/template_mol.py": BIOMOL,
-    "data/inputs/lmdb.py": "Input.af3(): the AF3-format template CIF export of the input builder (biotite CIFFile), not read by a fold",
-    "design/pxdesign/core.py": DEBUG,
-    "design/pxdesign/data.py": BUILD + " (PXDesign training shards from raw CIF)",
-    "design/rfd4/data.py": "atomworks names, resolved by structure.aw_compat's stand-ins (installed before the import)",
-    "structure/biotite_speed.py": NAMED,
 }
 
 
@@ -57,3 +51,13 @@ def test_only_listed_modules_import_a_foreign_structure_package() -> None:
 def test_every_allowed_entry_still_imports_something() -> None:
     stale = [k for k in ALLOWED if not _imports(SRC / k)]
     assert not stale, f"no longer importing a foreign package, drop from ALLOWED: {stale}"
+
+
+def test_zero_biotite_atomworks_gemmi_imports_anywhere() -> None:
+    banned = {"biotite", "atomworks", "gemmi"}
+    hits = {
+        str(p.relative_to(SRC)): sorted(_imports(p) & banned)
+        for p in sorted(SRC.rglob("*.py"))
+        if _imports(p) & banned
+    }
+    assert not hits, f"direct biotite / atomworks / gemmi imports found: {hits}"

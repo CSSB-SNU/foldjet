@@ -54,19 +54,21 @@ def task_dict(
 def binder_atoms(
     cif: Path, chain: str, window: tuple[int, int] | None = None
 ) -> tuple[list[tuple[int, str]], np.ndarray]:
-    """``[(residue order, atom name)]`` and coordinates of ``chain`` in ``cif`` (biotite, polymer atoms only; ``window``: residue ids lo..hi)."""
-    import biotite.structure.io.pdbx as pdbx
+    """``[(residue order, atom name)]`` and coordinates of ``chain`` in ``cif`` (polymer atoms only; ``window``: residue ids lo..hi)."""
+    from foldjet.structure.io import read_cif
 
-    array = pdbx.get_structure(pdbx.CIFFile.read(str(cif)), model=1, use_author_fields=False)
-    array = array[(array.chain_id == chain) & ~array.hetero]
+    table = read_cif(cif, model=1, use_author_fields=False)
+    mask = (table.chain_id == chain) & ~table.hetero
     if window is not None:
-        array = array[(array.res_id >= window[0]) & (array.res_id <= window[1])]
+        mask &= (table.res_id >= window[0]) & (table.res_id <= window[1])
+    res_ids = table.res_id[mask]
+    atom_names = table.atom_name[mask]
     order: dict[int, int] = {}
     keys = []
-    for res_id in array.res_id:
+    for res_id in res_ids:
         order.setdefault(int(res_id), len(order))
         keys.append(order[int(res_id)])
-    return list(zip(keys, array.atom_name.tolist(), strict=True)), np.asarray(array.coord, dtype=np.float32)
+    return list(zip(keys, atom_names.tolist(), strict=True)), np.asarray(table.coord[mask], dtype=np.float32)
 
 
 def label_for(
@@ -183,13 +185,14 @@ def select_pair(
     The pair is the two protein chains with the most atom contacts (< 5 A); the binder is the chain with fewer residues
     cut to a window of at most ``BINDER_LENGTHS[1]`` residues around its contacts.
     """
-    import biotite.structure as struc
-    import biotite.structure.io.pdbx as pdbx
-
+    from foldjet.structure.atomarray import AtomArray
+    from foldjet.structure.aw_metrics import filter_amino_acids
+    from foldjet.structure.geom import CellList
+    from foldjet.structure.io import read_cif
     from foldjet.utils import seed as seeds
 
-    array = pdbx.get_structure(pdbx.CIFFile.read(str(cif)), model=1, use_author_fields=False)
-    array = array[~array.hetero & struc.filter_amino_acids(array)]
+    array = AtomArray.from_table(read_cif(cif, model=1, use_author_fields=False))
+    array = array[~array.hetero & filter_amino_acids(array)]
     chains = {str(c): array[array.chain_id == c] for c in np.unique(array.chain_id)}
     best = None
     for b, binder in chains.items():
@@ -197,7 +200,7 @@ def select_pair(
             n_b, n_t = len(set(binder.res_id)), len(set(target.res_id))
             if t == b or n_b < BINDER_LENGTHS[0] or n_t < 20 or n_b > n_t:
                 continue
-            hits = struc.CellList(target, 5.0).get_atoms(binder.coord, 5.0)
+            hits = CellList(target, 5.0).get_atoms(binder.coord, 5.0)
             touching = (hits >= 0).any(axis=1) if hits.ndim == 2 else np.zeros(len(binder), dtype=bool)
             contacts = int((hits >= 0).sum()) if hits.size else 0
             if contacts >= MIN_CONTACTS and (best is None or contacts > best[0]):
@@ -212,7 +215,7 @@ def select_pair(
     b_window = (b_res[lo_b], b_res[lo_b + n_b - 1])
     target, binder = chains[t], chains[b]
     binder = binder[(binder.res_id >= b_window[0]) & (binder.res_id <= b_window[1])]
-    hits = struc.CellList(binder, 8.0).get_atoms(target.coord, 8.0)
+    hits = CellList(binder, 8.0).get_atoms(target.coord, 8.0)
     near = np.flatnonzero((hits >= 0).any(axis=1)) if hits.ndim == 2 else np.array([], dtype=int)
     interface = sorted(set(int(r) for r in target.res_id[near]))
     residues = sorted(set(int(r) for r in target.res_id))
