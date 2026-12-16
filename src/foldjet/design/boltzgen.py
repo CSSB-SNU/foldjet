@@ -386,6 +386,8 @@ class _Graphed:
         return tuple(o.clone() for o in out) if isinstance(out, tuple) else out.clone()
 
     def _capture(self, args: Sequence[torch.Tensor], key: tuple) -> tuple | None:
+        from foldjet.models.execution import own_cublas_workspace  # noqa: PLC0415
+
         statics = tuple(a.clone() for a in args)
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
@@ -406,7 +408,7 @@ class _Graphed:
             # in this thread; the loader's copies have nothing to do with it, and
             # under `global` a capture that happened to overlap a prefetch killed the
             # run with `operation not permitted when stream is capturing`.
-            with torch.cuda.graph(
+            with own_cublas_workspace(), torch.cuda.graph(
                 graph, stream=self.stream, capture_error_mode="thread_local"
             ):
                 out = self.stack(*statics)
