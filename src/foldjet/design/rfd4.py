@@ -1454,6 +1454,8 @@ def unpinned_batches() -> Iterator[None]:
     # files by name need no answer from the worker.
     import torch.multiprocessing as mp  # noqa: PLC0415
 
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
     strategy = mp.get_sharing_strategy()
     if not switched_off("sharing") and "file_system" in mp.get_all_sharing_strategies():
         mp.set_sharing_strategy("file_system")
