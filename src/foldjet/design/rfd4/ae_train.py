@@ -19,7 +19,9 @@ from typing import TYPE_CHECKING
 import torch
 
 from foldjet import env as _env
-from foldjet.design import rfd4, rfd4_data, rfd4_train
+from foldjet.design.rfd4 import core as rfd4
+from foldjet.design.rfd4 import data as rfd4_data
+from foldjet.design.rfd4 import train as rfd4_train
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence

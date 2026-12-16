@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING
 import torch
 
 from foldjet import env as _env
-from foldjet.design import rfd4, rfd4_data
+from foldjet.design.rfd4 import core as rfd4
+from foldjet.design.rfd4 import data as rfd4_data
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -87,7 +88,7 @@ def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN
     """
     from lightning import Callback
 
-    from foldjet.design import rfd4_optim
+    from foldjet.design.rfd4 import optim as rfd4_optim
 
     if "_foldjet_optim" in module.__dict__:
         return module.__dict__["_foldjet_optim"]

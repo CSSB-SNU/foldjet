@@ -2485,7 +2485,10 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                             })
                         if not items:
                             return
-                        arguments: dict[str, Any] = {"_batch_group": items}
+                        n_chunks = min(processes, len(items))
+                        chunks: list[dict[str, Any]] = [
+                            {"_batch_group": items[k::n_chunks]} for k in range(n_chunks)
+                        ]
                     else:
                         if stream is not None and ev is not None:
                             with torch.cuda.stream(stream):
@@ -2498,24 +2501,31 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                         else:
                             pred_h = _host_copy(prediction)
                             batch_h = _host_copy(batch)
-                        arguments = {
-                            "prediction": pred_h,
-                            "batch_indices": batch_indices,
-                            "batch": batch_h,
-                            "batch_idx": batch_idx,
-                            "dataloader_idx": dataloader_idx,
-                            "sample_id": sample_id,
-                        }
+                        chunks = [
+                            {
+                                "prediction": pred_h,
+                                "batch_indices": batch_indices,
+                                "batch": batch_h,
+                                "batch_idx": batch_idx,
+                                "dataloader_idx": dataloader_idx,
+                                "sample_id": sample_id,
+                            }
+                        ]
                     # on the hand-over thread: the host copy is already made, what is left is the
                     # file in /dev/shm (its large writes release the GIL) and the pipe
-                    path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
+                    payloads: list[bytes] = []
+                    paths_written: list[str] = []
                     try:
-                        with open(path, "wb") as handle:
-                            pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
-                        payload = path.encode()
+                        for arguments in chunks:
+                            path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
+                            paths_written.append(path)
+                            with open(path, "wb") as handle:
+                                pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
+                            payloads.append(path.encode())
                     except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
-                        with contextlib.suppress(OSError):
-                            os.unlink(path)
+                        for path in paths_written:
+                            with contextlib.suppress(OSError):
+                                os.unlink(path)
                         if is_group:
                             for one_pred, one_batch in zip(prediction["_group"], batch["_group"], strict=True):
                                 write(
@@ -2533,7 +2543,8 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                     owner = owners.get(id(self))
                     if owner is None:
                         owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
-                    owner.submit(payload)
+                    for payload in payloads:
+                        owner.submit(payload)
                 finally:
                     in_flight.release()
 
@@ -2840,15 +2851,16 @@ def _grouped_sample(
 
 
 class _Lane:
-    """One design's ``predict_step`` on a thread that parks where it would call ``sample``.
+    """One persistent worker thread that parks a design's ``predict_step`` at ``sample``.
 
     The lanes run one after the other (never at once), so the generator's draws are
     taken in design order exactly as upstream takes them; only the decode in the middle
     is shared. A design that never reaches ``sample`` (skipped, nothing to redesign,
-    an out-of-memory) simply finishes.
+    an out-of-memory) simply finishes. Reusing lanes across groups avoids spawning and
+    joining 16 OS threads per group.
     """
 
-    def __init__(self, step: Any, item: dict[str, Any]) -> None:
+    def __init__(self) -> None:
         import threading  # noqa: PLC0415
 
         self.features: dict[str, Any] | None = None
@@ -2857,7 +2869,11 @@ class _Lane:
         self.error: BaseException | None = None
         self.parked = threading.Event()
         self.done = threading.Event()
+        self._start = threading.Event()
         self._go = threading.Event()
+        self._stop = False
+        self._step: Any = None
+        self._item: Any = None
 
         def sampler(features: dict[str, Any]) -> dict[str, torch.Tensor]:
             self.features = features
@@ -2866,25 +2882,47 @@ class _Lane:
             return {"S": self.result}
 
         def body() -> None:
-            try:
-                self.output = step(item, sampler)
-            except BaseException as error:  # noqa: BLE001
-                self.error = error
-            finally:
-                self.done.set()
-                self.parked.set()
+            while True:
+                self._start.wait()
+                self._start.clear()
+                if self._stop:
+                    return
+                try:
+                    self.output = self._step(self._item, sampler)
+                except BaseException as error:  # noqa: BLE001
+                    self.error = error
+                finally:
+                    self._step = None
+                    self._item = None
+                    self.done.set()
+                    self.parked.set()
 
-        self.thread = threading.Thread(target=body, daemon=True)
-
-    def start(self) -> None:
+        self.thread = threading.Thread(target=body, daemon=True, name="foldjet-if-lane")
         self.thread.start()
+
+    def run(self, step: Any, item: dict[str, Any]) -> None:
+        self.features = None
+        self.result = None
+        self.output = None
+        self.error = None
+        self.parked.clear()
+        self.done.clear()
+        self._go.clear()
+        self._step = step
+        self._item = item
+        self._start.set()
         self.parked.wait()
 
     def resume(self, result: torch.Tensor) -> None:
         self.result = result
         self._go.set()
         self.done.wait()
-        self.thread.join()
+
+    def close(self) -> None:
+        self._stop = True
+        self._go.set()
+        self._start.set()
+        self.thread.join(timeout=5.0)
 
 
 @contextlib.contextmanager
@@ -2916,6 +2954,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
     active = {"on": False}
     checked: list[int] = []
+    lane_pool: list[_Lane] = []
     mpnn, task = released.SolubleMPNN, released.PredictSolubleMPNN
     run, predict_step = task.run, mpnn.predict_step
     inner_loader = generated.FromGeneratedDataModule.predict_dataloader
@@ -2959,8 +2998,10 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                     for g in self._groups():
                         with torch.cuda.stream(stream):
                             moved = {"_group": [inner_transfer(None, b, device) for b in g["_group"]]}
-                        stream.synchronize()
+                            ev = torch.cuda.Event()
+                            ev.record(stream)
                         moved["_on_device"] = True
+                        moved["_ready_event"] = ev
                         ready.put(moved)
                     ready.put(end)
                 except BaseException as error:  # noqa: BLE001 -- re-raised in the consumer
@@ -2974,6 +3015,9 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                     break
                 if isinstance(got, BaseException):
                     raise got
+                ev = got.pop("_ready_event", None)
+                if ev is not None:
+                    torch.cuda.current_stream(device).wait_event(ev)
                 yield got
             thread.join()
 
@@ -3012,12 +3056,13 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
         # ``self.model.sample`` is one attribute; lanes run one at a time up to their
         # park, so each one sets it for itself and nothing else reads it meanwhile.
-        lanes = []
+        items = batch["_group"]
+        while len(lane_pool) < len(items):
+            lane_pool.append(_Lane())
+        lanes = lane_pool[: len(items)]
         try:
-            for item in batch["_group"]:
-                lane = _Lane(one, item)
-                lane.start()
-                lanes.append(lane)
+            for lane, item in zip(lanes, items, strict=True):
+                lane.run(one, item)
             base = _if_next[0]
             _if_next[0] += len(lanes)
             self.model.sample = decode
@@ -3063,6 +3108,9 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
         generated.FromGeneratedDataModule.transfer_batch_to_device = inner_transfer
         mpnn.predict_step = predict_step
         written.DesignWriter.write_on_batch_end = write
+        for lane in lane_pool:
+            lane.close()
+        lane_pool.clear()
 
 
 #: Forked processes that compute the analysis step's per-design metrics while the last refold runs.

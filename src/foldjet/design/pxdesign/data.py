@@ -269,7 +269,7 @@ class ShardSet(torch.utils.data.Dataset):
     """
 
     def __init__(self, root: Path, limit: int | None = None, *, pad: bool = False) -> None:
-        from foldjet.design import pxdesign_pad
+        from foldjet.design.pxdesign import pad as pxdesign_pad
 
         self.root = Path(root)
         self.pad = pad
@@ -292,7 +292,7 @@ class ShardSet(torch.utils.data.Dataset):
         blob = torch.load(self.root / f"{self.names[i]}.pt", mmap=True, weights_only=False)
         if not self.pad:
             return blob["feats"], blob["label"]
-        from foldjet.design import pxdesign_pad
+        from foldjet.design.pxdesign import pad as pxdesign_pad
 
         return pxdesign_pad.pad_example(blob["feats"], blob["label"])  # type: ignore[return-value]  # fits: checked in __init__
 

@@ -316,7 +316,7 @@ def score_command(
         if sequences or out:
             message = "--sequence and --out are for one structure; use --tables-dir"
             raise click.UsageError(message)
-        from foldjet.design import mpnn_run
+        from foldjet.design.mpnn import run as mpnn_run
 
         try:
             report = mpnn_run.run_score(
@@ -524,7 +524,7 @@ def sample_command(
         if out or probs:
             message = "--out and --probs are for one structure; use --out-dir / --tables-dir"
             raise click.UsageError(message)
-        from foldjet.design import mpnn_run
+        from foldjet.design.mpnn import run as mpnn_run
 
         try:
             report = mpnn_run.run_sample(
@@ -559,7 +559,8 @@ def sample_command(
     try:
         import numpy as np
 
-        from foldjet.design import mpnn, mpnn_generate
+        from foldjet.design.mpnn import core as mpnn
+        from foldjet.design.mpnn import generate as mpnn_generate
         from foldjet.design.prefetch import start
         from foldjet.design.structure import ALPHABET
 
@@ -802,7 +803,8 @@ def train_command(
             *([] if model == "autoencoder" else [weights / "flow_checkpoints" / "rfd4_proteina_flow-ema.ckpt"]),
             *([init] if init is not None else []),
         )
-        from foldjet.design import rfd4_ae_train, rfd4_train
+        from foldjet.design.rfd4 import ae_train as rfd4_ae_train
+        from foldjet.design.rfd4 import train as rfd4_train
         from foldjet.utils import seed as seeding
 
         # the process streams; upstream's own Hydra seed key is the RFD4 owner's (open item)
@@ -856,7 +858,8 @@ def _pxdesign_train(
 
     ``--override name=value`` sets a ``TrainConfig`` field (``batch_size=64``, ``samples=8``, ``workers=3``, ...).
     """
-    from foldjet.design import pxdesign_data, pxdesign_train
+    from foldjet.design.pxdesign import data as pxdesign_data
+    from foldjet.design.pxdesign import train as pxdesign_train
 
     if gpus > 1 or nodes > 1:
         msg = "PXDesign training runs on one GPU here (--gpus 1, --nodes 1)"
@@ -887,7 +890,7 @@ def _pxdesign_train(
 def pxdesign_build_data_command(cif_dir: Path, out: Path, count: int, crop: int, seed: int, workers: int) -> int:
     """``foldjet design pxdesign-build-data ~/data/cif_raw --out SHARDS --count 200``."""
     try:
-        from foldjet.design import pxdesign_data
+        from foldjet.design.pxdesign import data as pxdesign_data
 
         names = pxdesign_data.build_real(pxdesign_data.plain_cifs(cif_dir, count, out, seed), out, seed=seed, crop=crop, workers=workers)
     except (ImportError, OSError, ValueError) as error:
@@ -905,7 +908,7 @@ def pxdesign_build_data_command(cif_dir: Path, out: Path, count: int, crop: int,
 def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) -> int:
     """``foldjet design pxdesign-smoke-data 5o45.cif --pair A:B:1-116 --out DIR``."""
     try:
-        from foldjet.design import pxdesign_data
+        from foldjet.design.pxdesign import data as pxdesign_data
 
         entries = [(cif, *pxdesign_data.parse_entry(p)) for p in pairs]
         names = pxdesign_data.build(entries, out)
@@ -932,7 +935,7 @@ def _boltzgen_train(  # noqa: PLR0913
     overrides: tuple[str, ...],
 ) -> int:
     """``design train --model boltzgen``: upstream's ``Training`` task, diffusion module on the engine."""
-    from foldjet.design import boltzgen_train
+    from foldjet.design.boltzgen import train as boltzgen_train
 
     if gpus > 1 or nodes > 1:
         msg = "BoltzGen training runs on one GPU here (--gpus 1, --nodes 1)"
@@ -971,7 +974,7 @@ def _boltzgen_train(  # noqa: PLR0913
 def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -> int:
     """``foldjet design train-smoke-data a.cif b.cif --out DIR --mols-zip mols.zip``."""
     try:
-        from foldjet.design import boltzgen_data
+        from foldjet.design.boltzgen import data as boltzgen_data
 
         ids = boltzgen_data.build(cif, out, mols_zip)
     except (ImportError, OSError, ValueError) as error:
@@ -1192,7 +1195,7 @@ def mpnn_prepare_command(
 ) -> int:
     """Build the ProteinMPNN training cache from the unit DB's lmdb directory."""
     try:
-        from foldjet.design import mpnn_data
+        from foldjet.design.mpnn import data as mpnn_data
 
         written = mpnn_data.prepare(
             database,
@@ -1266,7 +1269,7 @@ def mpnn_train_command(
     if options["noise"] is None:
         options["noise"] = 0.1 if ligand else 0.2
     try:
-        from foldjet.design import mpnn_train
+        from foldjet.design.mpnn import train as mpnn_train
 
         config = mpnn_train.TrainConfig(
             cache=str(cache),
@@ -1478,7 +1481,7 @@ def hallucinate_command(
             graph=graph,
             recycles=recycles,
         )
-    from foldjet.design import bindcraft as bc
+    from foldjet.design.hallucination import bindcraft as bc
     from foldjet.design.hallucination import spec as hspec
 
     try:

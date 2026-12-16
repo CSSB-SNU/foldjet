@@ -283,7 +283,7 @@ def diffusion_loss(
     noisy: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> dict[str, torch.Tensor]:
     """:func:`_diffusion_loss` with the example's padding (``token_valid`` / ``atom_valid``, :mod:`pxdesign_pad`) masked out of every key."""
-    from foldjet.design import pxdesign_pad
+    from foldjet.design.pxdesign import pad as pxdesign_pad
 
     pxdesign_pad.padding_masks(feats)
     return _diffusion_loss(model, feats, label, cfg, losses, noise, use_conditioning=use_conditioning, noisy=noisy)
@@ -584,7 +584,7 @@ def train(
     comes with the shard): the host runs ahead of the GPU, and two synchronisations bracket the steady window, which starts
     after ``cfg.warm_steps`` updates (the graphs of the first sight of each shape are captured before it).
     """
-    from foldjet.design import rfd4_optim
+    from foldjet.design.rfd4 import optim as rfd4_optim
     from foldjet.utils import seed as seeds
 
     seeds.seed_all(cfg.seed)

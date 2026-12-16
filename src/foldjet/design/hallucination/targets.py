@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from foldjet.design import bindcraft as bc
+from foldjet.design.hallucination import bindcraft as bc
 from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 
@@ -266,7 +266,7 @@ def boltzdesign1_setup(
     from boltz.data.types import MSA as BoltzMSA  # noqa: PLC0415
     from boltz.data.types import Connection, Input, Structure  # noqa: PLC0415
 
-    from foldjet.design import boltzdesign  # noqa: PLC0415
+    from foldjet.design.hallucination import boltzdesign  # noqa: PLC0415
 
     notes = [f"distogram-only step, {recycles} recycles, engine trunk"]
     data = yaml.safe_load(target.read_text())
@@ -440,7 +440,7 @@ def ef2inv_setup(
     )
     from esm.models.esmfold2.experimental import EsmFold2ExperimentalModel  # noqa: PLC0415
 
-    from foldjet.design import ef2inv  # noqa: PLC0415
+    from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
     from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
 
     notes = [f"{len(models)} ESMFold2 replicate(s), engine trunk, features per step"]
@@ -558,7 +558,7 @@ def _ef2inv_graph_setup(
     (``swap_models``), and the structure + confidences of the best step are produced once
     per design, by upstream's whole forward, in ``judge``.
     """
-    from foldjet.design import ef2inv  # noqa: PLC0415
+    from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
     from foldjet.design.hallucination.ef2inv_static import (  # noqa: PLC0415
         StaticComplex,
         deterministic_scatter,

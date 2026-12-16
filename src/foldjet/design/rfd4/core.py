@@ -1243,7 +1243,7 @@ def engine_trunk(
         if runner is None:
             runner = model.__dict__["_foldjet_network"] = NetworkRunner(model)
             runners.append(runner)
-        from foldjet.design import rfd4_sampler  # noqa: PLC0415
+        from foldjet.design.rfd4 import sampler as rfd4_sampler  # noqa: PLC0415
 
         return runner(batch, clone=not rfd4_sampler.RAW_OUTPUTS)
 
@@ -1585,11 +1585,11 @@ def fused() -> Iterator[None]:
 
     with contextlib.ExitStack() as stack:
         if not switched_off("streams"):
-            from foldjet.design import rfd4_sampler as _streams  # noqa: PLC0415
+            from foldjet.design.rfd4 import sampler as _streams  # noqa: PLC0415
 
             stack.enter_context(_streams.sample_streams())
         if not switched_off("sampler") or not switched_off("hostfree"):
-            from foldjet.design import rfd4_sampler  # noqa: PLC0415
+            from foldjet.design.rfd4 import sampler as rfd4_sampler  # noqa: PLC0415
 
             if not switched_off("sampler"):
                 stack.enter_context(rfd4_sampler.fused_sampler())

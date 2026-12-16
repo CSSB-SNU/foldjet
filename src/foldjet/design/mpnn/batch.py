@@ -38,7 +38,7 @@ import numpy as np
 import torch
 
 from foldjet import env as _env
-from foldjet.design import mpnn_generate as _generate
+from foldjet.design.mpnn import generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
 from foldjet.design.mpnn.fast import FastRef, Shape, gather
 from foldjet.design.sequence.core import (
