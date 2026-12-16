@@ -30,10 +30,11 @@ exactly); any other ``SUB`` tile runs its duplicates one by one in sorted order.
 from __future__ import annotations
 
 import math
-import os
 from typing import TYPE_CHECKING
 
 import torch
+
+from foldjet import env as _env
 
 if TYPE_CHECKING:  # the kernels below are only defined when the runtime import works
     import triton
@@ -144,7 +145,7 @@ if HAVE_TRITON:
 
 def enabled() -> bool:
     """``FOLDJET_GATHER_GRAD=0`` turns the kernel off (torch's own backward everywhere)."""
-    return HAVE_TRITON and os.environ.get("FOLDJET_GATHER_GRAD", "1") != "0"
+    return HAVE_TRITON and _env.flag_enabled("FOLDJET_GATHER_GRAD")
 
 
 def applies(arr: torch.Tensor, idx: torch.Tensor, dim: int) -> bool:

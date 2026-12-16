@@ -24,13 +24,13 @@ engine's per-fold state instead of upstream's Triton packs) and ``score_model.fo
 from __future__ import annotations
 
 import contextlib
-import os
 import dataclasses
 from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
 
+from foldjet import env as _env
 from foldjet.design import connector
 
 if TYPE_CHECKING:
@@ -237,7 +237,7 @@ class EngineStep:
         self.enc_in32 = AtomEncoderIn(stream="fp32", backend="cuda")  # the fp32 atom stream of the "mixed" step
         self.blocks = len(self.token.blocks) + len(self.enc.blocks) + len(self.dec.blocks)
         self.steps = 0  # observability: engine steps run
-        self.stream = os.environ.get("FOLDJET_BOLTZGEN_DIFFUSION", "mixed")  # "mixed": bf16 operands, fp32 atom stream; "bf16": all bf16; "fp32": TF32 blocks
+        self.stream = _env.get_str("FOLDJET_BOLTZGEN_DIFFUSION")  # "mixed": bf16 operands, fp32 atom stream; "bf16": all bf16; "fp32": TF32 blocks
         self.fold: Fold | None = None
         self._pos: tuple[torch.Tensor, torch.Tensor] | None = None  # the head's folded weights, per weight version
 
@@ -247,7 +247,7 @@ class EngineStep:
         import time
 
         t0 = time.perf_counter()
-        _tr = bool(os.environ.get("FOLDJET_BG_TRACE"))
+        _tr = _env.flag_set("FOLDJET_BG_TRACE")
         _lap: list = []
 
         def lap(name):
@@ -292,7 +292,7 @@ class EngineStep:
         lap("normalise")
         self.fold = fold
         self._pos = None
-        if os.environ.get("FOLDJET_BG_TRACE"):
+        if _env.flag_set("FOLDJET_BG_TRACE"):
             torch.cuda.synchronize()
             print(f"BGTRACE prepare tokens={n_tok} atoms={int(feats['atom_pad_mask'].shape[-1])} {time.perf_counter() - t0:.3f}s", flush=True)
             print("BGTRACE sections " + " ".join(f"{b[0]}={b[1]-a[1]:.4f}" for a, b in zip(_lap, _lap[1:])), flush=True)
@@ -362,7 +362,7 @@ class EngineStep:
         qo = self.enc(q.view(a, 1, atoms, -1), ce, pe, fold.atom_mask)
         h = F.linear(qo.view(a, atoms, -1).to(torch.bfloat16), wa2t)
         x = pool(h, fold.segments, s_to_a.view(n_tok, -1).contiguous())
-        hyb = os.environ.get("FJ_TOK_FP32")
+        hyb = _env.get_raw("FJ_TOK_FP32")
         if hyb:  # experiment: the listed token blocks (``a-b`` or ``i,j``) on the TF32 blocks with an fp32 stream, the rest bf16
             x = self._token_hybrid(x.view(a, 1, n_tok, -1), s, fold, n_tok, hyb)
         else:
@@ -496,7 +496,7 @@ def connected_step(model, *, backend: str) -> Iterator[EngineStep | None]:
 
                 t0 = _t.perf_counter()
                 out = sample_fast(*args, **kwargs)
-                if os.environ.get("FOLDJET_BG_TRACE"):
+                if _env.flag_set("FOLDJET_BG_TRACE"):
                     torch.cuda.synchronize()
                     print(f"BGTRACE sample steps={step.steps} {_t.perf_counter() - t0:.3f}s", flush=True)
                 return out

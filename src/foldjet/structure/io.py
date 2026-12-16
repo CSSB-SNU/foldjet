@@ -259,9 +259,11 @@ def _threads(threads: int | None) -> int:
 def _default_threads() -> int:
     import os  # noqa: PLC0415
 
-    env = os.environ.get("FOLDJET_IO_THREADS")
-    if env:
-        return max(int(env), 1)
+    from foldjet import env as _env  # noqa: PLC0415
+
+    threads = _env.get_optional_int("FOLDJET_IO_THREADS")
+    if threads is not None:
+        return max(threads, 1)
     try:
         return max(min(len(os.sched_getaffinity(0)), 16), 1)
     except (AttributeError, OSError):

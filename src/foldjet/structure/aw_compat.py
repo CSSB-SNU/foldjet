@@ -25,6 +25,7 @@ import typing
 from collections.abc import Callable
 from typing import Any
 
+from foldjet import env as _env
 from foldjet.structure.aw_patches import PATCHES
 
 PREFIXES = ("atomworks", "biotite", "gemmi", "anarcii")  # anarcii imports gemmi; only an antibody metric (not selected here) would call it
@@ -130,9 +131,7 @@ def install() -> None:
 
     path = default_components_path()
     if path is not None:
-        import os  # noqa: PLC0415
-
-        os.environ.setdefault("FOLDJET_CCD_COMPONENTS", path)
+        _env.set_default("FOLDJET_CCD_COMPONENTS", path)
 
 
 def real_packages_loaded() -> list[str]:
@@ -174,7 +173,7 @@ def metrics_worker_init(*initargs: Any) -> None:  # noqa: ANN401
     A spawned process starts without the adapter's import finder, and upstream's metrics module imports
     atomworks / biotite by name, so the finder has to be there before that module is imported.
     """
-    if os.environ.get("FOLDJET_DETERMINISTIC") == "1":
+    if _env.flag_is_one("FOLDJET_DETERMINISTIC"):
         # the run asked for reproducible results: the worker's GPU metrics (contact molecular surface sums with scatter_add)
         # must not depend on atomic-add order
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -182,6 +181,8 @@ def metrics_worker_init(*initargs: Any) -> None:  # noqa: ANN401
 
         torch.use_deterministic_algorithms(True, warn_only=True)
     install()
-    from rfproteina.metrics.utils.metrics_utils import initialize_metrics_worker  # noqa: PLC0415
+    from rfproteina.metrics.utils.metrics_utils import (
+        initialize_metrics_worker,  # noqa: PLC0415
+    )
 
     initialize_metrics_worker(*initargs)

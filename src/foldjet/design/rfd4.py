@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet import env as _env
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -50,7 +51,7 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
 #: Each pair update runs one bidirectional TriMul (``PSK_TRI_HIDDEN`` channels per
 #: direction) in place of the outgoing-then-incoming pair. A checkpoint's TriMul weights
 #: are dropped and the new module keeps its initial weights.
-PSK = os.environ.get("FOLDJET_RFD4_PSK", "0") != "0"
+PSK = _env.flag_nonzero("FOLDJET_RFD4_PSK")
 PSK_TRI_HIDDEN = 384
 
 
@@ -594,7 +595,7 @@ def hand_over(tree: object, side: torch.cuda.Stream) -> None:
 
 def _grads_in_place(*, zeroed: bool = False) -> contextlib.AbstractContextManager:
     """The engine's in-place parameter-gradient accumulation (``FOLDJET_GRADS_IN_PLACE=0``: off)."""
-    if os.environ.get("FOLDJET_GRADS_IN_PLACE") == "0":
+    if not _env.flag_enabled("FOLDJET_GRADS_IN_PLACE"):
         return contextlib.nullcontext()
     try:
         from foldjet_engine.kernels._grad_into import grads_in_place
@@ -1144,7 +1145,7 @@ def checkpoint_blocks(module: torch.nn.Module) -> None:
 
 def _norm_linear(norm, lin, x):  # noqa: ANN001, ANN202
     """``lin(norm(x))``: the engine's row norm and GEMM where it serves (no inductor kernel), else upstream's modules."""
-    if os.environ.get("FOLDJET_HEADS") != "0":
+    if _env.flag_enabled("FOLDJET_HEADS"):
         try:
             from foldjet_engine.modules.rfd4_heads import norm_linear
         except ImportError:

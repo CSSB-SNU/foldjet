@@ -19,15 +19,18 @@ function answers by running upstream's token loop for that call (``FOLDJET_COPY_
 
 from __future__ import annotations
 
-import os
 import warnings
 from typing import Any
 
 import numpy as np
 
+from foldjet import env as _env
 from foldjet.structure import geom
 from foldjet.structure.atomarray import AtomArray, BondList
-from foldjet.structure.plus import STANDARD_ANNOTATIONS, AtomArrayPlus, as_atom_array_plus
+from foldjet.structure.plus import (
+    STANDARD_ANNOTATIONS,
+    AtomArrayPlus,
+)
 
 _CHAIN_FLAGS = ("chain_type", "is_protein", "is_nucleic_acid", "is_dna", "is_rna", "is_polymer", "is_ligand", "atomize")
 
@@ -392,7 +395,7 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         return _finish(mod, out)
 
     def copy_generated_coordinates_to_input(generated_atom_array: Any, input_atom_array: Any) -> Any:  # noqa: ANN401
-        if os.environ.get("FOLDJET_COPY_FALLBACK") == "1":
+        if _env.flag_is_one("FOLDJET_COPY_FALLBACK"):
             return upstream(generated_atom_array, input_atom_array)
         try:
             return copy_native(generated_atom_array, input_atom_array)

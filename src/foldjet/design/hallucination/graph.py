@@ -59,19 +59,19 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import os
 import time
 from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet import env as _env
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
 
 #: Wall-clock marks (epoch s) for ``FOLDJET_DESIGN_TIMINGS``; filled only when it is set.
 MARKS: dict[str, float] = {}
-_TIMED = bool(os.environ.get("FOLDJET_DESIGN_TIMINGS"))
+_TIMED = _env.flag_set("FOLDJET_DESIGN_TIMINGS")
 
 
 def _mark(name: str) -> None:

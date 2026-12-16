@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import types
 
+from foldjet import env as _env
 from foldjet.structure import bg_biotite, bg_cif, bg_gemmi
 
 __all__ = ["block_real_packages", "install", "uninstall"]
@@ -143,25 +144,19 @@ _SITE_DIR = str(__import__("pathlib").Path(__file__).parent / "_bg_site")
 def geom_available() -> bool:
     """Whether the native sasa / hbond kernels (branch io-geom) can be used."""
     import importlib.util  # noqa: PLC0415
-    import os  # noqa: PLC0415
 
     try:
         if importlib.util.find_spec("foldjet.structure.geom") is not None:
             return True
     except ImportError:
         pass
-    return bool(os.environ.get("FJ_GEOM_SRC"))
+    return _env.flag_set("FJ_GEOM_SRC")
 
 
 def native_io_wanted() -> bool:
     """The native structure core is the default (and ``1`` says so); only ``FOLDJET_NATIVE_IO=0`` leaves
     upstream's gemmi / biotite, as a debugging switch -- there is no silent fall-back."""
-    import os  # noqa: PLC0415
-
-    flag = os.environ.get("FOLDJET_NATIVE_IO")
-    if flag == "0":
-        return False
-    return True
+    return _env.flag_enabled("FOLDJET_NATIVE_IO")
 
 
 def enable(*, block_real: bool = False) -> None:
@@ -169,12 +164,12 @@ def enable(*, block_real: bool = False) -> None:
     import os  # noqa: PLC0415
 
     install()
-    os.environ["FOLDJET_BG_COMPAT"] = "1"
+    _env.set_value("FOLDJET_BG_COMPAT", "1")
     from foldjet.structure import bg_fast  # noqa: PLC0415
 
     bg_fast.install_hooks()
     if block_real:
-        os.environ["FOLDJET_BG_BLOCK"] = "1"
+        _env.set_value("FOLDJET_BG_BLOCK", "1")
         block_real_packages()
     parts = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
     if _SITE_DIR not in parts:

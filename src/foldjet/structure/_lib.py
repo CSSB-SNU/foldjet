@@ -13,12 +13,13 @@ from __future__ import annotations
 import ctypes as C
 import hashlib
 import json
-import os
 import platform
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from foldjet import env as _env
 
 __all__ = ["LEVELS", "NativeLibraryMissingError", "lib", "load_native", "native_level", "ptr"]
 
@@ -69,7 +70,7 @@ def _manifest() -> dict[tuple[str, str], dict]:
 
 def _order() -> tuple[list[str], bool]:
     """(levels to try, strict).  Strict = FOLDJET_NATIVE_LEVEL was given: only that level, no fallback."""
-    forced = os.environ.get("FOLDJET_NATIVE_LEVEL", "").strip()
+    forced = (_env.get_str("FOLDJET_NATIVE_LEVEL") or "").strip()
     if forced:
         if forced not in LEVELS:
             raise NativeLibraryMissingError(f"FOLDJET_NATIVE_LEVEL={forced!r} is not one of {sorted(LEVELS)}")

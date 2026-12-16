@@ -50,17 +50,15 @@ is here is BoltzGen's own: the leaf maps, the pair mask reading and the graph ca
 from __future__ import annotations
 
 import contextlib
-import os
 from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet import env as _env
 from foldjet.design import connector
-
-from foldjet.utils.seed import RNGState, seed_context
 from foldjet.models.execution import capture_graph
-
 from foldjet.utils import seed as seeding
+from foldjet.utils.seed import RNGState, seed_context
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -258,7 +256,7 @@ def engine_pairformer(
 
 def _fp32_tracks(stack: torch.nn.Module, dtype: torch.dtype | None) -> bool:
     """Whether this call's pair goes to the engine as an fp32 residual stream (the H100 kernel backend's default)."""
-    if dtype is None or os.environ.get("FOLDJET_BOLTZGEN_SINGLE") == "bf16" or stack.training or torch.is_grad_enabled():  # inference only: the engine's fp32 pair stream has no backward
+    if dtype is None or _env.get_raw("FOLDJET_BOLTZGEN_SINGLE") == "bf16" or stack.training or torch.is_grad_enabled():  # inference only: the engine's fp32 pair stream has no backward
         return False
     if getattr(stack, "backend", None) != "cuda" or not torch.cuda.is_available():
         return False
@@ -291,7 +289,7 @@ def _prepare(
     dtype = connector.activation_dtype(stack.backend)
     # H100 kernel backend: the pair is an fp32 residual stream (the engine's bf16 update-only kernels + fp32 adds, upstream's layout; a bf16
     # pair costs 5-6x upstream's error on the real trunk) and the single stays fp32; ``FOLDJET_BOLTZGEN_SINGLE=bf16`` opts both out.
-    single_dtype = torch.float32 if os.environ.get("FOLDJET_BOLTZGEN_SINGLE", "fp32") == "fp32" else dtype
+    single_dtype = torch.float32 if _env.get_str("FOLDJET_BOLTZGEN_SINGLE") == "fp32" else dtype
     if _fp32_tracks(stack, dtype):
         dtype = torch.float32
     if single is not None:
@@ -581,7 +579,10 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
     that is not a multiple of 128, or an odd depth, is padded to whole tiles by the engine, the padded keys masked) up to
     :data:`MSA_TOKENS`; a call they refuse (a width they do not have, a longer pair) runs upstream's own, and ``stats`` counts both.
     """
-    from foldjet_engine.modules.msa import MSAPairWeightedAveraging, OuterProductMean  # noqa: PLC0415
+    from foldjet_engine.modules.msa import (  # noqa: PLC0415
+        MSAPairWeightedAveraging,
+        OuterProductMean,
+    )
     from foldjet_engine.modules.primitives import BackendUnsupported  # noqa: PLC0415
 
     module = model.msa_module
@@ -691,9 +692,7 @@ ON_VARIABLE = "FOLDJET_ON"
 
 
 def _default_parts() -> tuple[str, ...]:
-    import os  # noqa: PLC0415
-
-    asked = {name.strip() for name in os.environ.get(ON_VARIABLE, "").split(",")}
+    asked = _env.get_set(ON_VARIABLE)
     return tuple(name for name in PARTS if name not in OPT_IN or name in asked)
 
 
@@ -1208,7 +1207,9 @@ def connect_transitions(  # noqa: C901
     distance encoder's) or one inside a Miniformer layer (which :func:`connect_miniformer` moves as a whole) is left alone;
     a call the backend refuses runs upstream's.
     """
-    from foldjet_engine.modules.transition import Transition as EngineTransition  # noqa: PLC0415
+    from foldjet_engine.modules.transition import (
+        Transition as EngineTransition,  # noqa: PLC0415
+    )
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
     stats = {"modules": 0, "engine": 0, "upstream": 0}
@@ -1256,7 +1257,9 @@ def connect_transitions(  # noqa: C901
 def connect_distance_encoder(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
     """Every ``DistanceTokenEncoder`` (the token-distance module's backbone-distance pair feature) on the engine's
     :class:`~foldjet_engine.modules.token_distance.TokenDistanceEncoder`, tied to upstream's own parameters."""
-    from foldjet_engine.modules.token_distance import TokenDistanceEncoder  # noqa: PLC0415
+    from foldjet_engine.modules.token_distance import (
+        TokenDistanceEncoder,  # noqa: PLC0415
+    )
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
     stats = {"modules": 0, "engine": 0, "upstream": 0}
@@ -1515,7 +1518,10 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
     ``forward`` is replaced; a call the kernels refuse (token count not a multiple of 128,
     odd MSA depth, a width they do not have) runs upstream's own.
     """
-    from foldjet_engine.modules.msa import MSAPairWeightedAveraging, OuterProductMean  # noqa: PLC0415
+    from foldjet_engine.modules.msa import (  # noqa: PLC0415
+        MSAPairWeightedAveraging,
+        OuterProductMean,
+    )
 
     module = model.msa_module
     layers = list(module.layers)
@@ -1596,7 +1602,9 @@ def connect_mini_triangular(
     The engine module has the same leaves (``norm_in`` / ``p_in`` / ``g_in`` / ``norm_out`` / ``p_out``
     / ``g_out``); they are upstream's own ``Parameter`` objects. A call the backend refuses runs upstream's.
     """
-    from foldjet_engine.modules.mini_triangle import MiniTriangularUpdate  # noqa: PLC0415
+    from foldjet_engine.modules.mini_triangle import (
+        MiniTriangularUpdate,  # noqa: PLC0415
+    )
 
     leaves = {
         "norm_in.weight": "ln_in.weight", "norm_in.bias": "ln_in.bias",
@@ -1768,7 +1776,9 @@ def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iter
     objects. A bf16 input (which autocast would normalise to an fp32 output) and a
     non-CUDA input run torch's own.
     """
-    from foldjet_engine.modules.norm import LayerNorm as EngineLayerNorm  # noqa: PLC0415
+    from foldjet_engine.modules.norm import (
+        LayerNorm as EngineLayerNorm,  # noqa: PLC0415
+    )
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
     patched: list[tuple[torch.nn.Module, Any]] = []
@@ -2192,7 +2202,7 @@ def cached_artifacts() -> Iterator[None]:
 #: Writer processes the design step forks per writer. One writer is 0.9-1.1 s of host
 #: work per ten designs against 2.8 s of GPU for the same ten, so one would keep up; two
 #: leave room for a longer design (more atoms, a slower filesystem).
-WRITER_PROCS = int(__import__("os").environ.get("FOLDJET_WRITERS", "3"))
+WRITER_PROCS = _env.get_int("FOLDJET_WRITERS")
 
 #: Batches a writer may be behind by, per process, before the loop waits for it.
 WRITER_BACKLOG = 2
@@ -2361,10 +2371,9 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     import itertools  # noqa: PLC0415
     import os  # noqa: PLC0415
     import pickle  # noqa: PLC0415
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
     from boltzgen.task.predict import writer as released  # noqa: PLC0415
-
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
     counter = itertools.count()
     handing: dict[int, list[Any]] = {}
@@ -2470,14 +2479,14 @@ IF_GROUP = 16
 
 #: Loader workers of the inverse-folding step (the step config asks for one). Forked, like
 #: every loader here (:data:`FORK`); ``FOLDJET_IF_WORKERS`` overrides.
-IF_WORKERS = int(__import__("os").environ.get("FOLDJET_IF_WORKERS", "6"))
+IF_WORKERS = _env.get_int("FOLDJET_IF_WORKERS")
 
 #: Groups the inverse-folding loader's thread keeps ready on the device (0: none, on the main thread).
-FOLDJET_IF_PREFETCH = int(__import__("os").environ.get("FOLDJET_IF_PREFETCH", "2"))
+FOLDJET_IF_PREFETCH = _env.get_int("FOLDJET_IF_PREFETCH")
 
 #: ``FOLDJET_IF_CHECK=1``: once per run, compare :func:`_decode` against upstream's ``sample``
 #: on the first group, one backbone at a time under one seed (they draw alike at B = 1).
-_CHECK = bool(__import__("os").environ.get("FOLDJET_IF_CHECK"))
+_CHECK = _env.flag_set("FOLDJET_IF_CHECK")
 #: the fixed seed the IFCHECK comparisons draw under (inside :func:`seed_context`, which puts the run's streams back)
 _IFCHECK_SEED = 77
 
@@ -2551,7 +2560,9 @@ def _decode_step(model: Any, st: dict[str, Any], t: torch.Tensor) -> None:
 
     No host synchronisation and no shape that depends on a value, so it can be captured.
     """
-    from boltzgen._vendor.ligandmpnn.model_utils import cat_neighbors_nodes  # noqa: PLC0415
+    from boltzgen._vendor.ligandmpnn.model_utils import (
+        cat_neighbors_nodes,  # noqa: PLC0415
+    )
 
     h_V_stack, h_S, S = st["h_V_stack"], st["h_S"], st["S"]
     rows = torch.arange(S.shape[0], device=S.device)
@@ -2954,7 +2965,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
 
 #: Forked processes that compute the analysis step's per-design metrics while the last refold runs.
-ANALYSIS_PROCS = int(__import__("os").environ.get("FOLDJET_ANALYSIS_PROCS", "2"))
+ANALYSIS_PROCS = _env.get_int("FOLDJET_ANALYSIS_PROCS")
 
 
 def _analysis_child(  # noqa: PLR0913

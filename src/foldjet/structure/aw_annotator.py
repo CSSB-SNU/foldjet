@@ -15,9 +15,14 @@ from typing import Any
 
 import numpy as np
 
+from foldjet import env as _env
 from foldjet.structure import _aw_constants as K
 from foldjet.structure.plus import STANDARD_ANNOTATIONS, has_annotation
-from foldjet.structure.tokens import apply_segment_wise, get_token_starts, spread_segment_wise
+from foldjet.structure.tokens import (
+    apply_segment_wise,
+    get_token_starts,
+    spread_segment_wise,
+)
 
 ANNOTATOR_REGISTRY: dict[str, Callable[[Any], None]] = {}
 
@@ -303,7 +308,6 @@ class _StereoTable:
     def __init__(self) -> None:
         import json  # noqa: PLC0415
         import mmap  # noqa: PLC0415
-        import os  # noqa: PLC0415
         from pathlib import Path  # noqa: PLC0415
 
         here = Path(__file__).parent
@@ -312,7 +316,7 @@ class _StereoTable:
             self.blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         self.unsupported = frozenset(json.loads((here / "aw_stereo_meta.json").read_text())["unsupported"])
         self.extra: dict[str, dict] = {}
-        path = os.environ.get("FOLDJET_STEREO_EXTRA")
+        path = _env.get_raw("FOLDJET_STEREO_EXTRA")
         if path:  # components the input file defines itself: their stereo reference, given by the user
             self.extra = json.loads(Path(path).read_text())
         self._json = json
@@ -437,6 +441,8 @@ def _infer_type(names: set[str]) -> str:
 @_register_lazy_annotator("within_chain_source_res_idx")
 def within_chain_source_res_idx(a: Any) -> np.ndarray:  # noqa: ANN401
     """``res_id`` counted from the first residue of each chain (keeps the gaps of the source numbering)."""
-    from foldjet.structure.aw_expseg import _within_group_source_res_idx  # noqa: PLC0415
+    from foldjet.structure.aw_expseg import (
+        _within_group_source_res_idx,  # noqa: PLC0415
+    )
 
     return _within_group_source_res_idx(a, "chain_iid" if "chain_iid" in a.get_annotation_categories() else "chain_id")

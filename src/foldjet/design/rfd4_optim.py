@@ -10,14 +10,15 @@ instead of on the host.
 from __future__ import annotations
 
 import math
-import os
 import warnings
 
 import torch
 
+from foldjet import env as _env
+
 #: the Newton-Schulz baddbmms as GEMMs that read their addend (engine ``ops.gemm_beta``) instead of torch.baddbmm's copy of it into the
 #: result first; FOLDJET_FUSED_NS=0: torch.baddbmm
-FUSED_NS = os.environ.get("FOLDJET_FUSED_NS", "1") != "0"
+FUSED_NS = _env.flag_enabled("FOLDJET_FUSED_NS")
 
 
 def unsupported(optimizers: list[torch.optim.Optimizer]) -> str | None:
@@ -168,7 +169,7 @@ class OptimizerGraph:
         """
         fused: dict = {}
         self._fused_adam: dict = {}
-        if os.environ.get("FOLDJET_FUSED_OPT", "1") == "0":
+        if not _env.flag_enabled("FOLDJET_FUSED_OPT"):
             return fused
         try:
             from foldjet_engine.kernels.rfd4_optim.cuda import ops

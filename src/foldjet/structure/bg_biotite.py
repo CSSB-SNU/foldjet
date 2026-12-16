@@ -12,11 +12,11 @@ Names BoltzGen does not call are absent and raise when called (``bg_compat._Miss
 from __future__ import annotations
 
 import functools
-import os
 from pathlib import Path
 
 import numpy as np
 
+from foldjet import env as _env
 from foldjet.structure import bg_tables
 from foldjet.structure.atomarray import AtomArray, BondList, BondType
 
@@ -53,7 +53,7 @@ def ccd_components_path() -> str:
     from foldjet import paths  # noqa: PLC0415
 
     candidates = [
-        os.environ.get("FOLDJET_CCD_COMPONENTS", ""),
+        _env.get_raw("FOLDJET_CCD_COMPONENTS") or "",
         str(paths.home() / "ccd" / "components.cif"),
         str(Path("~/data/CCD/components.cif").expanduser()),
     ]
@@ -357,7 +357,7 @@ def _geom():
         return geom
     except ImportError:
         pass
-    src = os.environ.get("FJ_GEOM_SRC")
+    src = _env.get_raw("FJ_GEOM_SRC")
     if src:
         import importlib.util  # noqa: PLC0415
 

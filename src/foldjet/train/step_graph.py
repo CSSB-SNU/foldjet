@@ -57,17 +57,17 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import logging
-import os
 import time
 from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet import env as _env
 from foldjet.models.execution import capture_graph
 from foldjet.modules.engine import capture as engine_capture
-from foldjet.utils import seed as seedlib
 from foldjet.train import compile as train_compile
 from foldjet.train import rollout_graph
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -386,7 +386,7 @@ class StepGraph:
                 return None
             # diagnosis of a split signature: what differs from the first captured
             # example
-            if os.environ.get("FF_STEP_GRAPH_DEBUG"):
+            if _env.flag_set("FF_STEP_GRAPH_DEBUG"):
                 sig = example_signature(example)
                 first = getattr(self, "_debug_sig", None)
                 if first is None:

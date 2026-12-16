@@ -103,14 +103,10 @@ def start_cuda() -> Any:
 
 
 def switched_off(name: str) -> bool:
-    """Whether ``FOLDJET_OFF`` (comma-separated) names this start-up optimisation.
+    """Whether ``FOLDJET_OFF`` (comma-separated) names this optimisation (a measurement switch, not an option)."""
+    from foldjet import env as _env  # noqa: PLC0415
 
-    A measurement switch, not an option: it lets one build run with each of the
-    start-up changes on or off, so that each is measured on its own.
-    """
-    import os  # noqa: PLC0415
-
-    return name in os.environ.get("FOLDJET_OFF", "").split(",")
+    return _env.is_off(name)
 
 
 @contextlib.contextmanager
@@ -236,9 +232,3 @@ def generate(
         sys.argv = held
     return moved
 
-
-def switched_off(name: str) -> bool:
-    """Whether ``FOLDJET_OFF`` (comma-separated) names this optimisation (a measurement switch, not an option)."""
-    import os  # noqa: PLC0415
-
-    return name in os.environ.get("FOLDJET_OFF", "").split(",")

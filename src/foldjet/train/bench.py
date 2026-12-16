@@ -14,7 +14,6 @@ rows, templates), which the stand-ins have.
 from __future__ import annotations
 
 import json
-import os
 import random
 import statistics
 import subprocess
@@ -26,9 +25,10 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 import foldjet as ff
-from foldjet.utils import seed as seedlib
+from foldjet import env as _env
 from foldjet.train.bucket_batch import BucketSpec, bucket_example, count_signatures
 from foldjet.train.data import TrainBatch, features_to_device, fixed_atom_index
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -83,7 +83,7 @@ def micro_plan(
     passes = rng.randint(cfg.recycles_min, cfg.recycles_max)
     # e.g. "1,2,3,4": measurement only, recycle counts cycle by global micro index
     # (capture-order test)
-    forced = os.environ.get("FF_BENCH_PASSES_SEQ")
+    forced = _env.get_raw("FF_BENCH_PASSES_SEQ")
     if forced:
         seq = [int(x) for x in forced.split(",")]
         passes = seq[global_index % len(seq)]

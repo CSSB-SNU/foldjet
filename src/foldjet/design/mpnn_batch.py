@@ -29,7 +29,6 @@ carries the error of a backbone that could not be run instead of stopping the ot
 
 from __future__ import annotations
 
-import os
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
@@ -38,6 +37,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from foldjet import env as _env
 from foldjet.design import mpnn_generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
 from foldjet.design.mpnn_fast import FastRef, Shape, gather
@@ -419,7 +419,8 @@ class _Pipeline:
 
         def produce() -> None:
             profile = None
-            if os.environ.get("FJ_PROFILE_PRODUCER"):
+            profile_path = _env.get_raw("FJ_PROFILE_PRODUCER")
+            if profile_path:
                 import cProfile  # noqa: PLC0415
 
                 profile = cProfile.Profile()
@@ -437,7 +438,7 @@ class _Pipeline:
                 buffer.put(("end", None, None, None))
                 if profile is not None:
                     profile.disable()
-                    profile.dump_stats(os.environ["FJ_PROFILE_PRODUCER"])
+                    profile.dump_stats(profile_path)
             except BaseException as error:  # noqa: BLE001  (re-raised in the consumer)
                 buffer.put(("error", error, None, None))
 

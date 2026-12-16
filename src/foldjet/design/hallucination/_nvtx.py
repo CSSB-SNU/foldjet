@@ -9,9 +9,10 @@ here are what ``nsys`` then attributes each gap to. Off, ``phase(name)`` is one 
 from __future__ import annotations
 
 import contextlib
-import os
 
-_ON = bool(os.environ.get("FOLDJET_NVTX"))
+from foldjet import env as _env
+
+_ON = _env.flag_set("FOLDJET_NVTX")
 _OFF = contextlib.nullcontext()
 
 

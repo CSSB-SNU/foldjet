@@ -18,8 +18,9 @@ benchmark inputs   ``<home>/benchmarks/``      ``FOLDJET_BENCHMARKS``
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
+
+from foldjet import env
 
 #: The repository checkout (``<repo>/src/foldjet/paths.py``); only for the
 #: tracked files a checkout carries, such as the release references.
@@ -27,7 +28,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def _env(name: str, default: Path) -> Path:
-    value = os.environ.get(name)
+    value = env.get_raw(name)
     return Path(value).expanduser() if value else default
 
 

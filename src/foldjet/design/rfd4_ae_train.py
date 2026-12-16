@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from foldjet import env as _env
 from foldjet.design import rfd4, rfd4_data, rfd4_train
 
 if TYPE_CHECKING:
@@ -296,7 +297,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         if self.trainer.world_size > 1:
             msg = "graph training runs on one GPU"
             raise ValueError(msg)
-        if os.environ.get("FOLDJET_AE_ENGINE", "1") != "0" and not self.__dict__.get("_foldjet_ae"):
+        if _env.flag_enabled("FOLDJET_AE_ENGINE") and not self.__dict__.get("_foldjet_ae"):
             from foldjet_engine.modules import rfd4_ae
 
             served = [rfd4_ae.connect_trainable(m) for m in (self.encoder, self.decoder)]

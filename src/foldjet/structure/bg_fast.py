@@ -345,7 +345,9 @@ def install_hooks() -> None:
     if any(isinstance(f, _PatchFinder) for f in sys.meta_path):
         return
     patches = {"boltzgen.data.write.mmcif": _patch_writer}
-    if "BG_NO_FAST_PARSE" not in __import__("os").environ:
+    from foldjet import env as _env  # noqa: PLC0415
+
+    if not _env.is_present("BG_NO_FAST_PARSE"):
         patches["boltzgen.data.parse.mmcif"] = _patch_parser
     sys.meta_path.insert(0, _PatchFinder(patches))
 
