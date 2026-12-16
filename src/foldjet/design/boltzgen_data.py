@@ -40,10 +40,10 @@ _CANONICAL = (
 
 def _components(cif: Path) -> set[str]:
     """The chemical component ids a mmCIF file mentions."""
-    import gemmi
+    from foldjet.structure import cifdict  # noqa: PLC0415
 
-    block = gemmi.cif.read(str(cif)).sole_block()
-    return {c.upper() for c in block.find_values("_chem_comp.id")}
+    block = cifdict.parse(cif.read_bytes())
+    return {c.upper() for c in block.get("_chem_comp.id", [])}
 
 
 def extract_mols(zip_path: Path, out: Path, codes: Iterable[str]) -> list[str]:

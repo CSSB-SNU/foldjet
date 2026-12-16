@@ -154,7 +154,7 @@ def unit_ligand(record: dict, chains: list[tuple]) -> tuple[np.ndarray, np.ndarr
 
 def _write_shard(task: tuple[str, str, list, bool]) -> int:
     import lmdb  # noqa: PLC0415 - worker import
-    from biomol.core.utils import load_bytes  # noqa: PLC0415 - worker import
+    from foldjet.data.inputs.blob import load_bytes  # noqa: PLC0415 - worker import
 
     database, directory, units, ligands = task
     fields = {**FIELDS, **(LIGAND_FIELDS if ligands else {})}

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import lmdb
 import numpy as np
-from biomol.core.utils import load_bytes
+from foldjet.data.inputs.blob import load_bytes
 
 from foldjet.data.inputs.template_mol import TemplateMol
 
