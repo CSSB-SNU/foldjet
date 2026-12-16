@@ -341,6 +341,8 @@ def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
             path,
         )
 
+    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+
     loader = torch.utils.data.DataLoader(
         Batches(
             split,
@@ -352,60 +354,62 @@ def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
         ),
         batch_size=None,
         num_workers=config.workers,
-        pin_memory=True,
+        pin_memory=False,
         prefetch_factor=8 if config.workers else None,
     )
+    _dl.configure_loader(loader, fork=True, unpinned=True)
     stepper = Stepper(model, config)
     deadline = started + config.hours * 3600
     window = torch.zeros(4, dtype=torch.float64, device="cuda")
     mark, waited, seen, steps_in_window, captured = time.time(), 0.0, 0, 0, 0.0
-    iterator = iter(loader)
-    while step < config.max_steps and time.time() < deadline:
-        before = time.time()
-        batch = next(iterator)
-        waited += time.time() - before
-        epoch = int(batch.pop("epoch"))
-        seen += int(batch["residue_mask"].sum())
-        sums = stepper(batch)
-        step += 1
-        rate = noam_rate(step, factor=config.factor, warmup=config.warmup)
-        for group in optimizer.param_groups:
-            group["lr"] = rate
-        optimizer.step()
-        window += sums.double()
-        steps_in_window += 1
-
-        if step % config.log_every == 0 or step == FIRST_LOG:
-            smoothed, nll, correct, count = window.tolist()
-            elapsed = time.time() - mark - (stepper.capture_seconds - captured)
-            if not math.isfinite(smoothed):
-                message = f"step {step}: the loss is {smoothed}"
-                raise FloatingPointError(message)
-            record(
-                {
-                    "step": step,
-                    "epoch": epoch,
-                    "minutes": (time.time() - started) / 60,
-                    "lr": rate,
-                    "train_perplexity": math.exp(nll / count),
-                    "train_recovery": correct / count,
-                    "ms_per_step": 1000 * elapsed / steps_in_window,
-                    "data_wait_fraction": waited / elapsed,
-                    "residues_per_second": seen / elapsed,
-                    "graphs": len(stepper.graphs),
-                }
-            )
-            window.zero_()
-            mark, waited, seen, steps_in_window = time.time(), 0.0, 0, 0
-            captured = stepper.capture_seconds
-
-        if step % config.validate_every == 0:
+    with _dl.file_system_sharing():
+        iterator = iter(loader)
+        while step < config.max_steps and time.time() < deadline:
             before = time.time()
-            numbers = validate(model, valid, config.smoothing)
-            record({"step": step, "minutes": (time.time() - started) / 60, **numbers})
-            save(last)
-            save(output / f"step{step:07d}.pt")
-            mark += time.time() - before
+            batch = next(iterator)
+            waited += time.time() - before
+            epoch = int(batch.pop("epoch"))
+            seen += int(batch["residue_mask"].sum())
+            sums = stepper(batch)
+            step += 1
+            rate = noam_rate(step, factor=config.factor, warmup=config.warmup)
+            for group in optimizer.param_groups:
+                group["lr"] = rate
+            optimizer.step()
+            window += sums.double()
+            steps_in_window += 1
+
+            if step % config.log_every == 0 or step == FIRST_LOG:
+                smoothed, nll, correct, count = window.tolist()
+                elapsed = time.time() - mark - (stepper.capture_seconds - captured)
+                if not math.isfinite(smoothed):
+                    message = f"step {step}: the loss is {smoothed}"
+                    raise FloatingPointError(message)
+                record(
+                    {
+                        "step": step,
+                        "epoch": epoch,
+                        "minutes": (time.time() - started) / 60,
+                        "lr": rate,
+                        "train_perplexity": math.exp(nll / count),
+                        "train_recovery": correct / count,
+                        "ms_per_step": 1000 * elapsed / steps_in_window,
+                        "data_wait_fraction": waited / elapsed,
+                        "residues_per_second": seen / elapsed,
+                        "graphs": len(stepper.graphs),
+                    }
+                )
+                window.zero_()
+                mark, waited, seen, steps_in_window = time.time(), 0.0, 0, 0
+                captured = stepper.capture_seconds
+
+            if step % config.validate_every == 0:
+                before = time.time()
+                numbers = validate(model, valid, config.smoothing)
+                record({"step": step, "minutes": (time.time() - started) / 60, **numbers})
+                save(last)
+                save(output / f"step{step:07d}.pt")
+                mark += time.time() - before
 
     numbers = validate(model, valid, config.smoothing)
     record(
