@@ -1,5 +1,8 @@
 # FoldJet
 
+> Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](CHANGELOG.md).
+> To reproduce the FoldJet bioRxiv preprint, use [FoldJet v0.1.0](https://github.com/CSSB-SNU/foldjet/releases/tag/v0.1.0) with [foldjet-engine 1.0.2](https://github.com/CSSB-SNU/foldjet-engine/releases/tag/foldjet-engine-v1.0.2).
+
 **Many structure predictors, one environment, one set of kernels.**
 
 FoldJet runs twelve released AlphaFold3-family structure predictors through one PyTorch graph on one GPU engine,
