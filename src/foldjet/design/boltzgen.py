@@ -512,7 +512,6 @@ def _engine_forward(
             # the single attention's pair-norm offset: absorbed by the softmax, its gradient is exactly zero (see ABSORBED); routed so the leaf has one
             s = s + sum(layer.attention.proj_z[0].bias.sum() for layer in upstream.layers) * 0.0
         ready = _prepare(stack, z, residue, s)
-        with torch.autocast("cuda", enabled=False):  # the fp32 single track runs without autocast (the engine refuses a mixed region)
         # the engine blocks cast their own operands (the pair is bf16, the single fp32 as upstream's): no autocast region around them
         with torch.autocast("cuda", enabled=False):
             pair, single = _checkpointed(stack, upstream, run, ready.pair, ready.mask, ready.single)
