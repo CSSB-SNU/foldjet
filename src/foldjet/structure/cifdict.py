@@ -57,12 +57,12 @@ def _loop_rows(columns: list[Sequence[object]], threads: int | None = None) -> s
 
 
 def write(cif: Mapping[str, Sequence[str]], *, threads: int | None = None) -> str:
-    """The CIF text of one block (see :func:`foldjet.data.featurise.cif.write`)."""
+    """The CIF text of one block (the reference is :func:`foldjet.data.featurise.cif.write_python`)."""
     from foldjet.data.featurise import cif as reference  # noqa: PLC0415
 
     name = cif.get("data_")
     if not name:
-        return reference.write(cif)
+        return reference.write_python(cif)
     groups: dict[str, list[str]] = {}
     for key in cif:
         if key != "data_":
@@ -74,11 +74,11 @@ def write(cif: Mapping[str, Sequence[str]], *, threads: int | None = None) -> st
         columns = [cif[k] for k in keys]
         rows = len(columns[0])
         if rows == 1 and category != "_atom_site":
-            out.append(reference.write({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
+            out.append(reference.write_python({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
             continue
         body = _loop_rows(columns, threads) if rows > 1 and all(len(c) == rows for c in columns) else None
         if body is None:
-            out.append(reference.write({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
+            out.append(reference.write_python({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
             continue
         out.append("loop_\n" + "".join(f"{k}\n" for k in keys) + body + "#\n")
     return "".join(out)
@@ -164,7 +164,7 @@ def parse(text: str | bytes, *, threads: int | None = None) -> LazyCifDict | dic
     if status.value or not handle:
         from foldjet.data.featurise import cif as reference  # noqa: PLC0415
 
-        return reference.parse(raw.decode("utf-8", "surrogateescape") if isinstance(text, bytes) else text)
+        return reference.parse_python(raw.decode("utf-8", "surrogateescape") if isinstance(text, bytes) else text)
     klen, nkeys = C.c_size_t(), C.c_size_t()
     kaddr = d.fj_dp_keys(handle, C.byref(klen), C.byref(nkeys))
     keys = C.string_at(kaddr, klen.value).decode().split("\0")
