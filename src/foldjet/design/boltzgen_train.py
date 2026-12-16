@@ -173,7 +173,7 @@ def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
 
 #: The tensors of ``diffusion_conditioning`` the structure module reads, in call order.
 #: Captured shapes a step keeps (each holds its own memory pool).
-MAX_GRAPHS = int(__import__("os").environ.get("BGMAXGRAPHS", "2"))
+MAX_GRAPHS = int(__import__("os").environ.get("BGMAXGRAPHS", "6"))
 
 _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
