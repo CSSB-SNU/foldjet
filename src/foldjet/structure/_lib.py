@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from foldjet import env as _env
+from foldjet.config import get_config
 
 __all__ = ["LEVELS", "NativeLibraryMissingError", "lib", "load_native", "native_level", "ptr"]
 
@@ -69,8 +69,8 @@ def _manifest() -> dict[tuple[str, str], dict]:
 
 
 def _order() -> tuple[list[str], bool]:
-    """(levels to try, strict).  Strict = FOLDJET_NATIVE_LEVEL was given: only that level, no fallback."""
-    forced = (_env.get_str("FOLDJET_NATIVE_LEVEL") or "").strip()
+    """(levels to try, strict).  Strict = io.native_level was given: only that level, no fallback."""
+    forced = get_config().io.native_level.strip()
     if forced:
         if forced not in LEVELS:
             raise NativeLibraryMissingError(f"FOLDJET_NATIVE_LEVEL={forced!r} is not one of {sorted(LEVELS)}")

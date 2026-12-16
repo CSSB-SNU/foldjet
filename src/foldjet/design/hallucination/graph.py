@@ -64,14 +64,14 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
 
 #: Wall-clock marks (epoch s) for ``FOLDJET_DESIGN_TIMINGS``; filled only when it is set.
 MARKS: dict[str, float] = {}
-_TIMED = _env.flag_set("FOLDJET_DESIGN_TIMINGS")
+_TIMED = get_config().design.hallucination.timings
 
 
 def _mark(name: str) -> None:

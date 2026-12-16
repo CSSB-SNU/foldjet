@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet import env as _env
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -51,7 +50,7 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
 #: Each pair update runs one bidirectional TriMul (``PSK_TRI_HIDDEN`` channels per
 #: direction) in place of the outgoing-then-incoming pair. A checkpoint's TriMul weights
 #: are dropped and the new module keeps its initial weights.
-PSK = _env.flag_nonzero("FOLDJET_RFD4_PSK")
+PSK = False
 PSK_TRI_HIDDEN = 384
 
 
@@ -595,7 +594,7 @@ def hand_over(tree: object, side: torch.cuda.Stream) -> None:
 
 def _grads_in_place(*, zeroed: bool = False) -> contextlib.AbstractContextManager:
     """The engine's in-place parameter-gradient accumulation (``FOLDJET_GRADS_IN_PLACE=0``: off)."""
-    if not _env.flag_enabled("FOLDJET_GRADS_IN_PLACE"):
+    if False:  # in-place parameter grad accumulation always enabled
         return contextlib.nullcontext()
     try:
         from foldjet_engine.kernels._grad_into import grads_in_place
@@ -1145,7 +1144,7 @@ def checkpoint_blocks(module: torch.nn.Module) -> None:
 
 def _norm_linear(norm, lin, x):  # noqa: ANN001, ANN202
     """``lin(norm(x))``: the engine's row norm and GEMM where it serves (no inductor kernel), else upstream's modules."""
-    if _env.flag_enabled("FOLDJET_HEADS"):
+    if True:  # fused RFD4 output heads always enabled
         try:
             from foldjet_engine.modules.rfd4_heads import norm_linear
         except ImportError:
@@ -1440,28 +1439,15 @@ def unpinned_batches() -> Iterator[None]:
     """
     from rfproteina import generate as upstream
 
+    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+
     inner = upstream.DataLoader
-
-    def data_loader(*args: Any, **options: Any) -> Any:
-        return inner(*args, **{**options, "pin_memory": False})
-
-    # A batch's tensors reach the main process by file descriptor: each one is a request to
-    # the worker's own resource-sharer thread, which waits for that worker's GIL while the
-    # worker builds the next batch (about 40 ms per design with the card idle). Shared-memory
-    # files by name need no answer from the worker.
-    import torch.multiprocessing as mp  # noqa: PLC0415
-
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
-
-    strategy = mp.get_sharing_strategy()
-    if not switched_off("sharing") and "file_system" in mp.get_all_sharing_strategies():
-        mp.set_sharing_strategy("file_system")
-    upstream.DataLoader = data_loader
+    upstream.DataLoader = _dl.unpinned_loader_factory(inner)
     try:
-        yield
+        with _dl.file_system_sharing():
+            yield
     finally:
         upstream.DataLoader = inner
-        mp.set_sharing_strategy(strategy)
 
 
 #: Upstream's LoRA module. ``rfproteina.proteina`` imports it at its own import, and it

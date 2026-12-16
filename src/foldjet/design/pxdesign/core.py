@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.design import connector
 from foldjet.utils import seed as seed_utils
 
@@ -1742,7 +1742,7 @@ def unblocked_sampler() -> Iterator[None]:
             # The host runs at most `ahead` replays in front of the card (an event wait,
             # not a stream sync): the launch of the next step overlaps the replay of
             # this one, and nsys (node trace) dies on a deeper queue of graph launches.
-            ahead = _env.get_int("FOLDJET_PX_AHEAD")
+            ahead = get_config().design.pxdesign.ahead
             marks: list[Any] = []
             for step_t in range(total - 1):
                 if ahead and len(marks) >= ahead:
@@ -1794,7 +1794,7 @@ def unblocked_sampler() -> Iterator[None]:
             return x_l[..., :count, :, :]
 
         writers = _start_writers(N_sample)
-        padded = _env.flag_enabled("FOLDJET_PX_PAD")
+        padded = get_config().design.pxdesign.pad_chunks
         run_seed = _RUN.get("seed")
         if run_seed is None:
             # no runner seeded this call: a seed from torch's generator, once, on the host
@@ -1849,9 +1849,8 @@ def marked() -> Iterator[None]:
     """
     import time  # noqa: PLC0415
 
-    if not _env.flag_set("FOLDJET_PX_MARKS"):
-        yield
-        return
+    yield
+    return
     from pxdesign.model import pxdesign as released  # noqa: PLC0415
     from pxdesign.runner import dumper, inference  # noqa: PLC0415
 
@@ -1961,9 +1960,6 @@ def _px_compat_installed() -> Iterator[None]:
     ``biotite`` 1.0.1; any other ``biotite`` name PXDesign imports is a stub that raises when called.
     ``FOLDJET_PX_COMPAT=0`` leaves the real package (the reference build).
     """
-    if not _env.flag_enabled("FOLDJET_PX_COMPAT"):
-        yield
-        return
     from foldjet.structure import px_compat  # noqa: PLC0415
 
     ccd = None
@@ -1984,7 +1980,7 @@ def _px_compat_installed() -> Iterator[None]:
 def _native_cif_serialization() -> Iterator[None]:
     """PXDesign's ``CIFWriter`` serialises with biotite's looped-category method: use the native
     one (byte-identical output). ``FOLDJET_NATIVE_IO=0`` leaves upstream's own."""
-    if not _env.flag_enabled("FOLDJET_NATIVE_IO") or _px_compat_active():
+    if _px_compat_active():
         yield  # px_compat's CIFCategory already serialises natively
         return
     from foldjet.structure.biotite_speed import fast_cif_serialization  # noqa: PLC0415
@@ -2005,7 +2001,7 @@ def deterministic_inference() -> Iterator[None]:
     ``FOLDJET_DETERMINISTIC=1`` or when the command runs with ``--deterministic`` (torch's deterministic algorithms on); upstream's file is not edited. It also makes the host
     ``torch.cdist`` of the conditional template order-fixed (see below).
     """
-    if not _env.flag_is_one("FOLDJET_DETERMINISTIC") and not torch.are_deterministic_algorithms_enabled():
+    if not get_config().runtime.deterministic and not torch.are_deterministic_algorithms_enabled():
         yield
         return
     from pxdesign.runner import inference  # noqa: PLC0415

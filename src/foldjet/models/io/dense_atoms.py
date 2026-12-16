@@ -11,7 +11,6 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-from foldjet import env as _env
 from foldjet.models.io.output import Decoded, numpy_tree, target_name
 from foldjet.models.io.runtime import Case, Runtime
 
@@ -172,7 +171,7 @@ def _prefetch_job(
             False,  # noqa: FBT003 - verbose, positional like the other call
             spec.glycan_leaving_atoms,
         ),
-        (payload if _env.flag_set("FF_PREFETCH_DEBUG") else None),
+        None,
     )
 
 

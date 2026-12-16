@@ -49,14 +49,15 @@ def test_segments_uniform_is_upstreams_check():
     assert rfd4_data.segments_uniform(np.array([2, 5, 5, 9]), values) is None  # empty segment: upstream's
 
 
-def test_one_main_thread_while_training_then_restored(monkeypatch):
+def test_one_main_thread_while_training_then_restored():
+    from foldjet.config import scoped_config
+
     torch = pytest.importorskip("torch")
     before = torch.get_num_threads()
     with rfd4_data.fast_data_pipeline():
         assert torch.get_num_threads() == 1
     assert torch.get_num_threads() == before
-    monkeypatch.setenv("FOLDJET_FAST_DATA", "0")
-    with rfd4_data.fast_data_pipeline():
+    with scoped_config({"design.rfd4.fast_data": False}), rfd4_data.fast_data_pipeline():
         assert torch.get_num_threads() == before
 
 
@@ -95,8 +96,9 @@ def test_parse_cache_switched_on_only_with_a_directory(monkeypatch):
     assert on.save_to_cache and on.load_from_cache
     assert not (off.save_to_cache or off.load_from_cache)
     assert cif._resolve_parse_config is resolve
-    monkeypatch.setenv("FOLDJET_PARSE_CACHE", "0")
-    with rfd4_data.fast_data_pipeline():
+    from foldjet.config import scoped_config
+
+    with scoped_config({"design.rfd4.parse_cache": False}), rfd4_data.fast_data_pipeline():
         kept = cif._resolve_parse_config(ParseConfig(cache_dir="/tmp/x"), "1", "a.cif")
     assert not (kept.save_to_cache or kept.load_from_cache)
 

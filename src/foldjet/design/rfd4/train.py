@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from foldjet import env as _env
 from foldjet.design.rfd4 import core as rfd4
 from foldjet.design.rfd4 import data as rfd4_data
 
@@ -131,8 +130,7 @@ def _average_callback(module):  # noqa: ANN001, ANN202
         average = callback.ema_model
         function = getattr(average, "multi_avg_fn", None)
         if (
-            _env.flag_enabled("FOLDJET_FUSED_EMA")
-            and callback.update_every_n == 1
+            callback.update_every_n == 1
             and getattr(function, "__name__", "") == "ema_update"
             and "_foldjet_pairs" in average.__dict__
         ):
@@ -203,7 +201,7 @@ def _precapture(module, runner: rfd4.TrainStepRunner, batch: dict) -> None:  # n
     from torch.utils._pytree import tree_flatten
 
     network = module.nn
-    if not _env.flag_enabled("FOLDJET_PRECAPTURE") or not getattr(network, "recycle_enabled", False):
+    if not getattr(network, "recycle_enabled", False):
         return
     maximum = max(1, int(module.cfg_exp.training.get("n_recycle_max", 1)))
     conditioned = getattr(network, "condition_on_recycle_remaining", False)
@@ -437,11 +435,11 @@ def _connect_engine(module) -> None:  # noqa: ANN001
         rfd4_ae.connect(module.autoencoder.encoder)
     # the initial pair representation: one kernel each way instead of the dense
     # feature tensor and its ~120 elementwise kernels
-    if _env.flag_enabled("FOLDJET_PAIR_EMBED"):
+    if True:
         rfd4_embed.connect(module.nn.pair_repr_builder)
     # the per-token features: the data-only ones made on the host with the batch
     # (host_inputs), the rest in one kernel; the conditioning Transitions
-    if _env.flag_enabled("FOLDJET_SEQ_FEATS"):
+    if True:
         try:
             from foldjet_engine.modules import rfd4_seqfeat
         except ImportError:  # an engine without it
@@ -450,7 +448,7 @@ def _connect_engine(module) -> None:  # noqa: ANN001
             rfd4_seqfeat.connect_network(module.nn)
     # the output heads (one norm kernel, one GEMM) and the training losses (three
     # kernels each way) instead of ~330 small kernels
-    if _env.flag_enabled("FOLDJET_HEADS"):
+    if True:
         try:
             from foldjet_engine.modules import rfd4_heads
         except ImportError:
@@ -555,8 +553,7 @@ def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> I
         from lightning.pytorch.core import hooks
 
         plain = hooks.move_data_to_device
-        if not _env.flag_is_one("FOLDJET_PACKED_TRANSFER"):
-            return transfer(strategy, batch, *args, **kwargs)
+        return transfer(strategy, batch, *args, **kwargs)
 
         def packed(data, device):  # noqa: ANN001, ANN202
             try:

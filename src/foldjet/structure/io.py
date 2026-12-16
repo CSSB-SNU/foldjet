@@ -259,9 +259,9 @@ def _threads(threads: int | None) -> int:
 def _default_threads() -> int:
     import os  # noqa: PLC0415
 
-    from foldjet import env as _env  # noqa: PLC0415
+    from foldjet.config import get_config  # noqa: PLC0415
 
-    threads = _env.get_optional_int("FOLDJET_IO_THREADS")
+    threads = get_config().io.threads
     if threads is not None:
         return max(threads, 1)
     try:

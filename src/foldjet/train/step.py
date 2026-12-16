@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import torch
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.modules.engine.configure import activation_autocast, diffusion_autocast
 from foldjet.train.loss import atom_weights, bond_loss, diffusion_mse, distogram_loss
 from foldjet.train.loss.confidence import confidence_loss, confidence_targets
@@ -63,7 +63,7 @@ def foreach_accumulation(params: list[torch.nn.Parameter]) -> Iterator[None]:
     ``.grad`` tensor objects are the old ones afterwards (a step graph accumulates
     into them). ``FOLDJET_FOREACH_GRAD_ACCUM=0``: plain autograd accumulation.
     """
-    if not _env.flag_enabled("FOLDJET_FOREACH_GRAD_ACCUM"):
+    if not get_config().runtime.foreach_grad_accum:
         yield
         return
     held = [p.grad for p in params]

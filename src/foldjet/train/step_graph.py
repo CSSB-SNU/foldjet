@@ -62,7 +62,6 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet import env as _env
 from foldjet.models.execution import capture_graph
 from foldjet.modules.engine import capture as engine_capture
 from foldjet.train import compile as train_compile
@@ -384,35 +383,6 @@ class StepGraph:
                     self.warned = True
                 self.fallbacks += 1
                 return None
-            # diagnosis of a split signature: what differs from the first captured
-            # example
-            if _env.flag_set("FF_STEP_GRAPH_DEBUG"):
-                sig = example_signature(example)
-                first = getattr(self, "_debug_sig", None)
-                if first is None:
-                    self._debug_sig = sig
-                else:
-                    diff = [
-                        (a, b) for a, b in zip(first[0], sig[0], strict=False) if a != b
-                    ] + [
-                        (a, b)
-                        for a, b in zip(first[1:], sig[1:], strict=False)
-                        if a != b
-                    ]
-                    LOG.warning(
-                        "step graph key %d (%s): signature differs from the first in "
-                        "%d fields: %s",
-                        len(self.entries),
-                        example.name,
-                        len(diff),
-                        str(diff)[:1500],
-                    )
-                    if not diff:
-                        LOG.warning(
-                            "step graph: signature equal, key differs in (passes, "
-                            "scale, cfg, model, precision): %s",
-                            (passes, scale),
-                        )
             try:
                 entry = self._capture(model, example, cfg, passes, scale)
             except torch.OutOfMemoryError:

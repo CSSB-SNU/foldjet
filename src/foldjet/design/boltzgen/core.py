@@ -54,7 +54,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.design import connector
 from foldjet.models.execution import capture_graph
 from foldjet.utils import seed as seeding
@@ -256,7 +256,7 @@ def engine_pairformer(
 
 def _fp32_tracks(stack: torch.nn.Module, dtype: torch.dtype | None) -> bool:
     """Whether this call's pair goes to the engine as an fp32 residual stream (the H100 kernel backend's default)."""
-    if dtype is None or _env.get_raw("FOLDJET_BOLTZGEN_SINGLE") == "bf16" or stack.training or torch.is_grad_enabled():  # inference only: the engine's fp32 pair stream has no backward
+    if dtype is None or get_config().design.boltzgen.single_precision == "bf16" or stack.training or torch.is_grad_enabled():  # inference only: the engine's fp32 pair stream has no backward
         return False
     if getattr(stack, "backend", None) != "cuda" or not torch.cuda.is_available():
         return False
@@ -289,7 +289,7 @@ def _prepare(
     dtype = connector.activation_dtype(stack.backend)
     # H100 kernel backend: the pair is an fp32 residual stream (the engine's bf16 update-only kernels + fp32 adds, upstream's layout; a bf16
     # pair costs 5-6x upstream's error on the real trunk) and the single stays fp32; ``FOLDJET_BOLTZGEN_SINGLE=bf16`` opts both out.
-    single_dtype = torch.float32 if _env.get_str("FOLDJET_BOLTZGEN_SINGLE") == "fp32" else dtype
+    single_dtype = torch.float32 if get_config().design.boltzgen.single_precision == "fp32" else dtype
     if _fp32_tracks(stack, dtype):
         dtype = torch.float32
     if single is not None:
@@ -692,7 +692,7 @@ ON_VARIABLE = "FOLDJET_ON"
 
 
 def _default_parts() -> tuple[str, ...]:
-    asked = _env.get_set(ON_VARIABLE)
+    asked = set(get_config().design.boltzgen.opt_in)
     return tuple(name for name in PARTS if name not in OPT_IN or name in asked)
 
 
@@ -1973,23 +1973,15 @@ def _seed_workers(loader: Any) -> None:
     worker is seeded by ``derive(run seed, "loader", ordinal of this loader, worker id)``
     (:func:`foldjet.utils.seed.seed_all`), after upstream's own initialiser.
     """
+    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+
     if not getattr(loader, "num_workers", 0):
         return
     run_seed = torch.initial_seed()  # the driver's seed_all(derive(seed, "process"))
     _run_seed()  # fixed here, in the parent, so no forked worker derives it from its own initial seed
     ordinal = _loaders_made[0]
     _loaders_made[0] += 1
-    inner = loader.worker_init_fn
-
-    def worker_init(worker_id: int) -> None:
-        if inner is not None:
-            inner(worker_id)
-        seeding.seed_all(seeding.derive(run_seed, "loader", ordinal, worker_id))
-
-    loader.worker_init_fn = worker_init
-    # the workers' base seed is drawn from this generator when the iterator is made (torch draws it from the
-    # global stream otherwise, which depends on everything the parent drew before)
-    loader.generator = seeding.sample_generator(seeding.derive(run_seed, "loader", ordinal), 0)
+    _dl.seed_loader_workers(loader, run_seed, ordinal)
 
 
 def workers_for(items: int) -> int:
@@ -2096,9 +2088,13 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         _seed_workers(loader)
         return loader
 
+    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+
+    upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
     generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader_generated
     try:
-        yield
+        with _dl.file_system_sharing():
+            yield
     finally:
         upstream.FromYamlDataModule.predict_dataloader = inner
         generated.FromGeneratedDataModule.predict_dataloader = inner_generated
@@ -2202,7 +2198,7 @@ def cached_artifacts() -> Iterator[None]:
 #: Writer processes the design step forks per writer. One writer is 0.9-1.1 s of host
 #: work per ten designs against 2.8 s of GPU for the same ten, so one would keep up; two
 #: leave room for a longer design (more atoms, a slower filesystem).
-WRITER_PROCS = _env.get_int("FOLDJET_WRITERS")
+WRITER_PROCS = get_config().design.boltzgen.writers
 
 #: Batches a writer may be behind by, per process, before the loop waits for it.
 WRITER_BACKLOG = 2
@@ -2587,14 +2583,13 @@ IF_GROUP = 16
 
 #: Loader workers of the inverse-folding step (the step config asks for one). Forked, like
 #: every loader here (:data:`FORK`); ``FOLDJET_IF_WORKERS`` overrides.
-IF_WORKERS = _env.get_int("FOLDJET_IF_WORKERS")
+IF_WORKERS = get_config().design.boltzgen.if_workers
 
 #: Groups the inverse-folding loader's thread keeps ready on the device (0: none, on the main thread).
-FOLDJET_IF_PREFETCH = _env.get_int("FOLDJET_IF_PREFETCH")
+FOLDJET_IF_PREFETCH = get_config().design.boltzgen.if_prefetch
 
-#: ``FOLDJET_IF_CHECK=1``: once per run, compare :func:`_decode` against upstream's ``sample``
-#: on the first group, one backbone at a time under one seed (they draw alike at B = 1).
-_CHECK = _env.flag_set("FOLDJET_IF_CHECK")
+#: Compare :func:`_decode` against upstream's ``sample`` on the first group (off by default).
+_CHECK = False
 #: the fixed seed the IFCHECK comparisons draw under (inside :func:`seed_context`, which puts the run's streams back)
 _IFCHECK_SEED = 77
 
@@ -3114,7 +3109,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
 
 #: Forked processes that compute the analysis step's per-design metrics while the last refold runs.
-ANALYSIS_PROCS = _env.get_int("FOLDJET_ANALYSIS_PROCS")
+ANALYSIS_PROCS = get_config().design.boltzgen.analysis_procs
 
 
 def _analysis_child(  # noqa: PLR0913

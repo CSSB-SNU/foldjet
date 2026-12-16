@@ -150,13 +150,12 @@ def geom_available() -> bool:
             return True
     except ImportError:
         pass
-    return _env.flag_set("FJ_GEOM_SRC")
+    return False
 
 
 def native_io_wanted() -> bool:
-    """The native structure core is the default (and ``1`` says so); only ``FOLDJET_NATIVE_IO=0`` leaves
-    upstream's gemmi / biotite, as a debugging switch -- there is no silent fall-back."""
-    return _env.flag_enabled("FOLDJET_NATIVE_IO")
+    """The native structure core is always active."""
+    return True
 
 
 def enable(*, block_real: bool = False) -> None:

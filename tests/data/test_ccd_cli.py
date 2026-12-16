@@ -66,9 +66,11 @@ def test_download_of_an_existing_database_only_verifies(calls, tmp_path):
     assert _Db.verified == [out]
 
 
-def test_download_default_path_is_the_shared_database(calls, tmp_path, monkeypatch):
-    monkeypatch.setenv("FOLDJET_CCD_DB", str(tmp_path / "shared.lmdb"))
-    assert cli.main(["download"]) == 0
+def test_download_default_path_is_the_shared_database(calls, tmp_path):
+    from foldjet.config import scoped_config
+
+    with scoped_config({"paths.ccd_db": tmp_path / "shared.lmdb"}):
+        assert cli.main(["download"]) == 0
     assert calls["prepare"][0][2] == tmp_path / "shared.lmdb"
 
 

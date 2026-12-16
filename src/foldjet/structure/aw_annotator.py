@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.structure import _aw_constants as K
 from foldjet.structure.plus import STANDARD_ANNOTATIONS, has_annotation
 from foldjet.structure.tokens import (
@@ -316,7 +316,7 @@ class _StereoTable:
             self.blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         self.unsupported = frozenset(json.loads((here / "aw_stereo_meta.json").read_text())["unsupported"])
         self.extra: dict[str, dict] = {}
-        path = _env.get_raw("FOLDJET_STEREO_EXTRA")
+        path = get_config().paths.stereo_extra
         if path:  # components the input file defines itself: their stereo reference, given by the user
             self.extra = json.loads(Path(path).read_text())
         self._json = json

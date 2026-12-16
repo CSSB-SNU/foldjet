@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import contextlib
 
-from foldjet import env as _env
+from foldjet.config import get_config
 
-_ON = _env.flag_set("FOLDJET_NVTX")
+_ON = get_config().design.hallucination.nvtx
 _OFF = contextlib.nullcontext()
 
 

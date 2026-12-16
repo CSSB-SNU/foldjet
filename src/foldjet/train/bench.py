@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 import foldjet as ff
-from foldjet import env as _env
 from foldjet.train.bucket_batch import BucketSpec, bucket_example, count_signatures
 from foldjet.train.data import TrainBatch, features_to_device, fixed_atom_index
 from foldjet.utils import seed as seedlib
@@ -81,12 +80,6 @@ def micro_plan(
     rng = random.Random(base_seed * 1_000_003 + global_index)
     example = rng.randrange(pool_size)
     passes = rng.randint(cfg.recycles_min, cfg.recycles_max)
-    # e.g. "1,2,3,4": measurement only, recycle counts cycle by global micro index
-    # (capture-order test)
-    forced = _env.get_raw("FF_BENCH_PASSES_SEQ")
-    if forced:
-        seq = [int(x) for x in forced.split(",")]
-        passes = seq[global_index % len(seq)]
     return MicroPlan(example=example, passes=passes, torch_seed=rng.getrandbits(62))
 
 

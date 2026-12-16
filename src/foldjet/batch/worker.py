@@ -245,12 +245,7 @@ def main(argv: list[str] | None = None) -> None:
     WID = args.wid
     out = Path(args.out)
 
-    from foldjet import env as _env
-
-    if _env.flag_set("FF_ALLOW_SIZE_MISMATCH"):
-        import foldjet.models.checkpoints.lock as _LK
-
-        _LK.check_size = lambda _p: None
+    from foldjet.config import get_config
 
     import foldjet as ff
     from foldjet.models.grouped import GroupedUnsupported
@@ -530,7 +525,7 @@ def main(argv: list[str] | None = None) -> None:
         # FP8 guard contract (foldjet_engine/fp8.py): after every forward, outside any graph, fp8.check() once; True = a static-scale route saturated
         # and was rescaled -> run that forward again (at most 3 times). Active only when FOLDJET_ENGINE_FP8 is set; the counts go to run.json ("fp8").
         fp8_mod = None
-        if _env.flag_set("FOLDJET_ENGINE_FP8"):
+        if get_config().runtime.engine_fp8:
             import foldjet_engine.fp8 as fp8_mod
 
         gstate = {"res_bucket": None, "graphs": True}

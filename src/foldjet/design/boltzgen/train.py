@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from foldjet import env as _env
+from foldjet.config import get_config
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -179,7 +179,7 @@ def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
 
 #: The tensors of ``diffusion_conditioning`` the structure module reads, in call order.
 #: Captured shapes a step keeps (each holds its own memory pool).
-MAX_GRAPHS = _env.get_int("BGMAXGRAPHS")
+MAX_GRAPHS = get_config().design.boltzgen.max_graphs
 
 _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
@@ -328,7 +328,7 @@ class GraphedStructure:
             self.evictions = getattr(self, "evictions", 0) + 1
             __import__("gc").collect()  # a graph's private pool is freed with the graph, not with the dict entry
             torch.cuda.empty_cache()
-        if getattr(self, "evictions", 0) > _env.get_int("BGMAXEVICT"):
+        if getattr(self, "evictions", 0) > get_config().design.boltzgen.max_evict:
             # shapes keep changing: every capture costs a pool and a few steps, so the graph is worth less than its memory
             self.off = f"shape churn: {self.captures} captures, {self.evictions} evictions"
             self.entries.clear()
@@ -477,7 +477,7 @@ class GraphedNoGrad:
                             yield lv, t
 
         try:
-            share = _env.get_str("BGGRAPH_SHARE") or ""
+            share = ""
             if self.stream is None:
                 if "stream" in share:
                     if GraphedNoGrad.shared_stream is None:
@@ -665,7 +665,7 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
 #: Atom-count bucket of a training batch (0: off). Upstream pads each sample's atoms to ``max_atoms`` (or, past it, to a
 #: multiple of 32) with zeros and ``atom_pad_mask`` 0; the structure graph is captured per shape, so the batches are padded
 #: the same way a little further, to a multiple of this, which leaves a handful of shapes.
-BUCKET_ATOMS = _env.get_int("BGBUCKET")
+BUCKET_ATOMS = get_config().design.boltzgen.bucket_atoms
 
 
 def bucket_atoms(batch: dict, multiple: int) -> int:
@@ -715,7 +715,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
             if engine and fast:
                 # the rest of the step: the MSA module's OPM / pair-weighted averaging, the pair stack's LayerNorms,
                 # smooth-LDDT, the recycling passes from CUDA graphs
-                skip = _env.get_set("BGFAST_SKIP")  # ablation knob for debugging
+                skip: frozenset[str] = frozenset()
                 if hasattr(module, "msa_module") and "msa" not in skip:
                     state["msa"] = self.stack.enter_context(boltzgen.connect_msa(module, backend=backend))
                 if "mini" not in skip:
@@ -734,8 +734,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
                 if "graph" not in skip:
                     state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
-                    if not _env.flag_set("BGNOTRUNKGRAD"):
-                        state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
+                    state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
             if graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module))
 

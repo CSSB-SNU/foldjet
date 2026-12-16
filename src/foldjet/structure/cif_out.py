@@ -38,7 +38,7 @@ from typing import Protocol
 
 import numpy as np
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.structure._lib import lib, ptr
 from foldjet.structure.atomarray import AtomArray, BondList, BondType
 
@@ -1197,9 +1197,11 @@ _DEFAULT_CCD: CcdSource | None = None
 def _default_ccd() -> CcdSource:
     global _DEFAULT_CCD  # noqa: PLW0603
     if _DEFAULT_CCD is None:
-        path = _env.get_raw("FOLDJET_CCD_COMPONENTS")
+        from foldjet.structure.aw_ccd import default_components_path  # noqa: PLC0415
+
+        path = get_config().paths.ccd_cif or default_components_path()
         if not path:
-            message = "no component dictionary: pass ccd=... or set FOLDJET_CCD_COMPONENTS to a components.cif"
+            message = "no component dictionary: pass ccd=... or set paths.ccd_cif in foldjet config"
             raise RuntimeError(message)
         _DEFAULT_CCD = NativeCcd(path)
     return _DEFAULT_CCD

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from foldjet import env as _env
+from foldjet.config import get_config
 from foldjet.structure import bg_tables
 from foldjet.structure.atomarray import AtomArray, BondList, BondType
 
@@ -53,7 +53,7 @@ def ccd_components_path() -> str:
     from foldjet import paths  # noqa: PLC0415
 
     candidates = [
-        _env.get_raw("FOLDJET_CCD_COMPONENTS") or "",
+        str(get_config().paths.ccd_cif) if get_config().paths.ccd_cif else "",
         str(paths.home() / "ccd" / "components.cif"),
         str(Path("~/data/CCD/components.cif").expanduser()),
     ]
@@ -357,18 +357,6 @@ def _geom():
         return geom
     except ImportError:
         pass
-    src = _env.get_raw("FJ_GEOM_SRC")
-    if src:
-        import importlib.util  # noqa: PLC0415
-
-        path = Path(src) / "foldjet" / "structure" / "geom.py"
-        spec = importlib.util.spec_from_file_location("foldjet.structure.geom", path)
-        mod = importlib.util.module_from_spec(spec)
-        import sys  # noqa: PLC0415
-
-        sys.modules["foldjet.structure.geom"] = mod
-        spec.loader.exec_module(mod)
-        return mod
     from foldjet.structure.bg_gemmi import NotImplementedInCompat  # noqa: PLC0415
 
     message = "biotite.structure.sasa/hbond need foldjet.structure.geom (branch io-geom); not merged here"

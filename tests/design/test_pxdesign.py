@@ -744,5 +744,7 @@ def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkey
     with pxdesign.unblocked_sampler():
         assert torch.equal(sampled(2), sampled(4)[:2])
         assert torch.equal(sampled(3, chunk=16), sampled(12, chunk=2)[:3])
-        monkeypatch.setenv("FOLDJET_PX_PAD", "0")
-        assert not torch.equal(sampled(2), sampled(4)[:2])
+        from foldjet.config import scoped_config
+
+        with scoped_config({"design.pxdesign.pad_chunks": False}):
+            assert not torch.equal(sampled(2), sampled(4)[:2])

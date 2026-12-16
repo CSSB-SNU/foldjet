@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from foldjet import env as _env
+from foldjet.config import get_config
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -145,7 +145,7 @@ def _cached_examples(directory: str, variants: int) -> Callable:
     from foldjet.utils import seed as seeding
 
     log = logging.getLogger("datasets")
-    verify = [_env.get_int("FOLDJET_EXAMPLE_VERIFY"), 0, 0]  # left to check, ok, bad
+    verify = [0, 0, 0]  # left to check, ok, bad
     keyed: dict = {}
 
     def folder(self) -> Path:  # noqa: ANN001
@@ -298,7 +298,8 @@ def fast_data_pipeline() -> Iterator[None]:
 
     ``FOLDJET_FAST_DATA=0``: upstream's pipeline unchanged.
     """
-    if not _env.flag_enabled("FOLDJET_FAST_DATA"):
+    rfd4_cfg = get_config().design.rfd4
+    if not rfd4_cfg.fast_data:
         yield
         return
     import torch
@@ -307,7 +308,7 @@ def fast_data_pipeline() -> Iterator[None]:
     # torch CPU op wakes the intra-op pool: one OpenMP thread per core, which then spins and
     # takes the cores from the loader workers (8 cores, 7 workers: 180 ms steps instead of 65)
     threads = torch.get_num_threads()
-    torch.set_num_threads(max(1, _env.get_int("FOLDJET_MAIN_THREADS")))
+    torch.set_num_threads(max(1, rfd4_cfg.main_threads))
     restore: list = []
     try:
         from rfproteina.transforms import invariants
@@ -318,7 +319,7 @@ def fast_data_pipeline() -> Iterator[None]:
         invariants.apply_segment_wise = _fast_segment_wise(
             invariants.apply_segment_wise, invariants._segment_has_one_value  # noqa: SLF001
         )
-    if _env.flag_enabled("FOLDJET_PARSE_CACHE"):
+    if rfd4_cfg.parse_cache:
         try:
             from atomworks.ml.datasets.loaders import cif
         except ImportError:
@@ -326,20 +327,19 @@ def fast_data_pipeline() -> Iterator[None]:
         if cif is not None and hasattr(cif, "_resolve_parse_config"):
             restore.append((cif, "_resolve_parse_config", cif._resolve_parse_config))  # noqa: SLF001
             cif._resolve_parse_config = _cached_parse(cif._resolve_parse_config)  # noqa: SLF001
-    if _env.flag_enabled("FOLDJET_HYDRA_POLICY_CACHE"):
-        try:
-            from hydra._internal import target_policy
-        except ImportError:
-            target_policy = None
-        if target_policy is not None and hasattr(target_policy, "_is_loaded_module_namespace"):
-            restore.append((target_policy, "_is_loaded_module_namespace", target_policy._is_loaded_module_namespace))  # noqa: SLF001
-            target_policy._is_loaded_module_namespace = _cached_namespaces(target_policy._is_loaded_module_namespace)  # noqa: SLF001
-    every = _env.get_int("FOLDJET_VALIDATE_EVERY")
+    try:
+        from hydra._internal import target_policy
+    except ImportError:
+        target_policy = None
+    if target_policy is not None and hasattr(target_policy, "_is_loaded_module_namespace"):
+        restore.append((target_policy, "_is_loaded_module_namespace", target_policy._is_loaded_module_namespace))  # noqa: SLF001
+        target_policy._is_loaded_module_namespace = _cached_namespaces(target_policy._is_loaded_module_namespace)  # noqa: SLF001
+    every = rfd4_cfg.validate_every
     if every > 1 and invariants is not None and hasattr(invariants, "ValidateBatchInvariants"):
         check = invariants.ValidateBatchInvariants
         restore.append((check, "forward", check.forward))
         check.forward = _sampled_validation(check.forward, every)
-    cache = _env.get_raw("FOLDJET_EXAMPLE_CACHE")
+    cache = str(rfd4_cfg.example_cache) if rfd4_cfg.example_cache is not None else None
     if cache:
         try:
             from atomworks.ml.datasets import concat_dataset
@@ -349,7 +349,7 @@ def fast_data_pipeline() -> Iterator[None]:
         if wrapper is not None:
             restore.append((wrapper, "__getitem__", wrapper.__getitem__))
             print(f"EXAMPLE CACHE on: {cache}", flush=True)  # noqa: T201
-            wrapper.__getitem__ = _cached_examples(cache, max(1, _env.get_int("FOLDJET_EXAMPLE_VARIANTS")))
+            wrapper.__getitem__ = _cached_examples(cache, max(1, rfd4_cfg.example_variants))
     try:
         yield
     finally:

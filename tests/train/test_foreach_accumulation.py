@@ -117,12 +117,13 @@ def test_error_restores_the_old_gradients():
     )
 
 
-def test_switch_off(monkeypatch):
-    monkeypatch.setenv("FOLDJET_FOREACH_GRAD_ACCUM", "0")
+def test_switch_off():
+    from foldjet.config import scoped_config
+
     model = Heads()
     params = trainable(model)
     for p in params:
         p.grad = torch.zeros_like(p)
-    with foreach_accumulation(params):
+    with scoped_config({"runtime.foreach_grad_accum": False}), foreach_accumulation(params):
         # autograd accumulates into them itself
         assert all(p.grad is not None for p in params)

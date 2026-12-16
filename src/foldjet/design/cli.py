@@ -12,7 +12,7 @@ from pathlib import Path
 
 import rich_click as click
 
-from foldjet import env as _env
+from foldjet.config import get_config
 
 #: The whole-step graphs are on for every run size. They used to start at 64 designs (12 captures of
 #: ~1 s break even near 32), but the trunk-only path rounds some designs differently from the whole-step
@@ -1638,9 +1638,7 @@ def _hallucinate_designs(
     marks["imports"] = time.time()
 
     device = torch.device("cuda")
-    warm = None
-    if _env.flag_enabled("FOLDJET_DESIGN_WARM"):
-        warm = _warm_cuda(device)
+    warm = _warm_cuda(device)
     try:
         if model == "bindcraft":
             setup = targets.bindcraft_setup(
@@ -1674,7 +1672,7 @@ def _hallucinate_designs(
         seed=seed,
         writer=writer,
         graph=graph and setup.graph_ok,
-        warmup=_env.get_int("FOLDJET_DESIGN_WARMUP"),  # 3 -> 1: 54.2 -> 51.4 s, 3 repeats each
+        warmup=get_config().design.hallucination.warmup_steps,  # 3 -> 1: 54.2 -> 51.4 s, 3 repeats each
         connect=setup.connect,
         judge=setup.judge,
         target_sequence=setup.target_sequence,
@@ -1683,7 +1681,7 @@ def _hallucinate_designs(
     marks["designs"] = time.time()
     report = writer.close()
     marks["closed"] = time.time()
-    if _env.flag_set("FOLDJET_DESIGN_TIMINGS"):
+    if get_config().design.hallucination.timings:
         click.echo(f"timings (s, summed over designs): {json.dumps(timings)}", err=True)
         from foldjet.design.hallucination import graph as graph_marks
 

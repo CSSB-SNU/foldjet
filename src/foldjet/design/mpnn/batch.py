@@ -37,7 +37,6 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from foldjet import env as _env
 from foldjet.design.mpnn import generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
 from foldjet.design.mpnn.fast import FastRef, Shape, gather
@@ -418,13 +417,6 @@ class _Pipeline:
         stop = threading.Event()
 
         def produce() -> None:
-            profile = None
-            profile_path = _env.get_raw("FJ_PROFILE_PRODUCER")
-            if profile_path:
-                import cProfile  # noqa: PLC0415
-
-                profile = cProfile.Profile()
-                profile.enable()
             try:
                 for message in self._groups():
                     while not stop.is_set():
@@ -436,9 +428,6 @@ class _Pipeline:
                     if stop.is_set():
                         return
                 buffer.put(("end", None, None, None))
-                if profile is not None:
-                    profile.disable()
-                    profile.dump_stats(profile_path)
             except BaseException as error:  # noqa: BLE001  (re-raised in the consumer)
                 buffer.put(("error", error, None, None))
 

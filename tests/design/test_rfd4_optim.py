@@ -100,19 +100,21 @@ def test_fused_muon_matches_the_torch_op_graph(monkeypatch):
     torch.manual_seed(0)
     shapes = [(96, 32), (32, 96), (64, 64), (64, 64), (128, 16), (24,), (8,)]  # wide, tall, square, repeated, vectors
     runs = {}
+    from foldjet.config import scoped_config
+
     for fused in (False, True):
-        monkeypatch.setenv("FOLDJET_FUSED_OPT", "1" if fused else "0")
-        torch.manual_seed(1)
-        parameters = [torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes]
-        optimizers = _build(parameters)
-        for parameter in parameters:
-            parameter.grad = torch.zeros_like(parameter)
-        _grads(parameters, 0)
-        _upstream_step(optimizers, parameters, 1.0)  # makes the states
-        for parameter in parameters:
-            parameter.grad.zero_()
-        graph = rfd4_optim.OptimizerGraph(optimizers, clip=1.0, skip_nan=True)
-        assert bool(graph._fused) is fused and bool(graph._fused_adam) is fused
+        with scoped_config({"design.rfd4.fused_opt": fused}):
+            torch.manual_seed(1)
+            parameters = [torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes]
+            optimizers = _build(parameters)
+            for parameter in parameters:
+                parameter.grad = torch.zeros_like(parameter)
+            _grads(parameters, 0)
+            _upstream_step(optimizers, parameters, 1.0)  # makes the states
+            for parameter in parameters:
+                parameter.grad.zero_()
+            graph = rfd4_optim.OptimizerGraph(optimizers, clip=1.0, skip_nan=True)
+            assert bool(graph._fused) is fused and bool(graph._fused_adam) is fused
         for step in range(1, 6):
             _grads(parameters, step)
             if step == 3:
