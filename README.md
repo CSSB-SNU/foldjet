@@ -11,6 +11,34 @@ and the same flags, so switching models is one word. The one-graph design, with 
 comes from Sergey Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now
 [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax)); see [Acknowledgements](#acknowledgements).
 
+## Speed
+
+![FoldJet against each model's official implementation on an H100: warm time per 5I28 size (a) and speed-up (b)](docs/images/speed_h100.png)
+
+*Whole predictors, one H100 80GB, bf16, `compile` + CUDA graphs, CUDA kernels of foldjet-engine. Input: n copies of 5I28 (128 n tokens) with the
+real MSA and 4 distinct templates, 4 trunk passes, 200 steps, 5 samples; warm median of 3 forwards, model forward only. Baseline: each model's official
+release (AlphaFold 3: both Anthropic kits), except OpenDDE-v2 and Mol-1, which have no comparable release run here and are compared with FoldJet's own
+PyTorch backend. Vector version: [speed_h100.svg](docs/images/speed_h100.svg); data: [speed_h100.csv](docs/images/speed_h100.csv); regenerate with
+[make_speed.py](docs/images/make_speed.py).*
+
+| Model | Baseline | Speed-up, 1 copy (128 tokens) | 8 copies (1,024) | 16 copies (2,048) |
+|---|---|---|---|---|
+| AlphaFold 3 | Anthropic kit, JAX / PyTorch | 2.74x / 2.59x | 2.19x / 1.60x | 1.89x / 1.54x |
+| OpenFold3 | release | 2.22x | 1.57x | 1.39x |
+| Protenix v1 | release | 3.30x | 1.68x | 1.89x |
+| Protenix v2 | release | 1.72x | 1.21x | 1.22x |
+| Boltz-2 | release | 1.69x | 1.70x | release out of memory |
+| RoseTTAFold3 | release | 5.20x | 2.40x | 1.71x |
+| ESMFold2 | release | 1.26x | 1.22x | release out of memory |
+| OpenDDE (v1) | release | 6.92x | 1.83x | release out of memory |
+| Chai-1 | release | 12.48x | 3.68x | 2.48x |
+| OpenDDE-v2 | PyTorch backend | 3.41x | PyTorch out of memory | PyTorch out of memory |
+| Mol-1 | PyTorch backend | 3.67x | PyTorch out of memory | PyTorch out of memory |
+
+AlphaFold 3 through Chai-1 are the engine 2.5.12 measurements ([record](docs/records/5i28_foldforge_20261117_engine_2512.md)); OpenDDE-v2 and
+Mol-1 are on the newshapes kernels, as shipped in foldjet-engine 1.0.5 ([record](docs/records/opendde-v2-mol1-official-20261217.md), which also gives the
+largest input and memory: OpenDDE-v2 up to 2,432 tokens, Mol-1 up to 2,560 tokens on 80 GB). IntelliFold-v2 has no measurement on this protocol yet and is not shown.
+
 ## Install
 
 Linux, Python 3.12, an NVIDIA GPU with a driver for CUDA 12.9.
