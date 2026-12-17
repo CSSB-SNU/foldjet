@@ -17,7 +17,7 @@ Downloading and converting need nothing beyond FoldJet itself: the [README's ins
 is a pixi checkout's default environment (after `source tools/activate_env.sh`).
 
 ```bash
-pip install "foldjet @ git+https://github.com/CSSB-SNU/foldjet.git" --extra-index-url https://download.pytorch.org/whl/cu129
+pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 
 # shared storage: set the same variable for the download and for inference
 export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints

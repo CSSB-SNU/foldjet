@@ -197,8 +197,7 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
         except ImportError as error:
             message = (
                 "huggingface-hub, a FoldJet dependency, is not importable. Reinstall "
-                'FoldJet: pip install "foldjet @ '
-                'git+https://github.com/CSSB-SNU/foldjet.git" '
+                "FoldJet: pip install foldjet "
                 "--extra-index-url https://download.pytorch.org/whl/cu129"
             )
             raise RuntimeError(message) from error
@@ -249,7 +248,7 @@ def _download(artifact: Artifact, partial: Path) -> None:
     if have > artifact.size:
         partial.unlink()
         have = 0
-    headers = {"User-Agent": "foldjet/0.1.0"}
+    headers = {"User-Agent": "foldjet/0.2.1"}
     if have:
         headers["Range"] = f"bytes={have}-"
     request = urllib.request.Request(  # noqa: S310 - HTTPS checked by the caller

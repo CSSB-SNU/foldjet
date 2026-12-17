@@ -203,7 +203,7 @@ def test_http_transfer_checks_hash_retries_and_reuses_cache(tmp_path, monkeypatc
     def routed(request, **kwargs: Any) -> HTTPResponse:
         assert request.full_url == "https://example.test/weights.pt"
         assert not request.has_header("Authorization")
-        assert request.get_header("User-agent") == "foldjet/0.1.0"
+        assert request.get_header("User-agent") == "foldjet/0.2.1"
         return original(f"http://127.0.0.1:{server.server_port}/weights.pt", **kwargs)
 
     monkeypatch.setattr(urllib.request, "urlopen", routed)

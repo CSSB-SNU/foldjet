@@ -7,7 +7,7 @@ license = "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause"
 license-files = ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "src/foldjet/models/checkpoints/provenance/*/UPSTREAM-LICENSE",
                  "src/foldjet/models/checkpoints/provenance/esmfold2/input/UPSTREAM-LICENSE"]
 requires-python = ">=3.12,<3.13"
-version = "0.1.0"
+version = "0.2.1"
 keywords = ["protein structure prediction", "boltz", "openfold3", "protenix", "chai-1", "cuda"]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -67,6 +67,10 @@ foldforge = "foldjet.cli:main"  # the name before the rename
 [build-system]
 requires = ["hatchling>=1.27"]  # >=1.27 for PEP 639 (SPDX `license` + `license-files`)
 build-backend = "hatchling.build"
+
+# The sdist is what the wheel is built from, nothing else: no tests, benchmarks or records.
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE", "/licenses", "/pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/foldjet", "src/foldforge"]

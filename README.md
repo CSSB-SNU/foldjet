@@ -1,6 +1,6 @@
 # FoldJet
 
-> Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](CHANGELOG.md).
+> Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](https://github.com/CSSB-SNU/foldjet/blob/main/CHANGELOG.md).
 > To reproduce the FoldJet bioRxiv preprint, use [FoldJet v0.1.0](https://github.com/CSSB-SNU/foldjet/releases/tag/v0.1.0) with [foldjet-engine 1.0.2](https://github.com/CSSB-SNU/foldjet-engine/releases/tag/foldjet-engine-v1.0.2).
 
 **Twelve AlphaFold3-family structure predictors, one install, one command.**
@@ -16,7 +16,7 @@ comes from Sergey Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alp
 Linux, Python 3.12, an NVIDIA GPU with a driver for CUDA 12.9.
 
 ```bash
-pip install "foldjet @ git+https://github.com/CSSB-SNU/foldjet.git" --extra-index-url https://download.pytorch.org/whl/cu129
+pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 ```
 
 The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt kernels. Without it you get PyPI's CUDA 13
@@ -37,7 +37,7 @@ engine's Triton kernels where it has no CUDA kernels). When something is wrong, 
 how to fix it.
 
 From source, with [pixi](https://pixi.sh): `git clone https://github.com/CSSB-SNU/foldjet.git && cd foldjet && pixi install`
-([DEVELOPING.md](docs/guides/DEVELOPING.md)).
+([DEVELOPING.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DEVELOPING.md)).
 
 ## Quick start
 
@@ -69,7 +69,7 @@ foldjet fold openfold3 complex.fasta --msa-server
 | a sequence | `MQIFVKTL...`; several chains: `SEQ1:SEQ2` |
 | a FASTA file | below |
 | an AlphaFold 3 JSON file | `input.json` (the AF3 server / AF3 input format) |
-| a FoldJet YAML file | MSAs, templates, bonds, constraints: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md) |
+| a FoldJet YAML file | MSAs, templates, bonds, constraints: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md) |
 
 FASTA headers are `>ID|TYPE` or `>ID|TYPE|MSA`:
 
@@ -89,7 +89,7 @@ ACGTTGCA
 - Plain headers work too (e.g. PDB / RCSB FASTA downloads): chain ids are given in order and the type is read from the header or
   the sequence.
 
-Example inputs: [docs/examples/inference/](docs/examples/inference/).
+Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/tree/main/docs/examples/inference/).
 
 ## Models
 
@@ -107,9 +107,9 @@ Example inputs: [docs/examples/inference/](docs/examples/inference/).
 | `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed; `-fast` has no MSA stack) |
 | `af3` | AlphaFold 3 (Google DeepMind's public download; non-commercial terms, shown on first download) |
 
-Every model reproduces its release ([validation](docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest
-input each model fits: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory). Weights and disk space:
-[WEIGHTS.md](docs/guides/WEIGHTS.md).
+Every model reproduces its release ([validation](https://github.com/CSSB-SNU/foldjet/blob/main/docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest
+input each model fits: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory). Weights and disk space:
+[WEIGHTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md).
 
 ## Common options
 
@@ -121,11 +121,11 @@ input each model fits: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md
 | `--seed N` | random seed (default 0) |
 | `--device cuda:1` | which GPU |
 | `--no-cuda-graph` | sample without CUDA graphs (on by default: faster, same structures) |
-| `--config FILE` | settings file ([CONFIG.md](docs/guides/CONFIG.md)) |
+| `--config FILE` | settings file ([CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md)) |
 | `--no-download` | fail instead of downloading missing weights |
 
-`foldjet fold --help` lists the rest. Precision, backends and every config key: [CONFIG.md](docs/guides/CONFIG.md),
-[BACKENDS.md](docs/guides/BACKENDS.md).
+`foldjet fold --help` lists the rest. Precision, backends and every config key: [CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md),
+[BACKENDS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BACKENDS.md).
 
 ## Outputs
 
@@ -136,11 +136,11 @@ In the output directory:
 - `<name>-seed<S>.prediction.pt`: the raw outputs as tensors (coordinates, pLDDT, PAE, PDE, pTM, ipTM);
 - `msa/`: the alignments `--msa-server` fetched.
 
-Every file: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md).
+Every file: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md).
 
 ## Many inputs
 
-A directory or list of inputs on one or more GPUs, the model loaded once per GPU, resumable ([BATCH.md](docs/guides/BATCH.md)):
+A directory or list of inputs on one or more GPUs, the model loaded once per GPU, resumable ([BATCH.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BATCH.md)):
 
 ```bash
 foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
@@ -161,11 +161,11 @@ with foldjet.load_model("boltz2", device="cuda:0") as model:
 ```
 
 As with the CLI, weights and the CCD database are downloaded on first use (`download=False` turns this off).
-[PYTHON-API.md](docs/guides/PYTHON-API.md).
+[PYTHON-API.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/PYTHON-API.md).
 
 ## More
 
-- All documentation: [docs/README.md](docs/README.md); working on FoldJet: [DEVELOPING.md](docs/guides/DEVELOPING.md).
+- All documentation: [docs/README.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/README.md); working on FoldJet: [DEVELOPING.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DEVELOPING.md).
 - Formerly **FoldForge**: `import foldforge`, the `foldforge` command and `FOLDFORGE_*` variables still work.
 
 ## Acknowledgements
@@ -181,7 +181,7 @@ models on one AlphaFold 3 graph. From it FoldJet takes:
   parameter layout and names;
 - the reconstruction of Chai-1 (released only as TorchScript) onto the AF3 graph.
 
-Details and the pinned revision: [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20).
+Details and the pinned revision: [licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20).
 
 FoldJet also builds on:
 
@@ -199,8 +199,8 @@ FoldJet also builds on:
 
 ## Licence
 
-`MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
+`MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](https://github.com/CSSB-SNU/foldjet/blob/main/LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
 of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
 Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause); the dihedral-error gradient follows RoseTTAFold3 (BSD-3-Clause).
 No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
-[licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](docs/guides/LICENSES.md).
+[licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md).
