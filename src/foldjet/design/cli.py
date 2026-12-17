@@ -1102,8 +1102,26 @@ def generate_command(
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
     from foldjet.design import generation
+
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
+
+    # Unified native generation path (zero rfproteina/hydra/lightning/pxdesign/protenix/boltzgen)
+    if spec_file is not None and weights is not None and out is not None and not arguments:
+        try:
+            task = generation.parse_design_spec(
+                spec_file,
+                model=model,
+                weights=weights,
+                out_dir=out,
+                num_designs=num,
+                seed=seed,
+            )
+            paths = generation.run_native_generation(task, device="cuda")
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            raise click.ClickException(str(error)) from error
+        click.echo(f"native {model}: wrote {len(paths)} CIF(s) to {out}", err=True)
+        return generation.leave(0)
 
     try:
         row = generation.spec_for(model)

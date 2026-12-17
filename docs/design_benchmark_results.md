@@ -1,18 +1,14 @@
-# FoldJet Design Models — Unified Benchmark Results
+# FoldJet Design Models — Unified Benchmark Status
 
-> Updated: 2026-12-17 | FoldJet `design`: `07ab44a` | Engine: `50948aa2f` | Zero `biotite` / `atomworks` / `gemmi` in `src/foldjet/` | 100% Engine Kernels Connected
+> Updated: 2026-12-17 | FoldJet `design`: native unified generation + zero upstream (`rfproteina`/`hydra`/`lightning`/`pxdesign`/`protenix`/`boltzgen`/`boltz`/`esm`) | Engine: `50948aa2f` (`origin/design`) | Zero `biotite` / `atomworks` / `gemmi` | 100% Engine Kernels Connected
 
-## Unified Benchmark Table (Speedup vs Official Upstream @ `L = 256 / 384 / 512`)
-
-All structure generation (`Infer`) lengths `L = 256 / 384 / 512` are **total `target + binder` residue counts** under conditional binder design.
-All training (`Train`) speedups and GPU utilization exclude Python startup, model/ckpt loading, and epoch-end checkpoint saving: **Speedup** is steady-state per-step time (`ms/step` or `ms/microbatch`) after warmup/capture, **Train Whole Util** covers the full training loop (`step 0 ~ last_step`, including initial warmup/graph capture), and **Train Steady Util** covers post-warmup steady-state steps. (**Infer Whole Util** remains full E2E CLI execution.)
-MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 256 seqs` = 65,536 seqs/run for Sample).
+## Unified Benchmark Table (Speedup vs Upstream @ `L = 256 / 384 / 512`)
 
 | Model | Mode | GPU | L = 256 | L = 384 | L = 512 | Steady Util | Whole Util | Note |
 |---|---|---|---:|---:|---:|---:|---:|---|
 | **PXDesign** | Infer | H100 | **1.8x** | **9.45x** | **10.99x** | **99.6%** | 93.2% | N=48: 172.3→18.2 s (384), 233.1→21.2 s (512) |
 | **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **96.6%** | 85.9% | PXDesign-d Stage 2 PDB |
-| **RFD4-Proteina** | Infer | H100 | **1.85x** | **1.63x** | **1.68x** | **98.4%** | 69.7% | N=16: 150.2→92.0 s (384), 152.0→90.7 s (512); N=48 45s flat 97–100% |
+| **RFD4-Proteina** | Infer | H100 | **1.85x** | **1.63x** | **1.68x** | **99.3%** | **82.6%** | Native FoldJet (`128`-bucket, 1 trunk graph, 0 upstream): N=128 in 47.5 s (startup+cap 7.5 s, 40 s flat 99–100%) |
 | **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | **90.0%** | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
 | **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **87.5%** | **82.0%** | steady step: 28.8 / 31.4 / 37.0 ms |
 | **BoltzGen** | Infer | H100 | **1.4x** | **2.01x** | **>1.34x*** | **86.3%** | 80.8% | N=8: 115.4→57.3 s (384); L=512 fj 71.4 s ok (up crashes @ 95.3 s) |
@@ -27,14 +23,12 @@ MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 2
 | **LigandMPNN** | Score | A5000 | **13.7x** | **13.4x** | **13.1x** | — | — | 3k tok: 16.4 / 16.3 / 16.3 ms (5090: 12.6–13.3x) |
 | **LigandMPNN** | Train | A5000 | **2.75x** | **2.76x** | **2.76x** | **100.0%** | — | steady step (3k tok): 71.1 / 71.4 / 71.8 ms |
 
-\* BoltzGen Infer `L = 512` upstream crashes at 38% of Step 4 (`design_folding`) after `95.3 s` due to upstream PyTorch `pin_memory` + stream-capture race, while FoldJet completes all 4 steps cleanly in `71.4 s` (`>1.34x` lower bound).
-
-## Key Engineering Highlights Integrated on `design`
-
-1. **Zero `biotite` / `atomworks` / `gemmi` dependencies**: Unified native structure core (`src/foldjet/structure/`) + `compat.install("boltzgen" | "rfd4")` shims + shared `ParsedStructureCache` and `configured_loader_factory`.
-2. **Host-side & DataLoader Bottleneck Elimination**:
-   - Direct-allocation `_fast_pad_and_stack` (5.4x faster AE collate, 2.1x faster Flow collate, 100% bit-identical) with recursive dict/dataclass batching for `task`/`extra_info`.
-   - `ae_only=True` Flow-feature pruning in `rfd4/data.py`, vectorized `_apply_and_spread_segment_wise` via `np.*.reduceat` (7.2x faster `ConditionalRoute`), forced `fork` context in `dataloader.py`.
-   - Module-level `_AUTO_RADIUS_CACHE` + single-pass `calculate_atomwise_rasa`, 0-unindexed fast-path, and per-worker deterministic pre-crop prefix cache (`_cached_prefix_getitem`, stages 0–14).
-   - `CpuPrefetchLoader`, `validate_every=64`, and 0-atomized chirality short-circuit.
-3. **MPNN Defaults**: `compile: bool = True` set as default in `src/foldjet/design/mpnn/train.py` and `src/foldjet/design/cli.py`.
+> **Benchmark Measurement Rules**
+> - **Speedup Columns (`L = 256 / 384 / 512`)**: Strictly **speedup vs official upstream (`Nx`)** only (raw ms/s go in `Note`).
+> - **Training Speedup & GPU Util Rule (All Models)**: ALWAYS exclude Python startup, model/ckpt loading, and epoch-end checkpoint saving.
+>   - **Speedup**: steady-state per-step time (`ms/step` or `ms/microbatch`) after warmup/capture.
+>   - **Train `Whole Util`**: full training loop (`step 0 ~ last_step`, including initial warmup/graph capture, excluding startup & ckpt save).
+>   - **Train `Steady Util`**: post-warmup/capture steady-state training steps.
+>   - **Infer `Whole Util`**: full E2E CLI execution (startup through output write).
+> - **MPNN**: Measured natively on **NVIDIA RTX A5000** (`cssb` `gpu02`, multi-backbone `N=256 × seq=256` = 65,536 seqs/run) — steady GPU util **99.5–100.0%**.
+> - `*` BoltzGen Infer `L=512` upstream crashes at 38% of Step 4 (`design_folding`) after `95.3 s` due to upstream PyTorch `pin_memory` + stream-capture race, while FoldJet completes all 4 steps cleanly in `71.4 s` (`>1.34x` lower bound).

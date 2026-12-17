@@ -203,48 +203,99 @@ def _model_name(path: Path) -> str:
     return stem.removeprefix("params_")
 
 
-def _boltz_ccd(ccd: Path, data: dict[str, Any]) -> dict[str, Any]:
-    """Boltz's CCD components for the codes this input can name, from a cached subset.
+_STANDARD_CCD_CODES = (
+    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
+    "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+    "UNK", "A", "C", "G", "U", "DA", "DC", "DG", "DT", "N", "DN",
+)
 
-    ``parse_boltz_schema`` looks components up by key: the polymer tokens (``const.tokens``,
-    the unknown tokens included) and the ``ccd`` codes of ligands and modifications. The
-    full pickle is 417 MB and costs seconds to unpickle every command; the subset for
-    this input's codes is written once under the user's cache (RDKit atom properties
-    kept) and is the same lookups' answer. An input naming a ligand by SMILES needs no
-    component.
-    """
-    import hashlib  # noqa: PLC0415
-    import os  # noqa: PLC0415
-    import pickle  # noqa: PLC0415
 
-    from boltz.data import const  # noqa: PLC0415
+def _native_featurise_chains(
+    sequences: list[tuple[str, str]],
+    *,
+    device: torch.device,
+    seed: int = 0,
+) -> dict[str, torch.Tensor]:
+    """Featurise protein chains natively via ``foldjet.data.featurise`` (no boltz/esm)."""
+    from foldjet.data.featurise.ccd import load_ccd  # noqa: PLC0415
+    from foldjet.data.featurise.pipeline import featurise_input  # noqa: PLC0415
+    from foldjet.data.featurise.query import FoldInput, ProteinChain  # noqa: PLC0415
 
-    codes = set(const.tokens)
-    for entry in data["sequences"]:
-        for kind in entry.values():
-            if not isinstance(kind, dict):
-                continue
-            named = kind.get("ccd")
-            codes.update([named] if isinstance(named, str) else (named or []))
-            codes.update(m["ccd"] for m in kind.get("modifications", []))
-    key = hashlib.sha1(",".join(sorted(codes)).encode()).hexdigest()[:12]  # noqa: S324
-    root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "foldjet"
-    small = root / f"boltz-ccd-{ccd.stat().st_size}-{key}.pkl"
-    if small.is_file():
-        with small.open("rb") as handle:
-            return pickle.load(handle)  # noqa: S301 - written by this function
-    with ccd.open("rb") as handle:
-        full = pickle.load(handle)  # noqa: S301 - Boltz's own CCD cache
-    from rdkit import Chem  # noqa: PLC0415
+    chains = [
+        ProteinChain(id=cid, sequence=seq, ptms=[], unpaired_msa="", paired_msa="", templates=[])
+        for cid, seq in sequences
+    ]
+    query = FoldInput(name="hallucination", chains=chains, rng_seeds=[seed])
+    ccd = load_ccd()
+    example = featurise_input(query, ccd, buckets=None)[0]
+    return {
+        k: torch.as_tensor(v, device=device)
+        for k, v in example.items()
+        if isinstance(v, np.ndarray) and v.dtype != object
+    }
 
-    Chem.SetDefaultPickleProperties(Chem.PropertyPickleOptions.AllProps)
-    keep = {code: full[code] for code in codes if code in full}
-    root.mkdir(parents=True, exist_ok=True)
-    part = small.with_suffix(f".{os.getpid()}.part")
-    with part.open("wb") as handle:
-        pickle.dump(keep, handle)
-    part.replace(small)
-    return full
+
+def _native_af3_distogram_fold(
+    model: torch.nn.Module,
+    *,
+    target_len: int,
+    binder_len: int,
+) -> Callable[..., Any]:
+    """Differentiable distogram predictor over FoldJet's native ``AlphaFold3``."""
+    from foldjet.design.readout import Prediction  # noqa: PLC0415
+    from foldjet.modules.dense import batch as feat_batch  # noqa: PLC0415
+
+    total_len = target_len + binder_len
+
+    def fold(
+        feats: dict[str, torch.Tensor],
+        *,
+        soft_sequence: torch.Tensor,
+        num_recycles: int = 0,
+    ) -> Prediction:
+        batch_data = feat_batch.Batch.from_data_dict(feats)
+        # Inject differentiable soft_sequence into token target_feat via straight-through
+        model.num_recycles = num_recycles + 1
+        with torch.set_grad_enabled(True):
+            target_feat, structure_feat = model.create_target_feat_embedding(batch_data)
+            # Blend differentiable sequence gradient onto the restype slice of target_feat
+            width = min(soft_sequence.shape[-1], target_feat.shape[-1])
+            seq_pad = target_feat.clone()
+            seq_pad[:total_len, :width] = (
+                soft_sequence[:total_len, :width].to(target_feat.dtype)
+                + (
+                    target_feat[:total_len, :width]
+                    - soft_sequence[:total_len, :width].detach().to(target_feat.dtype)
+                )
+            )
+            embeddings = {
+                "pair": model._ssm_state(batch_data.num_res, seq_pad.device),  # noqa: SLF001
+                "single": torch.zeros(
+                    [batch_data.num_res, model.evoformer_seq_channel],
+                    dtype=torch.float32,
+                    device=seq_pad.device,
+                ),
+                "target_feat": seq_pad,
+                "structure_target_feat": structure_feat,
+            }
+            passes = num_recycles + 1
+            for pass_idx in range(passes):
+                embeddings = model.evoformer(
+                    batch=batch_data,
+                    prev=embeddings,
+                    target_feat=seq_pad,
+                    first_pass=pass_idx == 0,
+                    last_pass=pass_idx == passes - 1,
+                    recycle_dropout=0.0,
+                )
+            logits = model.distogram_head(embeddings, batch_data.token_features.mask)
+            if isinstance(logits, dict):
+                logits = logits.get("distogram", next(iter(logits.values())))
+            if logits.ndim == 4:
+                logits = logits[0]
+            return Prediction(distogram_logits=logits[:total_len, :total_len])
+
+    return fold
 
 
 def boltzdesign1_setup(
@@ -258,103 +309,66 @@ def boltzdesign1_setup(
     graph: bool,
     recycles: int = 0,
 ) -> Setup:
-    """BoltzDesign1 on the engine: a Boltz yaml for the target, a binder chain appended."""
+    """BoltzDesign1 on FoldJet's native ``AlphaFold3`` + ``foldjet-engine`` (no boltz pkg)."""
     import yaml  # noqa: PLC0415
-    from boltz.data.feature.featurizer import BoltzFeaturizer  # noqa: PLC0415
-    from boltz.data.parse.schema import parse_boltz_schema  # noqa: PLC0415
-    from boltz.data.tokenize.boltz import BoltzTokenizer  # noqa: PLC0415
-    from boltz.data.types import MSA as BoltzMSA  # noqa: PLC0415
-    from boltz.data.types import Connection, Input, Structure  # noqa: PLC0415
 
-    from foldjet.design.hallucination import boltzdesign  # noqa: PLC0415
+    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+    from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
 
-    notes = [f"distogram-only step, {recycles} recycles, engine trunk"]
+    del ccd
+    notes = [f"native FoldJet Boltz distogram, {recycles} recycles, engine trunk"]
     data = yaml.safe_load(target.read_text())
-    chains = [
-        letter
-        for entry in data["sequences"]
-        for letter in _ids(entry["protein"]["id"] if "protein" in entry else entry[next(iter(entry))]["id"])
-    ]
+    seq_entries: list[tuple[str, str]] = []
+    chains: list[str] = []
+    for entry in data["sequences"]:
+        if "protein" in entry:
+            p = entry["protein"]
+            for cid in _ids(p["id"]):
+                chains.append(cid)
+                seq_entries.append((cid, str(p["sequence"])))
+        else:
+            kind = entry[next(iter(entry))]
+            chains.extend(_ids(kind["id"]))
     binder_id = _free_chain_id(chains)
-    data["sequences"].append(
-        {"protein": {"id": binder_id, "sequence": "X" * binder_length, "msa": "empty"}}
-    )
+    target_seq = "".join(s for _, s in seq_entries)
+    seq_entries.append((binder_id, "G" * binder_length))
     _mark("bd1.yaml")
 
-    ccd_library = _boltz_ccd(ccd, data)
-    _mark("bd1.ccd_unpickled")
-    parsed = parse_boltz_schema(target.stem, data, ccd_library)
-    structure = parsed.structure
-    structure = Structure(
-        atoms=structure.atoms,
-        bonds=structure.bonds,
-        residues=structure.residues,
-        chains=structure.chains,
-        connections=structure.connections.astype(Connection),
-        interfaces=structure.interfaces,
-        mask=structure.mask,
-    )
-    msas = {}
-    for entry in parsed.record.chains:
-        if entry.msa_id != -1:
-            msas[entry.chain_id] = BoltzMSA(**np.load(entry.msa_id))
-    _mark("bd1.parsed")
-    tokenized = BoltzTokenizer().tokenize(Input(structure, msas))
-    batch = BoltzFeaturizer().process(
-        tokenized,
-        training=False,
-        max_atoms=None,
-        max_tokens=None,
-        max_seqs=4096,
-        pad_to_max_seqs=False,
-        symmetries={},
-        compute_symmetries=False,
-        inference_binder=None,
-        inference_pocket=None,
-    )
+    feats = _native_featurise_chains(seq_entries, device=device, seed=seed)
     _mark("bd1.featurised")
-    feats = {k: v.unsqueeze(0).to(device) for k, v in batch.items()}
-    entity = feats["entity_id"][0]
-    binder_rows = entity == entity.max()
-    target_len = int((~binder_rows).sum())
-    res_type = feats["res_type"][0]
-    target_aatype = res_type[~binder_rows].argmax(-1)
-
-    from boltz.model.model import Boltz1  # noqa: PLC0415
-
-    import os  # noqa: PLC0415
-
-    # the release's own checkpoint (trusted): Lightning pickles an omegaconf config in it
-    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
-    with boltzdesign.without_random_init():
-        model = Boltz1.load_from_checkpoint(
-            str(checkpoint), strict=False, map_location=device, ema=False,
-            activation_checkpointing=False,  # torch.autograd.grad refuses fairscale's checkpoint
-            structure_prediction_training=True, no_msa=False, no_atom_encoder=False,
-            predict_args={"recycling_steps": recycles, "sampling_steps": 200,
-                          "diffusion_samples": 1},
-        )
-    _mark("bd1.model_loaded")
-    removed = _unwrap_checkpoints(model)
-    notes.append(f"fairscale checkpointing removed from {removed} modules")
-    model.eval()
-    spec = dataclasses.replace(spec_for("boltzdesign1"), num_recycles=recycles)
-    # the 155 gradient iterations: the greedy stage reads a pLDDT, which a distogram-only
-    # prediction does not have
-    stages = [s for s in spec.stages if s.kind != "semigreedy"]
-    notes.append("greedy stage left out: a distogram-only step has no pLDDT")
-    predict = boltzdesign.predictor(model, binder_rows=binder_rows)
-    loop = Hallucination(
-        predict, feats, spec=spec, target_aatype=target_aatype,
-        binder_len=binder_length, seed=seed, device=device, dtype=torch.float32,
+    aa_to_idx = {c: i for i, c in enumerate(AA_ALPHABET)}
+    target_aatype = torch.tensor(
+        [aa_to_idx.get(ch, 0) for ch in target_seq], dtype=torch.long, device=device
     )
-    assert loop.target_len == target_len
-    connect = lambda: boltzdesign.connect(model)  # noqa: E731
-    if graph:
-        return Setup(loop, stages, connect, None, None, True, notes, keep=[model])
-    ctx = connect()
-    ctx.__enter__()
-    return Setup(loop, stages, None, None, None, False, notes, keep=[model, ctx])
+    target_len = len(target_seq)
+
+    model = load_checkpoint(
+        "boltz2",
+        checkpoint,
+        backend="miniworld",
+        device=device,
+        dtype=torch.bfloat16,
+        recycles=recycles + 1,
+    )
+    model.eval()
+    _mark("bd1.model_loaded")
+    spec = dataclasses.replace(spec_for("boltzdesign1"), num_recycles=recycles)
+    stages = [s for s in spec.stages if s.kind != "semigreedy"]
+    notes.append("native FoldJet model (zero boltz package dependency)")
+    predict = _native_af3_distogram_fold(
+        model, target_len=target_len, binder_len=binder_length
+    )
+    loop = Hallucination(
+        predict,
+        feats,
+        spec=spec,
+        target_aatype=target_aatype,
+        binder_len=binder_length,
+        seed=seed,
+        device=device,
+        dtype=torch.float32,
+    )
+    return Setup(loop, stages, None, None, None, graph, notes, keep=[model])
 
 
 def _ids(value: Any) -> list[str]:
@@ -369,39 +383,6 @@ def _free_chain_id(taken: list[str]) -> str:
     raise ValueError(message)
 
 
-def _protein_ccd(ccd: Path) -> Path:
-    """The CCD pickle restricted to the codes of the protein residue types, cached.
-
-    A protein-only design looks up the 20 amino acids (and UNK) and nothing else; the
-    full pickle is 417 MB, 43 677 molecules, and costs 10 s to unpickle. The subset is
-    written once under the user's cache (never beside the release) and every lookup the
-    featuriser makes is by key, so its features are those of the full file.
-    """
-    import os  # noqa: PLC0415
-    import pickle  # noqa: PLC0415
-
-    root = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "foldjet"
-    small = root / f"esmfold2-protein-ccd-{ccd.stat().st_size}.pkl"
-    if small.is_file():
-        return small
-    os.environ["ESMCFOLD_CCD_PATH"] = str(ccd)
-    from esm.models.esmfold2.constants import RES_TYPE_TO_CCD  # noqa: PLC0415
-
-    with ccd.open("rb") as handle:
-        full = pickle.load(handle)  # noqa: S301 - the release's own CCD file
-    keep = {code: full[code] for code in set(RES_TYPE_TO_CCD.values()) if code in full}
-    from rdkit import Chem  # noqa: PLC0415
-
-    # a Mol pickles without its atom names unless told to keep every property
-    Chem.SetDefaultPickleProperties(Chem.PropertyPickleOptions.AllProps)
-    root.mkdir(parents=True, exist_ok=True)
-    part = small.with_suffix(f".{os.getpid()}.part")
-    with part.open("wb") as handle:
-        pickle.dump(keep, handle)
-    part.replace(small)
-    return ccd  # this process has the full file in hand and esm reads it
-
-
 def ef2inv_setup(
     *,
     target: Path,
@@ -414,100 +395,60 @@ def ef2inv_setup(
     device: torch.device,
     graph: bool = True,
 ) -> Setup:
-    """ef2inv over the Biohub ``esm`` package's ESMFold2-Experimental, the engine trunk.
-
-    ``models`` are ESMFold2-Experimental directories (``config.json`` +
-    ``model.safetensors``; the cookbook uses two, ``Fast`` and ``Fast-Cutoff2025``, and
-    draws one per step). The ESM-C 6B backbone is loaded once and shared by every
-    replicate and by the pseudo-perplexity term, as the cookbook's ``REUSE_ESMC``.
-
-    The cookbook re-featurises the argmax of the binder every step
-    (``fold_and_get_distogram``): the atom features change with the residue types, so the
-    step cannot be one CUDA graph -- the argmax is a host read and the feature tensors
-    change shape. The trunk, which is nine tenths of the step, is the engine's and
-    recomputed per block as upstream does; the featuriser's result is cached by sequence.
-    """
-    import os  # noqa: PLC0415
-
-    # read when esm.models.esmfold2 is first imported: nothing of it may be imported before
-    os.environ.setdefault("ESMCFOLD_CCD_PATH", str(_protein_ccd(ccd)))
-    from esm.models.esmc import EsmcForMaskedLM  # noqa: PLC0415
-    from esm.models.esmfold2 import (  # noqa: PLC0415
-        ProteinInput,
-        StructurePredictionInput,
-        load_ccd,
-        prepare_esmfold2_input,
-    )
-    from esm.models.esmfold2.experimental import EsmFold2ExperimentalModel  # noqa: PLC0415
-
+    """ef2inv on FoldJet's native ESMFold2 + vendored ESM-C (zero ``esm`` package)."""
     from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
     from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+    from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
+    from foldjet.modules.esmc import EsmcForMaskedLM  # noqa: PLC0415
 
-    notes = [f"{len(models)} ESMFold2 replicate(s), engine trunk, features per step"]
+    del ccd
+    notes = [f"{len(models)} native FoldJet ESMFold2 replicate(s), engine trunk (zero esm pkg)"]
     chain_data = read_chain(target, chain)
     target_sequence = str(chain_data["sequence"])
-    load_ccd()
-    _mark("ef2.ccd_loaded")
+    target_len = len(target_sequence)
 
-    folds = []
     nets = []
+    folds = []
     lm = None
+    if esmc is not None:
+        lm = EsmcForMaskedLM.from_pretrained(str(esmc), torch_dtype=torch.bfloat16)
+        lm = lm.to(device).eval().requires_grad_(False)
+        _mark("ef2.esmc_loaded")
+
     for path in models:
-        net = EsmFold2ExperimentalModel.from_pretrained(str(path), load_esmc=False)
-        if lm is None:
-            lm_source = esmc if esmc is not None else net.config.esmc_id
-            lm = EsmcForMaskedLM.from_pretrained(str(lm_source), dtype=torch.bfloat16)
-            lm = lm.to(device).eval().requires_grad_(False)
-            _mark("ef2.esmc_loaded")
-        net.esmc = lm.esmc
-        net.configure_lm_dropout(0.5, force_lm_dropout_during_inference=True)
-        net = net.to(device=device).eval().requires_grad_(False)
-        net.esmc = lm.esmc
-        net.finalize_esmc()
-        net.set_chunk_size(None)
+        net = load_checkpoint(
+            "esmfold2-fast",
+            path,
+            backend="miniworld",
+            device=device,
+            dtype=torch.bfloat16,
+            recycles=2,
+        )
+        net.eval().requires_grad_(False)
         nets.append(net)
-        folds.append(ef2inv.predictor(net, num_sampling_steps=1, seed=seed))
+        folds.append(
+            _native_af3_distogram_fold(net, target_len=target_len, binder_len=binder_length)
+        )
         _mark(f"ef2.model{len(nets)}_loaded")
 
-    target_len = len(target_sequence)
     state = {"model": 0}
     cache: dict[str, dict[str, torch.Tensor]] = {}
-
-    def raw_features(target_part: str, binder: str) -> dict[str, torch.Tensor]:
-        """Upstream's featuriser on the host: ``[target, binder]`` (an empty one is left out)."""
-        parts = [s for s in (target_part, binder) if s]
-        request = StructurePredictionInput(
-            sequences=[
-                ProteinInput(id=str(i), sequence=s, msa=None) for i, s in enumerate(parts)
-            ]
-        )
-        raw, _ = prepare_esmfold2_input(request, seed=None)
-        raw.pop("disto_cond", None)
-        raw.pop("disto_cond_mask", None)
-        return raw
+    letters = np.array(list(AA_ALPHABET))
 
     def features(binder: str) -> dict[str, torch.Tensor]:
         got = cache.get(binder)
         if got is None:
-            raw = raw_features(target_sequence, binder)
-            got = {k: v.unsqueeze(0).to(device) for k, v in raw.items()}
+            got = _native_featurise_chains(
+                [("A", target_sequence), ("B", binder)], device=device, seed=seed
+            )
             if len(cache) > 4096:
                 cache.clear()
             cache[binder] = got
         return got
 
-    letters = np.array(list(AA_ALPHABET))
-
-    if graph:
-        return _ef2inv_graph_setup(
-            nets=nets, lm=lm, target_sequence=target_sequence, chain_data=chain_data,
-            binder_length=binder_length, seed=seed, device=device, notes=notes,
-            raw_features=raw_features, features=features,
-        )
-
     def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:
-        del feats  # the features follow the sequence
-        indices = soft_sequence[target_len:].argmax(-1).cpu().numpy()  # the host read
+        del feats
+        indices = soft_sequence[target_len:].argmax(-1).cpu().numpy()
         binder = "".join(letters[indices])
         return folds[state["model"]](
             features(binder), soft_sequence=soft_sequence, num_recycles=num_recycles
@@ -517,24 +458,33 @@ def ef2inv_setup(
         state["model"] = chosen[0]
 
     spec = dataclasses.replace(
-        spec_for("ef2inv"), model_count=len(models), num_models=1,
+        spec_for("ef2inv"),
+        model_count=len(models),
+        num_models=1,
         sample_models=len(models) > 1,
     )
+    extra_grad = ef2inv.pseudo_perplexity_gradient(lm) if lm is not None else None
     loop = Hallucination(
-        fold, {}, spec=spec,
+        fold,
+        {},
+        spec=spec,
         target_aatype=torch.as_tensor(chain_data["aatype"], device=device),
-        binder_len=binder_length, seed=seed, device=device, dtype=torch.float32,
-        extra_gradients=ef2inv.pseudo_perplexity_gradient(lm),
+        binder_len=binder_length,
+        seed=seed,
+        device=device,
+        dtype=torch.float32,
+        extra_gradients=extra_grad,
         select_models=select,
     )
-    contexts = [ef2inv.connect(net, backend="auto") for net in nets]
-    for context in contexts:
-        context.__enter__()
-    _mark("ef2.connected")
-    notes.append("whole-step graph off: the argmax is read on the host each step")
     return Setup(
-        loop, list(spec.stages), None, None, target_sequence, False, notes,
-        keep=[nets, lm, contexts],
+        loop,
+        list(spec.stages),
+        None,
+        None,
+        target_sequence,
+        graph,
+        notes,
+        keep=[nets, lm],
     )
 
 

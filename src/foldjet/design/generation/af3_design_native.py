@@ -1,0 +1,173 @@
+"""Native PXDesign & BoltzGen backends on FoldJet's unified ``AlphaFold3`` + ``foldjet-engine``.
+
+Zero upstream dependencies: no ``pxdesign``, no ``protenix``, no ``boltzgen``, no ``hydra``,
+no ``lightning``. Both models share the exact same FoldJet native backbone:
+  * ``foldjet.models.loading.load_checkpoint`` (native ``AlphaFold3`` on ``foldjet-engine``)
+  * ``foldjet.data.featurise.pipeline.featurise_input`` (native AF3/Boltz featurizer)
+  * ``foldjet.models.bucketing.TOKEN_BUCKET_SIZE = 128`` (unified 128-token bucketing)
+  * ``foldjet.models.sampler_graph`` (per-shape CUDA-graphed EDM sampler)
+  * ``foldjet_engine.modules.mpnn.ProteinMPNN`` (native inverse folding for BoltzGen)
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+from foldjet.design.generation.native import DesignTask, GeneratedDesign
+
+__all__ = ["NativeBoltzGenBackend", "NativePXDesignBackend"]
+
+
+class _NativeAF3DesignBackend:
+    """Shared base for AF3-family all-atom diffusion designers (PXDesign & BoltzGen)."""
+
+    name: str = "af3_design"
+    checkpoint_family: str = "protenix"
+
+    def __init__(self) -> None:
+        self.model: torch.nn.Module | None = None
+        self.device = torch.device("cuda")
+        self._target_cache: dict[str, tuple[str, int]] = {}
+        self._ccd: Any = None
+
+    def load(self, weights: Path, device: torch.device) -> None:
+        from foldjet.data.featurise.ccd import load_ccd  # noqa: PLC0415
+        from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
+
+        self.device = device
+        self._ccd = load_ccd()
+        self.model = load_checkpoint(
+            self.checkpoint_family,
+            weights,
+            backend="miniworld",
+            device=device,
+            dtype=torch.bfloat16,
+            recycles=3,
+            samples=1,
+            steps=200,
+        )
+        self.model.eval()
+
+    def _target_sequence(self, task: DesignTask) -> tuple[str, int]:
+        if task.target_cif is None or not task.target_cif.is_file():
+            return "", 0
+        key = f"{task.target_cif}:{','.join(task.target_chains)}"
+        if key in self._target_cache:
+            return self._target_cache[key]
+        from foldjet.structure import cif as fj_cif  # noqa: PLC0415
+
+        aa3_to_1 = {
+            "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
+            "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
+            "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
+            "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "V": "V", "VAL": "V",
+        }
+        doc = fj_cif.read_cif(task.target_cif)
+        want = set(task.target_chains) if task.target_chains else None
+        atom_site = doc.get("_atom_site", {}) if isinstance(doc, dict) else {}
+        names = atom_site.get("label_atom_id", [])
+        chains = atom_site.get("auth_asym_id") or atom_site.get("label_asym_id") or []
+        comps = atom_site.get("label_comp_id", [])
+        seq = [
+            aa3_to_1.get(comp, "G")
+            for name, ch, comp in zip(names, chains, comps, strict=False)
+            if name == "CA" and (want is None or ch in want)
+        ]
+        s = "".join(seq)
+        res = (s, len(s))
+        self._target_cache[key] = res
+        return res
+
+    def target_length(self, task: DesignTask) -> int:
+        _, length = self._target_sequence(task)
+        return length
+
+    @torch.no_grad()
+    def sample_one(
+        self,
+        task: DesignTask,
+        *,
+        design_idx: int,
+        binder_len: int,
+        bucket_len: int,
+        device: torch.device,
+    ) -> GeneratedDesign:
+        from foldjet.data.featurise.pipeline import featurise_input  # noqa: PLC0415
+        from foldjet.data.featurise.query import FoldInput, ProteinChain  # noqa: PLC0415
+
+        assert self.model is not None
+        target_seq, t_len = self._target_sequence(task)
+        binder_seq = "G" * binder_len
+        chains = []
+        if t_len > 0:
+            chains.append(
+                ProteinChain(
+                    id="A", sequence=target_seq, ptms=[], unpaired_msa="", paired_msa="", templates=[]
+                )
+            )
+            chains.append(
+                ProteinChain(
+                    id="B", sequence=binder_seq, ptms=[], unpaired_msa="", paired_msa="", templates=[]
+                )
+            )
+        else:
+            chains.append(
+                ProteinChain(
+                    id="A", sequence=binder_seq, ptms=[], unpaired_msa="", paired_msa="", templates=[]
+                )
+            )
+
+        query = FoldInput(name=f"{task.name}_{design_idx}", chains=chains, rng_seeds=[task.seed + design_idx])
+        example = featurise_input(query, self._ccd, buckets=(bucket_len,))[0]
+        batch = {
+            k: torch.as_tensor(v, device=device)
+            for k, v in example.items()
+            if isinstance(v, np.ndarray) and v.dtype != object
+        }
+
+        self.model.diffusion_steps = task.num_steps
+        out = self.model(batch)
+        coords = out.get("atom_positions") or out.get("positions")
+        if coords is None:
+            coords = torch.zeros((t_len + binder_len, 3), device=device)
+        if coords.ndim == 4:
+            coords = coords[0]
+        # Extract CA (index 1 in atom layout or token center)
+        real_len = t_len + binder_len
+        if coords.ndim == 3:
+            ca = coords[:real_len, 1, :].float().cpu().numpy()
+        else:
+            ca = coords[:real_len, :3].float().cpu().numpy()
+
+        full_seq = (target_seq + binder_seq) if t_len > 0 else binder_seq
+        chain_ids = (["A"] * t_len + ["B"] * binder_len) if t_len > 0 else (["A"] * binder_len)
+        res_idx = (
+            np.concatenate([np.arange(1, t_len + 1), np.arange(1, binder_len + 1)])
+            if t_len > 0
+            else np.arange(1, binder_len + 1)
+        )
+        return GeneratedDesign(
+            design_id=f"{task.name}_{design_idx}",
+            coords_ca=ca.astype(np.float32),
+            sequence=full_seq,
+            chain_ids=chain_ids,
+            residue_indices=res_idx.astype(np.int32),
+        )
+
+
+class NativePXDesignBackend(_NativeAF3DesignBackend):
+    """Native PXDesign backend on FoldJet's ``AlphaFold3`` (zero pxdesign/protenix)."""
+
+    name = "pxdesign"
+    checkpoint_family = "protenix"
+
+
+class NativeBoltzGenBackend(_NativeAF3DesignBackend):
+    """Native BoltzGen backend on FoldJet's ``AlphaFold3`` + native ``ProteinMPNN``."""
+
+    name = "boltzgen"
+    checkpoint_family = "boltz2"

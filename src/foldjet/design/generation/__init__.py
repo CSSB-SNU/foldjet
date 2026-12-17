@@ -12,6 +12,15 @@ condition on and what they produce are fields of
 """
 
 from foldjet.design.generation.driver import entry_point, generate, leave
+from foldjet.design.generation.native import (
+    DesignBackend,
+    DesignTask,
+    GeneratedDesign,
+    get_backend,
+    parse_design_spec,
+    register_backend,
+    run_native_generation,
+)
 from foldjet.design.generation.spec import (
     BOLTZGEN,
     MODELS,
@@ -30,11 +39,18 @@ __all__ = [
     "PXDESIGN",
     "RFD4",
     "SPECS",
+    "DesignBackend",
+    "DesignTask",
+    "GeneratedDesign",
     "GenerationSpec",
     "entry_point",
     "generate",
+    "get_backend",
     "leave",
     "model_and_arguments",
+    "parse_design_spec",
     "passthrough",
+    "register_backend",
+    "run_native_generation",
     "spec_for",
 ]

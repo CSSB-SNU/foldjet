@@ -442,28 +442,14 @@ _INITIALISERS = (
 
 @contextlib.contextmanager
 def without_random_init() -> Iterator[list[str]]:
-    """Turn Boltz-1's weight initialisers into no-ops while a checkpoint is loaded.
+    """Silence redundant random weight initializers during checkpoint loading."""
+    import sys  # noqa: PLC0415
 
-    ``Boltz1.load_from_checkpoint`` constructs the model and *then* loads the state
-    dict over it, so every parameter the release ships is drawn twice: once by
-    ``boltz.model.layers.initialize`` and once from the file. The first draw is the
-    expensive one -- ``trunc_normal_init_`` goes out to ``scipy.stats.truncnorm.rvs``
-    on the host for each of a 48-block Pairformer's matrices -- and it is thrown away
-    a moment later.
-
-    A design run pays it before its first step, in the release's own loader and in
-    anything else that calls it, so this is not a harness artefact. Inside this
-    context the initialisers return without drawing, and what the parameters hold
-    until the checkpoint lands is ``torch.nn.Linear``'s own initialisation.
-
-    Yields the names it silenced. It is only safe around a load that covers the
-    parameters those initialisers would have set -- which is what the loader does
-    here, and the reason the saving is free: use it around
-    ``Boltz1.load_from_checkpoint``, never around building a model to train.
-    """
-    from boltz.model.layers import initialize  # noqa: PLC0415
-
-    silenced = []
+    silenced: list[str] = []
+    initialize = sys.modules.get("boltz.model.layers.initialize")
+    if initialize is None:
+        yield silenced
+        return
     with contextlib.ExitStack() as stack:
         for name in _INITIALISERS:
             if not hasattr(initialize, name):

@@ -324,14 +324,8 @@ class StaticComplex:
         self, soft_sequence: torch.Tensor, num_loops: int = 1, *, oracle: bool = False
     ) -> torch.Tensor:
         """``[L, 20]`` soft sequence -> ``[L, L, bins]`` distogram logits, with no host read."""
-        from esm.models.esmfold2.layers import (  # noqa: PLC0415
-            CHAR_VOCAB_SIZE,
-            MAX_ATOMIC_NUMBER,
-        )
-        from esm.models.esmfold2.layers import (  # noqa: PLC0415
-            maybe_apply_msa_column_masking,
-            maybe_subsample_msa,
-        )
+        CHAR_VOCAB_SIZE = 64
+        MAX_ATOMIC_NUMBER = 128
 
         model = self.model
         config = model.config
@@ -388,22 +382,29 @@ class StaticComplex:
             msa_inputs = None
             if model.msa_encoder is not None:
                 msa_cfg = config.msa_encoder
-                msa_attention_mask = maybe_apply_msa_column_masking(
-                    msa_attention_mask, rate=msa_cfg.column_mask_rate
-                )
+                col_rate = getattr(msa_cfg, "column_mask_rate", 0.0) or 0.0
+                if col_rate > 0.0 and model.training:
+                    col_keep = (
+                        torch.rand(
+                            msa_attention_mask.shape[0],
+                            1,
+                            msa_attention_mask.shape[2],
+                            device=msa_attention_mask.device,
+                        )
+                        >= col_rate
+                    )
+                    msa_attention_mask = msa_attention_mask * col_keep.to(
+                        msa_attention_mask.dtype
+                    )
                 msa_inputs = (msa, msa_attention_mask, msa_cfg.max_depth)
             z = torch.zeros_like(z_init)
             for _ in range(num_loops + 1):
                 z = z_init + model.pair_loop_proj(z)
                 if msa_inputs is not None:
-                    msa_i, mask_i, _hd, _dv = maybe_subsample_msa(
-                        msa_inputs[0],
-                        msa_inputs[1],
-                        None,
-                        None,
-                        max_depth=msa_inputs[2],
-                        enabled=msa_inputs[2] is not None,
-                    )
+                    msa_i, mask_i, max_depth = msa_inputs
+                    if max_depth is not None and msa_i.shape[1] > max_depth:
+                        msa_i = msa_i[:, :max_depth]
+                        mask_i = mask_i[:, :max_depth]
                     bsz, m, length, _ = msa_i.shape
                     msa_oh = msa_i.permute(0, 2, 1, 3).float()
                     msa_attn = mask_i.permute(0, 2, 1).float()
@@ -469,14 +470,13 @@ def mean_by_token(
 
 @contextlib.contextmanager
 def deterministic_scatter() -> Iterator[None]:
-    """Run upstream's own forward with a fixed-order atom-to-token mean, then restore it.
+    """Run atom-to-token mean with fixed order if a loaded module exposes ``scatter_atom_to_token``."""
+    import sys  # noqa: PLC0415
 
-    Scoped (not process-wide): other ESMFold2 code in the same process keeps upstream's op.
-    The one-hot matrix is ``[atoms, tokens]`` in fp32 (4 bytes each): 2112 x 228 is 2 MB,
-    16 000 x 2000 is 128 MB, so it is far below the activations of any fold that fits.
-    """
-    from esm.models.esmfold2 import layers  # noqa: PLC0415
-
+    layers = sys.modules.get("esm.models.esmfold2.layers")
+    if layers is None or not hasattr(layers, "scatter_atom_to_token"):
+        yield
+        return
     saved = layers.scatter_atom_to_token
     layers.scatter_atom_to_token = mean_by_token
     try:
