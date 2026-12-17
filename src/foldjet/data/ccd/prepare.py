@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
+import urllib.error
 from pathlib import Path
 
 from foldjet.data.ccd import prebuilt
@@ -51,6 +53,23 @@ def download_components(cache: Path) -> Path:
     return _fetch(artifact, cache, _say)
 
 
+#: Tries of the 91 MB prebuilt download before the 490 MB download and local build.
+PREBUILT_ATTEMPTS = 3
+
+
+def _fetch_prebuilt(cache: Path) -> Path:
+    """Fetch the prebuilt archive; a dropped connection is tried again (it resumes)."""
+    for attempt in range(1, PREBUILT_ATTEMPTS):
+        try:
+            return prebuilt.fetch(cache, _say)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+            _say(f"Download interrupted ({error}); trying again")
+            time.sleep(2 * attempt)
+    return prebuilt.fetch(cache, _say)
+
+
 def _install_prebuilt(cache: Path, out: Path) -> bool:
     """Install the pinned prebuilt database; False when it has to be built instead."""
     if not prebuilt.published():
@@ -58,7 +77,7 @@ def _install_prebuilt(cache: Path, out: Path) -> bool:
     import zstandard
 
     try:
-        archive = prebuilt.fetch(cache, _say)
+        archive = _fetch_prebuilt(cache)
         with spinner("Installing the CCD database"):
             prebuilt.install(archive, out)
     except (OSError, RuntimeError, ValueError, zstandard.ZstdError) as error:
