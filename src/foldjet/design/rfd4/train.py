@@ -69,7 +69,7 @@ _METADATA = ("extra_info", "task", "specification", "metrics_tags")
 _PASSIVE_CALLBACKS = ("LightningTimingCallback", "SkipNanGradCallback", "TLossMonitoringCallback")
 
 #: optimizer steps the host may be ahead of the GPU (bounds the batches held)
-_AHEAD = 2
+_AHEAD = 4
 
 #: bytes per all-reduce of the gradient average (one bucket per dtype run)
 _BUCKET = 256 << 20

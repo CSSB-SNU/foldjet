@@ -837,14 +837,15 @@ class Hallucination:
         plddt = self.binder_plddt(state["output"]).cpu().numpy()
         for _ in range(stage.iters):
             models = self.model_numbers()
-            tries = [
-                self.predict(
-                    torch.as_tensor(self.mutate(index.cpu().numpy(), plddt)),
-                    models=models,
-                )
+            index_np = index.cpu().numpy()
+            candidates = [
+                torch.as_tensor(self.mutate(index_np, plddt), device=self.params.device)
                 for _ in range(stage.tries)
             ]
-            state = min(tries, key=lambda t: float(t["total"]))
+            tries = [self.predict(cand, models=models) for cand in candidates]
+            totals = torch.stack([t["total"].detach() for t in tries]).cpu().tolist()
+            best_i = min(range(len(totals)), key=totals.__getitem__)
+            state = tries[best_i]
             index = state["index"].to(self.params.device)
             self.params = state["params"]
             self.record(

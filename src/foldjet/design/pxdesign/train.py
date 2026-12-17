@@ -495,7 +495,7 @@ class GraphedMicroStep:
             side = torch.cuda.Stream()
             side.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(side):
-                for _ in range(3):
+                for _ in range(1 if self.captures else 3):
                     self.run(static_f, static_l, use_conditioning)["loss"].backward()
             torch.cuda.current_stream().wait_stream(side)
             # the gradients are the caller's fixed buffers (accumulated into in place, zeroed by the optimizer step)
@@ -528,11 +528,20 @@ def _to_device(x: Any, _side: torch.cuda.Stream | None = None) -> Any:  # noqa: 
     return x
 
 
+def _prepare_and_to_device(item: Any) -> Any:
+    if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], dict):
+        f, lbl = item
+        if "distogram_rep_atom_mask" in f and "distogram_rep_index" not in f:
+            f = with_rep_index(f)  # compute nonzero on CPU before H2D to avoid GPU sync
+        return (_to_device(f), _to_device(lbl))
+    return _to_device(item)
+
+
 def GpuPrefetch(source: Iterable[tuple[dict, dict]]) -> Iterator[tuple[dict, dict]]:  # noqa: N802
     """Prefetch and H2D-transfer ``(features, label)`` via shared :class:`SideStreamPrefetch`."""
     from foldjet.design import dataloader as _dl
 
-    return iter(_dl.SideStreamPrefetch(source, _to_device, maxsize=2))
+    return iter(_dl.SideStreamPrefetch(source, _prepare_and_to_device, maxsize=4))
 
 
 def train(
@@ -554,7 +563,7 @@ def train(
     if checkpoint is not None:
         load_released(model, checkpoint)
     params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.Adam(params, lr=cfg.lr, betas=cfg.betas)
+    optimizer = torch.optim.Adam(params, lr=cfg.lr, betas=cfg.betas, fused=True)
     ema = Ema(params, cfg.ema_decay)
     losses, noise = Losses(cfg), Noise(cfg)
     drop_rng = seeds.numpy_rng(cfg.seed, "condition-drop")

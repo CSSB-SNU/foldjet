@@ -340,7 +340,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
     def runner_of(model) -> rfd4.TrainStepRunner:  # noqa: ANN001
         runner = model.__dict__.get("_foldjet_step")
         if runner is None:
-            graphs = 8 if graph else 0
+            graphs = 24 if graph else 0
             if graphs and model.cfg_ae.loss.struct.get("atom_permutation", False):
                 warnings.warn(
                     "loss.struct.atom_permutation searches permutations on the host: "
@@ -376,7 +376,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         clip = self.cfg_ae.opt.get("gradient_clip_val", 1.0)
         optimizer_graph = (
             rfd4_train._optimizer_graph(self, optimizers, clip)
-            if graph and accumulation == 1
+            if graph
             else None
         )
         kl = self.cfg_ae.loss.kl
