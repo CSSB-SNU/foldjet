@@ -78,12 +78,14 @@ def is_native(path: Path) -> bool:
 
 
 # ------------------------------------------------------------------------------ loading
-def read(path: Path) -> dict[str, Any]:
+def read(path: Path, *, mmap: bool = False) -> dict[str, Any]:
     """Return the checked contents of a miniworld-format file.
 
-    Read with ``weights_only``; format tag and version verified.
+    Read with ``weights_only``; format tag and version verified. ``mmap`` maps the
+    tensors from the file instead of reading them into new memory (for a caller that
+    only copies them out).
     """
-    blob = torch.load(path, map_location="cpu", weights_only=True)
+    blob = torch.load(path, map_location="cpu", weights_only=True, mmap=mmap)
     if not isinstance(blob, dict) or blob.get("format") != FORMAT:
         message = (
             f"{path} is not a miniworld-format checkpoint (format tag "
@@ -104,7 +106,9 @@ def load_into(model: nn.Module, path: Path, *, family: str) -> dict[str, Any]:
 
     fp32 parameters; the Fourier buffers are registered.
     """
-    blob = read(path)
+    # mapped: load_state_dict copies every tensor into the model, so reading the file
+    # into memory first would only add a second pass over the weights
+    blob = read(path, mmap=True)
     if blob["family"] != family:
         message = f"{path} holds family {blob['family']!r}, the model is {family!r}"
         raise ValueError(message)

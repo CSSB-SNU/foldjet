@@ -147,11 +147,17 @@ def _older(a: str, b: str) -> bool:
     return parse(a) < parse(b)
 
 
-def detect() -> Report:
-    """Inspect torch, the driver and every visible GPU (imports torch)."""
+def detect(*, driver_info: bool = True) -> Report:
+    """Inspect torch, the driver and every visible GPU (imports torch).
+
+    ``driver_info=False`` asks nvidia-smi (a subprocess, ~0.3 s) only when torch
+    reaches no GPU, which is when the driver version is needed for the message.
+    """
     import torch  # noqa: PLC0415 - `foldjet models` and help stay torch-free
 
-    driver, driver_cuda = _nvidia_smi()
+    driver = driver_cuda = None
+    if driver_info or torch.version.cuda is None or not torch.cuda.is_available():
+        driver, driver_cuda = _nvidia_smi()
     built = torch.version.cuda
     gpus: list[Gpu] = []
     problem = None

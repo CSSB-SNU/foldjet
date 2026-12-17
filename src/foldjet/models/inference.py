@@ -130,7 +130,7 @@ def check_gpu(device: str | None) -> str | None:
     """
     from foldjet.gpu import detect, warn_if_untested
 
-    report = detect()
+    report = detect(driver_info=False)
     if report.problem:
         raise click.ClickException(report.problem)
     if device is None:
