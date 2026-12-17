@@ -1522,6 +1522,26 @@ def deferred_lora() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def _fast_ckpt_load() -> Iterator[None]:
+    """Use ``mmap=True`` for file-based ``torch.load`` calls during generation startup."""
+    orig_load = torch.load
+
+    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
+            try:
+                return orig_load(f, *args, mmap=True, **kwargs)
+            except Exception:  # noqa: BLE001
+                pass
+        return orig_load(f, *args, **kwargs)
+
+    torch.load = fast_load
+    try:
+        yield
+    finally:
+        torch.load = orig_load
+
+
+@contextlib.contextmanager
 def generation_context(
     *,
     weights: Path,
@@ -1553,6 +1573,7 @@ def generation_context(
         else contextlib.nullcontext([])
     )
     with (
+        _fast_ckpt_load(),
         contextlib.nullcontext() if draw else undrawn_weights(),
         unpinned_batches() if engine and graph else contextlib.nullcontext(),
         trunk as runners,

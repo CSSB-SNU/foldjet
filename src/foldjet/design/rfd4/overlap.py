@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 __all__ = ["BACKLOG", "Pending", "overlapped_host_work"]
 
 #: Designs whose host work may be outstanding before the next one waits.
-BACKLOG = 4
+BACKLOG = 16
 
 
 #: What ``_process_single_sample_to_atom_array`` returns. Every other key of a result is

@@ -2595,6 +2595,8 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
         cls.on_predict_epoch_end = on_predict_epoch_end
 
     patch(released.DesignWriter)
+    if hasattr(released, "FoldingWriter"):
+        patch(released.FoldingWriter)
     try:
         yield
     finally:
