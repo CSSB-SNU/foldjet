@@ -82,6 +82,8 @@ the shapes the kernels lacked), and 3.4-4.6x (OpenDDE-v2, n <= 2) / 3.7-14x (Mol
 out of memory from n = 4 (OpenDDE-v2) or n = 8 (Mol-1). The cold times of the `v104` and `pytorch` arms include their Triton / inductor
 compiles (e.g. 178 s for Mol-1 n = 2 on `v104`).
 
+**Re-measured on the published engine** (2026-12-17, foldjet-engine 1.0.5 from PyPI in a clean virtual environment, FoldJet merged tree, H100 node02, `engine.unsupported: error`, same protocol, 3 warm repeats, fresh `FOLDJET_HOME`): OpenDDE-v2 0.66 / 4.74 / 19.2 s and Mol-1 0.43 / 2.49 / 9.29 s for n = 1 / 4 / 8 (cold 18 / 21 / 33 s and 19 / 17 / 27 s). They agree with the `cuda` columns above within 2 %; no cell changed beyond run-to-run spread, so the table stays. A 3PTB fold under the same strict setting (every call served by `cuda`, 0 refusals, 0 Triton calls) reproduces the rows above: OpenDDE-v2 ranking 0.973, mean pLDDT 96.4; Mol-1 ranking 0.127, mean pLDDT 68.5 (the release itself gives 70.4 at its default precision).
+
 CLI walls on H100 (strict engine, `--no-cuda-graph`, 1 sample, a fresh process each, whole command including load): OpenDDE-v2 1UBQ 18 s,
 3PTB 17 s; Mol-1 3PTB 20 s (1UBQ 185 s: the first run JIT-compiled `opm_x_sm90`, see below). `foldjet fold-batch` (two inputs, two trunk seeds
 each) and `ff.load_model` + `model(...)` ran on both models.
