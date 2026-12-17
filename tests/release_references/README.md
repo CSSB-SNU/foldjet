@@ -48,7 +48,8 @@ seed cannot represent it.
 | `rosettafold3` | RosettaCommons foundry `rf3 fold` |
 | `intellifold2` | IntelliFold `runner/intellifold_inference.py --model v2` |
 | `opendde` | OpenDDE `runner/batch_inference.py pred -n opendde_v1` |
-| `mol1` | Mol-1 (`molence/Mol-1` `442a4df`) `mol.runner.batch_inference` (base model `mol-1-base.pt`; 5i28 and 3ptb only) |
+| `opendde-v2` | OpenDDE 2.0.0 (`aurekaresearch/OpenDDE` `bc9ebfa`) `runner/batch_inference.py pred -n opendde_v2` with `opendde_v2.pt`, fp32 (`5i28`, `3ptb`, `1a1k`, `5i28-msa`; needs Python >= 3.12, torch >= 2.12) |
+| `mol1` | Mol-1 (`molence/Mol-1` `442a4df`) `mol.runner.batch_inference` (base model `mol-1-base.pt`; 5i28, 3ptb, 1a1k (seeds 0-5) and 5i28-msa; the release at its default bf16 on 1a1k was run once, outside this tree: mean pLDDT 64.6 against 79.1 at fp32) |
 | `esmfold2` | `transformers.ESMFold2Model` + `esm.models.esmfold2` |
 
 The exact commands are `tools/references/run_release.sh`. To regenerate
