@@ -7,8 +7,7 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 - Weights, two ways. `boltz2`, `chai1`, `esmfold2`, `esmfold2-fast`, `intellifold2`, `protenix1` and `rosettafold3` download
   automatically as before, but FoldJet now fetches its converted copy of the release from Hugging Face
   ([PSK1123/foldjet-weights](https://huggingface.co/PSK1123/foldjet-weights), checked by SHA-256): nothing is converted on your
-  machine. Chai-1's ESM2 and ESM-C 6B still come from their publishers. (Until the hosted revision is published, the previous
-  download-and-convert path is used.)
+  machine. Chai-1's ESM2 and ESM-C 6B still come from their publishers.
 - `af3`, `opendde`, `openfold3`, `openfold3-preview2` and `protenix2` are no longer downloaded by FoldJet. Get the official file
   yourself and run `foldjet weights register <model> <file>`: the file is identified by SHA-256, converted once and left
   untouched. `foldjet fold <model>` (and `fold-batch`, `foldjet.load_model`, `foldjet.predict`) without registered weights stops
