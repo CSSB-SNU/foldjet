@@ -6,7 +6,7 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 
 - New models: **OpenDDE-v2** (`opendde-v2`: OpenDDE 2.0.0, 512 channels, with the distance-constraint embedder) and **Mol-1** (`mol1`:
   Molence Bio, the Protenix v2 graph with a PairMixer trunk). Both work through every entry point (`foldjet fold`, `fold-batch`,
-  `foldjet weights`, the Python API) and are checked against their releases' own code ([validation](docs/validation/README.md)).
+  `foldjet weights`, the Python API) and are checked against their releases' own code ([validation](docs/validation/newmodels.md); [record](docs/records/opendde-v2-mol1-official-20261217.md)).
   Weight terms: the OpenDDE-v2 weights are under the OpenDDE-v2 Community License (running the model as a service for third parties
   needs notice to Aureka), Mol-1's weights terms are not stated by its authors ([LICENSES.md](docs/guides/LICENSES.md)). Both run on
   foldjet-engine CUDA kernels on H100 with no Triton launches; this needs the kernels added after foldjet-engine 1.0.4 (until that
@@ -16,6 +16,11 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 - Mol-1 runs its trunk single-track Transitions on fp32 activations (one outlier channel makes bf16 rounding move the fold by up to
   13 pLDDT).
 - Batch scheduling cost rows for `opendde-v2` and `mol1`.
+- `distance_constraint` input for OpenDDE-v2 (YAML block with `pair` and `site` entries; chains by index in `chain_letters`, residues by
+  number): [INPUTS-AND-OUTPUTS](docs/guides/INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only). Every other model refuses it.
+  Not included: OpenDDE's TFG sampler guidance and the design checkpoint `opendde_v2_co.pt`.
+- Mol-1 at bf16 loses about 15 pLDDT points on DNA complexes, as the release does at its default precision (64.6 against 79.1 at
+  fp32 on 1A1K); set `precision: fp32` for DNA / RNA inputs ([validation](docs/validation/newmodels.md)).
 
 ## [0.2.1] - 2026-12-17
 

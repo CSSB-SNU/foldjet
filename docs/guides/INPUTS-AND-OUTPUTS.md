@@ -87,6 +87,31 @@ Large collections can be kept in MiniWorld MSA / template LMDBs instead of files
 templates come only from a template LMDB in that format, and FoldJet ships no tool that builds one: outside the MiniWorld data
 pipeline a fold runs without templates. Format, key rules and which models read which inputs: [MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
 
+## Distance constraints (`opendde-v2` only)
+
+`opendde-v2` was trained with a distance-constraint embedder; every other model refuses the key. A `distance_constraint` block in
+the YAML spec gives it two kinds of entries. Chains are named by their **index** in `chain_letters` (0-based); `positions` are
+1-based residue numbers inside the chain, and no `positions` selects the whole chain.
+
+```yaml
+distance_constraint:
+  pair:                          # every left token within [min_distance, max_distance] A of every right token
+    - left:  [{chain: 0, positions: [10, 11]}]
+      right: [{chain: 1}]
+      min_distance: 0.0          # optional
+      max_distance: 8.0
+  site:                          # every site token within max_distance A of its nearest source token (a pocket / epitope hint)
+    - source: [{chain: 1}]
+      site:   [{chain: 0, positions: [69]}]
+      max_distance: 8.0
+```
+
+`max_distance` is in (0, 32] A and `min_distance` in [0, 32] A (the embedder reads distances divided by 32 A); overlapping entries
+on one pair intersect, a pair of a token with itself is refused, and a site token and its source must be different tokens. The
+constraint conditions the trunk: the output follows it only as far as the model learned to, so check the distance in the result.
+The format is FoldJet's own (it is not OpenDDE's JSON); the five embedder channels are described in
+[MODEL-INTEGRATION.md](MODEL-INTEGRATION.md#opendde-v2).
+
 ## Running
 
 ```bash
@@ -120,7 +145,11 @@ the rename to foldjet-engine 1.0.0):
 | `esmfold2`, `esmfold2-fast` | 3,200 | 38 GiB | 3,200 | not measured |
 | `chai1` | 2,816 | 45 GiB | 2,688 | 1,408 |
 | `opendde` | 2,432 | 52 GiB | 2,176 | 896 |
+| `opendde-v2` | 2,432 | 62 GiB | not measured | not measured |
+| `mol1` | 2,560 | 48 GiB | not measured | not measured |
 | `intellifold2` | 2,304 | 58 GiB | 2,176 | 1,152 |
+
+`opendde-v2` and `mol1` (added 2026-12-17) were measured differently: n identical 5I28 chains with the real MSA and 4 templates, 5 samples, engine `newshapes` kernels (foldjet-engine 1.0.5; the 1.0.4 wheel fits fewer tokens, [record](../records/opendde-v2-mol1-official-20261217.md)); their peak is the allocated (not reserved) bytes at 2,048 tokens.
 
 Up to 896 tokens every measured model fitted on the 32 GB card. Out of memory: fewer samples per call (`--samples`), a shallower MSA
 (`--msa-depth`), confidence samples one at a time (`execution.confidence_sample_chunk: 1`, [CONFIG.md](CONFIG.md)), or a larger

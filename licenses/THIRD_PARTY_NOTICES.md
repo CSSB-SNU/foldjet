@@ -100,7 +100,7 @@ read from the Apache-2.0 code at revision `bc9ebfa96f775b882e401cec708200b11ecb9
 `src/foldjet/models/checkpoints/provenance/opendde-v2/UPSTREAM-LICENSE`), Copyright 2026 Aureka AI Research and 2024 ByteDance.
 Files: the `opendde_v2` path of `src/foldjet/models/checkpoints/converters/opendde.py` and the `OPENDDE_V2` row of
 `src/foldjet/modules/dense/spec.py`; the distance-constraint embedder in `src/foldjet/models/architectures/af3.py` (FoldJet's own
-code) reproduces OpenDDE's `ConstraintEmbedder` (one no-bias projection into z_init). No file of the OpenDDE package is copied.
+code) reproduces OpenDDE's `ConstraintEmbedder` (one no-bias projection into z_init). The input front end `src/foldjet/data/features/distance_constraint.py` (YAML block to the five embedder channels) is FoldJet's own code written from the channel definition, not from OpenDDE's featuriser. No file of the OpenDDE package is copied.
 The **v2 weights are not Apache-2.0**: they are under the OpenDDE-v2 Community License of Aureka
 Biotechnologies, Inc. (copy: `src/foldjet/models/checkpoints/provenance/opendde-v2/LICENSE-OpenDDE-v2.md`), which among other
 terms requires prior notice to or a written agreement with Aureka before the model is run as an External Model Service for
