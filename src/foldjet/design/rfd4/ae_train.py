@@ -199,7 +199,10 @@ def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
     )
     _flush_group_logs(model)
     if packed.is_cuda:
-        host = torch.empty(packed.numel(), dtype=torch.float32, pin_memory=True)
+        host = model.__dict__.get("_foldjet_group_host")
+        if host is None or host.numel() != packed.numel():
+            host = torch.empty(packed.numel(), dtype=torch.float32, pin_memory=True)
+            model.__dict__["_foldjet_group_host"] = host
         host.copy_(packed, non_blocking=True)
         done = torch.cuda.Event()
         done.record()
@@ -272,7 +275,8 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
     mask, mean, log_scale = read["mask"], read["mean"], read["log_scale"]
     examples = batch["padding_mask"].shape[0]
     every = 5000
-    sampled = model.global_step % 50 == 0
+    has_logger = bool(getattr(model.trainer, "loggers", None))
+    sampled = has_logger and (model.global_step % 50 == 0)
     if sampled:
         for name, value in (("mean", mean), ("scale", torch.exp(log_scale)), ("z", read["z"])):
             model.log_tensor_statistics(
@@ -284,7 +288,7 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
             )
     _log_scalars(model, examples, read["losses"], loss, kl_weight)
     interval = model.trainer.log_every_n_steps
-    if interval > 0 and model.global_step % interval == 0:
+    if has_logger and interval > 0 and model.global_step % interval == 0:
         _log_groups(model, read["groups"], group_keys)
     per_component = None
     if sampled:
@@ -386,7 +390,12 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         inputs = batch
         if not self.cfg_ae.loss.struct.get("atom_permutation", False):
             inputs = {k: v for k, v in batch.items() if k not in rfd4_train._METADATA}
-        inputs = {**inputs, _KL: torch.full((), kl.weight * anneal, device=self.device)}
+        kl_buf = self.__dict__.get("_foldjet_kl_buf")
+        if kl_buf is None or kl_buf.device != self.device:
+            kl_buf = torch.empty((), device=self.device, dtype=torch.float32)
+            self.__dict__["_foldjet_kl_buf"] = kl_buf
+        kl_buf.fill_(kl.weight * anneal)
+        inputs = {**inputs, _KL: kl_buf}
         scaled, read = runner(inputs, clone=False)
         loss = scaled * accumulation
         call._call_callback_hooks(self.trainer, "on_before_backward", loss)

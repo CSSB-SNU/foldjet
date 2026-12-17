@@ -321,17 +321,22 @@ class GraphedStructure:
 
             if self._pool is None:
                 self._pool = torch.cuda.graph_pool_handle()
-            graphed = make_graphed(body, sample, pool=self._pool)
+            graphed = make_graphed(
+                body, sample, num_warmup_iters=1 if self.captures else 3, pool=self._pool
+            )
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
         for parameter in self.module.parameters():
             parameter.grad = None
         self.captures += 1
-        while len(self.entries) >= MAX_GRAPHS:
+        # All GraphedStructure graphs share self._pool (zero extra pool memory per bucket),
+        # so keep up to 16 atom-bucket graphs without triggering LRU eviction / shape-churn fallback.
+        cap = max(MAX_GRAPHS, 16)
+        while len(self.entries) >= cap:
             self.entries.pop(next(iter(self.entries)))  # least recently used first (replays re-insert below)
             self.evictions = getattr(self, "evictions", 0) + 1
-            __import__("gc").collect()  # a graph's private pool is freed with the graph, not with the dict entry
+            __import__("gc").collect()
             torch.cuda.empty_cache()
         if getattr(self, "evictions", 0) > get_config().design.boltzgen.max_evict:
             # shapes keep changing: every capture costs a pool and a few steps, so the graph is worth less than its memory
@@ -803,21 +808,34 @@ def _fast_boltz_norms() -> Iterator[None]:
     orig_grad = Boltz.gradient_norm
     orig_param = Boltz.parameter_norm
 
+    def _should_log_norms(self) -> bool:  # noqa: ANN001
+        trainer = getattr(self, "_trainer", None)
+        if trainer is None:
+            return True
+        if not getattr(trainer, "loggers", None):
+            return False
+        conn = getattr(trainer, "_logger_connector", None)
+        return True if conn is None else bool(conn.should_update_logs)
+
     def gradient_norm(self, module):  # noqa: ANN001, ANN202
+        if not _should_log_norms(self):
+            return torch.zeros((), device=self.device)
         grads = [
             p.grad.detach()
             for p in module.parameters()
             if p.requires_grad and p.grad is not None
         ]
         if not grads:
-            return torch.tensor(0.0, device=self.device)
+            return torch.zeros((), device=self.device)
         norms = torch._foreach_norm(grads)  # noqa: SLF001
         return torch.stack(norms).square().sum().sqrt()
 
     def parameter_norm(self, module):  # noqa: ANN001, ANN202
+        if not _should_log_norms(self):
+            return torch.zeros((), device=self.device)
         params = [p.detach() for p in module.parameters() if p.requires_grad]
         if not params:
-            return torch.tensor(0.0, device=self.device)
+            return torch.zeros((), device=self.device)
         norms = torch._foreach_norm(params)  # noqa: SLF001
         return torch.stack(norms).square().sum().sqrt()
 

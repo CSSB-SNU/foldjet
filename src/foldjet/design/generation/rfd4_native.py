@@ -325,8 +325,12 @@ class NativeRFD4Backend:
 
         nsteps = task.num_steps
         ts = torch.linspace(0.0, 1.0, nsteps + 1, device=device, dtype=torch.float32)
-        # RFD4 variable recycle schedule: 1..3 recycles, replaying the SAME 1 trunk graph!
-        recycle_depths = [1 if s < nsteps // 2 else 2 for s in range(nsteps)]
+        # Official RFD4 thinking_medium front-loaded schedule: 60 steps, 180 total trunk passes,
+        # replaying the SAME 1 captured RFD4Trunk CUDA graph in a loop!
+        if nsteps == 60:
+            recycle_depths = [6] * 5 + [5] * 10 + [4] * 5 + [3] * 10 + [2] * 20 + [1] * 10
+        else:
+            recycle_depths = [3 if s < nsteps // 2 else 2 for s in range(nsteps)]
 
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             for step in range(nsteps):
