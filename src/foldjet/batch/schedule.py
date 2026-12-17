@@ -189,6 +189,8 @@ FIT_A, FIT_B, FIT_FLOOR_S, FIT_RUNS = 9.19e-4, 1.566, 4.3, 5
 #: (2 targets in each of the 256 / 384 / 768 / 1152 token buckets; the second target of a bucket is warm): floor = the warm 256-bucket target,
 #: (a, b) = log-log fit of the warm targets >= 300 tokens. On 16 other FoldBench targets (129-364 tokens) the median estimate error is
 #: 1.04-1.27x (the AF3 fit alone: 1.8-3.9x, too low). Models not listed use the AF3 fit (rosettafold3: per-target times too uneven to fit).
+#: `mol1` and `opendde-v2` (2026-12-17, engine newshapes, 1 seed): the same ladder with ONE warm target per bucket (7uba 256, 7fu2 384, 8w4b 768, 8q1k 1154
+#: tokens), so (a, b) is a fit through three points and has not been checked on other targets.
 MODEL_COST: dict[str, tuple[float, float, float]] = {
     "af3": (3.52e-3, 1.161, 3.10),
     "boltz2": (4.50e-3, 1.154, 3.54),
@@ -196,6 +198,8 @@ MODEL_COST: dict[str, tuple[float, float, float]] = {
     "esmfold2": (1.39e-3, 1.281, 2.00),
     "intellifold2": (8.68e-5, 1.889, 3.32),
     "opendde": (1.07e-4, 1.861, 3.42),
+    "opendde-v2": (7.53e-5, 1.927, 3.55),
+    "mol1": (7.98e-6, 2.148, 1.74),
     "openfold3": (4.32e-3, 1.135, 2.77),
     "openfold3-preview2": (5.70e-3, 1.091, 3.19),
     "protenix1": (5.52e-3, 1.097, 2.77),
