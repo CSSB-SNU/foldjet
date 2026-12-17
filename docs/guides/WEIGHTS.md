@@ -23,7 +23,7 @@ registered models after `register`. Its licence is the OpenDDE-v2 Community Lice
 
 ## Quick start
 
-Downloading needs nothing beyond FoldJet itself: the [README's install](../../README.md#install) is enough, and so
+Downloading needs nothing beyond FoldJet itself: the [install page](INSTALL.md) is enough, and so
 is a pixi checkout's default environment (after `source tools/activate_env.sh`).
 
 ```bash

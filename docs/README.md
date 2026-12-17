@@ -1,12 +1,13 @@
 # Documentation
 
-Start with the [root README](../README.md) (install, predictors, quick start). Every file under `docs/` is listed below.
+Start with the [root README](../README.md) (speed, quick start, models). Every file under `docs/` is listed below.
 Pages marked *dated* record a measurement or decision of their date and are not re-checked against the current code.
 
 ## Using FoldJet
 
 | page | what |
 |---|---|
+| [guides/INSTALL.md](guides/INSTALL.md) | install, first fold, common options, Python and batch in one screen each |
 | [guides/INPUTS-AND-OUTPUTS.md](guides/INPUTS-AND-OUTPUTS.md) | **start here**: the CCD database, the input YAML and FASTA types, MSAs, every output file |
 | [guides/DESIGN.md](guides/DESIGN.md) | design models: ProteinMPNN / LigandMPNN sequence scoring, what is not connected |
 | [guides/WEIGHTS.md](guides/WEIGHTS.md) | downloading, converting and verifying weights for every model; language models; offline import |

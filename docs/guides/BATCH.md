@@ -26,7 +26,7 @@ It needs no GPU in the calling process: the model runs in one worker process per
 
 `INPUTS` / `inputs` are any mix of: a directory (its `*.fasta` / `*.fa` / `*.faa` / `*.fas`, `*.yaml`, `*.yml` and `*.json` files), a `.txt` list (one
 path per line, relative to the list; `#` comments), single input files. Every input is a FASTA file, a MiniWorld YAML spec or an AlphaFold 3
-JSON input, the same files `foldjet fold` takes ([INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md), [README](../../README.md#inputs)); a FASTA is
+JSON input, the same files `foldjet fold` takes ([INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md), [INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md#the-simple-input-fasta)); a FASTA is
 named by its file name. All of them are loaded and validated before any GPU work starts, so a broken input
 fails the call at once. A target is named by its input's `name` (else the file name); two inputs with one name are an error.
 

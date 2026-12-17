@@ -19,7 +19,7 @@ saved = result.save("./results/boltz2")
 ```
 
 `ff.load_inputs(path)` takes a FASTA file (the same `>A|protein` / RCSB headers, inline `(SEP)` modified residues, `>B|smiles` ligands and
-`>C|ccd` ligands as the CLI; see the [README](../../README.md#inputs)), an AlphaFold 3 JSON file or a YAML spec, and also a dict in AF3
+`>C|ccd` ligands as the CLI; see the [INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md#the-simple-input-fasta)), an AlphaFold 3 JSON file or a YAML spec, and also a dict in AF3
 JSON form or an `Inputs`. `ff.protein(sequence)` builds a single protein. `ff.__version__` is the installed version.
 Malformed input raises `ff.InputError` (a `ValueError`) naming the record or chain. `ff.predict_batch` takes the same files, FASTA included
 ([BATCH.md](BATCH.md)).

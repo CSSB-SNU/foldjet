@@ -20,8 +20,8 @@ the fold); `--no-download` turns the automatic download off. `FOLDJET_HOME` defa
 ## The simple input: FASTA
 
 Most folds need nothing but a FASTA file (also accepted by `foldjet fold-batch` and `foldjet.load_inputs`), or a bare sequence
-(`SEQ1:SEQ2`). Headers, chain ids, ligands (`>B|ccd`, `>C|smiles`), modified residues (`(SEP)` inline), RCSB headers (one copy per listed
-chain), `--msa-server` and the glycan / template limits are in the [README](../../README.md#inputs):
+(`SEQ1:SEQ2`). `foldjet fold MODEL INPUT` takes a sequence, a FASTA file, an AlphaFold 3 JSON file (the AF3 server / AF3 input format)
+or a FoldJet YAML file (below). FASTA headers are `>ID|TYPE` or `>ID|TYPE|MSA`:
 
 ```
 >A|protein
@@ -31,6 +31,28 @@ CA
 >C|smiles
 NC(=N)c1ccccc1
 ```
+
+FASTA rules:
+
+- `TYPE` is `protein`, `dna`, `rna`, `ccd` (one or more CCD codes, e.g. `ATP` or `NAG NAG`) or `smiles`. Any other word
+  (`>A|prot`) is an error that lists the valid types.
+- `MSA` is an `.a3m` file next to the FASTA (protein and RNA chains), or `--msa-server` fetches one.
+- **Modified residues**: write the residue inline as its CCD code in parentheses, in a protein, DNA or RNA sequence:
+  `...DYNIQKE(SEP)TLHLV...` (phosphoserine), `AT(5CM)GC`. FoldJet turns each into an AF3 `modifications` entry (`ptmType` /
+  `modificationType`) and, with `--msa-server`, searches the sequence with the parent residue (`SEP` as `S`; unknown codes as `X`).
+- **RCSB headers** work as they come: `>1HSG_1|Chains A, B|HIV-1 PROTEASE|...` gives one copy per listed chain (here A and B),
+  `Chains A[auth H], B[auth L]` names them H and L (the author ids). Other plain headers are labels: the type is read from the
+  header or the sequence and chain ids are given in order (A, B, ...). Write `>A|protein` to be explicit.
+- A protein sequence with an `X` (unknown residue) triggers a warning: for a modified residue use `(CCD)` instead.
+- A glycan written as `>B|ccd` with `NAG NAG` is **one ligand of two unconnected components** (non-covalent); a FASTA header cannot
+  state covalent bonds, so no covalent glycan or glycosylation site comes from a FASTA. Covalent bonds are `bondedAtomPairs` in an AF3
+  JSON input, or `bonded_atom_pairs` in the YAML spec.
+- Templates: FoldJet reads templates only from a template LMDB in the MiniWorld format (YAML `template_db`); there is no option to
+  pass a template structure file, so with FASTA, JSON or sequence input a fold runs without templates.
+- Contact / pocket constraints are not available for most models: the released models define no such input, and the options raise
+  (distance constraints for `opendde-v2`: [below](#distance-constraints-opendde-v2-only)).
+
+Example inputs: [docs/examples/inference/](../examples/inference/).
 
 Modified residues, with a FASTA: `...QKE(SEP)TLH...` for a protein, `AT(5CM)GC` for DNA or RNA; each becomes an AF3 `modifications` entry
 (`ptmType` / `modificationType`). In AF3 JSON write them yourself (`"modifications": [{"ptmType": "SEP", "ptmPosition": 65}]`); in a YAML

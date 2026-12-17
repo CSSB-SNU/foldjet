@@ -1,4 +1,4 @@
-"""Regenerate the README speed figure (docs/images/speed_h100.{svg,png}) and its data CSV.
+"""Regenerate the README speed figure (per-model bars; the speed-up table is in the README) (docs/images/speed_h100.{svg,png}) and its data CSV.
 
 Reads only recorded measurements (nothing is hard-coded; a baseline that failed or is missing is drawn as "OOM"):
   docs/records/data/5i28_foldforge_20261117_engine_2512.csv  (nine models: FoldJet cuda vs official/kit, engine 2.5.12)
@@ -20,7 +20,7 @@ REC = HERE.parent / "records" / "data"
 VIOLET, ORANGE, GREY = "#7048C8", "#D9622B", "#8A93A3"
 NS = [1, 2, 4, 8, 12, 16]
 INK = "#333"
-ANN = (1, 8, 16)  # speed-up labels only on these n, to avoid clutter
+ANN = (1, 16)  # speed-up labels only here (README table gives 1 / 8 / 16)
 
 # (key, label, source model, source kit)
 OLD = [
@@ -67,9 +67,8 @@ plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 7, "axes.edgecol
                      "axes.labelcolor": INK, "xtick.color": INK, "ytick.color": INK,
                      "svg.fonttype": "none", "axes.spines.top": False, "axes.spines.right": False,
                      "hatch.linewidth": 0.5})
-fig = plt.figure(figsize=(7.4, 9.4), facecolor="white")
-gs = fig.add_gridspec(2, 1, height_ratios=[1.45, 0.55], hspace=0.28)
-top = gs[0].subgridspec(3, 4, hspace=0.62, wspace=0.42)
+fig = plt.figure(figsize=(7.4, 6.4), facecolor="white")
+top = fig.add_gridspec(3, 4, hspace=0.66, wspace=0.42, top=0.88, bottom=0.07, left=0.07, right=0.99)
 BW = 0.38
 x = np.arange(len(NS))
 for i, (k, l, b) in enumerate(rows):
@@ -86,11 +85,11 @@ for i, (k, l, b) in enumerate(rows):
         else:
             ax.bar(j - BW / 2, hi / 1.6 - lo, BW, bottom=lo, facecolor="none", edgecolor=kitcol, hatch="////", lw=0.5)
             ax.text(j - BW / 2, lo * 1.25, "OOM", rotation=90, ha="center", va="bottom", fontsize=5.5,
-                    color=INK, bbox=dict(fc="white", ec="none", pad=0.6))
+                    color=INK, bbox=dict(fc="white", ec="none", pad=0.1))
         ax.bar(j + BW / 2, o - lo, BW, bottom=lo, color=VIOLET, lw=0)
         if n in ANN and rr is not None:
-            ax.text(j, max(o, rr) * 1.12, f"{rr / o:.1f}x", ha="center", va="bottom", fontsize=5.5,
-                    color=INK, fontweight="bold")
+            ax.text(j, max(o, rr) * 1.18, f"{rr / o:.1f}x", ha="center", va="bottom", fontsize=5.5,
+                    color=INK, fontweight="bold", clip_on=False)
     ax.set_xticks(x); ax.set_xticklabels([f"{n}\n{t}" for n, t in zip(NS, ["128", "256", "512", "1k", "1.5k", "2k"])], fontsize=5.5)
     ax.tick_params(axis="x", length=2, pad=1.5)
     ax.tick_params(axis="y", labelsize=6)
@@ -101,46 +100,14 @@ for i, (k, l, b) in enumerate(rows):
         ax.set_ylabel("seconds")
     if i >= 8:
         ax.set_xlabel("copies / tokens", fontsize=6, labelpad=1)
-fig.text(0.07, 0.915, "a", fontsize=11, fontweight="bold")
-leg = fig.add_axes([0.1, 0.925, 0.8, 0.04]); leg.axis("off")
-h = [Patch(color=VIOLET, label="FoldJet (engine CUDA kernels)"),
+leg = fig.add_axes([0.07, 0.91, 0.92, 0.07]); leg.axis("off")
+h = [Patch(color=VIOLET, label="FoldJet (engine CUDA kernels)"), Patch(fc="none", ec="none", label=""),
      Patch(color=ORANGE, label="official release / Anthropic kit"),
-     Patch(color=GREY, label="PyTorch backend (OpenDDE-v2, Mol-1)"),
-     Patch(fc="none", ec=INK, hatch="////", lw=0.5, label="baseline out of memory")]
-leg.legend(handles=h, loc="center", ncol=4, frameon=False, fontsize=6.5, columnspacing=1.2, handlelength=1.4)
+     Patch(fc="none", ec=ORANGE, hatch="////", lw=0.8, label="OOM: official release"),
+     Patch(color=GREY, label="FoldJet PyTorch backend (OpenDDE-v2, Mol-1)"),
+     Patch(fc="none", ec=GREY, hatch="////", lw=0.8, label="OOM: PyTorch backend")]
+leg.legend(handles=h, loc="center", ncol=3, frameon=False, fontsize=6.5, columnspacing=1.6, handlelength=1.4)
 
-# panel b: speed-up at n = 1 / 8 / 16 per model
-ax = fig.add_subplot(gs[1])
-shades = {1: "#B8A2E6", 8: VIOLET, 16: "#2E1A63"}
-bw = 0.26
-xm = np.arange(len(rows))
-for s, n in enumerate((1, 8, 16)):
-    for i, (k, _, _) in enumerate(rows):
-        xx = i + (s - 1) * bw
-        rr, o = ref[k][n], ours[k][n]
-        if rr is None:
-            ax.bar(xx, 3.0, bw, facecolor="none", edgecolor=shades[n], hatch="////", lw=0.5, bottom=1)
-            ax.text(xx, 1.05, "OOM", rotation=90, ha="center", va="bottom", fontsize=5,
-                    bbox=dict(fc="white", ec="none", pad=0.5))
-        else:
-            ax.bar(xx, rr / o - 1, bw, bottom=1, color=shades[n], lw=0)
-            ax.text(xx, rr / o * 1.06, f"{rr / o:.1f}", ha="center", va="bottom", fontsize=5)
-ax.set_yscale("log"); ax.set_ylim(1, 18)
-
-ax.set_yticks([1, 2, 5, 10]); ax.set_yticklabels(["1x", "2x", "5x", "10x"])
-ax.minorticks_off()
-ax.set_xticks(xm); ax.set_xticklabels([l.replace(" (JAX kit)", "\n(JAX)").replace(" (PyTorch kit)", "\n(PyTorch)")
-                                       .replace("RoseTTAFold3", "RoseTTA-\nFold3").replace(" ", "\n", 1) if "\n" not in l and " " in l else l.replace("RoseTTAFold3", "RoseTTA-\nFold3")
-                                       for _, l, _ in rows], fontsize=5.8)
-ax.tick_params(axis="x", length=0)
-ax.set_ylabel("baseline time / FoldJet time")
-ax.grid(axis="y", color="#ddd", lw=0.5); ax.set_axisbelow(True)
-ax.axvline(len(OLD) - .5, color=INK, lw=0.5, ls=":")
-ax.legend(handles=[Patch(color=shades[n], label=f"{n} cop{'y' if n == 1 else 'ies'} ({128 * n} tokens)") for n in (1, 8, 16)],
-          loc="upper left", ncol=3, frameon=False, fontsize=6.5, bbox_to_anchor=(0.0, 1.0))
-ax.set_title("Speed-up of FoldJet (left of dotted line: official release or kit; right: PyTorch backend)",
-             fontsize=7, loc="left")
-fig.text(0.07, 0.36, "b", fontsize=11, fontweight="bold")
 for ext in ("svg", "png"):
     fig.savefig(HERE / f"speed_h100.{ext}", dpi=200, bbox_inches="tight", facecolor="white")
 print("ok")

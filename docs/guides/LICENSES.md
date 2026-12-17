@@ -82,3 +82,34 @@ prints the official page and the terms to read before you fetch the file:
 
 The CCD database `foldjet ccd download` installs is built from the wwPDB Chemical Component Dictionary (`components.cif`);
 the wwPDB data are free of all copyright restrictions ([wwPDB usage policy](https://www.wwpdb.org/about/usage-policies)).
+
+## Acknowledgements
+
+FoldJet's multi-model port is built on [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) by Sergey
+Ovchinnikov and contributors (the `af3-any-model` branch of sokrypton/alphafold3, now continued as
+[sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax); Apache-2.0), which runs many released AlphaFold3-family
+models on one AlphaFold 3 graph. From it FoldJet takes:
+
+- the design of one AF3 graph plus per-model convention flags, and the flags' names (`DenseSpec`);
+- the reference oracle its modules were checked against while the families were ported;
+- the checkpoint conversion: FoldJet ran af3-any-model's converters until 2026-12-08, and its own converters reproduce their
+  parameter layout and names;
+- the reconstruction of Chai-1 (released only as TorchScript) onto the AF3 graph.
+
+Details and the pinned revision: [licenses/THIRD_PARTY_NOTICES.md](../../licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20).
+
+FoldJet also builds on:
+
+- [xfold](https://github.com/Shenggan/xfold) (Shenggan Cheng and the xfold authors; Apache-2.0), the PyTorch port of AlphaFold 3 FoldJet's model code
+  started from; that code has since been rewritten, keeping AlphaFold 3's module structure and parameter names;
+- [Protenix](https://github.com/bytedance/Protenix) and [OpenDDE](https://github.com/aurekaresearch/OpenDDE) (Apache-2.0): files
+  and conventions listed in the notices;
+- [Mol-1](https://github.com/molence/Mol-1) (Molence Bio, Apache-2.0; itself derived from Protenix): its PairMixer trunk and
+  width adapters, re-implemented on foldjet-engine modules from its released code; no Mol-1 file is carried;
+- the Apache-2.0 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) code (the sample ranking, data tables) and
+  [DSSP](https://github.com/PDB-REDO/dssp) (BSD-2-Clause; the ranking's solvent accessibility);
+- [ColabFold](https://github.com/sokrypton/ColabFold) and [MMseqs2](https://github.com/soedinglab/MMseqs2), whose public server
+  `--msa-server` uses (please cite them when you use it);
+- [FoldBench](https://github.com/BEAM-Labs/FoldBench) (MIT), with OpenStructure and DockQ, for the benchmark;
+- AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2, Mol-1 and ESMFold2 / ESM-C, whose authors
+  released the models and weights it runs.
