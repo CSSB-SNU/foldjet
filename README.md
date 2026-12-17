@@ -18,7 +18,7 @@ comes from Sergey Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alp
 *Whole predictors, one H100 80GB, bf16, `compile` + CUDA graphs, CUDA kernels of foldjet-engine. Input: n copies of 5I28 (128 n tokens) with the
 real MSA and 4 distinct templates, 4 trunk passes, 200 steps, 5 samples; warm median of 3 forwards, model forward only. Baseline: each model's official
 release (AlphaFold 3: both Anthropic kits), except OpenDDE-v2 and Mol-1, which have no comparable release run here and are compared with FoldJet's own
-PyTorch backend. Vector version: [speed_h100.svg](docs/images/speed_h100.svg); data: [speed_h100.csv](docs/images/speed_h100.csv); regenerate with
+PyTorch backend, which builds dense triangle-attention logits (4 templates x 16 heads x N^3 in fp32 is 32 GiB at 512 tokens), so it runs out of memory from 4 copies for OpenDDE-v2 (Mol-1 has no triangle attention and lasts to 4 copies); this is the PyTorch fallback, not the CUDA path. Vector version: [speed_h100.svg](docs/images/speed_h100.svg); data: [speed_h100.csv](docs/images/speed_h100.csv); regenerate with
 [make_speed.py](docs/images/make_speed.py).*
 
 | Model | Baseline | Speed-up, 1 copy (128 tokens) | 8 copies (1,024) | 16 copies (2,048) |

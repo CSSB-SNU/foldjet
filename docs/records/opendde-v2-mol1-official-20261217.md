@@ -169,3 +169,7 @@ backends. From the engine's own refusal tables (ENGINE-UNSUPPORTED), the 1.0.4 w
   OpenDDE v1, not these models).
 - Pin: `pyproject.toml` still says `foldjet-engine==1.0.4` (and `pixi.lock`); after 1.0.5 is published change it to `==1.0.5` and relock.
   Without the newshapes kernels both models still fold (the fallback ladder), at the `v104` speeds above.
+
+## Why the PyTorch baseline runs out of memory
+
+The PyTorch backend materialises dense triangle-attention logits in `foldjet_engine/modules/triangle.py` (`_forward_pytorch` -> `_attention`, an fp32 `bhijd,bhikd->bhijk` einsum, O(N^3)). For OpenDDE-v2 the template pair stack needs 4 templates x 16 heads x 512^3 x 4 bytes = 32 GiB in one request at 4 copies (512 tokens), and 64 GiB at 8 copies, so it fails on an 80 GB card with or without `expandable_segments` (reproduced in job 92795, the process itself held 67.6 GiB). The CUDA path replaces it with a fused kernel and runs to 19 copies. Mol-1 has a PairMixer trunk without triangle attention and fits up to 4 copies (23.7 GiB allocated) before the 56 GiB request at 8 copies. The failure is therefore real for the PyTorch fallback and is not caused by a shared GPU.
