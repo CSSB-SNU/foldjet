@@ -1204,6 +1204,40 @@ def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001
     return s, z
 
 
+def _connect_infer_kernels(model: torch.nn.Module) -> None:
+    """Connect the remaining engine kernels (pair embed, output heads, AE) for RFD4 inference."""
+    if model.__dict__.get("_foldjet_infer_kernels"):
+        return
+    try:
+        from foldjet_engine.modules import rfd4_embed  # noqa: PLC0415
+
+        builder = getattr(getattr(model, "nn", None), "pair_repr_builder", None)
+        if builder is not None:
+            rfd4_embed.connect(builder)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from foldjet_engine.modules import rfd4_heads  # noqa: PLC0415
+
+        nn_mod = getattr(model, "nn", None)
+        if nn_mod is not None:
+            rfd4_heads.connect_heads(nn_mod)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+
+        ae = getattr(model, "autoencoder", None)
+        if ae is not None:
+            if getattr(ae, "encoder", None) is not None:
+                rfd4_ae.connect(ae.encoder)
+            if getattr(ae, "decoder", None) is not None:
+                rfd4_ae.connect(ae.decoder)
+    except Exception:  # noqa: BLE001
+        pass
+    model.__dict__["_foldjet_infer_kernels"] = True
+
+
 @contextlib.contextmanager
 def engine_trunk(
     *,
@@ -1240,6 +1274,8 @@ def engine_trunk(
         batch["n_recycle"] = n_recycle
         runner = model.__dict__.get("_foldjet_network")
         if runner is None:
+            if not share_parameters:
+                _connect_infer_kernels(model)
             runner = model.__dict__["_foldjet_network"] = NetworkRunner(model)
             runners.append(runner)
         from foldjet.design.rfd4 import sampler as rfd4_sampler  # noqa: PLC0415

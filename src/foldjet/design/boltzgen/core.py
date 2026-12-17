@@ -2663,6 +2663,44 @@ def _decode(model: Any, f: dict[str, Any]) -> torch.Tensor:
     return st["S"]
 
 
+def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run SolubleMPNN / ProteinMPNN encoding on ``foldjet_engine.modules.mpnn.ProteinMPNN`` when compatible."""
+    cached = model.__dict__.get("_foldjet_engine_mpnn")
+    if cached is None:
+        cached = False
+        if getattr(model, "model_type", None) in ("protein_mpnn", "soluble_mpnn", None):
+            try:
+                from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig  # noqa: PLC0415
+                from foldjet_engine.modules.mpnn.dauparas import load_dauparas_state_dict  # noqa: PLC0415
+
+                k_neighbors = int(getattr(getattr(model, "features", None), "top_k", 48))
+                dev = next(model.parameters()).device
+                backend = "triton" if dev.type == "cuda" else "pytorch"
+                eng = ProteinMPNN(
+                    ProteinMPNNConfig(
+                        k_neighbors=k_neighbors,
+                        neighbor_scale=30,
+                        coordinate_noise=0.0,
+                        dropout=0.0,
+                    ),
+                    backend=backend,
+                )
+                load_dauparas_state_dict(eng, model.state_dict())
+                cached = eng.to(dev).eval()
+            except Exception:  # noqa: BLE001
+                cached = False
+        model.__dict__["_foldjet_engine_mpnn"] = cached
+    if cached:
+        enc = cached.encode_backbone(
+            f["X"],
+            f["mask"],
+            f["R_idx"].long(),
+            f["chain_labels"].long(),
+        )
+        return enc.node_states, enc.edge_states, enc.neighbor_indices
+    return model.encode(f)
+
+
 def _decode_state(model: Any, f: dict[str, Any]) -> dict[str, Any]:
     """Everything the position loop reads or fills (the encode and the decoding order)."""
     from boltzgen._vendor.ligandmpnn.model_utils import (  # noqa: PLC0415
@@ -2672,7 +2710,7 @@ def _decode_state(model: Any, f: dict[str, Any]) -> dict[str, Any]:
 
     S_true, mask = f["S"], f["mask"]
     B, L = S_true.shape
-    h_V, h_E, E_idx = model.encode(f)
+    h_V, h_E, E_idx = _engine_mpnn_encode(model, f)
     chain_mask = mask * f["chain_mask"]
     decoding_order = torch.argsort((chain_mask + 0.0001) * torch.abs(f["randn"]))
     mask_attend = _backward_attend_mask(decoding_order, E_idx)
