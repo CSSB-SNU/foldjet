@@ -695,13 +695,21 @@ def _elem_radius(elem: str) -> float:
     return float(r) if r is not None else 1.7
 
 
+_AUTO_RADIUS_CACHE: dict[tuple[str, str, str], float] = {}
+
+
 def _radii_auto(atom_array: Any) -> np.ndarray:  # noqa: ANN401
-    triples = list(zip(atom_array.res_name, atom_array.atom_name, atom_array.element, strict=False))
-    cache: dict[tuple[str, str, str], float] = {}
-    for t in set(triples):
-        r = radii.vdw_radius_protor(str(t[0]), str(t[1]))
-        cache[t] = float(r) if r is not None else _elem_radius(str(t[2]))
-    return np.array([cache[t] for t in triples], dtype=np.float32)
+    cache = _AUTO_RADIUS_CACHE
+    triples = list(zip(atom_array.res_name.tolist(), atom_array.atom_name.tolist(), atom_array.element.tolist(), strict=False))
+    out = np.empty(len(triples), dtype=np.float32)
+    for i, t in enumerate(triples):
+        r = cache.get(t)
+        if r is None:
+            rv = radii.vdw_radius_protor(t[0], t[1])
+            r = float(rv) if rv is not None else _elem_radius(t[2])
+            cache[t] = r
+        out[i] = r
+    return out
 
 
 def _radii_elem(atom_array: Any) -> np.ndarray:  # noqa: ANN401
@@ -730,8 +738,8 @@ def calculate_atomwise_sasa(
     sub = atom_array[occ]
     sub_mask = sasa_mask[occ]
     if isinstance(atom_radii, str) and atom_radii in ("auto", "element"):
-        radii = _radii_auto(sub) if atom_radii == "auto" else _radii_elem(sub)
-        vals = geom.sasa(sub, probe_radius=probe_radius, vdw_radii=radii, point_number=point_number, atom_filter=sub_mask, ignore_ions=False)
+        r_vals = _radii_auto(sub) if atom_radii == "auto" else _radii_elem(sub)
+        vals = geom.sasa(sub, probe_radius=probe_radius, vdw_radii=r_vals, point_number=point_number, atom_filter=sub_mask, ignore_ions=False)
     else:
         r_arg = atom_radii[occ] if isinstance(atom_radii, np.ndarray) else atom_radii
         vals = geom.sasa(sub, probe_radius=probe_radius, vdw_radii=r_arg, point_number=point_number, atom_filter=sub_mask)
@@ -747,15 +755,18 @@ def calculate_atomwise_rasa(
     occlusion_mask: np.ndarray | None = None,
     sasa_mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    sasa = calculate_atomwise_sasa(atom_array, probe_radius, atom_radii, point_number, occlusion_mask, sasa_mask)
+    n = len(atom_array)
+    if isinstance(atom_radii, str) and atom_radii in ("auto", "element"):
+        r_full = _radii_auto(atom_array) if atom_radii == "auto" else _radii_elem(atom_array)
+        sasa = calculate_atomwise_sasa(atom_array, probe_radius, r_full, point_number, occlusion_mask, sasa_mask)
+    else:
+        r_full = atom_radii
+        sasa = calculate_atomwise_sasa(atom_array, probe_radius, atom_radii, point_number, occlusion_mask, sasa_mask)
     has = np.isfinite(sasa)
-    rasa = np.full(len(atom_array), np.nan, dtype=float)
+    rasa = np.full(n, np.nan, dtype=float)
     if not has.any():
         return rasa
-    if isinstance(atom_radii, str):
-        r = _radii_elem(atom_array[has]) if atom_radii == "element" else _radii_auto(atom_array[has])
-    else:
-        r = atom_radii[has]
+    r = r_full[has] if isinstance(r_full, np.ndarray) else _radii_auto(atom_array[has])
     rasa[has] = sasa[has] / (4.0 * np.pi * (r + probe_radius) ** 2)
     return rasa
 

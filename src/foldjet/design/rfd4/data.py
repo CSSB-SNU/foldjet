@@ -720,6 +720,9 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
                 if cls is not None and hasattr(cls, "forward"):
                     restore.append((cls, "forward", cls.forward))
                     cls.forward = lambda self, data: data
+                    if hasattr(cls, "check_input"):
+                        restore.append((cls, "check_input", cls.check_input))
+                        cls.check_input = lambda self, data: None
     try:
         from rfproteina.datapipes.schema import base as schema_base
         from rfproteina.datapipes.schema import proteina as schema_proteina
@@ -748,6 +751,32 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
         )
         restore.append((unindexing, "copy", unindexing.copy))
         unindexing.copy = fake_copy
+    if unindexing is not None and hasattr(unindexing, "UnindexFlaggedTokens"):
+        u_cls = unindexing.UnindexFlaggedTokens
+        orig_u_fwd = u_cls.forward
+        c_idx = unindexing.C_IDX
+        check_idx_grp = unindexing._check_index_group_consistency  # noqa: SLF001
+        add_tok_id = unindexing.add_global_token_id_annotation
+        add_atom_id = unindexing.add_global_atom_id_annotation
+
+        def _fast_unindex_forward(self, data: dict) -> dict:  # noqa: ANN001
+            atom_array = data["atom_array"]
+            is_unindexed = ~c_idx.mask(atom_array, default="generate")
+            if not is_unindexed.any():
+                if "feats" not in data:
+                    data["feats"] = {}
+                check_idx_grp(atom_array)
+                n_atoms = atom_array.array_length()
+                atom_array.set_annotation("is_unindexed_source", np.zeros(n_atoms, dtype=bool))
+                atom_array.set_annotation("insertion_source_idx", np.full(n_atoms, -1, dtype=np.int32))
+                atom_array = add_tok_id(atom_array)
+                atom_array = add_atom_id(atom_array)
+                data["atom_array"] = atom_array
+                return data
+            return orig_u_fwd(self, data)
+
+        restore.append((u_cls, "forward", orig_u_fwd))
+        u_cls.forward = _fast_unindex_forward
     from foldjet.design import dataloader as _dl
     from foldjet.structure import aw_datasets
 
