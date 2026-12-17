@@ -13,7 +13,7 @@ comes from Sergey Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alp
 
 ## Speed
 
-![FoldJet against each model's official implementation on an H100: warm time per 5I28 size (a) and speed-up (b)](docs/images/speed_h100.png)
+![FoldJet against each model's official implementation on an H100: warm time per 5I28 size as bars (a) and speed-up at 1, 8 and 16 copies (b)](docs/images/speed_h100.png)
 
 *Whole predictors, one H100 80GB, bf16, `compile` + CUDA graphs, CUDA kernels of foldjet-engine. Input: n copies of 5I28 (128 n tokens) with the
 real MSA and 4 distinct templates, 4 trunk passes, 200 steps, 5 samples; warm median of 3 forwards, model forward only. Baseline: each model's official
