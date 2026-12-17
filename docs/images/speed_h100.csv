@@ -1,16 +1,10 @@
 model,n_copies,tokens,foldjet_cuda_s,baseline,baseline_s,speedup
-AlphaFold 3 (JAX kit),1,128,0.38,Anthropic kit,1.04,2.74
-AlphaFold 3 (JAX kit),2,256,0.575,Anthropic kit,1.58,2.75
-AlphaFold 3 (JAX kit),4,512,1.181,Anthropic kit,2.89,2.45
-AlphaFold 3 (JAX kit),8,1024,3.38,Anthropic kit,7.39,2.19
-AlphaFold 3 (JAX kit),12,1536,7.838,Anthropic kit,15.16,1.93
-AlphaFold 3 (JAX kit),16,2048,14.474,Anthropic kit,27.39,1.89
-AlphaFold 3 (PyTorch kit),1,128,0.38,Anthropic kit,0.986,2.59
-AlphaFold 3 (PyTorch kit),2,256,0.575,Anthropic kit,1.177,2.05
-AlphaFold 3 (PyTorch kit),4,512,1.181,Anthropic kit,1.949,1.65
-AlphaFold 3 (PyTorch kit),8,1024,3.38,Anthropic kit,5.401,1.60
-AlphaFold 3 (PyTorch kit),12,1536,7.838,Anthropic kit,11.924,1.52
-AlphaFold 3 (PyTorch kit),16,2048,14.474,Anthropic kit,22.243,1.54
+AlphaFold 3,1,128,0.38,Anthropic kit,0.986,2.59
+AlphaFold 3,2,256,0.575,Anthropic kit,1.177,2.05
+AlphaFold 3,4,512,1.181,Anthropic kit,1.949,1.65
+AlphaFold 3,8,1024,3.38,Anthropic kit,5.401,1.60
+AlphaFold 3,12,1536,7.838,Anthropic kit,11.924,1.52
+AlphaFold 3,16,2048,14.474,Anthropic kit,22.243,1.54
 OpenFold3,1,128,0.392,Anthropic kit,0.872,2.22
 OpenFold3,2,256,0.605,Anthropic kit,1.196,1.98
 OpenFold3,4,512,1.297,Anthropic kit,2.28,1.76
