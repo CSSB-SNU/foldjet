@@ -41,8 +41,9 @@ FASTA rules:
   `...DYNIQKE(SEP)TLHLV...` (phosphoserine), `AT(5CM)GC`. FoldJet turns each into an AF3 `modifications` entry (`ptmType` /
   `modificationType`) and, with `--msa-server`, searches the sequence with the parent residue (`SEP` as `S`; unknown codes as `X`).
 - **RCSB headers** work as they come: `>1HSG_1|Chains A, B|HIV-1 PROTEASE|...` gives one copy per listed chain (here A and B),
-  `Chains A[auth H], B[auth L]` names them H and L (the author ids). Other plain headers are labels: the type is read from the
-  header or the sequence and chain ids are given in order (A, B, ...). Write `>A|protein` to be explicit.
+  `Chains A[auth H], B[auth L]` names them H and L (the author ids). Other headers are labels: the type is read from the
+  header or the sequence and chain ids are given in order (A, B, ...). This includes `>ATP_lig|ccd`: its first field is not a chain
+  id (letters only), so it is a label, the record gets the next free letter and a warning says so. Write `>A|protein` or `>A|ccd` to be explicit.
 - A protein sequence with an `X` (unknown residue) triggers a warning: for a modified residue use `(CCD)` instead.
 - A glycan written as `>B|ccd` with `NAG NAG` is **one ligand of two unconnected components** (non-covalent); a FASTA header cannot
   state covalent bonds, so no covalent glycan or glycosylation site comes from a FASTA. Covalent bonds are `bondedAtomPairs` in an AF3
@@ -52,7 +53,10 @@ FASTA rules:
 - Contact / pocket constraints are not available for most models: the released models define no such input, and the options raise
   (distance constraints for `opendde-v2`: [below](#distance-constraints-opendde-v2-only)).
 
-Example inputs: [docs/examples/inference/](../examples/inference/).
+Example inputs: [docs/examples/inference/](../examples/inference/). They are in the repository, not in the pip package. Get them with
+`git clone --depth 1 https://github.com/CSSB-SNU/foldjet.git && cd foldjet`; the commands below that name `docs/examples/...` run from
+that directory. One file alone:
+`curl -O https://raw.githubusercontent.com/CSSB-SNU/foldjet/main/docs/examples/inference/3ptb/3ptb-smiles.json`.
 
 Modified residues, with a FASTA: `...QKE(SEP)TLH...` for a protein, `AT(5CM)GC` for DNA or RNA; each becomes an AF3 `modifications` entry
 (`ptmType` / `modificationType`). In AF3 JSON write them yourself (`"modifications": [{"ptmType": "SEP", "ptmPosition": 65}]`); in a YAML
@@ -179,8 +183,8 @@ The format is FoldJet's own (it is not OpenDDE's JSON); the five embedder channe
 ## Running
 
 ```bash
-foldjet fold boltz2 docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb           # CLI
-foldjet fold boltz2 my/input.yaml --config my-config.yaml --out ...                # recycles, steps, precision ...
+foldjet fold boltz2 docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb           # CLI, from a checkout of the repository
+foldjet fold boltz2 docs/examples/inference/3ptb/3ptb.yaml --config docs/examples/inference/graph-bf16.yaml --out boltz2-3ptb-graph   # recycles, steps, precision ...
 ```
 
 ```python
@@ -233,8 +237,12 @@ samples:
 | `3ptb-seed0.json` | the run report: confidence units, the CIF paths, `af3_ranking` (AF3's sample ranking: pTM / ipTM + 0.5 fraction disordered - 100 has_clash; `best_sample`, `best_cif`) where the model has a pTM head, seeds, recycles, steps, token / atom / MSA buckets, the checkpoint and its resolved spec, the CCD hashes, precision, compile and CUDA-graph settings as actually run |
 | `3ptb-seed0.prediction.pt` | the raw outputs as a dict of tensors (`torch.load`; no FoldJet class needed): `coords` `[samples, atoms, 3]`, `plddt` `[samples, tokens]` 0..1, `pae` / `pde` `[samples, tokens, tokens]` in angstrom, `ptm` / `iptm` `[samples]`, `distogram_logits`; a head the model lacks is `None` |
 | `3ptb-seed0.npz` (and `.pt`) | model-specific extra arrays, where the model emits them |
-| `chain-map.json` | chain index -> output chain ID -> FASTA letter (output chain IDs are unique even for homomers) |
-| `input.spec.json`, `input.resources.json`, `input.adapter.json`, `model.config.json` | the resolved input, its files and hashes, the per-model input as fed to the network, the config used (CLI runs) |
-| `prepared-msa/`, `msa-species-aliases.json` | the MSA as cropped / paired for the run (CLI runs) |
+| `model.config.json` | the config used (CLI runs) |
+| `input.adapter.json` | the input as fed to the network; for a FASTA, sequence or AF3 JSON input it is the AF3-format JSON FoldJet built from it (CLI runs) |
+| `prepared-msa/` | the MSA as cropped for the run (YAML runs) |
+
+What else a run leaves depends on the input. A **FASTA / sequence / AF3 JSON** run writes only the files above (plus `msa/` with
+`--msa-server`). A **YAML** run also writes the resolved input: `chain-map.json` (chain index -> output chain ID -> FASTA letter; output
+chain IDs are unique even for homomers), `input.spec.json`, `input.resources.json` (its files and hashes) and `msa-species-aliases.json`.
 
 To pick one structure, take `best.cif` (or `af3_ranking.best_cif` in the report); where a model has no pTM head there is no ranking, so take the sample with the highest mean pLDDT.

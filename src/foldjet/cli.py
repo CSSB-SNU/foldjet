@@ -7,6 +7,7 @@ import json
 import os
 import warnings
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 import rich_click as click
@@ -141,7 +142,59 @@ def _utility(name: str, module: str, help_text: str) -> None:
         return import_module(module).main(list(arguments))
 
 
-_utility("ccd", "foldjet.data.ccd.prepare", "Prepare or verify the CCD database.")
+@app.command("ccd")
+@click.argument("action", type=click.Choice(["download", "prepare", "verify", "pack"]))
+@click.option(
+    "--components", type=click.Path(path_type=Path), help="prepare: components.cif."
+)
+@click.option(
+    "--out",
+    type=click.Path(path_type=Path),
+    help="Database to create (default: FOLDJET_CCD_DB or cache); pack: the archive.",
+)
+@click.option(
+    "--ccd-db", type=click.Path(path_type=Path), help="verify, pack: the database."
+)
+@click.option(
+    "--archive",
+    type=click.Path(path_type=Path),
+    help="download: install this local copy of the prebuilt archive.",
+)
+@click.option(
+    "--cache",
+    type=click.Path(path_type=Path),
+    help="download: where downloaded files are kept (default: next to the database).",
+)
+def ccd(
+    action: str,
+    components: Path | None,
+    out: Path | None,
+    ccd_db: Path | None,
+    archive: Path | None,
+    cache: Path | None,
+) -> int:
+    """Download, prepare, verify or pack the chemical component database (CCD).
+
+    \b
+    download  install the pinned prebuilt database (about 90 MB) at the default place
+    prepare   build it from a local components.cif (--components)
+    verify    check an installed database
+    pack      write the download archive of a database (--out)
+    """  # noqa: D301 - "\b" is click's keep-line-breaks marker
+    options = {
+        "--components": components,
+        "--out": out,
+        "--ccd-db": ccd_db,
+        "--archive": archive,
+        "--cache": cache,
+    }
+    argv = [action]
+    for flag, value in options.items():
+        if value is not None:
+            argv += [flag, str(value)]
+    return import_module("foldjet.data.ccd.prepare").main(argv)
+
+
 _utility(
     "checkpoints", "foldjet.models.checkpoints.lock", "Verify converted checkpoints."
 )

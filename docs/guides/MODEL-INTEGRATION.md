@@ -28,7 +28,7 @@ and sequence layouts, and the per-model architectures that lived on them, are
 deleted. Sections dated before this describe the separate ports they replaced.
 The one-graph-plus-flags design, the convention flag names and the module-by-module
 reference used while porting come from Sergey Ovchinnikov's
-[af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now
+[af3-any-model](https://github.com/sokrypton/colabfold-jax) (now
 [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax);
 [notice](../../licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20)).
 

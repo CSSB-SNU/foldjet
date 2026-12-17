@@ -2,13 +2,14 @@
 
 A layout is chosen per run (worker option ``--layout module:Class``). `StandardLayout` is the public one: every (target, seed) gets the
 files of one ``foldjet fold`` run, written by the predictor itself, under ``<out>/<target>/seed-<trunk_seed>/``; the target gets a
-``ranking.csv`` over all its seeds, a ``batch.json`` record and the ``done`` marker that makes a re-run skip it. Other layouts (the
+``ranking.csv`` over all its seeds, ``best.cif`` (the top-ranked sample of all seeds), a ``batch.json`` record and the ``done`` marker that makes a re-run skip it. Other layouts (the
 FoldBench benchmark keeps its own file names and chain ids, ``benchmarks/foldbench/fb_layout.py``) implement the same five methods.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
@@ -160,6 +161,9 @@ class StandardLayout:
             + "".join(",".join(fmt(x) for x in r) + "\n" for r in ranked)
         )
         best = ranked[0] if ranked and ranked[0][2] is not None else None
+        if best is not None and best[8] is not None:
+            # <target>/best.cif: the top-ranked sample over all seeds, as `fold` writes
+            shutil.copyfile(Path(d) / best[8], Path(d) / "best.cif")
         (Path(d) / "batch.json").write_text(
             json.dumps(
                 {

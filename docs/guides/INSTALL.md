@@ -77,7 +77,7 @@ with foldjet.load_model("boltz2", device="cuda:0") as model:
 
 As with the CLI, the weights of the automatic models and the CCD database are downloaded on first use (`download=False` turns this
 off); the other models need a one-time `foldjet weights register` first ([WEIGHTS.md](WEIGHTS.md)). `foldjet.load_inputs("complex.fasta")`
-reads a FASTA (same headers as the CLI), AF3 JSON or YAML file; `foldjet.__version__` is the installed version. More:
+reads a FASTA (same headers as the CLI), AF3 JSON or YAML file; `foldjet.__version__` is the installed version. A model whose weights are missing raises `foldjet.WeightsNotFoundError` (a `FileNotFoundError`; it says what to run). More:
 [PYTHON-API.md](PYTHON-API.md).
 
 ## Many inputs
@@ -86,7 +86,7 @@ A directory or list of inputs (FASTA, JSON, YAML) on one or more GPUs, the model
 ([BATCH.md](BATCH.md)); `--msa-server` works here too:
 
 ```bash
-foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
+foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1   # inputs/: a directory of FASTA files; BATCH.md makes two
 ```
 
 Formerly **FoldForge**: `import foldforge`, the `foldforge` command and `FOLDFORGE_*` variables still work.

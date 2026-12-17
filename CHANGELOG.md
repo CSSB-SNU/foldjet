@@ -19,6 +19,29 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
   as "not registered", not as a failure.
 - Documentation: README model table, [WEIGHTS.md](docs/guides/WEIGHTS.md) and [LICENSES.md](docs/guides/LICENSES.md) say which
   weights are hosted, under which licence, and how to register the rest.
+- Second user study (usability fixes):
+  - The input is checked before any weights are downloaded: the small CCD database comes first, then chain ids, CCD and
+    modification codes and SMILES are checked, and only then the multi-GB weights (`fold`, `fold-batch`, `foldjet.predict`). A
+    typo such as `XYZ9` fails in seconds on a fresh install.
+  - The weights lock: a second process now prints `another foldjet process is installing weights in <dir>; waiting ...` with
+    elapsed-time updates instead of blocking silently; a fold, or `weights download`, of a model that is already fully installed
+    does not take the lock at all.
+  - `>ATP_lig|ccd` (a first field that is not a chain id) is a label like other plain headers: the record gets the next free
+    letter, with a warning. The remaining chain-id error says how to fix it.
+  - `foldjet.load_model("af3")` without weights raises `foldjet.WeightsNotFoundError` (a `FoldJetError` and a
+    `FileNotFoundError`, like `download=False`), not a click exception; the CLI prints it as one line. `PredictionResult` has a short
+    `repr`.
+  - `foldjet weights list` shows `partial` for a model whose language model or sidecar is missing or half downloaded. `weights
+    --help` lists the models from the catalog (with `opendde-v2` and `mol1`); `weights download --dry-run` prints the size per model
+    and says `already installed`; registering the wrong file names the model it belongs to. `foldjet ccd --help` is in the same style as
+    the other commands.
+  - `fold-batch`: a model-configuration YAML in an input directory is skipped with a warning, and an unreadable input is a one-line
+    error naming the file, not a traceback. Every target directory gets `best.cif`, the best sample over all seeds.
+  - The CLI prints the output path as given (`foldjet_out/query`, not an absolute path); RDKit `UFFTYPER` warnings (metal ions) are
+    no longer printed.
+  - Documentation: model table with download sizes and one row per model name, a glossary under the speed table, BATCH, INSTALL,
+    INPUTS-AND-OUTPUTS and WEIGHTS commands that run as written, FASTA-run and YAML-run output files told apart, example files named
+    as repository files, the broken af3-any-model link replaced by sokrypton/colabfold-jax.
 - FASTA inputs, from a new-user study:
   - RCSB headers (`>1HSG_1|Chains A, B|HIV-1 PROTEASE|...`, also `Chain A` and `Chains A[auth H], B[auth L]`) now give one copy
     per listed chain, named by the listed ids (author ids where given). Before, they silently gave one copy. A chain list that

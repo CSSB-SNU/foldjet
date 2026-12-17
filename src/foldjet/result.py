@@ -17,7 +17,7 @@ from foldjet.models.io.output import Decoded
 from foldjet.prediction import Prediction
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class PredictionResult:
     """One target's CPU prediction, mmCIF strings and execution metadata."""
 
@@ -28,6 +28,13 @@ class PredictionResult:
     _decoded: Decoded = field(repr=False, compare=False)
     output_dir: Path | None = None
     _images: tuple[str, ...] = field(default=(), repr=False)
+
+    def __repr__(self) -> str:
+        where = f", output_dir={str(self.output_dir)!r}" if self.output_dir else ""
+        return (
+            f"PredictionResult(name={self.name!r}, samples={len(self.cifs)}, "
+            f"coords_shape={tuple(self.coords.shape)}{where})"
+        )
 
     @property
     def coords(self) -> torch.Tensor:

@@ -11,7 +11,7 @@ The package licence expression is `MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3
 | part | licence |
 |---|---|
 | FoldJet's own code (root [`LICENSE`](../../LICENSE)), including the dense AF3-family graph and the input featurisation | MIT |
-| files derived from Protenix, OpenDDE and a Biohub fork of Transformers (ESM-C); the dense family spec (`modules/dense/spec.py`) and the checkpoint converters (`models/checkpoints/converters/`), built on [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax)); the sample-ranking terms and data tables taken from the Apache-2.0 AlphaFold 3 code | Apache-2.0 |
+| files derived from Protenix, OpenDDE and a Biohub fork of Transformers (ESM-C); the dense family spec (`modules/dense/spec.py`) and the checkpoint converters (`models/checkpoints/converters/`), built on [af3-any-model](https://github.com/sokrypton/colabfold-jax) (now [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax)); the sample-ranking terms and data tables taken from the Apache-2.0 AlphaFold 3 code | Apache-2.0 |
 | the solvent-accessibility part of the sample ranking (`eval/ranking.py`, `eval/_dssp_dots.py`), ported from DSSP | BSD-2-Clause |
 | the dihedral-error gradient of the chirality term (`modules/dense/chirality.py`), from [RoseTTAFold3](https://github.com/RosettaCommons/foundry) | BSD-3-Clause |
 
@@ -85,7 +85,7 @@ the wwPDB data are free of all copyright restrictions ([wwPDB usage policy](http
 
 ## Acknowledgements
 
-FoldJet's multi-model port is built on [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) by Sergey
+FoldJet's multi-model port is built on af3-any-model by Sergey
 Ovchinnikov and contributors (the `af3-any-model` branch of sokrypton/alphafold3, now continued as
 [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax); Apache-2.0), which runs many released AlphaFold3-family
 models on one AlphaFold 3 graph. From it FoldJet takes:

@@ -12,8 +12,9 @@ import click
 from foldjet.api import (
     _validate_target as _validate_input,  # noqa: F401 - legacy helper export
 )
-from foldjet.api import predict, resolve_config
+from foldjet.api import predict, resolve_config, validate_input
 from foldjet.data.inputs.build import load
+from foldjet.errors import WeightsNotFoundError
 from foldjet.models.io.paths import run_directory
 from foldjet.query import Query, read_query, target_name
 
@@ -121,13 +122,13 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
                 _say(f"First use of {model}: {first_use}")
             (result,) = download_weights([model], report=_say)
             if result.manual:
-                raise click.ClickException(result.message) from None
+                raise WeightsNotFoundError(result.message) from None
             if not result.installed:
                 message = (
                     f"Could not install the {model} weights: {result.message}\n"
                     "See https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md"
                 )
-                raise click.ClickException(message) from None
+                raise WeightsNotFoundError(message) from None
     if ccd:
         from foldjet.data.ccd import default_path
         from foldjet.data.ccd.prepare import main as ccd_main
@@ -247,13 +248,16 @@ def execute(arguments: FoldArguments) -> int:
     if not arguments.msa_server:
         warn_without_msa(arguments.model, query.source)
     device = check_gpu(arguments.device)
+    config = resolve_cli_config(arguments)
+    # Order matters: the small CCD database first, then the input is checked against
+    # it, and only then the multi-GB weights are downloaded (a typo fails in seconds).
     if arguments.download:
         provision(
-            arguments.model,
-            weights=arguments.checkpoint is None,
-            ccd=_needs_default_ccd(arguments, query),
+            arguments.model, weights=False, ccd=_needs_default_ccd(arguments, query)
         )
-    config = resolve_cli_config(arguments)
+    validate_input(query.source, config, model=arguments.model, ccd_db=arguments.ccd_db)
+    if arguments.download and arguments.checkpoint is None:
+        provision(arguments.model, weights=True, ccd=False)
     inputs = query.source
     if arguments.msa_server:
         from foldjet.msa_server import add_msas
@@ -275,8 +279,22 @@ def execute(arguments: FoldArguments) -> int:
         verbose=True,
         device=device,
     )
-    print(summary(result.report, output), flush=True)  # noqa: T201 - CLI output
+    print(summary(result.report, shown_path(output, arguments.out)), flush=True)  # noqa: T201 - CLI output
     return 0
+
+
+def shown_path(output: Path, given: str | Path | None) -> Path:
+    """Name the output directory the way the user wrote it (relative stays relative).
+
+    ``--out`` as given; the default ``foldjet_out/<name>`` relative to the current
+    directory, unless it lies elsewhere (``$FOLDJET_RUNS``).
+    """
+    if given is not None:
+        return Path(given).expanduser()
+    try:
+        return output.relative_to(Path.cwd().resolve())
+    except ValueError:
+        return output
 
 
 def summary(report: dict, output: Path) -> str:

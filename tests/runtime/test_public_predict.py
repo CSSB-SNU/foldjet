@@ -225,6 +225,7 @@ def test_cli_folds_a_fasta_and_prints_a_summary(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(inference, "predict", _fake_predict(seen))
     monkeypatch.setattr(inference, "provision", lambda *_a, **_k: None)
+    monkeypatch.setattr(inference, "validate_input", lambda *_a, **_k: None)
     monkeypatch.setattr(inference, "check_gpu", lambda device: device)
     fasta = tmp_path / "complex.fasta"
     fasta.write_text(">A|protein\nMKTAYIAK\n>B|ccd\nATP\n")
@@ -251,6 +252,7 @@ def test_cli_spec_keeps_its_own_sample_count(monkeypatch, tmp_path):
     monkeypatch.setattr(inference, "load", lambda _: target)
     monkeypatch.setattr(inference, "predict", _fake_predict(seen))
     monkeypatch.setattr(inference, "provision", lambda *_a, **_k: None)
+    monkeypatch.setattr(inference, "validate_input", lambda *_a, **_k: None)
     monkeypatch.setattr(inference, "check_gpu", lambda device: device)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("FOLDJET_RUNS")

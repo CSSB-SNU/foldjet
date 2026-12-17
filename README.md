@@ -27,6 +27,16 @@ with real MSA and 4 templates, 200 steps, 5 samples, warm median, model forward 
 FoldJet's own PyTorch backend, whose dense triangle attention runs out of memory from 512 tokens (OpenDDE-v2) / 1,024 tokens (Mol-1). IntelliFold-v2 is not measured yet.
 Records: [engine 2.5.12](docs/records/5i28_foldforge_20261117_engine_2512.md), [OpenDDE-v2 / Mol-1](docs/records/opendde-v2-mol1-official-20261217.md); data: [speed_h100.csv](docs/images/speed_h100.csv), vector figure: [svg](docs/images/speed_h100.svg).*
 
+<details><summary>Terms used above</summary>
+
+- **5I28**: a 128-residue protein (azurin); *n copies* are n identical chains, 128 n tokens.
+- **Token**: the unit a model works on, one residue or nucleotide or one ligand atom; memory grows with the square of the token count.
+- **Anthropic kit**: Anthropic's optimised reference implementation of each model, the baseline of the speed-ups.
+- **OOM** (out of memory): the baseline did not fit that input into the 80 GB of the H100, so there is no speed-up to give.
+- **Protenix v2**: its weights are proprietary and not publicly available (see Models); the row needs your own licensed copy.
+
+</details>
+
 ## Quick start
 
 ```bash
@@ -49,20 +59,22 @@ batch: [BATCH.md](docs/guides/BATCH.md) · Python API: [PYTHON-API.md](docs/guid
 
 ## Models
 
-| `foldjet fold` name | What | Weights | Licence of the weights |
-|---|---|---|---|
-| `boltz2` | Boltz-2 | automatic | MIT |
-| `openfold3` | OpenFold3 v0.5.0 (`openfold3-preview2`: the superseded preview) | register | official page terms |
-| `protenix1` | Protenix v1 | automatic | Apache-2.0 |
-| `protenix2` | Protenix v2 | register | proprietary per the Protenix README |
-| `chai1` | Chai-1 | automatic | Apache-2.0 |
-| `rosettafold3` | RoseTTAFold3 | automatic | BSD-3-Clause |
-| `intellifold2` | IntelliFold-v2 | automatic | Apache-2.0 |
-| `opendde` | OpenDDE (v1) | register | model page terms |
-| `opendde-v2` | OpenDDE-v2 (512 channels) | automatic, from the publisher | OpenDDE-v2 Community License (notice to Aureka to run as a service) |
-| `mol1` | Mol-1 (Protenix v2 graph, PairMixer trunk) | register | no separate terms stated |
-| `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed) | automatic | MIT |
-| `af3` | AlphaFold 3 | register | non-commercial (AF3 weights terms) |
+| `foldjet fold` name | What | Weights | Download | Licence of the weights |
+|---|---|---|---:|---|
+| `boltz2` | Boltz-2 | automatic | 2.0 GB | MIT |
+| `openfold3` | OpenFold3 v0.5.0 | register | 2.3 GB (you fetch it) | official page terms |
+| `openfold3-preview2` | OpenFold3 preview-2 (superseded) | register | 2.3 GB (you fetch it) | official page terms |
+| `protenix1` | Protenix v1 | automatic | 1.5 GB | Apache-2.0 |
+| `protenix2` | Protenix v2 | register; **not publicly available** (bring your own licensed copy) | 1.9 GB (your copy) | proprietary per the Protenix README |
+| `chai1` | Chai-1 | automatic | 7.0 GB (incl. ESM2 5.7 GB) | Apache-2.0 |
+| `rosettafold3` | RoseTTAFold3 | automatic | 1.5 GB | BSD-3-Clause |
+| `intellifold2` | IntelliFold-v2 | automatic | 3.4 GB | Apache-2.0 |
+| `opendde` | OpenDDE (v1) | register | 2.6 GB (you fetch it) | model page terms |
+| `opendde-v2` | OpenDDE-v2 (512 channels) | automatic, from the publisher | 2.0 GB (converted on your machine) | OpenDDE-v2 Community License (notice to Aureka to run as a service) |
+| `mol1` | Mol-1 (Protenix v2 graph, PairMixer trunk) | register | 2.4 GB (you fetch it) | no separate terms stated |
+| `esmfold2` | ESMFold2 + ESM-C 6B (no MSA needed) | automatic | 26.4 GB (incl. ESM-C 6B 25.4 GB) | MIT |
+| `esmfold2-fast` | ESMFold2-Fast + ESM-C 6B | automatic | 26.2 GB (ESM-C 6B is shared with `esmfold2`) | MIT |
+| `af3` | AlphaFold 3 | register | 1.0 GB (you fetch it) | non-commercial (AF3 weights terms) |
 
 **Automatic** models download on first use (FoldJet's converted copies on [Hugging Face](https://huggingface.co/PSK1123/foldjet-weights), SHA-256 checked;
 `opendde-v2` and the language models come from their publishers). **Register** models you fetch from the publisher and read the terms of yourself, once:
@@ -80,7 +92,7 @@ Sources, hashes, offline installs: [WEIGHTS.md](docs/guides/WEIGHTS.md); terms: 
 ## Acknowledgements and licence
 
 The one-graph design with per-model convention flags, the reference oracle, the checkpoint-conversion layout and the Chai-1 reconstruction come from Sergey
-Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model) (now [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax); Apache-2.0).
+Ovchinnikov's af3-any-model (now [sokrypton/colabfold-jax](https://github.com/sokrypton/colabfold-jax); Apache-2.0).
 FoldJet also builds on [xfold](https://github.com/Shenggan/xfold), [Protenix](https://github.com/bytedance/Protenix), [OpenDDE](https://github.com/aurekaresearch/OpenDDE),
 [Mol-1](https://github.com/molence/Mol-1), the Apache-2.0 [AlphaFold 3](https://github.com/google-deepmind/alphafold3) code, [DSSP](https://github.com/PDB-REDO/dssp),
 [ColabFold](https://github.com/sokrypton/ColabFold) / [MMseqs2](https://github.com/soedinglab/MMseqs2) (`--msa-server`; please cite them) and

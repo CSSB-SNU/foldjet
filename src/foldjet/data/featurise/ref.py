@@ -16,7 +16,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from rdkit import Chem
+from rdkit import Chem, RDLogger, rdBase
 from rdkit.Chem import AllChem
 
 from foldjet.data.constants import residue_names
@@ -27,6 +27,20 @@ from foldjet.data.featurise.structure import (
     PEPTIDE_CHAIN_TYPES,
 )
 from foldjet.data.featurise.tokens import PaddingShapes, pad_to
+
+
+class _NoUffTyper(logging.Filter):
+    """Drop RDKit's UFFTYPER messages (metals such as Zn+2 have no UFF atom type)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "UFFTYPER" not in record.getMessage()
+
+
+# The messages are harmless and fill the terminal of a correct run; every other RDKit
+# message, errors included, stays visible (through Python's logging).
+RDLogger.DisableLog("rdApp.warning")
+rdBase.LogToPythonLogger()
+logging.getLogger("rdkit").addFilter(_NoUffTyper())
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence

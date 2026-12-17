@@ -10,16 +10,23 @@ from typing import Any
 import rich_click as click
 
 
-@click.group()
-def weights() -> None:
-    """Get, convert and verify model weights.
+def _group_help() -> str:
+    """Build the model lists of ``weights --help`` from the packaged catalog."""
+    models = json.loads(Path(__file__).with_name("sources.json").read_text())["models"]
+    automatic = " ".join(sorted(n for n, s in models.items() if not s.get("manual")))
+    manual = " ".join(sorted(n for n, s in models.items() if s.get("manual")))
+    return (
+        "Get, convert and verify model weights.\n\n\b\n"
+        "Downloaded automatically (also on first `foldjet fold`):\n"
+        f"  {automatic}\n"
+        "Downloaded by you, then registered once with `foldjet weights register`:\n"
+        f"  {manual}"
+    )
 
-    \b
-    Downloaded automatically (also on first `foldjet fold`):
-      boltz2 chai1 esmfold2 esmfold2-fast intellifold2 protenix1 rosettafold3
-    Downloaded by you, then registered once with `foldjet weights register`:
-      af3 opendde openfold3 openfold3-preview2 protenix2
-    """  # noqa: D301 - "\b" is click's keep-line-breaks marker
+
+@click.group(help=_group_help())
+def weights() -> None:
+    """Get, convert and verify model weights (the help text is generated)."""
 
 
 @weights.command("list")
@@ -27,7 +34,11 @@ def weights() -> None:
 def list_weights(*, as_json: bool) -> None:
     """List the models, how each gets its weights and whether they are installed."""
     from foldjet import paths
-    from foldjet.models.checkpoints.download import catalog, model_pin, native_path
+    from foldjet.models.checkpoints.download import (
+        catalog,
+        install_state,
+        model_pin,
+    )
 
     data = catalog()
     if as_json:
@@ -45,7 +56,7 @@ def list_weights(*, as_json: bool) -> None:
         table.add_row(
             model,
             "register yourself" if spec.get("manual") else "automatic",
-            "yes" if native_path(model, root).exists() else "no",
+            install_state(model, root),
             f"{model_pin(model).size / 1e9:.2f}",
             ", ".join(extra) or "—",
         )
@@ -68,8 +79,8 @@ def list_weights(*, as_json: bool) -> None:
 def register(model: str, path: Path | None, root: Path | None) -> None:
     """Install MODEL from the official weight file PATH that you downloaded.
 
-    For the models FoldJet does not download: af3, opendde, openfold3,
-    openfold3-preview2, protenix2. Without PATH, prints where to get the file and
+    For the models FoldJet does not download (listed in `foldjet weights --help`).
+    Without PATH, prints where to get the file and
     which terms to read.
 
     PATH is checked by SHA-256 (its name does not matter) and converted once, on the
@@ -156,8 +167,8 @@ def download(
 
     foldjet weights download --all --dry-run
 
-    af3, opendde, openfold3, openfold3-preview2 and protenix2 are not downloaded:
-    see foldjet weights register.
+    The models listed under "Downloaded by you" in `foldjet weights --help` are not
+    downloaded: see foldjet weights register.
     """
     from foldjet import paths
     from foldjet.models.checkpoints.download import (
@@ -174,7 +185,7 @@ def download(
     if root is not None:
         click.echo(f"For inference, set FOLDJET_CHECKPOINT_DIR={destination}")
     if dry_run:
-        _print_plan(selected, data, source_dir=source_dir)
+        _print_plan(selected, data, source_dir=source_dir, root=destination)
         return
     try:
         results = download_weights(
@@ -237,28 +248,39 @@ def _select_models(
     return selected
 
 
-def _print_plan(
-    selected: list[str], data: dict[str, Any], *, source_dir: Path | None
+def _print_plan(  # noqa: C901
+    selected: list[str], data: dict[str, Any], *, source_dir: Path | None, root: Path
 ) -> None:
-    from foldjet.models.checkpoints.download import hosted_files, model_pin
+    from foldjet.models.checkpoints.download import (
+        hosted_files,
+        install_state,
+        model_pin,
+    )
 
     artifacts = {}
     for model in selected:
         spec = data["models"][model]
         hosted = hosted_files(model)
+        if source_dir is None and install_state(model, root) == "yes":
+            click.echo(f"{model}: already installed -> {model_pin(model).path}")
+            continue
         action = _plan_action(model, spec, hosted=bool(hosted), source_dir=source_dir)
         click.echo(f"{model}: {action} -> {model_pin(model).path}")
+        own: dict[str, dict[str, Any]] = {}
         if not spec.get("manual"):
-            files = [vars(item) for item in hosted] or spec["files"]
-            for artifact in files:
-                artifacts[artifact["sha256"]] = artifact
+            for artifact in [vars(item) for item in hosted] or spec["files"]:
+                own[artifact["sha256"]] = artifact
         for artifact in spec.get("extras", []):
             if artifact.get("url") or artifact.get("repo"):
-                artifacts[artifact["sha256"]] = artifact
+                own[artifact["sha256"]] = artifact
         for dependency in spec["aux"]:
             click.echo(f"  requires shared {dependency}")
             for artifact in data["aux"][dependency]:
-                artifacts[artifact["sha256"]] = artifact
+                own[artifact["sha256"]] = artifact
+        if source_dir is None and own:
+            total = sum(item["size"] for item in own.values()) / 1e9
+            click.echo(f"  download: {total:.2f} GB")
+        artifacts.update(own)
     size = sum(item["size"] for item in artifacts.values()) / 1e9
     if source_dir is None:
         click.echo(f"Pinned source files: {size:.2f} GB (before cache reuse).")

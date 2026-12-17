@@ -15,7 +15,7 @@ converted on your machine. Each model's folder there carries the upstream licenc
 are converted copies, not official releases. Two language models stay with their publishers and are downloaded from there:
 Chai-1's ESM2 (chaiassets.com) and ESM-C 6B for ESMFold2 (Hugging Face `biohub/ESMC-6B`). `--keep-originals` /
 `FOLDJET_KEEP_ORIGINALS=1` keep downloaded release files (only relevant where a release is converted locally, see below).
-`foldjet weights list` shows, for every model, how it installs and whether it is installed.
+`foldjet weights list` shows, for every model, how it installs and whether it is installed (`yes`, `no`, or `partial`: the model file is there but a language model or sidecar it needs is missing or half downloaded; run `foldjet weights download <model>` again). A second `foldjet` process that finds the weights lock taken says `another foldjet process is installing weights in ...; waiting` and goes on when the first is done; a fold of a model that is already installed never waits.
 
 `opendde-v2` is not hosted: the first fold downloads `checkpoints/v2/opendde_v2.pt` from the publisher (Hugging Face
 `aurekaresearch/OpenDDE`, pinned revision, SHA-256 checked) and converts it once on your machine (about 8 GB RAM), like the
@@ -36,7 +36,8 @@ foldjet weights download boltz2 chai1              # several models at once
 foldjet weights list                               # every model: automatic or register, installed or not
 foldjet weights download --all --dry-run           # the plan and the file sizes, no download
 foldjet weights download --all                     # every automatic model (and any you registered); lists the others
-foldjet weights register openfold3 of3-ob-2025-06-30-174k.pt   # a model you download yourself
+foldjet weights register openfold3                      # prints where to get the file and which terms to read
+foldjet weights register openfold3 of3-ob-2025-06-30-174k.pt   # then register the file you downloaded
 ```
 
 `--all` installs the 8 automatic models and prints the ones you register yourself; it does not fail on them. A model you name that
@@ -50,7 +51,7 @@ The default location is `$FOLDJET_CHECKPOINT_DIR`, else `$FOLDJET_HOME/checkpoin
 import foldjet as ff
 
 model = ff.load_model("boltz2")
-inputs = ff.load_inputs("input.yaml")
+inputs = ff.protein("MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG", name="ubiquitin")
 result = model(inputs)
 ```
 

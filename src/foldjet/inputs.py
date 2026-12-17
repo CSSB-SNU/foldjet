@@ -257,3 +257,27 @@ def check_ccd_codes(known: Any, payload: dict[str, Any]) -> None:
                     "NAG, SEP) or describe a ligand with '>ID|smiles'."
                 )
                 raise InputError(message)
+
+
+def check_smiles(payload: dict[str, Any]) -> None:
+    """Raise `InputError` naming the chain of a ligand SMILES RDKit cannot read."""
+    from rdkit import Chem, rdBase
+
+    for chain in payload.get("sequences", []):
+        if not isinstance(chain, dict) or len(chain) != 1:
+            continue
+        kind, body = next(iter(chain.items()))
+        smiles = (
+            body.get("smiles") if kind == "ligand" and isinstance(body, dict) else None
+        )
+        if not isinstance(smiles, str):
+            continue
+        with rdBase.BlockLogs():
+            molecule = Chem.MolFromSmiles(smiles)
+        if molecule is None:
+            message = (
+                f"Chain {_ids(body)}: cannot read the SMILES {smiles!r}. Check it "
+                "(brackets for charged or unusual atoms, e.g. [Zn+2]) or use a CCD "
+                "code with '>ID|ccd'."
+            )
+            raise InputError(message)

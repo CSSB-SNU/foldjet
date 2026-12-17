@@ -69,7 +69,6 @@ def test_the_payload_is_a_valid_alphafold3_input():
         (">A|protein\n>B|protein\nMK\n", "no sequence"),
         (">A|protein\nMK\n>A|protein\nMK\n", "unique"),
         (">A|protein\nMK1\n", "letters only"),
-        (">1|protein\nMK\n", "chain ids are letters"),
         (">A|protein|missing.a3m\nMK\n", "MSA file not found"),
         (">A|dna|x.a3m\nACGT\n", "only read for protein and RNA"),
     ],

@@ -8,7 +8,6 @@ from __future__ import annotations
 import subprocess
 import sys
 
-import click
 import pytest
 
 from foldjet.models import checkpoints
@@ -68,7 +67,7 @@ def test_load_model_without_a_converted_file_fails_with_the_command(empty_root):
     import foldjet
 
     # load_model provisions first: an unregistered model stops with the register steps
-    with pytest.raises(click.ClickException, match="foldjet weights register af3"):
+    with pytest.raises(FileNotFoundError, match="foldjet weights register af3"):
         foldjet.load_model("af3", device="cpu")
 
 

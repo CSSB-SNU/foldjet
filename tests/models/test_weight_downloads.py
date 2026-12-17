@@ -773,18 +773,18 @@ def test_manual_model_is_never_downloaded(tmp_path, tiny_catalog, monkeypatch):
 
 
 def test_fold_without_registered_weights_says_how(tmp_path, tiny_catalog, monkeypatch):
-    import click
-
     from foldjet import paths as fj_paths
+    from foldjet.errors import WeightsNotFoundError
     from foldjet.models import checkpoints, inference
 
     assert tiny_catalog
     monkeypatch.setattr(fj_paths, "checkpoints", lambda: tmp_path)
     monkeypatch.setattr(checkpoints, "DEFAULT_DIR", tmp_path)
     monkeypatch.setattr(checkpoints, "REGISTRY", tmp_path / "registry.yaml")
-    with pytest.raises(click.ClickException) as error:
+    with pytest.raises(WeightsNotFoundError) as error:
         inference.provision("af3", weights=True, ccd=True)
-    assert error.value.message == weights.manual_instructions("af3")
+    assert isinstance(error.value, FileNotFoundError)
+    assert str(error.value) == weights.manual_instructions("af3")
 
 
 def test_download_all_lists_the_models_to_register(tmp_path, tiny_catalog, monkeypatch):

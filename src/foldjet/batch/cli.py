@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -157,7 +158,8 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
 
     INPUTS: directories (their FASTA / *.yaml / *.json files), .txt lists (one path per line) or input files.
     Each target gets <out>/<name>/seed-<s>/ with the files of `foldjet fold`, plus ranking.csv over
-    all its seeds; <out>/batch_index.tsv lists every target and its best sample. For example:
+    all its seeds and <out>/<name>/best.cif (the best sample over all seeds); <out>/batch_index.tsv lists every target and its
+    best sample. A YAML in a directory that is a model configuration (not an input spec) is skipped with a warning. For example:
 
       foldjet fold-batch af3 inputs/ --out runs/batch-1 --seeds 1,2,3 --gpus 0,1 \\
         --config docs/examples/inference/graph-buckets-bf16.yaml
@@ -168,11 +170,10 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
     from foldjet.models.io.paths import run_directory
 
     check_gpu(None)  # stop before any download where FoldJet cannot run
-    provision(
-        model,
-        weights=options["checkpoint"] is None,
-        ccd=options["ccd_db"] is None,
-    )
+    # CCD database first, then every input is checked against it, then the weights
+    provision(model, weights=False, ccd=options["ccd_db"] is None)
+    _check_inputs(model, inputs, options["ccd_db"])
+    provision(model, weights=options["checkpoint"] is None, ccd=False)
 
     fold = FoldArguments(
         model=model,
@@ -213,3 +214,25 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
     for name in result.failed:
         click.echo(f"failed: {name} ({result.out / 'failures.tsv'})", err=True)
     return 1 if result.failed else 0
+
+
+def _check_inputs(model: str, inputs: tuple[Path, ...], ccd_db: Path | None) -> None:
+    """Stop before any weights are downloaded when an input cannot be folded."""
+    from foldjet.api import validate_input
+    from foldjet.batch import collect_inputs
+    from foldjet.errors import InputError
+
+    with warnings.catch_warnings():  # collect_inputs warns again when the batch plans
+        warnings.simplefilter("ignore")
+        files = collect_inputs(list(inputs))
+    for path in files:
+        try:
+            yaml = path.suffix.lower() in {".yaml", ".yml"}  # a spec names its own
+            validate_input(path, model=model, ccd_db=None if yaml else ccd_db)
+        except InputError as error:
+            message = f"{path}: {error}"
+            raise InputError(message) from error
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            first = str(error).strip().splitlines()[0] if str(error).strip() else ""
+            message = f"{path}: not a readable input ({type(error).__name__}: {first})"
+            raise InputError(message) from error

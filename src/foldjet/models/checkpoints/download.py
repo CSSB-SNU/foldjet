@@ -138,11 +138,42 @@ def _verify_existing(path: Path, artifact: Artifact | Pin) -> None:
 
 
 @contextlib.contextmanager
-def _locked(cache: Path) -> Iterator[None]:
-    """Serialize provisioning across processes sharing this checkpoint root."""
+def _locked(
+    cache: Path,
+    report: Callable[[str], None] | None = None,
+    *,
+    interval: float = 30.0,
+) -> Iterator[None]:
+    """Serialize provisioning across processes sharing this checkpoint root.
+
+    When another process holds the lock, say so once and then every ``interval``
+    seconds, instead of blocking without a word.
+    """
     cache.mkdir(parents=True, exist_ok=True)
+    say = report or (lambda message: print(message, file=sys.stderr, flush=True))  # noqa: T201 - progress
     with (cache / "provision.lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            say(
+                "another foldjet process is installing weights in "
+                f"{cache.parent}; waiting ..."
+            )
+            start = last = time.monotonic()
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(min(1.0, interval))
+                    now = time.monotonic()
+                    if now - last >= interval:
+                        last = now
+                        say(
+                            "still waiting for the other foldjet process "
+                            f"({now - start:.0f} s elapsed)"
+                        )
+            say(f"the other process finished after {time.monotonic() - start:.0f} s")
         yield
 
 
@@ -590,6 +621,16 @@ def _from_hosted(
     _publish(staged, native)
 
 
+def _file_of(digest: str) -> str | None:
+    """Name the model whose official file (or locked blob) has this SHA-256."""
+    for name, spec in catalog()["models"].items():
+        if any(item["sha256"] == digest for item in spec["files"]):
+            return name
+        if any(pin.sha256 == digest for pin in accepted_pins(DEFAULT_FILES[name])):
+            return name
+    return None
+
+
 def register_weights(
     model: str,
     path: Path,
@@ -621,7 +662,7 @@ def register_weights(
     cache = root / ".weights"
     release = Artifact(**spec["files"][0])
     native = native_path(model, root)
-    with _locked(cache):
+    with _locked(cache, report):
         if native.exists():
             report(f"{model} is already registered: {native}")
             return native
@@ -634,9 +675,17 @@ def register_weights(
         elif any(digest == pin.sha256 for pin in blobs):
             name, is_blob = DEFAULT_FILES[model], True
         else:
+            other = _file_of(digest)
             message = (
-                f"{source} is not the {model} release FoldJet runs.\n"
-                f"  expected {release.name}: {release.size} bytes, "
+                f"{source} is not the {model} release FoldJet runs"
+                + (f": this is the file of {other}" if other else "")
+                + ".\n"
+                + (
+                    f"  register it with: foldjet weights register {other} {source}\n"
+                    if other in manual_models()
+                    else ""
+                )
+                + f"  expected {release.name}: {release.size} bytes, "
                 f"SHA-256 {release.sha256}\n"
                 f"  this file: {source.stat().st_size} bytes, SHA-256 {digest}\n"
                 f"Official page: {spec['manual']['page']}"
@@ -735,6 +784,28 @@ def _install(
     _auxiliary(model, root, cache, source_dir, report)
 
 
+def install_state(model: str, root: Path) -> str:
+    """Tell whether ``model`` is usable: ``"yes"``, ``"partial"`` or ``"no"``.
+
+    ``"partial"``: the file inference loads exists but a language model, sidecar or
+    shared dependency it needs is missing (an interrupted download).
+    """
+    if not native_path(model, root).exists():
+        return "no"
+    spec = catalog()["models"][model]
+    target = root / model_pin(model).path
+    expected = [target.parent / item.name for item in _extras(model)]
+    expected += [
+        target.parent / Path(item.name).name for item in hosted_files(model)[1:]
+    ]
+    expected += [
+        root / dependency / item["name"]
+        for dependency in spec["aux"]
+        for item in catalog()["aux"][dependency]
+    ]
+    return "yes" if all(path.exists() for path in expected) else "partial"
+
+
 def _to_download(model: str, root: Path, cache: Path) -> list[Artifact]:
     """List the files installing ``model`` will fetch (not what is already here)."""
     spec = catalog()["models"][model]
@@ -779,7 +850,7 @@ def _keep_originals() -> bool:
     return value not in {"", "0", "false", "no"}
 
 
-def download_weights(
+def download_weights(  # noqa: C901
     models: Sequence[str],
     *,
     root: Path | None = None,
@@ -807,8 +878,25 @@ def download_weights(
     source_dir = source_dir.expanduser().resolve() if source_dir is not None else None
     keep = keep_originals or _keep_originals()
     results = []
-    with _locked(root / ".weights"):
+
+    def complete(model: str) -> bool:
+        return source_dir is None and install_state(model, root) == "yes"
+
+    # A model that is already fully installed needs no lock: it must not wait for
+    # another process that is installing a different model.
+    guard = (
+        contextlib.nullcontext()
+        if all(complete(model) for model in names)
+        else _locked(root / ".weights", report)
+    )
+    with guard:
         for model in names:
+            if complete(model):
+                report(f"{model} is already installed")
+                results.append(
+                    DownloadResult(model, installed=True, message="Already installed")
+                )
+                continue
             report(f"Checking {model}")
             try:
                 if source_dir is None and (

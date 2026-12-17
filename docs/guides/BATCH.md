@@ -5,18 +5,21 @@ loads the model once per GPU, keeps the GPUs busy and writes, for every input an
 pipeline of the FoldBench end-to-end runs ([benchmarks/foldbench](../../benchmarks/foldbench/README.md)), for any inputs.
 
 ```bash
-# every FASTA / *.yaml / *.json in inputs/, trunk seeds 1, 2, 3, on GPUs 0 and 1
-foldjet fold-batch af3 inputs/ --out screen-1 --seeds 1,2,3 --gpus 0,1 \
-    --config docs/examples/inference/graph-buckets-bf16.yaml
+# two example inputs; a FASTA is named by its file name
+mkdir -p inputs
+printf '>A|protein\nMQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG\n' > inputs/ubq.fa
+printf '>A|protein\nIVGGYTCGANTVPYQVSLNSGYHFCGGSLINSQWVVSAAHCYKSGIQVRLGEDNINVVEGNEQFISASKSIVHPSYNSNTLNNDIMLIKLKSAASLNSRVASISLPTSCASAGTQCLISGWG\n>B|ccd\nCA\n' > inputs/trypsin.fa
+
+# every FASTA / *.yaml / *.json in inputs/, trunk seeds 1, 2, 3, on GPUs 0 and 1 (one GPU: --gpus 0)
+foldjet fold-batch boltz2 inputs/ --out screen-1 --seeds 1,2,3 --gpus 0,1
 ```
 
 ```python
 import foldjet as ff
 
-result = ff.predict_batch("inputs/", "results/screen-1", model="af3", seeds=[1, 2, 3], gpus=[0, 1],
-                          config="docs/examples/inference/graph-buckets-bf16.yaml")
+result = ff.predict_batch("inputs/", "results/screen-1", model="boltz2", seeds=[1, 2, 3], gpus=[0, 1])  # [0] on one GPU
 print(result.done, result.failed)            # target names
-print(result.target_dir("5i28") / "ranking.csv")
+print(result.target_dir("ubq") / "best.cif")   # a target is named by its file name or input name
 ```
 
 `predict_batch` blocks until every input is done or failed and returns a `BatchResult` (`out`, `done`, `failed`, `skipped`, `summary`).
@@ -28,7 +31,8 @@ It needs no GPU in the calling process: the model runs in one worker process per
 path per line, relative to the list; `#` comments), single input files. Every input is a FASTA file, a MiniWorld YAML spec or an AlphaFold 3
 JSON input, the same files `foldjet fold` takes ([INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md), [INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md#the-simple-input-fasta)); a FASTA is
 named by its file name. All of them are loaded and validated before any GPU work starts, so a broken input
-fails the call at once. A target is named by its input's `name` (else the file name); two inputs with one name are an error.
+fails the call at once, with the file named. A target is named by its input's `name` (else the file name); two inputs with one name are an error.
+A YAML in a directory that is a model configuration (`--config` file: `execution:`, `backend:` ...) and not an input spec is skipped with a warning.
 
 ### MSAs from the server: `--msa-server`
 
@@ -46,7 +50,8 @@ bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their
 ```
 <out>/
   <target>/
-    seed-<s>/            the files of `foldjet fold MODEL --spec INPUT --seed s --out ...` (CIFs, tensors, confidences, report, inputs)
+    seed-<s>/            the files of `foldjet fold MODEL INPUT --seed s --out ...` (CIFs, tensors, confidences, report, inputs)
+    best.cif             the top-ranked sample over all seeds (a copy of the CIF that ranking.csv lists first)
     ranking.csv          every sample of every seed, best first (AF3 ranking score, pTM, ipTM, disorder, clash, mean pLDDT, CIF)
     batch.json           seeds, best sample, timings, the worker and its GPU
     done
@@ -58,7 +63,7 @@ bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their
 `--out` (CLI) and `out` (Python) are any directory.
 
 **Same predictions as `foldjet fold`.** With the same configuration, seed and sample count, every structure and tensor file of
-`<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL --spec INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,
+`<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,
 `.npz`, the prepared inputs; checked for AF3 and Boltz-2 on protein, multi-chain, ligand by CCD and SMILES, DNA / RNA with modified
 residues, MSA + templates). The JSON run records differ only in run metadata: the report records the staged run (`stage`,
 `trunk_execution`, the engine modules observed during the diffusion stage), the absolute CIF paths and memory peaks, and
@@ -97,7 +102,7 @@ foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out runs/5i28-sca
 
 The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--recycles`, `--steps`, `--msa-depth`,
 `--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`). CUDA graphs and size buckets are on by
-default (`docs/examples/inference/graph-buckets-bf16.yaml` spells them out): a target's graphs are captured for its size bucket and
+default (the file `docs/examples/inference/graph-buckets-bf16.yaml` in the repository spells them out): a target's graphs are captured for its size bucket and
 replayed for every other target of that bucket, and the scheduler runs the targets bucket by bucket. `execution.scope: model` is not
 available (the batch runs the trunk and the sampler as separate stages), and `execution.benchmark_repeats` is set to 0 (timing repeats
 would re-run every forward).

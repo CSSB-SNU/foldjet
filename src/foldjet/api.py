@@ -212,7 +212,7 @@ def _validate_chemistry(
     database: Any, target: Input | None, data: dict[str, Any] | None = None
 ) -> None:
     """Check referenced chemistry before creating artifacts or loading weights."""
-    from foldjet.inputs import check_ccd_codes
+    from foldjet.inputs import check_ccd_codes, check_smiles
 
     if target is not None:
         for chain in target.chains:
@@ -225,6 +225,7 @@ def _validate_chemistry(
                     raise InputError(message)
     elif data is not None:
         check_ccd_codes(database.lookup, data)
+        check_smiles(data)
 
 
 def plan_prediction(
@@ -310,6 +311,38 @@ def plan_prediction(
         device=str(options.device) if options.device is not None else None,
     )
     return PredictionPlan(request, resolved, cache)
+
+
+def validate_input(
+    inputs: Inputs | Input | Mapping[str, Any] | str | Path,
+    config: Config | Mapping[str, Any] | str | Path | None = None,
+    *,
+    model: str = "af3",
+    ccd_db: str | Path | None = None,
+    base_dir: str | Path | None = None,
+) -> None:
+    """Check an input (chain ids, CCD and modification codes, SMILES) without weights.
+
+    Needs the CCD database but not the model's weights, so a mistake is reported
+    before a multi-GB download. Raises `InputError` (or `FileNotFoundError` when the
+    CCD database is missing); writes nothing.
+    """
+    from foldjet.models import registered_models
+
+    if model not in registered_models():
+        message = (
+            f"Unsupported model {model!r}; choose from {', '.join(registered_models())}"
+        )
+        raise ValueError(message)
+    options = _ModelOptions(model, Path("<weights>"), resolve_config(config), None)
+    plan_prediction(
+        inputs,
+        config,
+        model=model,
+        ccd_db=ccd_db,
+        base_dir=base_dir,
+        _options=options,
+    )
 
 
 def prepare_prediction(plan: PredictionPlan) -> Request:
@@ -678,13 +711,13 @@ def load_model(
     return Predictor(options, network, execution)
 
 
-def _provision(model: str, *, ccd: bool) -> None:
-    """Download a registered model's missing weights (and the default CCD database)."""
+def _provision(model: str, *, ccd: bool, weights: bool = True) -> None:
+    """Download a registered model's missing weights and/or the default CCD database."""
     from foldjet.models import registered_models
     from foldjet.models.inference import provision
 
     if model in registered_models():  # an unknown name gets _model_options' error
-        provision(model, weights=True, ccd=ccd)
+        provision(model, weights=weights, ccd=ccd)
 
 
 def predict(
@@ -715,7 +748,10 @@ def predict(
             ".yaml",
             ".yml",
         }
-        _provision(model, ccd=ccd_db is None and not yaml_input)
+        # the CCD database first, then the input is checked, then the large weights
+        _provision(model, ccd=ccd_db is None and not yaml_input, weights=False)
+        validate_input(inputs, config, model=model, ccd_db=ccd_db, base_dir=base_dir)
+        _provision(model, ccd=False)
     inputs = load_inputs(inputs, base_dir=base_dir)
     plan = plan_prediction(
         inputs,

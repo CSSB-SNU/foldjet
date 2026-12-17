@@ -10,7 +10,9 @@ Accepted, detected from the file (or the argument itself):
   (only A/C/G/T: DNA; only A/C/G/U: RNA; else protein) and chain ids are given in
   order (A, B, ...). An RCSB header ``>1HSG_1|Chains A, B|HIV-1 PROTEASE|...``
   (also ``Chain A`` and ``Chains A[auth H], B[auth L]``) gives one copy per listed
-  chain, named by its author id where given. In a protein, DNA or RNA sequence a
+  chain, named by its author id where given. A first field that is not a chain id
+  (``>ATP_lig|ccd``: digits or ``_``) is a label too: the record gets the next free
+  letter, with a warning. In a protein, DNA or RNA sequence a
   modified residue is written inline as its CCD code (``QKE(SEP)TLH``); it
   becomes the AF3 ``modifications`` entry. A ``ccd`` record holds one or more CCD
   codes (``ATP``, or ``NAG NAG`` for a glycan); a ``smiles`` record holds one
@@ -163,6 +165,16 @@ def _header(header: str) -> tuple[list[str] | None, str | None, str | None]:
     parts = [p.strip() for p in header.split("|")]
     if len(parts) >= 2 and parts[1].lower() in TYPES:  # noqa: PLR2004 - ID|TYPE
         chain = parts[0].upper() or None
+        if chain and not (chain.isalpha() and chain.isascii()):
+            # `>ATP_lig|ccd`: a name, not a chain id; the next free letter is used
+            warnings.warn(
+                f"FASTA header {header!r}: {parts[0]!r} is not a chain id (letters "
+                "only), so it is only a label; the chain gets the next free letter. "
+                f"Write '>A|{parts[1].lower()}' to choose the id.",
+                InputWarning,
+                stacklevel=2,
+            )
+            chain = None
         msa = parts[2] if len(parts) > 2 else None  # noqa: PLR2004 - ID|TYPE|MSA
         return ([chain] if chain else None), parts[1].lower(), msa
     rcsb = _rcsb_chains(header)
@@ -319,7 +331,10 @@ def _check_record(
         )
     for chain in chains or []:
         if chain and not (chain.isalpha() and chain.isascii()):
-            message = f"FASTA record {header!r}: chain ids are letters (A, B, ... AA)"
+            message = (
+                f"FASTA record {header!r}: chain ids must be letters (A, B, ... AA); "
+                "write '>A|protein' or '>A|ccd'"
+            )
             raise InputError(message)
 
 

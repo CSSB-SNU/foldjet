@@ -38,6 +38,7 @@ from foldjet.errors import (
     InputError,
     ModelClosedError,
     TrunkStateError,
+    WeightsNotFoundError,
 )
 from foldjet.models import describe, get_model, known_models, load, registered_models
 from foldjet.models.checkpoints import available, resolve
@@ -78,6 +79,7 @@ __all__ = [
     "Predictor",
     "TrunkState",
     "TrunkStateError",
+    "WeightsNotFoundError",
     "__version__",
     "available",
     "describe",

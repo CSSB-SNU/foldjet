@@ -9,6 +9,14 @@ class InputError(FoldJetError, ValueError):
     """An input or per-call sampling option is invalid."""
 
 
+class WeightsNotFoundError(FoldJetError, FileNotFoundError):
+    """A model's weights are not installed and could not be (or must not be) fetched.
+
+    The message says what to run. It is a `FileNotFoundError`, like the error of
+    `load_model(model, download=False)`, and the CLI prints it as one line.
+    """
+
+
 class ModelClosedError(FoldJetError, RuntimeError):
     """A closed predictor cannot execute inference."""
 

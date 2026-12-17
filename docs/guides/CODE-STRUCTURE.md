@@ -9,7 +9,7 @@ precision (`master` | `fp32`) -> backend plan applied to the engine modules
 (`pytorch | cuda | triton | anthropic | cueq`, aliases `miniworld` / `cuequivariance`).
 A new release is a registry entry and a spec row, not new code. This design and
 the convention flag names follow Sergey Ovchinnikov's
-[af3-any-model](https://github.com/sokrypton/alphafold3/tree/af3-any-model)
+[af3-any-model](https://github.com/sokrypton/colabfold-jax)
 ([notice](../../licenses/THIRD_PARTY_NOTICES.md#af3-any-model-apache-20)).
 
 ```text

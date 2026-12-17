@@ -47,6 +47,46 @@ class BatchResult:
         return self.out / name
 
 
+_CONFIG_KEYS = {"execution", "backend", "precision", "trunk", "diffusion", "output"}
+
+
+def _is_config_yaml(path: Path) -> bool:
+    """A YAML in an input directory that is a model configuration, not an input spec."""
+    if path.suffix.lower() not in {".yaml", ".yml"}:
+        return False
+    import yaml
+
+    try:
+        data = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError):
+        return False
+    return (
+        isinstance(data, dict)
+        and "fasta" not in data
+        and bool(_CONFIG_KEYS & data.keys())
+    )
+
+
+def _skip_configs(paths: list[Path]) -> list[Path]:
+    """Drop configuration YAMLs found while scanning a directory, naming each one."""
+    import warnings
+
+    from foldjet.errors import InputWarning
+
+    kept = []
+    for path in paths:
+        if _is_config_yaml(path):
+            warnings.warn(
+                f"{path.name}: a model configuration, not an input spec; skipped "
+                "(pass it with --config)",
+                InputWarning,
+                stacklevel=3,
+            )
+        else:
+            kept.append(path)
+    return kept
+
+
 def collect_inputs(inputs: str | Path | Iterable[str | Path]) -> list[Path]:
     """Input files of a batch: a directory (its ``*.yaml`` / ``*.yml`` / ``*.json`` / FASTA files, sorted), a list file (``.txt``: one path per line,
     relative to the list), one input file, or an iterable of any of these.
@@ -54,10 +94,12 @@ def collect_inputs(inputs: str | Path | Iterable[str | Path]) -> list[Path]:
     if isinstance(inputs, (str, Path)):
         path = Path(inputs).expanduser()
         if path.is_dir():
-            return sorted(
-                p.resolve()
-                for p in path.iterdir()
-                if p.suffix.lower() in _SUFFIXES and p.is_file()
+            return _skip_configs(
+                sorted(
+                    p.resolve()
+                    for p in path.iterdir()
+                    if p.suffix.lower() in _SUFFIXES and p.is_file()
+                )
             )
         if path.suffix.lower() == ".txt":
             lines = [line.strip() for line in path.read_text().splitlines()]
@@ -130,7 +172,7 @@ def add_msa_server_msas(files: list[Path], out: Path, log: Any = print) -> list[
     return prepared
 
 
-def plan_batch(
+def plan_batch(  # noqa: C901
     files: list[Path],
     *,
     runs: int = 1,
@@ -149,7 +191,7 @@ def plan_batch(
 
     heavy: dict[str, HeavyAtoms] = {}
 
-    def one(path: Path) -> tuple[str, int, int]:
+    def size_of(path: Path) -> tuple[str, int, int]:
         inputs = ff.load_inputs(path)
         db = (
             str(inputs.target.spec.ccd_db)
@@ -165,6 +207,18 @@ def plan_batch(
                 heavy[db] = HeavyAtoms(ccd_db or default_path())
         tokens, atoms = estimate_size(inputs, heavy=heavy[db])
         return _name_of(inputs, path), tokens, atoms
+
+    def one(path: Path) -> tuple[str, int, int]:
+        from foldjet.errors import InputError
+
+        try:
+            return size_of(path)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            if isinstance(error, InputError):
+                raise
+            first = str(error).strip().splitlines()[0] if str(error).strip() else ""
+            message = f"{path}: not a readable input ({type(error).__name__}: {first})"
+            raise InputError(message) from error
 
     with ThreadPoolExecutor(max(1, threads)) as pool:
         sized = list(pool.map(one, files))
