@@ -1,6 +1,6 @@
 # FoldJet Design Models — Unified Benchmark Results
 
-> Updated: 2026-12-17 | FoldJet `design` | Engine: `50948aa2f` | Zero `biotite` / `atomworks` / `gemmi` in `src/foldjet/`
+> Updated: 2026-12-17 | FoldJet `design`: `07ab44a` | Engine: `50948aa2f` | Zero `biotite` / `atomworks` / `gemmi` in `src/foldjet/` | 100% Engine Kernels Connected
 
 ## Unified Benchmark Table (Speedup vs Official Upstream @ `L = 256 / 384 / 512`)
 
@@ -12,7 +12,7 @@ MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 2
 |---|---|---|---:|---:|---:|---:|---:|---|
 | **PXDesign** | Infer | H100 | **1.8x** | **9.45x** | **10.99x** | **99.6%** | 93.2% | N=48: 172.3→18.2 s (384), 233.1→21.2 s (512) |
 | **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **96.6%** | 85.9% | PXDesign-d Stage 2 PDB |
-| **RFD4-Proteina** | Infer | H100 | **1.85x** | **1.63x** | **1.68x** | **97.2%** | 69.7% | N=16: 150.2→92.0 s (384), 152.0→90.7 s (512) |
+| **RFD4-Proteina** | Infer | H100 | **1.85x** | **1.63x** | **1.68x** | **98.4%** | 69.7% | N=16: 150.2→92.0 s (384), 152.0→90.7 s (512); N=48 45s flat 97–100% |
 | **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | **90.0%** | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
 | **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **87.5%** | **82.0%** | steady step: 28.8 / 31.4 / 37.0 ms |
 | **BoltzGen** | Infer | H100 | **1.4x** | **2.01x** | **>1.34x*** | **86.3%** | 80.8% | N=8: 115.4→57.3 s (384); L=512 fj 71.4 s ok (up crashes @ 95.3 s) |
