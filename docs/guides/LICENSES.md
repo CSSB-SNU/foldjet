@@ -28,7 +28,7 @@ PyPI dependencies come with their own licences; `pip show <package>` prints each
 ## Model weights
 
 The package contains no weights. Each model's weights stay under the terms of their release, and FoldJet handles them in one of
-two ways ([WEIGHTS.md](WEIGHTS.md)):
+three ways ([WEIGHTS.md](WEIGHTS.md)):
 
 **Hosted by FoldJet** (downloaded automatically on first use). FoldJet publishes converted copies of these releases at
 [PSK1123/foldjet-weights](https://huggingface.co/PSK1123/foldjet-weights) because their licences allow redistribution. Each is a
@@ -45,7 +45,22 @@ and are downloaded from their publishers.
 | `rosettafold3` | BSD-3-Clause | Foundry `LICENSE.md`: "covers both the source code and model weights" |
 | `esmfold2`, `esmfold2-fast` | MIT | model cards (`license: mit`) and the Biohub/esm README; Biohub also asks you to follow its [Acceptable Use Policy](https://biohub.org/acceptable-use-policy/) |
 
-**Downloaded by you** (`foldjet weights register <model> <file>`). FoldJet does not download these, never accepts terms for you and
+**OpenDDE-v2** (`opendde-v2`; downloaded from the publisher on first use, not hosted by FoldJet): the OpenDDE code and the v1 weights (`opendde`) are Apache-2.0, but the v2 weights
+  (`opendde_v2.pt`, Hugging Face `aurekaresearch/OpenDDE` revision `e37b53cd`) are under the
+  [OpenDDE-v2 Community License](https://github.com/aurekaresearch/OpenDDE/blob/main/LICENSE-OpenDDE-v2.md) of Aureka
+  Biotechnologies (copy as of upstream `bc9ebfa`:
+  [`provenance/opendde-v2/LICENSE-OpenDDE-v2.md`](../../src/foldjet/models/checkpoints/provenance/opendde-v2/LICENSE-OpenDDE-v2.md);
+  Aureka may revise it, the version in its repository applies). In short, and the licence text governs:
+  research, internal use, fine-tuning and drug discovery / development (including commercial) need no fee or registration;
+  running the model as an **External Model Service** for any party outside your organisation (an API, website, hosted endpoint
+  or agent, or commissioned / CRO model work, paid or free) needs a written agreement with Aureka or, except for a hosting
+  provider, prior notice to Aureka under the licence's interim authorisation (Section 7); a hosting provider needs a signed
+  agreement before offering it; the acceptable-use and biosecurity terms of Section 7 apply to every use; a voluntary
+  publication of how a drug candidate was found must acknowledge OpenDDE-v2 where it contributed materially (Section 5).
+  Redistributing the weights requires the licence and copyright notice to go with them; FoldJet does not redistribute
+  them (yet): the first `foldjet fold opendde-v2` fetches them from Aureka's repository to your machine. A hosted copy would carry the licence text and a notice of the changes.
+
+**Registered by you** (`foldjet weights register <model> <file>`). FoldJet does not download these, never accepts terms for you and
 prints the official page and the terms to read before you fetch the file:
 
 - **AF3**: Google DeepMind's
@@ -56,8 +71,12 @@ prints the official page and the terms to read before you fetch the file:
   similar structure predictors).
 - **Protenix2**: the Protenix README states that the v2 weights are proprietary and confidential and may not be passed on without the
   rights holder's written consent; there is no public download. Register a copy only if you are permitted to use it.
-- **OpenDDE**: the model page's licence for the `opendde.pt` (v1) checkpoint; the v2 checkpoints are under a different licence.
+- **OpenDDE** (v1): the model page's licence for the `opendde.pt` checkpoint; the v2 checkpoint is the separate model `opendde-v2` below.
 - **OpenFold3, OpenFold3-preview2**: the terms on the official page and its parameter documentation.
+- **Mol-1** (register yourself): `mol-1-base.pt`, from the URL in [Mol-1's README](https://github.com/molence/Mol-1). Mol-1's
+  repository is Apache-2.0; neither it, its documentation nor its technical report states separate terms for the weights, so check
+  with Molence Bio before relying on them for anything the repository licence does not plainly cover. Only the base model is released
+  (Mol-1-constraint runs only on Molence's web platform).
 
 ## Data
 

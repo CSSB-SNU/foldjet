@@ -24,6 +24,9 @@ number:
 - **placement**: permutation-matched ligand/ion centroids after polymer
   superposition, under the structure rule.
 
+**Added 2026-12-17:** OpenDDE-v2 and Mol-1 (four targets each, two precisions) are in [newmodels.md](newmodels.md); the counts below are the
+full-family regeneration of 2026-09-27 and do not include them.
+
 ## Current state (2026-09-27)
 
 37 of 38 rows pass in both modes, including all ten families on the MSA

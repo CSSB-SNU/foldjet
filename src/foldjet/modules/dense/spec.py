@@ -141,6 +141,26 @@ class DenseSpec:
     #: block; AF3 norms once and projects once per super block.
     per_block_pair_layer_norm: bool = False
     trunk_layers: int = 48
+    #: PairMixer blocks run AHEAD of the ``trunk_layers`` pairformer blocks:
+    #: the pairformer block without its two triangle attentions, single track
+    #: kept (Mol-1, ``PairMixerBlock`` in mol/model/modules/pairformer.py).
+    #: They run at ``pair_channel``.
+    pairmixer_layers: int = 0
+    #: Pair width of the trunk's pairformer blocks where it is not
+    #: ``pair_channel``: a bias-free projection takes the pair down to it
+    #: before the first of them and another back up after the last (Mol-1's
+    #: ``PairformerWidthAdapter``: 448 -> 320 -> 448). Everything outside the
+    #: trunk stack -- recycling, MSA stack, templates, heads -- keeps
+    #: ``pair_channel``. None: no adapters.
+    trunk_pair_channel: int | None = None
+    #: Triangle-attention heads of the trunk's pairformer blocks where they
+    #: differ from ``pair_heads`` (Protenix's ``hidden_scale_up`` ties heads to
+    #: width / 32, so a narrower trunk has fewer). None: ``pair_heads``.
+    trunk_pair_heads: int | None = None
+    #: The trunk's single-track transitions run on fp32 activations (on the planned backend,
+    #: `modules/engine/install.py`): Mol-1's block 35 has one outlier channel whose bf16-rounded
+    #: LayerNorm output alone moves 1UBQ between pLDDT 74 and 88; fp32 gives 92.4 (release fp32 92.3).
+    fp32_trunk_single_transition: bool = False
     #: Whether the pairformer blocks carry the two pair-axis ATTENTIONS. A
     #: family that folds from a language model keeps only the triangle
     #: multiplications and the transition.
@@ -346,6 +366,12 @@ class DenseSpec:
     #: The pair initialisation reads the single activations rather than the
     #: target features, so the single is built before the pair.
     pair_init_from_single: bool = False
+    #: Channels of a trained distance-constraint pair feature (OpenDDE-v2's
+    #: ``constraint_embedder``: [pair_present, pair_min, pair_max, site_present,
+    #: site_max], distances / 32 A). Non-zero builds its no-bias projection into
+    #: z_init; it adds only when a batch carries the feature, so an unconstrained
+    #: fold is the graph without it.
+    distance_constraint_channels: int = 0
     #: Diffusion pair conditioning concatenates the trunk pair with the token
     #: embedder's OWN pair output instead of a relative-position encoding; the
     #: relative features are already inside it.
@@ -850,6 +876,49 @@ OPENDDE = replace(
     template="af3",
 )
 
+#: OpenDDE-v2 (OpenDDE 2.0.0 ``opendde_v2``). The same graph as OpenDDE at a
+#: 512-channel single and pair (sixteen pair heads, from c_z / 32), a 256-wide
+#: diffusion pair conditioning (its single conditioning is c_s, so 512 too), and
+#: the distance-constraint pair embedder. Everything else -- the 384-wide token
+#: embedder (449 input channels), the 768-wide token transformer, the
+#: structural tokens and their 8-head refiner -- is v1's.
+OPENDDE_V2 = replace(
+    OPENDDE,
+    family="opendde-v2",
+    # OpenDDE 2.0.0 builds FOUR dummy templates when there is none, every one of
+    # them gap-typed (aatype 31, token mask off; `data/utils.py`), where the 1.x
+    # code v1 is pinned to padded one gap template with class-zero slots. Left at
+    # "first", 5I28's pass-1 template term read 7.3% rel rms off the release's
+    # (z_init itself matched to 7e-8).
+    empty_template_gap="all",
+    seq_channel=512,
+    pair_channel=512,
+    pair_heads=16,
+    diffusion_pair_channel=256,
+    # The denoiser conditions on c_s, so its single widens with the trunk.
+    diffusion_seq_channel=512,
+    distance_constraint_channels=5,
+)
+
+#: Mol-1 (Molence Bio). Protenix v2's graph (its code derives from Protenix
+#: bd54a05d, the v2 line) widened to a 448-channel pair, 14 pair heads and a
+#: 192-channel MSA, whose trunk is 8 PairMixer blocks at 448 followed by 40
+#: pairformer blocks at 320 (10 heads), with a projection in and out of the
+#: narrower width. The diffusion conditions on the 448-wide trunk pair.
+MOL1 = replace(
+    PROTENIX2,
+    family="mol1",
+    pair_channel=448,
+    msa_channel=192,
+    diffusion_pair_channel=448,
+    pair_heads=14,
+    trunk_layers=40,
+    pairmixer_layers=8,
+    trunk_pair_channel=320,
+    trunk_pair_heads=10,
+    fp32_trunk_single_transition=True,
+)
+
 #: ESMFold2 folds from ESM-C, not from an MSA: its trunk is PAIR-ONLY at 256
 #: channels, it recycles through a discretised diagonal SSM rather than an
 #: addition, and it closes with a post-loop "coda" of pair blocks.
@@ -947,6 +1016,8 @@ SPECS = {
         PROTENIX1,
         PROTENIX2,
         OPENDDE,
+        OPENDDE_V2,
+        MOL1,
         ESMFOLD2,
         ESMFOLD2_FAST,
     )
@@ -1000,6 +1071,12 @@ EXACT_CONVENTIONS: dict[str, dict] = {
         "random_ref_pose": True,
     },
     "opendde": {"atom_key_window": "pad", "key_masked_atom_attention": True},
+    "opendde-v2": {"atom_key_window": "pad", "key_masked_atom_attention": True},
+    "mol1": {
+        "atom_key_window": "pad",
+        "key_masked_atom_attention": True,
+        "random_ref_pose": True,
+    },
     "esmfold2": {"opm_clamped_norm": True},
     "esmfold2-fast": {"opm_clamped_norm": True},
 }

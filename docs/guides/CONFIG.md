@@ -20,7 +20,7 @@ execution:
 engine:
   skip: []                  # [engine_modules]: every engine module on its pytorch backend, see below
   ops: {}                   # {op: backend}: single ops on another backend than `backend`, e.g. {trimul: anthropic}
-  unsupported: fallback     # fallback | error: an op the backend has no kernel for
+  unsupported: fallback     # fallback | pytorch | error: an op the backend has no kernel for
   skip_dead_modules: true   # skip residual modules whose weights are ~1e-37 at inference, see below
 debug:
   dense_spec_override: null # DenseSpec fields to replace, e.g. {confidence_reembed_pair: true}
@@ -64,8 +64,8 @@ fp32 (a bf16 value is exact in fp32) and runs the diffusion head (denoiser, cond
 
 `backend` is the kernel source of every op of the model: an engine backend (`pytorch`, `cuda`, `triton`, `anthropic`, `cueq`) or one of the two
 policy aliases (`miniworld` = the engine's own kernels, per class `cuda` on an H100 else `triton` else `pytorch`; `cuequivariance` = `cueq`).
-`engine.ops` pins single ops to another one; `engine.unsupported` says what an op does for a call its backend refuses (`fallback`: the engine's
-`pytorch` backend of that module after one log line; `error`: raise). The ops, names and how to compare backends: [BACKENDS.md](BACKENDS.md).
+`engine.ops` pins single ops to another one; `engine.unsupported` says what an op does for a call its backend refuses (`fallback`: the next backend
+of the engine ladder, cuda -> triton -> pytorch, after one log line; `pytorch`: the engine `pytorch` backend directly; `error`: raise). The ops, names and how to compare backends: [BACKENDS.md](BACKENDS.md).
 
 ## `engine.skip`
 

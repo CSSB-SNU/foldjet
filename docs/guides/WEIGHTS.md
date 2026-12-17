@@ -1,14 +1,14 @@
 # Installing model weights
 
-Two kinds of model:
+Two kinds of model (`opendde-v2` is automatic but downloaded from its publisher, not from FoldJet's hosted copies):
 
-- **Automatic** (`boltz2`, `chai1`, `esmfold2`, `esmfold2-fast`, `intellifold2`, `protenix1`, `rosettafold3`): `foldjet fold <model> ...`
+- **Automatic** (`boltz2`, `chai1`, `esmfold2`, `esmfold2-fast`, `intellifold2`, `opendde-v2`, `protenix1`, `rosettafold3`): `foldjet fold <model> ...`
   downloads the weights on first use. To do it ahead of time: `foldjet weights download <model>`.
-- **Register yourself** (`af3`, `opendde`, `openfold3`, `openfold3-preview2`, `protenix2`): FoldJet does not download these.
+- **Register yourself** (`af3`, `mol1`, `opendde`, `openfold3`, `openfold3-preview2`, `protenix2`): FoldJet does not download these.
   You get the official file from its publisher, read its terms, and register it once:
   `foldjet weights register <model> <file>` ([below](#models-you-register-yourself)).
 
-Automatic models install FoldJet's converted copy of the original release, hosted on Hugging Face
+Automatic models other than `opendde-v2` install FoldJet's converted copy of the original release, hosted on Hugging Face
 ([PSK1123/foldjet-weights](https://huggingface.co/PSK1123/foldjet-weights)): the file inference loads
 (`<model>.miniworld.pt`, [below](#the-miniworld-format-after-the-download)) is downloaded as it is, checked by SHA-256 and size, and nothing is
 converted on your machine. Each model's folder there carries the upstream licence and a notice naming the original authors; these
@@ -16,6 +16,10 @@ are converted copies, not official releases. Two language models stay with their
 Chai-1's ESM2 (chaiassets.com) and ESM-C 6B for ESMFold2 (Hugging Face `biohub/ESMC-6B`). `--keep-originals` /
 `FOLDJET_KEEP_ORIGINALS=1` keep downloaded release files (only relevant where a release is converted locally, see below).
 `foldjet weights list` shows, for every model, how it installs and whether it is installed.
+
+`opendde-v2` is not hosted: the first fold downloads `checkpoints/v2/opendde_v2.pt` from the publisher (Hugging Face
+`aurekaresearch/OpenDDE`, pinned revision, SHA-256 checked) and converts it once on your machine (about 8 GB RAM), like the
+registered models after `register`. Its licence is the OpenDDE-v2 Community License ([LICENSES.md](LICENSES.md#model-weights)).
 
 ## Quick start
 
@@ -35,7 +39,7 @@ foldjet weights download --all                     # every automatic model (and 
 foldjet weights register openfold3 of3-ob-2025-06-30-174k.pt   # a model you download yourself
 ```
 
-`--all` installs the 7 automatic models and prints the ones you register yourself; it does not fail on them. A model you name that
+`--all` installs the 8 automatic models and prints the ones you register yourself; it does not fail on them. A model you name that
 cannot be installed (for example `foldjet weights download af3` before registering) prints what to do and the command exits with `1`.
 `--all-public` is the same selection as `--all` without the list of the others.
 
@@ -70,8 +74,9 @@ FoldJet accepts no terms on your behalf: read the publisher's terms before you d
 | `af3` | `af3.bin.zst`, 1.02 GB, `74d02586...33ff` (the older `2ce4cd3b...` release is accepted too) | [alphafold3 README](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters) | on that page | [weights terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md), [prohibited use policy](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_PROHIBITED_USE_POLICY.md), [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md): non-commercial use by non-commercial organisations only, no sharing of the parameters |
 | `openfold3` | `of3-ob-2025-06-30-174k.pt` (OpenBind-0), 2.29 GB, `bd43301c...29e4` | [openfold-3](https://github.com/aqlaboratory/openfold-3) | [of3-ob-2025-06-30-174k.pt](https://openfold3-data.s3.amazonaws.com/openfold3-parameters/of3-ob-2025-06-30-174k.pt) | the page and the [parameter documentation](https://openfold-3.readthedocs.io/en/latest/parameters_reference.html) |
 | `openfold3-preview2` | `of3-p2-155k.pt`, 2.29 GB, `3ae79a70...0b77` | [openfold-3](https://github.com/aqlaboratory/openfold-3) | [of3-p2-155k.pt](https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt) | as above |
-| `opendde` | `opendde.pt` (v1), 2.63 GB, `7b826620...07cc` | [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) | [opendde.pt](https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt) | the model page; its v2 checkpoints (another licence) are not what FoldJet runs |
+| `opendde` | `opendde.pt` (v1), 2.63 GB, `7b826620...07cc` | [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) | [opendde.pt](https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt) | the model page; this is the v1 checkpoint (the v2 checkpoint is the separate automatic model `opendde-v2`, another licence) |
 | `protenix2` | `protenix-v2.pt`, 1.86 GB, `8f931f97...d599` | [Protenix](https://github.com/bytedance/Protenix) | none public | the Protenix README: the v2 weights are proprietary and confidential and may not be passed on without the rights holder's consent. Register yours only if you are permitted to use it |
+| `mol1` | `mol-1-base.pt`, 2.39 GB, `d5b83a86...6bd6` | [Mol-1](https://github.com/molence/Mol-1) | [mol-1-base.pt](https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt) | the repository is Apache-2.0; neither it nor its documentation states separate terms for the weights: check with Molence Bio before relying on them for anything the repository licence does not plainly cover |
 
 `foldjet weights register` also takes the model's `<model>.bin.zst` of an older FoldJet install (the locked file in
 `checkpoints.lock` / `conversions.lock`).
@@ -95,6 +100,8 @@ The model names are shared by the Python API and the CLI. The path and GB are th
 | `intellifold2` | `intellifold2/intellifold2.bin.zst` | 3.16 | automatic | [IntelliFold-v2](https://github.com/IntelliGen-AI/IntelliFold) (Apache-2.0) |
 | `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | automatic | the v1.0.0 release of [Protenix](https://github.com/bytedance/Protenix) (Apache-2.0) |
 | `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | register | not a public download (above) |
+| `opendde-v2` | `opendde-v2/opendde_v2.bin.zst` | 1.54 | automatic (from the publisher, converted locally) | `checkpoints/v2/opendde_v2.pt` of [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) (revision `e37b53cd`); **OpenDDE-v2 Community License**: serving it to third parties needs notice to / an agreement with Aureka ([LICENSES.md](LICENSES.md#model-weights)); not hosted by FoldJet |
+| `mol1` | `mol1/mol1.bin.zst` | 2.15 | register | `mol-1-base.pt` of [Mol-1](https://github.com/molence/Mol-1) (Molence Bio; the URL its README names, sha256 `d5b83a86884a`); no separate weights terms stated |
 
 Conversion constraints and the manual conversion procedure: [CHECKPOINTS.md](CHECKPOINTS.md). That a release can be downloaded and
 that it is validated as a FoldJet checkpoint are two different facts. The command never changes a lock file and never installs a
@@ -126,7 +133,7 @@ foldjet weights download boltz2 chai1 --from-dir /shared/authorized-checkpoints
 foldjet weights download --all --from-dir /shared/authorized-checkpoints
 ```
 
-A model you register yourself (AF3, OpenDDE, OpenFold3, Protenix2) can also be imported this way when its `<model>.bin.zst` is in the
+A model you register yourself (AF3, Mol-1, OpenDDE, OpenFold3, Protenix2) can also be imported this way when its `<model>.bin.zst` is in the
 tree; for the official file itself use `foldjet weights register` ([above](#models-you-register-yourself)). AF3's
 [terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) apply to every copy: non-commercial
 use by non-commercial organisations only, no sharing of the parameters, outputs under the

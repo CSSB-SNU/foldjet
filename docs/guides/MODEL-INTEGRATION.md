@@ -10,13 +10,13 @@ All predictors must use FoldJet's environment, team-gm blocks, and
 foldjet-engine ops. A package name or a subprocess launching an untouched
 upstream model is not a completed shared-engine port.
 
-**Current state (2026-09-27).** Twelve models fold on one graph: AF3,
+**Current state (2026-09-27).** Fourteen models fold on one graph: AF3,
 Boltz-2, Chai-1, Protenix v1 (`protenix1`), Protenix v2 (`protenix2`), OpenFold3
 v0.5.0 (`openfold3`), OpenFold3 preview-2, RoseTTAFold3, IntelliFold-v2,
-OpenDDE, ESMFold2 and ESMFold2-Fast. Each release is its own model name; there
+OpenDDE, OpenDDE-v2 (`opendde-v2`), Mol-1 (`mol1`), ESMFold2 and ESMFold2-Fast. Each release is its own model name; there
 is no `--variant`. Against every family's own released code, 37 of 38
 family x condition rows pass in both modes, an MSA condition included
-([validation](../validation/README.md)). How each blob is produced from its
+([validation](../validation/README.md)); OpenDDE-v2 and Mol-1 are judged separately, eight more rows ([newmodels](../validation/newmodels.md)). How each blob is produced from its
 release file: [checkpoints](CHECKPOINTS.md). Defects found in third-party code:
 [bug reports](../bug-reports/README.md). Open research finding:
 [reference conformer and pose](../findings/reference-conformer-pose-sensitivity.md).
@@ -42,9 +42,16 @@ Source pins and original licenses are retained in each model's `SOURCE.json` and
   against official AlphaFold3 v3.0.1 (`231efc9bb9c13b45cc59e43f7107869084ee9624`).
 - Protenix: `4c355be4553512f72453ecbfb65e69f4c35d1413`.
 - OpenDDE: `ddfa1df8aff1babf1fddac4247b7d2351bd0ce9f`.
+- Mol-1: `442a4df50f0b299c52dc89d0fd30491cae39f0a8` (derived from Protenix `bd54a05d047b8925a241056f36d619700604068a`);
+  weights `mol-1-base.pt` SHA256 `d5b83a86884aa6870565b1a249e8f13c232dfc6dfa311089ab0c7868212b6bd6`.
 - OpenDDE checkpoint and CCD assets: Hugging Face revision
   `eddd563ce96571f784012edd8f045181c8f8627d`; checkpoint SHA256
   `7b826620390afad877ee2babc6a4d0df81b94d3a0be030959853d6a7da0807cc`.
+- OpenDDE-v2: code `bc9ebfa96f775b882e401cec708200b11ecb9588` (v2.0.0 + licence
+  edits); weights Hugging Face revision `e37b53cd1a703bb96a51daa48981126721768369`,
+  `checkpoints/v2/opendde_v2.pt` SHA256
+  `7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492`
+  (OpenDDE-v2 Community License, not redistributed).
 
 The upstream source trees are retained for provenance. Unused upstream training,
 web-service, search and optional ESM utilities are not qualified FoldJet APIs.
@@ -53,6 +60,78 @@ Only the packaged loaders and inference commands described here are supported.
 Current CCD and module-boundary status is recorded in
 [code unification](../archive/CODE-UNIFICATION-20260913.md). The original port validation
 below establishes execution, not complete migration to team-gm blocks.
+
+## OpenDDE-v2 — 2026-12-14
+
+`opendde-v2` is OpenDDE 2.0.0's `opendde_v2` (Aureka, 1,021 M parameters) as the
+`OPENDDE_V2` row of `modules/dense/spec.py`: OpenDDE at a 512-channel single and pair
+(16 pair heads, c_z / 32), a 256-wide diffusion pair and a 512-wide diffusion single
+(the denoiser conditions on c_s), plus OpenDDE's distance-constraint embedder (one
+no-bias 5 -> 512 projection into z_init, added only when a batch carries
+`distance_constraint`). Its weights are under the OpenDDE-v2 Community License
+([LICENSES.md](LICENSES.md#model-weights)); the code it was read from is Apache-2.0
+(`provenance/opendde-v2/SOURCE.json`).
+
+**Conversion.** `converters/opendde.py` (`opendde_v2`) reads every one of the
+release's 4,483 tensors (bf16 in the file, exact in fp32) or refuses; the two frozen
+confidence distance-bin buffers map to no record and are checked against FoldJet's
+39 bins instead (v1's fp32 `arange` drift and v2's bf16 `999424` last edge are within
+the 1e-4 A tolerance). 484 records, then a strict miniworld conversion (4,401 keys);
+converting twice is byte-identical (`compare_conversion.py opendde_v2`), and v1 still
+converts byte-identical to its lock with the stricter converter.
+
+**One convention changed between OpenDDE 1.x and 2.0.0.** With no template, 2.0.0
+builds four dummy templates that are all gap-typed (aatype 31, token mask off) where
+the 1.x code v1 is pinned to padded one gap template and class-zero slots, so the
+row sets `empty_template_gap="all"`. Found by stage capture: z_init matched the
+release to 7e-8, the template term was 7.3% rel rms off.
+
+**Trunk against the release** (5I28, no MSA, fp32 both sides, TF32 off, the release's
+own `s_inputs` fed to FoldJet's trunk since the atom-encoder part differs by the
+random reference pose; `rel rms` = rms error / rms of the release tensor):
+
+| comparison | s_init | trunk single | trunk pair |
+|---|---:|---:|---:|
+| 1 pass, engine `pytorch` | 7.0e-8 | 3.6e-7 | 1.2e-6 |
+| 4 passes, engine `pytorch` | 7.0e-8 | 3.7e-7 | 1.2e-6 |
+| 4 passes, engine kernels (`miniworld`, fp32) | 7.0e-8 | 3.4e-4 | 1.2e-6 |
+
+**Folds against the release** (`foldjet validate`, the reference conditions: no MSA,
+4 passes, 200 steps, 5 samples, seeds 0-2, fp32, release references in
+`tests/release_references/<target>/opendde-v2/`): all three PASS, and `5i28-msa` (the shared MSA) too; bf16 on the engine kernels: [newmodels](../validation/newmodels.md).
+
+| target | pLDDT rel / ours | RMSD ours-rel (rel-rel) | placement ours-rel (rel-rel) | ligand geometry rel / ours |
+|---|---|---|---|---|
+| 5I28 | 67.03 / 67.28 | 2.04 (2.03) | - | - |
+| 3PTB | 95.06 / 94.87 | 0.21 (0.22) | 0.24 (0.21) | 0.025 / 0.025 |
+| 1A1K | 91.12 / 91.02 | 11.01 (9.57) | 7.83 (6.56) | - |
+
+**Engine.** With foldjet-engine 1.0.4 (the shipped wheel, H100) every class runs `cuda` except three the kernels do not build
+for v2's shapes: `MSAPairWeightedAveraging` (d_msa 128, d_pair 512, 8 x 8), `AttentionPairBias` with 8 heads x d_single 512 (the
+structural-token refiner) and `TokenDiTProtenix` with d_cond 512. Under the default `engine.unsupported: fallback` the engine ladder
+serves them on Triton; `engine.unsupported: pytorch` (added with this model) runs the PyTorch reference instead. The engine's
+`newshapes` kernels (foldjet-engine 1.0.5) take all three: a strict fold (`engine.unsupported: error`) of 1UBQ, 3PTB and the
+validation targets completes with every call served by `cuda` and no refusal, i.e. no Triton and no PyTorch fallback
+([record](../records/opendde-v2-mol1-official-20261217.md)). Before 1.0.5 is published, an H100 user gets the 1.0.4 behaviour above;
+the fold is the same. [ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md) (U-backend), request R28 (done on H100).
+
+**Input: `distance_constraint`** (2026-12-17). FoldJet's own YAML block ([INPUTS-AND-OUTPUTS](INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only),
+`data/features/distance_constraint.py`, written from the embedder's channel definition, not from OpenDDE's featuriser) builds the five
+channels the embedder reads: pair present, min / 32, max / 32, site present, site max / 32 (token pairs; a site token's threshold is its
+distance to the nearest source). Tested against the release on 7ST3 (an antigen-nanobody pair, the release's own constraint example,
+real MSAs, fp32 on the release, bf16 engine kernels on FoldJet): a site constraint (antigen residue 69 within 8 A of the nanobody) lowers the
+mean pTM from 0.937 to 0.923 and ipTM from 0.954 to 0.944 in FoldJet, and from 0.936 to 0.922 and 0.956 to 0.944 in the release
+(3 and 5 A give the same numbers as 8 A in both, so the conditioning reads "this token is in contact", not the threshold). The
+residue-69 CA to nearest nanobody CA distance is 7.0-7.1 A with and without the constraint in both programs, because that interface
+residue is already in contact in the unconstrained prediction; the constraint therefore shows in the confidence, not in the geometry,
+on this example. A case where the unconstrained model puts the site far from the partner was not found among the release's examples.
+
+**Not done, and why.** `opendde_v2_co.pt` (the design-optimized checkpoint) is not in the catalog: it is a design model whose inputs mask
+residues with `X` / `N` and whose backbones are meant to be re-folded by another model, a separate feature (the fold-only checkpoint
+`opendde_v2.pt` is what this entry is); no `X`-masked input is accepted. The release's TFG guidance (`constraint`, `--use_tfg_guidance`)
+is a sampler change, not an input, and is not implemented. Template conditions were not compared with the release: its templates need an
+hmmsearch hit list and PDB mmCIFs, FoldJet's come from LMDB records, so the two cannot be given the same templates (a four-template
+5I28 fold runs, see the record, and is only compared against the engine `pytorch` arm). The MSA condition was compared (`5i28-msa`, PASS).
 
 ## Installation candidates — 2026-10-28
 
@@ -131,7 +210,7 @@ Every registered family is a `DenseSpec` row on `models/architectures/af3.py`.
 Two kinds of evidence are recorded, because the first does not imply the second.
 
 **Parameter trees.** `tools/diff_dense_checkpoint.py` compares what the graph
-wants against what the blob supplies. Eleven of twelve rows are exact with no
+wants against what the blob supplies. Eleven of the first twelve rows are exact with no
 discrepancy in either direction: alphafold3 404, boltz2 440, chai1 397,
 esmfold2 343, esmfold2-fast 303, intellifold2 404, openbind0 404, openfold3
 404, protenix1 402, protenix2 402, rosettafold3 444. OpenDDE's blob is a raw
@@ -923,3 +1002,80 @@ can add inference work/memory (especially ESMFold2 distogram); keep image option
 identical when comparing runtimes. Full optional distogram logits are not added to
 raw result archives merely to save their PNG. Matplotlib is a declared runtime
 dependency and imported only when rendering.
+
+## Mol-1 -- 2026-12-14
+
+Mol-1 (Molence Bio, https://github.com/molence/Mol-1 `442a4df`, Apache-2.0) is Protenix v2's code (Protenix `bd54a05d`) with a
+different trunk. It is the `MOL1` row of `modules/dense/spec.py`: Protenix v2's conventions at a 448-channel pair, 14 pair heads and
+a 192-channel MSA, and a trunk of 8 PairMixer blocks (Mol-1's `PairMixerBlock`: a pairformer block without its two triangle
+attentions, single track kept) at 448, a bias-free projection to 320 (`trunk_pair_down`), 40 pairformer blocks at 320 with 10 heads,
+and a projection back to 448 (`trunk_pair_up`); `pairmixer_layers`, `trunk_pair_channel` and `trunk_pair_heads` are the only new
+fields. Everything else (embeddings, MSA stack, fused templates, diffusion, confidence) is Protenix v2's at the wider widths. The
+upstream files that differ from Protenix carry `Changes:` lines; the ones that change inference outputs are the trunk
+(`mol/model/modules/pairformer.py`, `mol/model/mol.py`) and the removal of ESM and constraint embedders (`embedders.py`); the rest
+are chunking, caching and kernel-selection changes that compute the same function.
+
+Release defaults differ from FoldJet's: Mol-1 runs 20 trunk passes (`N_cycle`), FoldJet 10 unless `trunk.recycles` says otherwise.
+Only the base model is released; Mol-1-constraint (pocket / contact conditioning) is served by Molence's web platform and has no
+public weights, so FoldJet has no constraint input for it.
+
+**Conversion.** `converters/mol1.py` reads 4046 of the release's 4048 tensors; the two it leaves are
+`confidence_head.{lower,upper}_bins`, the confidence head's distance edges (3.25 to 50.75 A by 1.25, a float `arange` within 2e-5 A
+of FoldJet's own edges). The blob loads strictly into the released-layout graph (no missing or extra record) and converts strictly
+into the engine graph; two conversions are byte-identical (`checkpoints.lock`). The pairformer single attention's pair-LayerNorm
+offset is dropped as for every family (softmax-invariant, `released.DISCARDED`).
+
+**Trunk against the release, teacher-forced.** The release's `PairformerStack` (all 48 blocks and both adapters, loaded strictly from
+`mol-1-base.pt`) and FoldJet's trunk loaded by `load_checkpoint` as the CLI loads it, on the stack input captured from the release's
+own 5I28 fold (first trunk pass, L = 128). Reference: the release stack in fp64. Relative error = rms(x - ref) / rms(ref).
+
+| row | single rms rel | pair rms | pair max | pair rms rel |
+|---|---|---|---|---|
+| release, fp32 | 2.26e-7 | 2.54e-5 | 1.17e-3 | 1.50e-6 |
+| FoldJet, fp32 (engine pytorch backend) | 2.28e-7 | 2.88e-5 | 1.07e-3 | 1.70e-6 |
+| release, bf16 autocast (its inference default) | 4.31e-3 | 0.828 | 28.6 | 4.89e-2 |
+| FoldJet, bf16 (engine pytorch backend) | 6.33e-3 | 0.829 | 31.9 | 4.89e-2 |
+| FoldJet, bf16 (engine kernels, `miniworld`) | 4.13e-3 | 0.783 | 24.0 | 4.62e-2 |
+
+3PTB (L = 233): release fp32 2.89e-6, FoldJet fp32 3.86e-6, FoldJet bf16 kernels 9.49e-2 pair rms rel. (rms of the reference pair
+17.0 / 14.7; of the single 5.6e4.)
+
+**Folds against the release** (`foldjet validate`, the references' conditions: no MSA, 4 trunk passes, 200 steps, 5 samples, seeds
+0-2, fp32 on both sides; release references in `tests/release_references/{5i28,3ptb}/mol1/`):
+
+| target | pLDDT release / ours (tol) | RMSD ours-release (release-release) | placement | ligand geometry release / ours | verdict |
+|---|---|---|---|---|---|
+| 5i28 | 76.81 / 76.81 (2.0) | 3.09 (2.75) | - | - | PASS |
+| 3ptb | 70.36 / 71.31 (2.4) | 15.81 (15.55) | 21.55 (21.76) | 0.049 / 0.050 | PASS |
+
+1A1K (DNA + protein + ions; six seeds on both sides, the release's seeds are far apart) and the MSA condition `5i28-msa` also PASS at
+fp32 ([newmodels](../validation/newmodels.md): 79.12 / 77.36 and 90.88 / 89.36 pLDDT). **At bf16 the release itself loses 15 pLDDT
+points on 1A1K** (64.6 at its default autocast, 79.1 at fp32); FoldJet's bf16 paths (64.9 kernels, 63.6 pytorch) match the release's
+bf16, so `foldjet validate` against the fp32 references fails that one row at the default precision. Use `precision: fp32` for DNA / RNA
+complexes with this model.
+
+**CLI folds** (H100, `foldjet fold mol1`, default config: engine kernels, bf16 trunk, 10 trunk passes, 200 steps, 5 samples, no
+MSA; wall time of the whole command including model load and kernel warm-up, `elapsed_seconds` of the prediction):
+
+| input | mean pLDDT | ranking score (best) | wall / prediction |
+|---|---|---|---|
+| 1UBQ (76 residues) | 87.6 | 0.923 (pTM) | 18 s / 9.7 s |
+| 3PTB (trypsin + Ca + benzamidine) | 70.1 | 0.146 | 19 s / 10.3 s |
+
+The release itself on 1UBQ (no MSA, 10 passes, seeds 0-2): 87.7 at bf16, 92.3 at fp32. **Precision finding:** with the engine `cuda` modules at bf16 FoldJet read 74.3 here. Bisected to ONE module: the single-track
+`Transition` of trunk block 35. One input channel (|x| ~44 against ~0.8, LayerNorm gamma 7.6 against ~0.03) gives a LayerNorm output
+of ~149 that carries 99.98 % of the expansion, and rounding that one value to bf16 (ulp 1) moves the fold: every bf16 path lands
+between 74 and 88 (engine `cuda` 74.3, engine `pytorch` 87.6, the release 87.7), fp32 gives 92.4 (release fp32 92.3). The `cuda`
+module is within the `pytorch` error on those inputs (no kernel defect; engine regression test
+`tests/gpu/test_transition_outlier_channel_sm90.py`). So Mol-1 runs its 48 trunk single transitions on fp32 activations on the
+planned backend (`DenseSpec.fp32_trunk_single_transition`, `modules/engine/install.py`). The table above predates this change.
+
+Per module on H100: with the engine `newshapes` kernels (foldjet-engine 1.0.5) every class runs `cuda` with no refusal and no fallback
+(a strict fold with `engine.unsupported: error` completes; the served calls of a 3PTB fold are all `cuda`: `TriangleMultiplication` 448 / 320,
+`AttentionPairBias` 448 / 320, `TokenDiTProtenix` pair 448, `MSAPairWeightedAveraging` (192, 448), `OuterProductMean`, `Transition`,
+`TriangleAttention`, `LayerNorm`, the atom blocks; [record](../records/opendde-v2-mol1-official-20261217.md)). With the shipped engine
+1.0.4 the guard sends `TriangleMultiplication` 448 / 320, `AttentionPairBias` 448 / 320 and `TokenDiTProtenix` (pair 448) to `triton` and
+`MSAPairWeightedAveraging` (192, 448) to `pytorch` ([ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md)); `engine.ops: {trimul: pytorch,
+single_attention: pytorch, dit_blocks: pytorch}` keeps nothing on Triton there (prediction 8.6 s / 10.3 s once warm, measured before the
+single-transition fix). On RTX 5090 (measured) the 1.0.4 wheel serves part of the 448 / 320 widths on Triton / PyTorch (the record lists the
+classes). The input has no Mol-1-constraint (pocket / contact) support: only the base model is released.

@@ -42,7 +42,25 @@
       "manual": {
         "page": "https://huggingface.co/aurekaresearch/OpenDDE",
         "download": "https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt",
-        "terms": "The model page and its repository (https://github.com/aurekaresearch/OpenDDE) state the licences: this is the v1 checkpoint; the v2 checkpoints are under a different licence and are not what FoldJet runs."
+        "terms": "The model page and its repository (https://github.com/aurekaresearch/OpenDDE) state the licences: this is the v1 checkpoint; the v2 checkpoint is the separate model opendde-v2, under a different licence."
+      },
+      "aux": []
+    },
+    "mol1": {
+      "converter": "mol1",
+      "files": [
+        {
+          "name": "mol-1-base.pt",
+          "url": "https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt",
+          "sha256": "d5b83a86884aa6870565b1a249e8f13c232dfc6dfa311089ab0c7868212b6bd6",
+          "size": 2393615173
+        }
+      ],
+      "checkpoint": "mol-1-base.pt",
+      "manual": {
+        "page": "https://github.com/molence/Mol-1",
+        "download": "https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt",
+        "terms": "Mol-1 weights (Molence Bio), the file its README links. The Mol-1 repository (github.com/molence/Mol-1) is Apache-2.0; neither it nor its documentation states separate terms for the weights, so ask Molence Bio before relying on them for anything the repository licence does not plainly cover. FoldJet does not redistribute them."
       },
       "aux": []
     },
@@ -325,6 +343,22 @@
         "terms": "The Protenix README states that the Protenix-v2 weights are proprietary and confidential, are not released under an open-source licence, and may not be passed on without the rights holder's written consent. There is no public download; register the file only if the rights holder has given it to you or otherwise permits your use."
       },
       "aux": []
+    },
+    "opendde-v2": {
+      "converter": "opendde_v2",
+      "files": [
+        {
+          "name": "checkpoints/v2/opendde_v2.pt",
+          "url": "https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v2/opendde_v2.pt",
+          "sha256": "7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492",
+          "size": 2043703343,
+          "repo": "aurekaresearch/OpenDDE",
+          "revision": "e37b53cd1a703bb96a51daa48981126721768369"
+        }
+      ],
+      "checkpoint": "checkpoints/v2/opendde_v2.pt",
+      "aux": [],
+      "terms": "OpenDDE-v2 weights (Aureka): OpenDDE-v2 Community License, not Apache-2.0 like the OpenDDE code and v1 weights. Research, internal use and drug development are free; running the model as an External Model Service for parties outside your organisation (API, website, hosted endpoint, commissioned/CRO model work, free or paid) needs prior notice to Aureka (interim authorisation) or a written agreement, and a hosting provider needs a signed agreement first; acceptable-use and biosecurity terms apply; voluntary publications of drug-discovery methods must acknowledge OpenDDE-v2. Text: https://github.com/aurekaresearch/OpenDDE/blob/main/LICENSE-OpenDDE-v2.md (copy as of upstream bc9ebfa: src/foldjet/models/checkpoints/provenance/opendde-v2/LICENSE-OpenDDE-v2.md). FoldJet downloads the weights from Aureka's Hugging Face repository to your machine and does not redistribute them."
     }
   },
   "aux": {

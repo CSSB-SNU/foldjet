@@ -235,6 +235,56 @@ def run_block(
     return (pair, single) if batched else (pair[0], single[0])
 
 
+def run_block_consuming(
+    block: nn.Module,
+    pair: torch.Tensor,
+    pair_mask: torch.Tensor,
+    single: torch.Tensor,
+    seq_mask: torch.Tensor | None = None,
+    extra_pair_bias: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """:func:`run_block` for a caller that is done with ``pair`` (it rebinds the name to the block's result).
+
+    A sequential block's first update (a triangle multiplication) reads ``pair`` and returns a new tensor; ``pair`` itself stays alive
+    through the whole block, held by the caller's name, the call chain's argument tuples and the block's own ``pair_in``. At
+    OpenDDE-v2's structural refiner (3968 tokens x 512 channels: 15 GiB per pair tensor) that stale input is a full pair-sized tensor
+    next to the planes of the second update. So its storage is given back as soon as that first update returns, from a forward hook on
+    it. Only without autograd and outside graph capture / compilation (nothing saves the tensor then), only for a sequential block, and
+    only for the tensor the block's first update reads: any other call, and a block without a triangle multiplication, runs as
+    :func:`run_block`.
+    """
+    first = None
+    if isinstance(block, PairformerBlock) and not block.config.parallel:
+        first = getattr(block, "tri_multi", None) or getattr(
+            block, "tri_multi_outgoing", None
+        )
+    if (
+        first is None
+        or not pair.is_cuda
+        or pair.requires_grad
+        or torch.is_grad_enabled()
+        or torch.compiler.is_compiling()
+        or torch.cuda.is_current_stream_capturing()
+    ):
+        return run_block(block, pair, pair_mask, single, seq_mask, extra_pair_bias)  # type: ignore[return-value]
+    storage = pair.untyped_storage()
+    pointer = storage.data_ptr()
+
+    def release(_module: nn.Module, inputs: tuple, output: torch.Tensor) -> None:
+        if (
+            inputs
+            and inputs[0].untyped_storage().data_ptr() == pointer
+            and output.untyped_storage().data_ptr() != pointer
+        ):
+            storage.resize_(0)
+
+    handle = first.register_forward_hook(release)
+    try:
+        return run_block(block, pair, pair_mask, single, seq_mask, extra_pair_bias)  # type: ignore[return-value]
+    finally:
+        handle.remove()
+
+
 # ------------------------------------------------------------------------------------------------------------------ MSA stack
 class EvoformerBlock(nn.Module):
     """AF3's MSA-stack block from engine parts (the engine has no MSA block): outer product mean -> MSA pair-weighted averaging ->

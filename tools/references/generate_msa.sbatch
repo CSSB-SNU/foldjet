@@ -1,6 +1,6 @@
 #!/bin/bash
 # The MSA condition: every family on 5i28 with the same alignment (5i28-msa/A.a3m).
-#   sbatch tools/references/generate_msa.sbatch        (all 30: 10 families x 3 seeds)
+#   sbatch tools/references/generate_msa.sbatch        (all 36: 12 families x 3 seeds; opendde-v2 needs OPENDDE_V2_* and mol1 MOL1_SRC, see run_release.sh)
 #   sbatch --array=<ids> tools/references/generate.sbatch
 #SBATCH --partition=A100
 #SBATCH --gres=gpu:A100:1
@@ -8,7 +8,7 @@
 #SBATCH --mem=64G
 #SBATCH --time=01:30:00
 #SBATCH --job-name=ff-refs-msa
-#SBATCH --array=0-29%4
+#SBATCH --array=0-35%4
 #SBATCH --output=slurm-msa_%A_%a.log
 #SBATCH --error=slurm-msa_%A_%a.err
 set -euo pipefail
@@ -19,7 +19,7 @@ if [[ -z ${FOLDJET_HOME:-} ]]; then
 fi
 export FOLDJET_HOME
 cd "${SLURM_SUBMIT_DIR:-$(pwd)}"
-FAMILIES=(boltz2 chai1 protenix1 protenix2 openfold3 openfold3-preview2 rosettafold3 intellifold2 opendde esmfold2)
+FAMILIES=(boltz2 chai1 protenix1 protenix2 openfold3 openfold3-preview2 rosettafold3 intellifold2 opendde esmfold2 opendde-v2 mol1)
 TARGETS=(5i28-msa)
 SEEDS=(0 1 2)
 i=$SLURM_ARRAY_TASK_ID

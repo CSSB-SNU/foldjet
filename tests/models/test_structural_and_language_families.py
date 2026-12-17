@@ -612,7 +612,7 @@ def test_the_confidence_head_branches_on_facts_not_on_family_names():
     import pathlib as _pathlib
 
     named = lambda field: {name for name, spec in SPECS.items() if getattr(spec, field)}
-    protenix = {"protenix1", "protenix2", "opendde"}
+    protenix = {"protenix1", "protenix2", "opendde", "opendde-v2", "mol1"}
     assert named("confidence_single_clamp") == protenix
     assert named("confidence_raw_distance") == protenix
     assert named("confidence_global_norm") == {"rosettafold3"}

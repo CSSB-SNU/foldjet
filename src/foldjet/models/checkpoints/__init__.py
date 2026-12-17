@@ -36,6 +36,8 @@ DEFAULT_FILES = {
     "openfold3": "openbind0.bin.zst",
     "openfold3-preview2": "openfold3.bin.zst",
     "opendde": "opendde.bin.zst",
+    "opendde-v2": "opendde_v2.bin.zst",
+    "mol1": "mol1.bin.zst",
     "protenix1": "protenix1.bin.zst",
     "protenix2": "protenix2.bin.zst",
     "rosettafold3": "rosettafold3.bin.zst",
@@ -56,6 +58,8 @@ NATIVE_FILES = {
     "protenix1": "protenix1.miniworld.pt",
     "protenix2": "protenix2.miniworld.pt",
     "opendde": "opendde.miniworld.pt",
+    "opendde-v2": "opendde_v2.miniworld.pt",
+    "mol1": "mol1.miniworld.pt",
 }
 
 #: Manifest of known models: ``{name: {path: ..., files: [...]}}``.

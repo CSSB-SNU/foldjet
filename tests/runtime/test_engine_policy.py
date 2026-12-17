@@ -107,6 +107,16 @@ def test_a_call_the_cuda_backend_refuses_runs_triton_before_pytorch():
     )
 
 
+def test_the_pytorch_policy_skips_triton():
+    """``engine.unsupported: pytorch``: a refused cuda call runs the reference."""
+    policy.forget_logged_refusals()
+    layer = policy.guard(_Ladder(limit=4).set_backend("cuda"), "pytorch")
+    assert layer(torch.zeros(4)) == "cuda"
+    assert layer(torch.zeros(8)) == "pytorch"
+    assert layer.backend == "cuda"
+    assert BackendPlan.make("miniworld", None, "pytorch").unsupported == "pytorch"
+
+
 def test_the_error_policy_raises_the_engine_reason():
     layer = modules.transition(16, 2)
     layer.set_backend(_kernel_backend(layer))

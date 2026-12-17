@@ -56,6 +56,8 @@ MODELS: dict[str, tuple[int, int, dict]] = {
     "protenix1": (4, 4, {}),
     "protenix2": (4, 4, {}),
     "opendde": (4, 4, {}),
+    "opendde-v2": (4, 4, {}),  # OpenDDE 2.0.0 (512 channels); the kit side is OpenDDE-v2 stock code
+    "mol1": (4, 4, {}),  # Mol-1 (Protenix v2 graph, PairMixer trunk); the kit side is its release code
     "esmfold2": (4, 0, {}),  # the checkpoint takes no templates
     "esmfold2-fast": (4, 0, {}),  # same family, 24 trunk blocks, no MSA stack; no kit
     "intellifold2": (4, 4, {}),  # the AF3 graph at wider channels; no kit
@@ -130,6 +132,10 @@ def make_config(recycles: int, extra: dict, repeats: int) -> dict:
     }
     for key, value in extra.items():
         config.setdefault(key, {}).update(value)
+    # FF_5I28_CONFIG_JSON: a JSON object merged over the config (one level deep), e.g. {"engine": {"skip": ["engine_modules"]}}
+    # for the all-pytorch arm; a run with an override is not a 5I28 record of the default configuration.
+    for key, value in json.loads(os.environ.get("FF_5I28_CONFIG_JSON", "{}")).items():
+        config.setdefault(key, {}).update(value) if isinstance(value, dict) else config.__setitem__(key, value)
     return config
 
 

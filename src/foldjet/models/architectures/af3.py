@@ -155,7 +155,7 @@ class Evoformer(nn.Module):
             )
         return msa_batch
 
-    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: C901, PLR0915 - one checkpoint layout
+    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: C901, PLR0912, PLR0915 - one checkpoint layout
         super().__init__()
         self.spec = spec
         self.msa_channel = spec.msa_channel
@@ -191,6 +191,10 @@ class Evoformer(nn.Module):
         if spec.bond_type_and_contact_init:
             self.token_bonds_type_embed = nn.Linear(7, pair, bias=False)
             self.contact_conditioning = ContactConditioning(pair)
+        if spec.distance_constraint_channels:
+            self.distance_constraint_embedding = nn.Linear(
+                spec.distance_constraint_channels, pair, bias=False
+            )
 
         # A family with no template stack must not BUILD one: its checkpoint
         # carries no weights for it, and a template embedder left at random
@@ -231,8 +235,28 @@ class Evoformer(nn.Module):
         self.single_activations = nn.Linear(self.c_target_feat, single, bias=False)
         self.prev_single_embedding_layer_norm = engine_modules.layer_norm(single)
         self.prev_single_embedding = nn.Linear(single, single, bias=False)
+        # Mol-1: PairMixer blocks (no triangle attention) at the resident pair
+        # width ahead of the pairformer blocks, which may run narrower behind a
+        # bias-free projection in and out. Every other family: neither.
+        self.trunk_pairmixer = None
+        if spec.pairmixer_layers:
+            self.trunk_pairmixer = nn.ModuleList(
+                self._trunk_block(spec, d_pair=pair, pair_attention=False)
+                for _ in range(spec.pairmixer_layers)
+            )
+        trunk_pair = spec.trunk_pair_channel or pair
+        self.trunk_pair_down = self.trunk_pair_up = None
+        if trunk_pair != pair:
+            self.trunk_pair_down = nn.Linear(pair, trunk_pair, bias=False)
+            self.trunk_pair_up = nn.Linear(trunk_pair, pair, bias=False)
         self.trunk_pairformer = nn.ModuleList(
-            self._trunk_block(spec) for _ in range(self.pairformer_num_layer)
+            self._trunk_block(
+                spec,
+                d_pair=trunk_pair,
+                n_head_pair=spec.trunk_pair_heads,
+                pair_attention=spec.pair_attention,
+            )
+            for _ in range(self.pairformer_num_layer)
         )
 
         # ESMFold2 recycles through a discretised diagonal SSM rather than an
@@ -295,14 +319,22 @@ class Evoformer(nn.Module):
             n_head_single=spec.structural_refiner_heads,
         )
 
-    def _trunk_block(self, spec: DenseSpec) -> nn.Module:
-        """One trunk pairformer block: the engine class."""
+    def _trunk_block(
+        self,
+        spec: DenseSpec,
+        *,
+        d_pair: int,
+        pair_attention: bool,
+        n_head_pair: int | None = None,
+    ) -> nn.Module:
+        """Build one trunk pairformer (PairMixer without pair attention) block."""
         return engine_graph.make_pairformer_block(
             spec,
-            d_pair=self.pair_channel,
+            d_pair=d_pair,
             d_single=self.seq_channel if spec.trunk_single_track else 0,
+            n_head_pair=n_head_pair,
             qkv_dim=spec.pair_qkv_dim,
-            pair_attention=spec.pair_attention,
+            pair_attention=pair_attention,
         )
 
     def _msa_block(self, spec: DenseSpec) -> nn.Module:
@@ -388,7 +420,9 @@ class Evoformer(nn.Module):
         seq_mask = batch.token_features.mask
         pair_mask = (seq_mask[:, None] * seq_mask[None, :]).to(pair.dtype)
         for block in self.structural_token_refiner:
-            pair, single = engine_graph.run_block(
+            # the refiner rebinds `pair` to each block's result: the block may give
+            # its input back (3968 x 3968 x 512 = 15 GiB at n = 16)
+            pair, single = engine_graph.run_block_consuming(
                 block, pair, pair_mask, single, seq_mask, extra_pair_bias=bias
             )
         return {
@@ -684,6 +718,18 @@ class Evoformer(nn.Module):
             batch.token_features,
             single_init if self.spec.pair_init_from_single else target_feat,
         )
+        constraint = batch.distance_constraint
+        if constraint is not None:
+            # OpenDDE-v2's trained constraint term, one more addend of z_init.
+            if not hasattr(self, "distance_constraint_embedding"):
+                message = (
+                    "this family has no distance-constraint embedder; only "
+                    "OpenDDE-v2 reads a distance constraint"
+                )
+                raise ValueError(message)
+            pair_activations = pair_activations + self.distance_constraint_embedding(
+                constraint.to(pair_activations.dtype)
+            )
 
         pair_init = None
         if self.spec.diffusion_pair_init_cond:
@@ -799,10 +845,18 @@ class Evoformer(nn.Module):
             target_feat=msa_conditioning,
         )
         token_mask = batch.token_features.mask
+        for block in self.trunk_pairmixer or ():
+            pair, single = engine_graph.run_block(
+                block, pair, pair_mask, single, token_mask
+            )
+        if self.trunk_pair_down is not None:
+            pair = self.trunk_pair_down(pair)
         for block in self.trunk_pairformer:
             pair, single = engine_graph.run_block(
                 block, pair, pair_mask, single, token_mask
             )
+        if self.trunk_pair_up is not None:
+            pair = self.trunk_pair_up(pair)
         out = {"single": single, "pair": pair}
         if pair_init is not None:
             out["pair_init"] = pair_init

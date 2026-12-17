@@ -313,3 +313,69 @@ def test_download_conversion_fetches_no_external_repository(
     assert command[:3] == [sys.executable, "-m", "foldjet.models.checkpoints.convert"]
     assert "--reference" not in command
     assert not hasattr(download, "_reference")
+
+
+# --- OpenDDE-v2 ----------------------------------------------------------------
+
+
+def test_opendde_v2_distance_bins_accept_the_release_rounding_only():
+    """The release's frozen bin buffers: fp32 arange drift (v1) and bf16 (v2) pass."""
+    from foldjet.models.checkpoints.converters import opendde
+
+    lower = np.arange(39, dtype=np.float64) * 1.25 + 3.25
+    upper = np.concatenate([lower[1:], [1e6]])
+    v1_lower = lower.astype(np.float32)
+    v1_lower[2] = 5.7500152587890625  # as stored in opendde.pt
+    v2_upper = torch.tensor(upper).bfloat16().float().numpy()  # 1e6 -> 999424
+    state = {
+        "confidence_head.lower_bins": v1_lower,
+        "confidence_head.upper_bins": v2_upper,
+    }
+    opendde._check_distance_bins(state, "confidence_head")
+    state["confidence_head.lower_bins"] = (lower + 0.01).astype(np.float32)
+    with pytest.raises(ValueError, match="distance bins"):
+        opendde._check_distance_bins(state, "confidence_head")
+
+
+def test_opendde_v2_refuses_a_release_tensor_it_does_not_map(tmp_path, monkeypatch):
+    """Exact conversion: a release tensor no record reads is an error, not a drop."""
+    from foldjet.models.checkpoints.converters import opendde
+
+    state = {"read.weight": np.ones(2), "stray.weight": np.ones(2)}
+    monkeypatch.setattr(opendde, "load", lambda _: state)
+    monkeypatch.setattr(opendde, "check", lambda *_: None)
+    monkeypatch.setattr(
+        opendde, "parameters", lambda s: {"x/weights": tensors.get(s, "read.weight")}
+    )
+    with pytest.raises(ValueError, match=r"1 release tensors map to no record: stray"):
+        opendde.convert("opendde_v2", tmp_path / "in.pt", tmp_path)
+
+
+def test_opendde_v2_is_the_512_channel_opendde():
+    from foldjet.models.checkpoints.converters import opendde
+    from foldjet.modules.dense.spec import EXACT_CONVENTIONS, SPECS
+
+    v1, v2 = SPECS["opendde"], SPECS["opendde-v2"]
+    assert opendde.FAMILIES == {"opendde": "opendde", "opendde_v2": "opendde-v2"}
+    assert (v2.seq_channel, v2.pair_channel, v2.pair_heads) == (512, 512, 16)
+    assert (v2.diffusion_pair_channel, v2.diffusion_seq_channel) == (256, 512)
+    assert (v1.distance_constraint_channels, v2.distance_constraint_channels) == (0, 5)
+    # OpenDDE 2.0.0 pads an absent template as four gap templates (1.x: one).
+    assert (v1.empty_template_gap, v2.empty_template_gap) == ("first", "all")
+    assert EXACT_CONVENTIONS["opendde-v2"] == EXACT_CONVENTIONS["opendde"]
+    same = {
+        f
+        for f in v1.__dataclass_fields__
+        if f
+        not in {
+            "family",
+            "seq_channel",
+            "pair_channel",
+            "pair_heads",
+            "diffusion_pair_channel",
+            "diffusion_seq_channel",
+            "distance_constraint_channels",
+            "empty_template_gap",
+        }
+    }
+    assert {f: getattr(v2, f) for f in same} == {f: getattr(v1, f) for f in same}

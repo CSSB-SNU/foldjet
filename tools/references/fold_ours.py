@@ -37,6 +37,12 @@ parser.add_argument(
         "miniworld = the engine kernels)"
     ),
 )
+parser.add_argument(
+    "--unsupported",
+    choices=("fallback", "pytorch", "error"),
+    default=None,
+    help="engine.unsupported: error refuses any call the backend cannot take",
+)
 args = parser.parse_args()
 family = FAMILIES[args.family]
 config = {
@@ -50,6 +56,8 @@ config = {
     "diffusion": {"steps": 200},
     "execution": {"compile": False, "cuda_graph": False, "bucketing": True},
 }
+if args.unsupported:
+    config["engine"] = {"unsupported": args.unsupported}
 with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as fh:
     yaml.safe_dump(config, fh)
 out = f"{args.run_root}/{args.family}/{args.target}/seed{args.seed}"

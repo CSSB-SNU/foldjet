@@ -71,6 +71,13 @@ FAMILIES: dict[str, dict[str, Any]] = {
         "precision": "fp32",
         "ref_conformers": "rdkit",
     },
+    "opendde-v2": {
+        "model": "opendde-v2",
+        "recycles": 4,
+        "precision": "fp32",
+        "ref_conformers": "rdkit",
+    },
+    "mol1": {"model": "mol1", "recycles": 4, "precision": "fp32"},
     "esmfold2": {"model": "esmfold2", "recycles": 4},
 }
 
