@@ -163,9 +163,21 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--quick", action="store_true", help="sizes only")
     parser.add_argument("--root", type=Path, default=DEFAULT_DIR)
     args = parser.parse_args(argv)
-    problems = verify(args.root, quick=args.quick)
+    from foldjet.models.checkpoints.download import (  # noqa: PLC0415 - imports this module
+        manual_models,
+        model_pin,
+    )
+
+    # A model the user registers themselves is allowed to be absent.
+    optional = {f"missing  {model_pin(m).path}": m for m in manual_models()}
+    found = verify(args.root, quick=args.quick)
+    unregistered = [optional[p] for p in found if p in optional]
+    problems = [p for p in found if p not in optional]
     for problem in problems:
         print(problem)  # noqa: T201 - CLI output contract
+    for model in unregistered:
+        print(f"not registered  {model}  (foldjet weights register {model})")  # noqa: T201
     if not problems:
-        print(f"{len(pins())} checkpoints match checkpoints.lock")  # noqa: T201
+        count = len(pins()) - len(unregistered)
+        print(f"{count} checkpoints match checkpoints.lock")  # noqa: T201
     return 1 if problems else 0

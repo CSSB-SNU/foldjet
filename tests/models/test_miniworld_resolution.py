@@ -30,11 +30,20 @@ def test_resolve_native_finds_the_miniworld_file(empty_root):
 
 def test_missing_file_without_blob_says_download_then_convert(empty_root):
     with pytest.raises(FileNotFoundError) as error:
+        miniworld.resolve_native("boltz2")
+    text = str(error.value)
+    assert "foldjet weights download boltz2" in text
+    assert "foldjet weights convert boltz2" in text
+
+
+def test_missing_manual_model_says_where_to_get_it_and_how_to_register(empty_root):
+    with pytest.raises(FileNotFoundError) as error:
         miniworld.resolve_native("af3")
     text = str(error.value)
-    assert "foldjet weights download af3" in text
-    assert "foldjet weights convert af3" in text
-    assert "never converts" in text
+    assert "https://github.com/google-deepmind/alphafold3" in text
+    assert "WEIGHTS_TERMS_OF_USE" in text
+    assert "foldjet weights register af3 /path/to/af3.bin.zst" in text
+    assert "weights download" not in text
 
 
 def test_missing_file_with_blob_names_the_exact_convert_command(empty_root):
@@ -57,7 +66,7 @@ def test_every_registered_model_has_a_native_file_name():
 def test_load_model_without_a_converted_file_fails_with_the_command(empty_root):
     import foldjet
 
-    with pytest.raises(FileNotFoundError, match="foldjet weights convert af3"):
+    with pytest.raises(FileNotFoundError, match="foldjet weights register af3"):
         foldjet.load_model("af3", device="cpu")
 
 
@@ -113,4 +122,5 @@ def test_weights_convert_command_arguments(empty_root):
     )  # no blob installed anywhere: every model is skipped, nothing converted
     assert skipped.exit_code == 0, skipped.output
     assert skipped.output.count("SKIP") == len(miniworld.NATIVE_FILES)
-    assert "foldjet weights download af3" in skipped.output
+    assert "foldjet weights download boltz2" in skipped.output
+    assert "foldjet weights register af3 FILE" in skipped.output

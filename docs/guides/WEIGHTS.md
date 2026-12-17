@@ -1,19 +1,25 @@
-# Downloading and installing model weights
+# Installing model weights
 
-`foldjet fold <model> ...` installs the model's weights on first use. To do it ahead of time, one command:
+Two kinds of model:
 
-```bash
-foldjet weights download <model>
-```
+- **Automatic** (`boltz2`, `chai1`, `esmfold2`, `esmfold2-fast`, `intellifold2`, `protenix1`, `rosettafold3`): `foldjet fold <model> ...`
+  downloads the weights on first use. To do it ahead of time: `foldjet weights download <model>`.
+- **Register yourself** (`af3`, `opendde`, `openfold3`, `openfold3-preview2`, `protenix2`): FoldJet does not download these.
+  You get the official file from its publisher, read its terms, and register it once:
+  `foldjet weights register <model> <file>` ([below](#models-you-register-yourself)).
 
-It downloads the release's own files, converts them on the CPU into `<model>.miniworld.pt` (the one file inference loads,
-[below](#the-miniworld-format-after-the-download)) and, once that file is written, read back and verified, deletes the release
-files. Every file is checked by SHA-256, and so is the conversion (against `checkpoints.lock` / `conversions.lock`, hashed in
-memory: no intermediate file is written). `--keep-originals` (or `FOLDJET_KEEP_ORIGINALS=1`) keeps the release files.
+Automatic models install FoldJet's converted copy of the original release, hosted on Hugging Face
+([PSK1123/foldjet-weights](https://huggingface.co/PSK1123/foldjet-weights)): the file inference loads
+(`<model>.miniworld.pt`, [below](#the-miniworld-format-after-the-download)) is downloaded as it is, checked by SHA-256 and size, and nothing is
+converted on your machine. Each model's folder there carries the upstream licence and a notice naming the original authors; these
+are converted copies, not official releases. Two language models stay with their publishers and are downloaded from there:
+Chai-1's ESM2 (chaiassets.com) and ESM-C 6B for ESMFold2 (Hugging Face `biohub/ESMC-6B`). `--keep-originals` /
+`FOLDJET_KEEP_ORIGINALS=1` keep downloaded release files (only relevant where a release is converted locally, see below).
+`foldjet weights list` shows, for every model, how it installs and whether it is installed.
 
 ## Quick start
 
-Downloading and converting need nothing beyond FoldJet itself: the [README's install](../../README.md#install) is enough, and so
+Downloading needs nothing beyond FoldJet itself: the [README's install](../../README.md#install) is enough, and so
 is a pixi checkout's default environment (after `source tools/activate_env.sh`).
 
 ```bash
@@ -22,16 +28,16 @@ pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 # shared storage: set the same variable for the download and for inference
 export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
 
-foldjet weights download boltz2 opendde            # several models at once
-foldjet weights list                               # supported models and whether each installs automatically
-foldjet weights download --all-public --dry-run    # the plan and the release-file sizes, no download
-foldjet weights download --all-public              # every model that installs automatically, AF3 included
-foldjet weights download --all                     # every model, local-only ones included
+foldjet weights download boltz2 chai1              # several models at once
+foldjet weights list                               # every model: automatic or register, installed or not
+foldjet weights download --all --dry-run           # the plan and the file sizes, no download
+foldjet weights download --all                     # every automatic model (and any you registered); lists the others
+foldjet weights register openfold3 of3-ob-2025-06-30-174k.pt   # a model you download yourself
 ```
 
-`--all` targets all 12 models; **11 install automatically from their public release**. Protenix2 is the exception: it is imported
-from local weights you are entitled to use. If any model fails, the command prints a per-model result at the end and exits with
-`1`; `--all` does not mean every model got installed.
+`--all` installs the 7 automatic models and prints the ones you register yourself; it does not fail on them. A model you name that
+cannot be installed (for example `foldjet weights download af3` before registering) prints what to do and the command exits with `1`.
+`--all-public` is the same selection as `--all` without the list of the others.
 
 The default location is `$FOLDJET_CHECKPOINT_DIR`, else `$FOLDJET_HOME/checkpoints` (`FOLDJET_HOME` default: `~/.cache/foldjet`).
 `--root /data/foldjet/checkpoints` sets it for one call; inference then needs the same `FOLDJET_CHECKPOINT_DIR`.
@@ -44,25 +50,51 @@ inputs = ff.load_inputs("input.yaml")
 result = model(inputs)
 ```
 
+## Models you register yourself
+
+`foldjet fold <model>` (CLI, `fold-batch`, `foldjet.load_model`, `foldjet.predict`) for a model that is not registered stops with
+the instructions below instead of downloading anything; `foldjet weights register <model>` (no file) prints them too.
+
+```bash
+foldjet weights register openfold3                 # prints where to get the file and what to read
+foldjet weights register openfold3 /path/to/of3-ob-2025-06-30-174k.pt
+```
+
+Registering identifies the file by its **SHA-256** (the file name does not matter; a file that is not the pinned release is refused
+and nothing is installed), converts it once on the CPU (about 8 GB RAM; on a cluster, a compute node) to
+`<model>.miniworld.pt` in the checkpoint directory, and leaves your file where it is, unmodified. Registering again does nothing.
+FoldJet accepts no terms on your behalf: read the publisher's terms before you download.
+
+| model | file to get (SHA-256 checked) | official page | direct link | terms |
+|---|---|---|---|---|
+| `af3` | `af3.bin.zst`, 1.02 GB, `74d02586...33ff` (the older `2ce4cd3b...` release is accepted too) | [alphafold3 README](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters) | on that page | [weights terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md), [prohibited use policy](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_PROHIBITED_USE_POLICY.md), [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md): non-commercial use by non-commercial organisations only, no sharing of the parameters |
+| `openfold3` | `of3-ob-2025-06-30-174k.pt` (OpenBind-0), 2.29 GB, `bd43301c...29e4` | [openfold-3](https://github.com/aqlaboratory/openfold-3) | [of3-ob-2025-06-30-174k.pt](https://openfold3-data.s3.amazonaws.com/openfold3-parameters/of3-ob-2025-06-30-174k.pt) | the page and the [parameter documentation](https://openfold-3.readthedocs.io/en/latest/parameters_reference.html) |
+| `openfold3-preview2` | `of3-p2-155k.pt`, 2.29 GB, `3ae79a70...0b77` | [openfold-3](https://github.com/aqlaboratory/openfold-3) | [of3-p2-155k.pt](https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt) | as above |
+| `opendde` | `opendde.pt` (v1), 2.63 GB, `7b826620...07cc` | [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) | [opendde.pt](https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt) | the model page; its v2 checkpoints (another licence) are not what FoldJet runs |
+| `protenix2` | `protenix-v2.pt`, 1.86 GB, `8f931f97...d599` | [Protenix](https://github.com/bytedance/Protenix) | none public | the Protenix README: the v2 weights are proprietary and confidential and may not be passed on without the rights holder's consent. Register yours only if you are permitted to use it |
+
+`foldjet weights register` also takes the model's `<model>.bin.zst` of an older FoldJet install (the locked file in
+`checkpoints.lock` / `conversions.lock`).
+
 ## Where each model is installed
 
 The model names are shared by the Python API and the CLI. The path and GB are those of the model's *blob* (`<model>.bin.zst`, what
 `--from-dir` imports and the lock files pin); the installed `<model>.miniworld.pt` is in the same directory and about the same size.
 
-| model | main weight path | GB | installs automatically | release / conditions |
+| model | main weight path | GB | weights | release / conditions |
 |---|---|---:|---|---|
-| `boltz2` | `boltz2/boltz2.bin.zst` | 1.88 | yes | the confidence weights of [Boltz-2](https://huggingface.co/boltz-community/boltz-2); the affinity model is not included |
-| `opendde` | `opendde/opendde.bin.zst` | 2.47 | yes | `opendde.pt` of [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) |
-| `openfold3` | `openfold3/openbind0.bin.zst` | 1.37 | yes | the OpenBind 0 release of [OpenFold3](https://github.com/aqlaboratory/openfold-3) |
-| `openfold3-preview2` | `openfold3/openfold3.bin.zst` | 1.37 | yes | OpenFold3 preview-2; different weights from the row above |
-| `rosettafold3` | `rosettafold3/rosettafold3.bin.zst` | 1.36 | yes | `rf3_foundry_01_24_latest_remapped.ckpt` of [Foundry RF3](https://github.com/RosettaCommons/foundry/blob/production/models/rf3/README.md) |
-| `esmfold2` | `esmfold2/esmfold2.bin.zst` | 0.87 | yes | a pinned earlier release of [ESMFold2](https://huggingface.co/biohub/ESMFold2) + LM sidecar + ESM-C 6B |
-| `esmfold2-fast` | `esmfold2-fast/esmfold2_fast.bin.zst` | 0.70 | yes | a pinned earlier release of [ESMFold2-Fast](https://huggingface.co/biohub/ESMFold2-Fast) + LM sidecar + ESM-C 6B |
-| `af3` | `af3/af3.bin.zst` | 1.02 | yes | a pinned object version of [Google DeepMind's public download](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters), non-commercial terms of use (below); installed as released, no conversion |
-| `chai1` | `chai1/chai1.bin.zst` | 1.20 | yes | the six release files + ESM2 3B; checked with a pinned CPU conversion profile |
-| `intellifold2` | `intellifold2/intellifold2.bin.zst` | 3.16 | yes | recorded in the common container; parameter values bitwise equal to the earlier direct conversion |
-| `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | yes | the v1.0.0 release; checked against FoldJet's spec, no JAX |
-| `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | local import | not a public download; import a converted file you may use with `--from-dir` |
+| `boltz2` | `boltz2/boltz2.bin.zst` | 1.88 | automatic | the confidence weights of [Boltz-2](https://huggingface.co/boltz-community/boltz-2) (MIT); the affinity model is not included |
+| `opendde` | `opendde/opendde.bin.zst` | 2.47 | register | `opendde.pt` of [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) |
+| `openfold3` | `openfold3/openbind0.bin.zst` | 1.37 | register | the OpenBind 0 release of [OpenFold3](https://github.com/aqlaboratory/openfold-3) |
+| `openfold3-preview2` | `openfold3/openfold3.bin.zst` | 1.37 | register | OpenFold3 preview-2; different weights from the row above |
+| `rosettafold3` | `rosettafold3/rosettafold3.bin.zst` | 1.36 | automatic | `rf3_foundry_01_24_latest_remapped.ckpt` of [Foundry RF3](https://github.com/RosettaCommons/foundry/blob/production/models/rf3/README.md) (BSD-3-Clause) |
+| `esmfold2` | `esmfold2/esmfold2.bin.zst` | 0.87 | automatic | a pinned earlier release of [ESMFold2](https://huggingface.co/biohub/ESMFold2) (MIT) + LM sidecar + ESM-C 6B |
+| `esmfold2-fast` | `esmfold2-fast/esmfold2_fast.bin.zst` | 0.70 | automatic | a pinned earlier release of [ESMFold2-Fast](https://huggingface.co/biohub/ESMFold2-Fast) (MIT) + LM sidecar + ESM-C 6B |
+| `af3` | `af3/af3.bin.zst` | 1.02 | register | Google DeepMind's [AlphaFold 3 parameters](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters), non-commercial terms of use (above); installed as released, no conversion beyond the file format |
+| `chai1` | `chai1/chai1.bin.zst` | 1.20 | automatic | the six release files of [Chai-1](https://github.com/chaidiscovery/chai-lab) (Apache-2.0) + ESM2 3B from chaiassets.com |
+| `intellifold2` | `intellifold2/intellifold2.bin.zst` | 3.16 | automatic | [IntelliFold-v2](https://github.com/IntelliGen-AI/IntelliFold) (Apache-2.0) |
+| `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | automatic | the v1.0.0 release of [Protenix](https://github.com/bytedance/Protenix) (Apache-2.0) |
+| `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | register | not a public download (above) |
 
 Conversion constraints and the manual conversion procedure: [CHECKPOINTS.md](CHECKPOINTS.md). That a release can be downloaded and
 that it is validated as a FoldJet checkpoint are two different facts. The command never changes a lock file and never installs a
@@ -94,13 +126,12 @@ foldjet weights download boltz2 chai1 --from-dir /shared/authorized-checkpoints
 foldjet weights download --all --from-dir /shared/authorized-checkpoints
 ```
 
-AF3: Google DeepMind distributes the parameters as a public download
-([obtaining the parameters](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters)), which `foldjet weights
-download af3` fetches at a pinned object version (or put that file at `af3/af3.bin.zst` and import it as above). Their
-[terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) still apply: non-commercial use by
-non-commercial organisations only, no sharing of the parameters, outputs under the
-[output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md). The command prints this notice and
-accepts nothing on your behalf. A release that matches neither approved lock file is refused.
+A model you register yourself (AF3, OpenDDE, OpenFold3, Protenix2) can also be imported this way when its `<model>.bin.zst` is in the
+tree; for the official file itself use `foldjet weights register` ([above](#models-you-register-yourself)). AF3's
+[terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) apply to every copy: non-commercial
+use by non-commercial organisations only, no sharing of the parameters, outputs under the
+[output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md). FoldJet accepts nothing on your
+behalf. A file that matches neither approved lock file is refused.
 
 ## Checks, re-runs, disk space
 
@@ -112,7 +143,8 @@ accepts nothing on your behalf. A release that matches neither approved lock fil
   not download finished files again.
 - Downloads and conversion scratch live in `<root>/.weights/` until the model is installed. A failed or interrupted conversion
   deletes nothing and installs nothing; run the same command again. Its log is `.weights/converted/<model>/conversion.log`.
-- While a model installs it needs its release files plus the converted file (Boltz-2: 4.3 GB at the peak, 2.0 GB after).
+- A hosted download is the finished file: no conversion and no release files, so its peak is the file itself (Boltz-2: 2.0 GB, a
+  second name for the same bytes while it is placed). Registering needs your file plus the converted file while it converts.
 - `foldjet weights clean` deletes what installed models no longer need: release files kept with `--keep-originals`, and what an
   older FoldJet left behind (release files, download cache, the pinned `<model>.bin.zst`). `--dry-run` says how much first.
 - Conversions run one after another on the CPU, no GPU, in FoldJet's own converters (`models/checkpoints/converters/`, built on af3-any-model's), every model;
@@ -120,7 +152,7 @@ accepts nothing on your behalf. A release that matches neither approved lock fil
   node, not the login node.
 
 ```bash
-foldjet checkpoints verify      # hash check of every installed model's weight file; models not installed show as missing
+foldjet checkpoints verify      # hash check of every installed model's weight file; an unregistered manual model shows as "not registered", others as missing
 foldjet weights list --json     # the pinned release URLs, revisions and hashes
 ```
 
@@ -141,6 +173,12 @@ registered with exact hashes in `conversions.lock`; a file of a new size loads o
 validated files keep working. A file with an unapproved hash is not installed. The official AF3 direct distribution is registered
 with its exact hash too; strict parameter loading and JAX-free CPU and GPU inference were checked. AF3 is installed as released,
 without conversion.
+
+The conversion's floating-point rounding can depend on the CPU. The pinned conversions were made and re-checked on Intel Xeon CPUs
+(AVX-512, Sapphire Rapids); on an AMD Ryzen 9 9950X3D (Zen 5) the conversions of Chai-1, Protenix1, IntelliFold2 and Protenix2 from
+their release files end with a SHA-256 mismatch and install nothing. That is why the automatic models are downloaded already
+converted. A model you register is converted on your machine: if `foldjet weights register` reports a checksum mismatch of the
+conversion (not of your file), run it on another x86-64 machine, preferably an Intel one.
 
 Those four models passed the existing release-reference criteria on a protein (5I28), a ligand complex (3PTB) and a multi-chain
 complex (1A1K), 3 seeds x 5 samples. In the parameter comparison IntelliFold2 is bitwise equal, and the Chai1 and Protenix1

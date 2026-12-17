@@ -116,8 +116,12 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
         try:
             resolve_native(model)
         except FileNotFoundError:
-            _say(f"First use of {model}: {_first_use(model)}")
+            first_use = _first_use(model)
+            if first_use:
+                _say(f"First use of {model}: {first_use}")
             (result,) = download_weights([model], report=_say)
+            if result.manual:
+                raise click.ClickException(result.message) from None
             if not result.installed:
                 message = (
                     f"Could not install the {model} weights: {result.message}\n"
@@ -136,13 +140,15 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
 def _first_use(model: str) -> str:
     """Say what installing ``model`` is about to do: not every install downloads."""
     from foldjet.models.checkpoints import DEFAULT_FILES, resolve
-    from foldjet.models.checkpoints.download import catalog
+    from foldjet.models.checkpoints.download import hosted_files, manual_models
 
     try:
         resolve(model, DEFAULT_FILES[model])
     except FileNotFoundError:
-        if catalog()["models"][model]["reason"]:
-            return "looking for its weights"
+        if model in manual_models():
+            return ""  # nothing is about to happen: the user is told what to do
+        if hosted_files(model):
+            return "downloading its weights"
         return "downloading and converting its weights"
     return "converting its weights"
 

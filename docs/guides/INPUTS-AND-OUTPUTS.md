@@ -8,7 +8,7 @@ for ordinary folds. The full format (MSA / template LMDBs, species pairing, ever
 
 | what | command | where it goes |
 |---|---|---|
-| weights of a model | `foldjet weights download <model>` then `foldjet weights convert <model>` ([WEIGHTS.md](WEIGHTS.md)) | `$FOLDJET_HOME/checkpoints/` |
+| weights of a model | `foldjet weights download <model>` (automatic models) or `foldjet weights register <model> <file>` ([WEIGHTS.md](WEIGHTS.md)) | `$FOLDJET_HOME/checkpoints/` |
 | the chemical component database (every model, once) | `foldjet ccd download` (installs the prebuilt database, ~90 MB; without one it fetches the pinned wwPDB `components.cif`, ~490 MB, and builds it in a minute or two on a CPU) | `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb` |
 
 `FOLDJET_HOME` defaults to `~/.cache/foldjet`; `FOLDJET_CHECKPOINT_DIR` and `FOLDJET_CCD_DB` move the two parts separately.

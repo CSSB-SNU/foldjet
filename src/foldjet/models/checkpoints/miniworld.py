@@ -623,6 +623,13 @@ def resolve_native(model: str) -> Path:
         try:
             resolve(model, DEFAULT_FILES[model])
         except FileNotFoundError:
+            from foldjet.models.checkpoints.download import (  # noqa: PLC0415 - deferred until called (import time)
+                manual_instructions,
+                manual_models,
+            )
+
+            if model in manual_models():
+                raise FileNotFoundError(manual_instructions(model)) from error
             step = (
                 f"install it: foldjet weights download {model} (from a "
                 f"{DEFAULT_FILES[model]} of your own: foldjet weights convert {model})"

@@ -1,4 +1,8 @@
 {
+  "hosted_weights": {
+    "repo": "PSK1123/foldjet-weights",
+    "revision": null
+  },
   "models": {
     "boltz2": {
       "converter": "boltz2",
@@ -13,8 +17,14 @@
         }
       ],
       "checkpoint": "boltz2_conf.ckpt",
-      "reason": null,
-      "aux": []
+      "aux": [],
+      "hosted": [
+        {
+          "name": "boltz2/boltz2.miniworld.pt",
+          "sha256": "52d76501f179bf6e29a81fb13123bc9408766045069bd89019493cbdf3e59d92",
+          "size": 2030565350
+        }
+      ]
     },
     "opendde": {
       "converter": "opendde",
@@ -29,7 +39,11 @@
         }
       ],
       "checkpoint": "opendde.pt",
-      "reason": null,
+      "manual": {
+        "page": "https://huggingface.co/aurekaresearch/OpenDDE",
+        "download": "https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt",
+        "terms": "The model page and its repository (https://github.com/aurekaresearch/OpenDDE) state the licences: this is the v1 checkpoint; the v2 checkpoints are under a different licence and are not what FoldJet runs."
+      },
       "aux": []
     },
     "esmfold2": {
@@ -53,13 +67,24 @@
         }
       ],
       "checkpoint": ".",
-      "reason": null,
       "aux": [
         "esmc-6b"
       ],
       "extras": [
         {
           "name": "esmfold2.lm.npz",
+          "sha256": "036510fd243e63aab141fd982c1748a23fab87373ea3994bed92308a1fb100e4",
+          "size": 3699120
+        }
+      ],
+      "hosted": [
+        {
+          "name": "esmfold2/esmfold2.miniworld.pt",
+          "sha256": "833e05e5ed51ba2b15e5ce2cac3e02e61e54f2b52ec5a3e192cb557267ecfccf",
+          "size": 980293529
+        },
+        {
+          "name": "esmfold2/esmfold2.lm.npz",
           "sha256": "036510fd243e63aab141fd982c1748a23fab87373ea3994bed92308a1fb100e4",
           "size": 3699120
         }
@@ -86,13 +111,24 @@
         }
       ],
       "checkpoint": ".",
-      "reason": null,
       "aux": [
         "esmc-6b"
       ],
       "extras": [
         {
           "name": "esmfold2_fast.lm.npz",
+          "sha256": "56af25aca96957c219828684b5c36f86f9bcb8f6a6b2724a4b8a042765bd998f",
+          "size": 3699120
+        }
+      ],
+      "hosted": [
+        {
+          "name": "esmfold2-fast/esmfold2_fast.miniworld.pt",
+          "sha256": "f4e8359b5c50bc2699f1b1212864d078572d431c60131ea9ee24b675b6a0096a",
+          "size": 795020745
+        },
+        {
+          "name": "esmfold2-fast/esmfold2_fast.lm.npz",
           "sha256": "56af25aca96957c219828684b5c36f86f9bcb8f6a6b2724a4b8a042765bd998f",
           "size": 3699120
         }
@@ -109,7 +145,11 @@
         }
       ],
       "checkpoint": "of3-ob-2025-06-30-174k.pt",
-      "reason": null,
+      "manual": {
+        "page": "https://github.com/aqlaboratory/openfold-3",
+        "download": "https://openfold3-data.s3.amazonaws.com/openfold3-parameters/of3-ob-2025-06-30-174k.pt",
+        "terms": "OpenBind-0 parameters of OpenFold3. Read the terms on the official page and its parameter documentation (https://openfold-3.readthedocs.io/en/latest/parameters_reference.html)."
+      },
       "aux": []
     },
     "openfold3-preview2": {
@@ -123,7 +163,11 @@
         }
       ],
       "checkpoint": "of3-p2-155k.pt",
-      "reason": null,
+      "manual": {
+        "page": "https://github.com/aqlaboratory/openfold-3",
+        "download": "https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt",
+        "terms": "OpenFold3-preview2 parameters. Read the terms on the official page and its parameter documentation (https://openfold-3.readthedocs.io/en/latest/parameters_reference.html)."
+      },
       "aux": []
     },
     "rosettafold3": {
@@ -137,8 +181,14 @@
         }
       ],
       "checkpoint": "rf3_foundry_01_24_latest_remapped.ckpt",
-      "reason": null,
-      "aux": []
+      "aux": [],
+      "hosted": [
+        {
+          "name": "rosettafold3/rosettafold3.miniworld.pt",
+          "sha256": "ba51f3f125723ea0c6183091f2589e94f2cd633a478a34be5dd798e0eebabacf",
+          "size": 1476142144
+        }
+      ]
     },
     "af3": {
       "converter": null,
@@ -151,10 +201,13 @@
         }
       ],
       "checkpoint": "af3.bin.zst",
-      "reason": null,
+      "manual": {
+        "page": "https://github.com/google-deepmind/alphafold3#obtaining-model-parameters",
+        "download": null,
+        "terms": "Google DeepMind's terms: non-commercial use by non-commercial organisations only, no sharing of the parameters, outputs under the output terms. Read and decide for yourself before you download: https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md , https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_PROHIBITED_USE_POLICY.md , https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md"
+      },
       "aux": [],
-      "format": "converted",
-      "terms": "AlphaFold 3 model parameters: free for non-commercial use by non-commercial organisations only, no sharing of the parameters, outputs under the AlphaFold 3 output terms. Downloading or using them means agreeing to https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md"
+      "format": "converted"
     },
     "intellifold2": {
       "converter": "intellifold2",
@@ -169,8 +222,14 @@
         }
       ],
       "checkpoint": "intellifold_v2.pt",
-      "reason": null,
-      "aux": []
+      "aux": [],
+      "hosted": [
+        {
+          "name": "intellifold2/intellifold2.miniworld.pt",
+          "sha256": "3538d00140c9fd96fd966f6ded4cd463aba706af2929452e3b28e83bd62c6099",
+          "size": 3405437883
+        }
+      ]
     },
     "chai1": {
       "converter": "chai1",
@@ -213,7 +272,6 @@
         }
       ],
       "checkpoint": ".",
-      "reason": null,
       "aux": [],
       "extras": [
         {
@@ -221,6 +279,13 @@
           "sha256": "074673b97e1c1ff9c3cf949294749dd446ad1c83cee50a466b4841bb4d89c27a",
           "size": 5678940466,
           "url": "https://chaiassets.com/chai1-inference-depencencies/esm2/traced_sdpa_esm2_t36_3B_UR50D_fp16.pt"
+        }
+      ],
+      "hosted": [
+        {
+          "name": "chai1/chai1.miniworld.pt",
+          "sha256": "0a59adf077e4204bd024f69bb991043d0a1257a208d4b0c8b9e3f6d584d27184",
+          "size": 1294067193
         }
       ]
     },
@@ -235,14 +300,30 @@
         }
       ],
       "checkpoint": "protenix_base_default_v1.0.0.pt",
-      "reason": null,
-      "aux": []
+      "aux": [],
+      "hosted": [
+        {
+          "name": "protenix1/protenix1.miniworld.pt",
+          "sha256": "e34b750caaf7c011feea29c14b2228f501af737e90baedf7f5d00f91108ca1a6",
+          "size": 1475739493
+        }
+      ]
     },
     "protenix2": {
-      "converter": null,
-      "files": [],
-      "checkpoint": ".",
-      "reason": "The Protenix v2 weights are not public, so FoldJet cannot download them. If you have them as protenix2.bin.zst, install them once with: foldjet weights download protenix2 --from-dir DIR (the file at DIR/protenix/protenix2.bin.zst).",
+      "converter": "protenix2",
+      "files": [
+        {
+          "name": "protenix-v2.pt",
+          "sha256": "8f931f9774a396b67033d0e58628e1834f4a1448165e04254b40a780b0c0d599",
+          "size": 1859785497
+        }
+      ],
+      "checkpoint": "protenix-v2.pt",
+      "manual": {
+        "page": "https://github.com/bytedance/Protenix",
+        "download": null,
+        "terms": "The Protenix README states that the Protenix-v2 weights are proprietary and confidential, are not released under an open-source licence, and may not be passed on without the rights holder's written consent. There is no public download; register the file only if the rights holder has given it to you or otherwise permits your use."
+      },
       "aux": []
     }
   },

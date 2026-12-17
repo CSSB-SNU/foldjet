@@ -31,6 +31,7 @@ def app() -> None:
       foldjet gpu                              check this machine
       foldjet models                           list the models
       foldjet fold boltz2 input.fasta          predict (weights download on first use)
+      foldjet weights list                     weights: automatic or register yourself
       foldjet fold boltz2 SEQUENCE --msa-server
     """  # noqa: D301 - "\b" is click's keep-line-breaks marker
 

@@ -39,7 +39,6 @@ def tiny_catalog(monkeypatch):
     data = {
         "models": {
             "boltz2": {
-                "reason": None,
                 "converter": "boltz2",
                 "checkpoint": "raw.pt",
                 "files": [artifact("raw.pt", raw, url="https://example.test/raw.pt")],
@@ -47,10 +46,14 @@ def tiny_catalog(monkeypatch):
                 "extras": [artifact("adapter.npz", sidecar)],
             },
             "af3": {
-                "reason": "Request authorized weights",
+                "manual": {
+                    "page": "https://example.test/af3-page",
+                    "download": None,
+                    "terms": "Request authorized weights",
+                },
                 "converter": None,
                 "checkpoint": ".",
-                "files": [],
+                "files": [artifact("af3.official", b"official af3")],
                 "aux": [],
             },
         },
@@ -152,6 +155,7 @@ def test_manual_failure_does_not_stop_other_models(tmp_path, tiny_catalog, monke
     results = weights.download_weights(["af3", "boltz2"], root=tmp_path)
     assert not results[0].installed
     assert "Request authorized" in results[0].message
+    assert results[0].manual
     assert results[1].installed
 
 
@@ -280,7 +284,7 @@ def test_cli_dry_run_does_not_access_network_or_create_root(
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "BLOCKED" in result.output
+    assert "foldjet weights register af3" in result.output
     assert "tower" in result.output
     assert not (tmp_path / "unused").exists()
 
@@ -309,7 +313,14 @@ def test_cli_reports_partial_failure_and_nonzero_exit(tmp_path, tiny_catalog):
 def test_real_catalog_covers_lock_and_pins_all_remote_assets():
     data = weights.catalog()
     assert set(data["models"]) == weights.DEFAULT_FILES.keys()
-    assert sum(not item["reason"] for item in data["models"].values()) == 11
+    assert sum(not item.get("manual") for item in data["models"].values()) == 7
+    assert sorted(weights.manual_models()) == [
+        "af3",
+        "opendde",
+        "openfold3",
+        "openfold3-preview2",
+        "protenix2",
+    ]
     assert len({weights.model_pin(name).path for name in data["models"]}) == 12
     for item in [
         *(f for m in data["models"].values() for f in m["files"]),
@@ -317,7 +328,7 @@ def test_real_catalog_covers_lock_and_pins_all_remote_assets():
     ]:
         assert len(item["sha256"]) == 64
         assert item["size"] > 0
-        assert item["url"].startswith("https://")
+        assert item.get("url", "https://").startswith("https://")
         if "repo" in item:
             assert len(item["revision"]) == 40
     for name in ("esmfold2", "esmfold2-fast", "chai1"):
@@ -370,34 +381,33 @@ def test_fresh_offline_import_accepts_an_original_qualified_release(
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
-def test_ready_release_is_verified_and_installed_without_conversion(
+def test_a_ready_release_is_verified_and_registered_without_conversion(
     tmp_path, tiny_catalog, monkeypatch, corrupt
 ):
     data, pins, blob, *_ = tiny_catalog
-    spec = data["models"]["af3"]
-    spec.update(
-        reason=None,
+    data["models"]["af3"].update(
         converter=None,
         format="converted",
         checkpoint="af3.bin.zst",
-        files=[artifact("af3.bin.zst", blob, url="https://example.test/af3.bin.zst")],
+        files=[artifact("af3.bin.zst", blob)],
     )
     source = tmp_path / "upstream"
     source.write_bytes(b"corrupt" if corrupt else blob)
-    monkeypatch.setattr(weights, "_fetch", lambda *_: source)
     monkeypatch.setattr(
         weights,
         "_convert",
         lambda *_: pytest.fail("converted an already-ready release"),
     )
     target = tmp_path / "installed"
-    result = weights.download_weights(["af3"], root=target)[0]
-    assert result.installed is not corrupt
     if corrupt:
+        with pytest.raises(CheckpointMismatchError):
+            weights.register_weights("af3", source, root=target)
         assert not (target / "af3/af3.miniworld.pt").exists()
     else:
+        weights.register_weights("af3", source, root=target)
         assert (target / "af3/af3.miniworld.pt").read_bytes() == b"native:" + blob
         assert not (target / pins["af3"].path).exists()
+    assert source.exists()
 
 
 def test_missing_external_language_model_is_repaired_without_reconversion(
@@ -641,3 +651,280 @@ def test_dropped_http_connection_keeps_the_partial_file_and_resumes(
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+# --- weights the user registers, weights FoldJet hosts -------------------------------
+
+
+@pytest.fixture
+def official(tmp_path, tiny_catalog, monkeypatch):
+    """The manual model's official file, in the user's own directory."""
+    content = b"official release of af3"
+    data = tiny_catalog[0]
+    data["models"]["af3"]["files"] = [artifact("official.pt", content)]
+    data["models"]["af3"]["checkpoint"] = "official.pt"
+    path = tmp_path / "Downloads" / "whatever-name.pt"
+    path.parent.mkdir()
+    path.write_bytes(content)
+
+    def convert(model, source, output) -> None:
+        assert source.name == "official.pt"  # converters see the official name
+        (output / weights.NATIVE_FILES[model]).write_bytes(
+            b"native:" + source.read_bytes()
+        )
+
+    monkeypatch.setattr(weights, "_convert", convert)
+    monkeypatch.setattr(
+        weights, "_fetch", lambda *_: pytest.fail("registering used the network")
+    )
+    return path, content
+
+
+def test_register_converts_the_official_file_and_keeps_it(tmp_path, official):
+    path, content = official
+    root = tmp_path / "root"
+    native = weights.register_weights("af3", path, root=root)
+    assert native == root / "af3/af3.miniworld.pt"
+    assert native.read_bytes() == b"native:" + content
+    assert path.read_bytes() == content
+    assert path.stat().st_nlink == 1
+    assert not files_with(root, content)
+    weights.clean_weights(["af3"], root=root)
+    assert path.read_bytes() == content
+    # again: nothing to do
+    stamp = native.stat().st_mtime_ns
+    assert weights.register_weights("af3", path, root=root) == native
+    assert native.stat().st_mtime_ns == stamp
+
+
+def test_register_accepts_the_locked_blob(
+    tmp_path, official, tiny_catalog, monkeypatch
+):
+    assert official
+    _, pins, blob, *_ = tiny_catalog
+    monkeypatch.setattr(weights, "accepted_pins", lambda _name: (pins["af3"],))
+    path = tmp_path / "mine.bin.zst"
+    path.write_bytes(blob)
+    native = weights.register_weights("af3", path, root=tmp_path / "root")
+    assert native.read_bytes() == b"native:" + blob
+    assert path.read_bytes() == blob
+
+
+def test_register_refuses_another_file(tmp_path, official):
+    path, _ = official
+    path.write_bytes(b"some other release")
+    root = tmp_path / "root"
+    with pytest.raises(CheckpointMismatchError, match="is not the af3 release"):
+        weights.register_weights("af3", path, root=root)
+    assert path.read_bytes() == b"some other release"
+    assert not (root / "af3/af3.miniworld.pt").exists()
+
+
+def test_a_failed_registration_installs_nothing(tmp_path, official, monkeypatch):
+    path, content = official
+
+    def fail(*_: Any) -> None:
+        message = "converter broke"
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(weights, "_convert", fail)
+    root = tmp_path / "root"
+    with pytest.raises(RuntimeError, match="converter broke"):
+        weights.register_weights("af3", path, root=root)
+    assert path.read_bytes() == content
+    assert not (root / "af3/af3.miniworld.pt").exists()
+    assert not (root / ".weights/register/af3").exists()
+
+
+def test_cli_register(tmp_path, official):
+    path, content = official
+    runner = CliRunner()
+    root = tmp_path / "root"
+    how = runner.invoke(app, ["weights", "register", "af3"])
+    assert how.exit_code == 0, how.output
+    assert "https://example.test/af3-page" in how.output
+    assert "foldjet weights register af3" in how.output
+    automatic = runner.invoke(app, ["weights", "register", "boltz2", str(path)])
+    assert automatic.exit_code == 2
+    assert "needs no registration" in automatic.output
+    missing = runner.invoke(
+        app, ["weights", "register", "af3", str(tmp_path / "nope"), "--root", str(root)]
+    )
+    assert missing.exit_code == 1
+    done = runner.invoke(
+        app, ["weights", "register", "af3", str(path), "--root", str(root)]
+    )
+    assert done.exit_code == 0, done.output
+    assert "OK af3" in done.output
+    assert (root / "af3/af3.miniworld.pt").read_bytes() == b"native:" + content
+
+
+def test_manual_model_is_never_downloaded(tmp_path, tiny_catalog, monkeypatch):
+    tiny_catalog[0]["models"]["af3"]["files"][0]["url"] = "https://example.test/af3"
+    monkeypatch.setattr(
+        weights, "_fetch", lambda *_: pytest.fail("downloaded a manual model")
+    )
+    (result,) = weights.download_weights(["af3"], root=tmp_path)
+    assert not result.installed
+    assert result.manual
+    assert "Terms: Request authorized weights" in result.message
+    assert "foldjet weights register af3 /path/to/af3.official" in result.message
+
+
+def test_fold_without_registered_weights_says_how(tmp_path, tiny_catalog, monkeypatch):
+    import click
+
+    from foldjet import paths as fj_paths
+    from foldjet.models import checkpoints, inference
+
+    assert tiny_catalog
+    monkeypatch.setattr(fj_paths, "checkpoints", lambda: tmp_path)
+    monkeypatch.setattr(checkpoints, "DEFAULT_DIR", tmp_path)
+    monkeypatch.setattr(checkpoints, "REGISTRY", tmp_path / "registry.yaml")
+    with pytest.raises(click.ClickException) as error:
+        inference.provision("af3", weights=True, ccd=True)
+    assert error.value.message == weights.manual_instructions("af3")
+
+
+def test_download_all_lists_the_models_to_register(tmp_path, tiny_catalog, monkeypatch):
+    def install(model, *_: Any) -> None:
+        if model == "af3":
+            raise weights.ManualWeightsError(weights.manual_instructions(model))
+
+    assert tiny_catalog
+    monkeypatch.setattr(weights, "_install", install)
+    monkeypatch.setattr(weights, "_to_download", lambda *_: [])
+    monkeypatch.setattr(weights, "originals", lambda *_: [])
+    runner = CliRunner()
+    everything = runner.invoke(
+        app, ["weights", "download", "--all", "--root", str(tmp_path)]
+    )
+    assert everything.exit_code == 0, everything.output
+    assert "OK boltz2" in everything.output
+    assert "you download and register these yourself" in everything.output
+    named = runner.invoke(app, ["weights", "download", "af3", "--root", str(tmp_path)])
+    assert named.exit_code == 1
+    assert "FAILED af3" in named.output
+
+
+def test_verify_does_not_fail_on_an_unregistered_model(tmp_path, monkeypatch, capsys):
+    from foldjet.models.checkpoints import lock
+
+    monkeypatch.setattr(
+        lock,
+        "pins",
+        lambda: {"af3.bin.zst": Pin("0" * 64, 5, "af3/af3.bin.zst")},
+    )
+    monkeypatch.setattr(
+        lock,
+        "accepted_pins",
+        lambda _name: (Pin("0" * 64, 5, "af3/af3.bin.zst"),),
+    )
+    monkeypatch.setattr(
+        weights, "model_pin", lambda _name: Pin("0" * 64, 5, "af3/af3.bin.zst")
+    )
+    monkeypatch.setattr(weights, "manual_models", lambda: ["af3"])
+    assert lock.main(["verify", "--root", str(tmp_path)]) == 0
+    assert "not registered  af3" in capsys.readouterr().out
+
+
+@pytest.fixture
+def stand_in_hub(tmp_path, tiny_catalog, monkeypatch):
+    """A published hosted revision, served from a local directory."""
+    import types
+
+    data, _, _, lm, sidecar, _ = tiny_catalog
+    native = b"hosted miniworld file"
+    revision = "b" * 40
+    data["hosted_weights"] = {"repo": "owner/hosted", "revision": revision}
+    data["models"]["boltz2"]["hosted"] = [
+        artifact("boltz2/boltz2.miniworld.pt", native),
+        artifact("boltz2/adapter.npz", sidecar),
+    ]
+    remote = tmp_path / "remote" / "boltz2"
+    remote.mkdir(parents=True)
+    (remote / "boltz2.miniworld.pt").write_bytes(native)
+    (remote / "adapter.npz").write_bytes(sidecar)
+    calls: list[tuple[str, str, str]] = []
+
+    def hub(repo, name, *, revision, cache_dir) -> str:
+        calls.append((repo, name, revision))
+        folder = Path(cache_dir) / "models--owner--hosted"
+        stored = folder / "blobs" / name.replace("/", "-")
+        link = folder / "snapshots" / revision / name
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes((tmp_path / "remote" / name).read_bytes())
+        if not link.exists():
+            link.symlink_to(Path("../../../blobs") / stored.name)
+        return str(link)
+
+    def tower(item, partial) -> None:
+        assert Path(item.name).name == "model.bin", "fetched a release file"
+        partial.write_bytes(lm)
+
+    monkeypatch.setitem(
+        sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download=hub)
+    )
+    monkeypatch.setattr(weights, "_download", tower)
+    monkeypatch.setattr(
+        weights, "_convert", lambda *_: pytest.fail("converted a hosted model")
+    )
+    monkeypatch.delenv("FOLDJET_KEEP_ORIGINALS", raising=False)
+    return data, native, calls
+
+
+def test_hosted_weights_install_without_conversion(tmp_path, stand_in_hub):
+    from foldjet.models.checkpoints import lock
+
+    _, native, calls = stand_in_hub
+    root = tmp_path / "root"
+    (result,) = weights.download_weights(["boltz2"], root=root)
+    assert result.installed, result.message
+    target = root / "boltz2/boltz2.miniworld.pt"
+    assert target.read_bytes() == native
+    assert target.stat().st_nlink == 1  # no second name left in the cache
+    assert (root / "boltz2/adapter.npz").exists()
+    assert (root / "tower/model.bin").exists()
+    assert lock._native_problem(target, quick=False) == ""
+    assert calls == [
+        ("owner/hosted", "boltz2/boltz2.miniworld.pt", "b" * 40),
+        ("owner/hosted", "boltz2/adapter.npz", "b" * 40),
+    ]
+    # installed: nothing is fetched again
+    assert weights.download_weights(["boltz2"], root=root)[0].installed
+    assert len(calls) == 2
+
+
+def test_hosted_file_with_the_wrong_hash_is_not_installed(tmp_path, stand_in_hub):
+    (tmp_path / "remote/boltz2/boltz2.miniworld.pt").write_bytes(b"tampered")
+    root = tmp_path / "root"
+    (result,) = weights.download_weights(["boltz2"], root=root)
+    assert not result.installed
+    assert "Checksum mismatch" in result.message
+    assert not (root / "boltz2/boltz2.miniworld.pt").exists()
+
+
+def test_without_a_pinned_revision_the_release_is_converted(stand_in_hub):
+    data = stand_in_hub[0]
+    data["hosted_weights"]["revision"] = None
+    assert weights.hosted_files("boltz2") == []
+    files = weights._to_download("boltz2", Path("/nonexistent"), Path("/nonexistent"))
+    assert "raw.pt" in {item.name for item in files}
+
+
+def test_real_catalog_hosts_exactly_the_automatic_models():
+    data = weights.catalog()
+    assert data["hosted_weights"]["repo"] == "PSK1123/foldjet-weights"
+    for model, spec in data["models"].items():
+        hosted = spec.get("hosted", [])
+        assert bool(hosted) is not bool(spec.get("manual")), model
+        if hosted:
+            expected = {f"{model}/{weights.NATIVE_FILES[model]}"} | {
+                f"{model}/{item['name']}"
+                for item in spec.get("extras", [])
+                if not item.get("url") and not item.get("repo")
+            }
+            assert {item["name"] for item in hosted} == expected
+            assert hosted[0]["name"].endswith(".miniworld.pt")
+            assert all(len(i["sha256"]) == 64 and i["size"] > 0 for i in hosted)

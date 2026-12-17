@@ -58,6 +58,62 @@ def catalog() -> dict[str, Any]:
     return json.loads(_CATALOG.read_text())
 
 
+def manual_models() -> list[str]:
+    """Models whose official weights the user fetches and registers themselves."""
+    return [name for name, spec in catalog()["models"].items() if spec.get("manual")]
+
+
+def manual_instructions(model: str) -> str:
+    """Say how to get the weights of ``model``, which FoldJet does not download."""
+    spec = catalog()["models"][model]
+    manual = spec["manual"]
+    item = spec["files"][0]
+    link = manual["download"]
+    lines = [
+        f"The {model} weights are not installed, and FoldJet does not download them.",
+        "Get the official file yourself and register it once:",
+        f"  1. Official page: {manual['page']}",
+        f"     File: {item['name']} ({item['size'] / 1e9:.2f} GB, "
+        f"SHA-256 {item['sha256']})",
+    ]
+    if link:
+        lines.append(f"     Direct link: {link}")
+    lines += [
+        f"  2. Terms: {manual['terms']}",
+        "     FoldJet does not accept any terms for you.",
+        "  3. Register the file (checked and converted once; your file is kept):",
+        f"     foldjet weights register {model} /path/to/{item['name']}",
+    ]
+    return "\n".join(lines)
+
+
+class ManualWeightsError(RuntimeError):
+    """Weights the user has to fetch and register; the message says how."""
+
+
+def hosted_files(model: str) -> list[Artifact]:
+    """Ready-to-load files FoldJet hosts for ``model``; the loaded file first.
+
+    Empty for a model that is not hosted, and until ``hosted_weights.revision`` in
+    ``sources.json`` names the published revision.
+    """
+    data = catalog()
+    source = data.get("hosted_weights") or {}
+    revision = source.get("revision")
+    if not revision:
+        return []
+    repo = source["repo"]
+    return [
+        Artifact(
+            **item,
+            url=f"https://huggingface.co/{repo}/resolve/{revision}/{item['name']}",
+            repo=repo,
+            revision=revision,
+        )
+        for item in data["models"][model].get("hosted", [])
+    ]
+
+
 def model_pin(model: str) -> Pin:
     """Resolve a public model name to its locked converted file."""
     return accepted_pins(DEFAULT_FILES[model])[-1]
@@ -416,6 +472,9 @@ def originals(model: str, root: Path) -> list[Path]:
     ]
     target = root / model_pin(model).path
     placed += [(target.parent / item.name, item) for item in _extras(model)]
+    placed += [
+        (target.parent / Path(item.name).name, item) for item in hosted_files(model)
+    ]
     for destination, artifact in placed:
         if destination.exists() and destination.stat().st_size == artifact.size:
             found += _cached(artifact, cache)
@@ -495,8 +554,6 @@ def _from_release(
     pin = model_pin(model)
     native = native_path(model, root)
     raw = cache / "releases" / model
-    if spec.get("terms"):
-        report(f"Terms of use of {model}: {spec['terms']}")
     for item in spec["files"]:
         artifact = Artifact(**item)
         _cache_copy(_fetch(artifact, cache, report), raw / artifact.name, artifact)
@@ -516,6 +573,95 @@ def _from_release(
     _publish(output / NATIVE_FILES[model], native)
 
 
+def _from_hosted(
+    model: str, root: Path, cache: Path, report: Callable[[str], None]
+) -> None:
+    """Install the hosted miniworld-format file of ``model``: nothing is converted."""
+    artifact = hosted_files(model)[0]
+    native = native_path(model, root)
+    output = cache / "converted" / model
+    output.mkdir(parents=True, exist_ok=True)
+    staged = output / native.name
+    staged.unlink(missing_ok=True)
+    _place(artifact, staged, cache, report)
+    # what `foldjet checkpoints verify` checks the installed file against
+    record = staged.with_name(staged.name + ".sha256")
+    record.write_text(f"{artifact.sha256} {artifact.size}\n")
+    _publish(staged, native)
+
+
+def register_weights(
+    model: str,
+    path: Path,
+    *,
+    root: Path | None = None,
+    report: Callable[[str], None] = lambda _: None,
+) -> Path:
+    """Install ``model`` from the official weight file the user downloaded.
+
+    ``path`` must be the pinned official release file, or the model's locked
+    ``<model>.bin.zst``; it is recognised by SHA-256, whatever its name, read in place
+    and never modified or deleted. Returns the file inference loads.
+    """
+    spec = catalog()["models"].get(model)
+    if spec is None:
+        message = f"Unknown model: {model}"
+        raise ValueError(message)
+    if not spec.get("manual"):
+        message = (
+            f"{model} needs no registration: foldjet downloads its weights "
+            f"(foldjet weights download {model})"
+        )
+        raise ValueError(message)
+    source = path.expanduser().resolve()
+    if not source.is_file():
+        message = f"{source} is not a file; give the weight file itself"
+        raise FileNotFoundError(message)
+    root = (root or paths.checkpoints()).expanduser().resolve()
+    cache = root / ".weights"
+    release = Artifact(**spec["files"][0])
+    native = native_path(model, root)
+    with _locked(cache):
+        if native.exists():
+            report(f"{model} is already registered: {native}")
+            return native
+        report(f"Checking {source.name} (SHA-256)")
+        digest = sha256(source)
+        blobs = accepted_pins(DEFAULT_FILES[model])
+        if digest == release.sha256:
+            name = release.name
+            is_blob = spec.get("format") == "converted"
+        elif any(digest == pin.sha256 for pin in blobs):
+            name, is_blob = DEFAULT_FILES[model], True
+        else:
+            message = (
+                f"{source} is not the {model} release FoldJet runs.\n"
+                f"  expected {release.name}: {release.size} bytes, "
+                f"SHA-256 {release.sha256}\n"
+                f"  this file: {source.stat().st_size} bytes, SHA-256 {digest}\n"
+                f"Official page: {spec['manual']['page']}"
+            )
+            raise CheckpointMismatchError(message)
+        output = cache / "converted" / model
+        output.mkdir(parents=True, exist_ok=True)
+        # the converters see the file under its official name, wherever it is
+        staged = cache / "register" / model
+        _remove(staged)
+        staged.mkdir(parents=True)
+        (staged / name).symlink_to(source)
+        report(f"Converting {model} on CPU; log: {output / 'conversion.log'}")
+        try:
+            if is_blob:
+                _convert_blob(model, staged / name, output)
+            else:
+                _convert(model, staged / name, output)
+            _publish(output / NATIVE_FILES[model], native)
+        finally:
+            _remove(staged)
+        _remove(output)
+    return native
+
+
 def _from_blob(
     model: str,
     blob: Path,
@@ -532,6 +678,30 @@ def _from_blob(
     _publish(output / NATIVE_FILES[model], native_path(model, root))
 
 
+def _ensure_native(
+    model: str,
+    root: Path,
+    cache: Path,
+    source_dir: Path | None,
+    report: Callable[[str], None],
+) -> None:
+    """Make the file inference loads exist: from a blob, the hub, or the release."""
+    pin = model_pin(model)
+    target = root / pin.path
+    if native_path(model, root).exists():
+        return
+    if target.exists():
+        _from_blob(model, target, root, cache, report)
+    elif source_dir is not None:
+        _from_blob(model, source_dir / pin.path, root, cache, report)
+    elif catalog()["models"][model].get("manual"):
+        raise ManualWeightsError(manual_instructions(model))
+    elif hosted_files(model):
+        _from_hosted(model, root, cache, report)
+    else:
+        _from_release(model, root, cache, report)
+
+
 def _install(
     model: str,
     root: Path,
@@ -539,10 +709,7 @@ def _install(
     source_dir: Path | None,
     report: Callable[[str], None],
 ) -> None:
-    spec = catalog()["models"][model]
-    pin = model_pin(model)
-    target = root / pin.path
-    native = native_path(model, root)
+    target = root / model_pin(model).path
     extras = _extras(model)
     if source_dir is not None:
         for artifact in extras:
@@ -551,21 +718,15 @@ def _install(
                 target.parent / artifact.name,
                 artifact,
             )
-    if native.exists():
-        pass
-    elif target.exists():
-        _from_blob(model, target, root, cache, report)
-    elif source_dir is not None:
-        _from_blob(model, source_dir / pin.path, root, cache, report)
-    elif spec["reason"]:
-        raise RuntimeError(spec["reason"])
-    else:
-        _from_release(model, root, cache, report)
+    _ensure_native(model, root, cache, source_dir, report)
     # An installed model can still need its LM sidecar or shared language model.
+    hosted = {Path(item.name).name: item for item in hosted_files(model)}
     for artifact in extras:
         destination = target.parent / artifact.name
         if artifact.url or artifact.repo:
             _place(artifact, destination, cache, report)
+        elif not destination.exists() and artifact.name in hosted:
+            _place(hosted[artifact.name], destination, cache, report)
         elif destination.exists():
             _verify(destination, artifact)
         else:
@@ -579,13 +740,15 @@ def _to_download(model: str, root: Path, cache: Path) -> list[Artifact]:
     spec = catalog()["models"][model]
     target = root / model_pin(model).path
     needed = []
-    if not (native_path(model, root).exists() or target.exists() or spec["reason"]):
-        needed += [Artifact(**item) for item in spec["files"]]
+    hosted = hosted_files(model)
+    if not (native_path(model, root).exists() or target.exists() or spec.get("manual")):
+        needed += hosted[:1] or [Artifact(**item) for item in spec["files"]]
     placed = [
         (target.parent / item.name, item)
         for item in _extras(model)
         if item.url or item.repo
     ]
+    placed += [(target.parent / Path(item.name).name, item) for item in hosted[1:]]
     placed += [
         (root / dependency / item["name"], Artifact(**item))
         for dependency in spec["aux"]
@@ -607,6 +770,8 @@ class DownloadResult:
     model: str
     installed: bool
     message: str
+    #: not installed because the user has to register it; ``message`` says how
+    manual: bool = False
 
 
 def _keep_originals() -> bool:
@@ -656,6 +821,12 @@ def download_weights(
                 if not keep:
                     for path in originals(model, root):
                         _remove(path)
+            except ManualWeightsError as error:
+                results.append(
+                    DownloadResult(
+                        model, installed=False, message=str(error), manual=True
+                    )
+                )
             except (
                 OSError,
                 RuntimeError,

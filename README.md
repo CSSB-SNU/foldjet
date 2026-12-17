@@ -93,23 +93,61 @@ Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/t
 
 ## Models
 
-`foldjet models` prints this list.
+`foldjet models` prints this list; `foldjet weights list` shows which weights are installed.
 
-| model | release |
-|---|---|
-| `boltz2` | Boltz-2 |
-| `openfold3` | OpenFold3 v0.5.0 (`openfold3-preview2`: the superseded preview-2) |
-| `protenix1`, `protenix2` | Protenix v1 and v2 (ByteDance; v2 weights: bring your own copy) |
-| `chai1` | Chai-1 |
-| `rosettafold3` | RoseTTAFold3 |
-| `intellifold2` | IntelliFold-v2 |
-| `opendde` | OpenDDE |
-| `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed; `-fast` has no MSA stack) |
-| `af3` | AlphaFold 3 (Google DeepMind's public download; non-commercial terms, shown on first download) |
+| model | release | weights |
+|---|---|---|
+| `boltz2` | Boltz-2 | automatic |
+| `openfold3` | OpenFold3 v0.5.0 (`openfold3-preview2`: the superseded preview-2) | register ([below](#weights-you-download-and-register-yourself)) |
+| `protenix1` | Protenix v1 (ByteDance) | automatic |
+| `protenix2` | Protenix v2 | register |
+| `chai1` | Chai-1 | automatic |
+| `rosettafold3` | RoseTTAFold3 | automatic |
+| `intellifold2` | IntelliFold-v2 | automatic |
+| `opendde` | OpenDDE | register |
+| `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed; `-fast` has no MSA stack) | automatic |
+| `af3` | AlphaFold 3 | register |
 
 Every model reproduces its release ([validation](https://github.com/CSSB-SNU/foldjet/blob/main/docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest
-input each model fits: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory). Weights and disk space:
-[WEIGHTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md).
+input each model fits: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory).
+
+### Weights
+
+**Automatic**: the first `foldjet fold <model>` (or `foldjet weights download <model>`) downloads the weights, checks their SHA-256,
+and needs no conversion. For `boltz2`, `chai1`, `intellifold2`, `protenix1`, `rosettafold3`, `esmfold2` and `esmfold2-fast`
+these are FoldJet's converted copies of the original releases, hosted on Hugging Face
+([PSK1123/foldjet-weights](https://huggingface.co/PSK1123/foldjet-weights)); each folder carries the upstream licence and a
+notice naming the original authors. They are converted copies, not official releases. Chai-1's ESM2 language model and ESM-C 6B
+(ESMFold2) are downloaded from their publishers.
+
+#### Weights you download and register yourself
+
+`af3`, `opendde`, `openfold3`, `openfold3-preview2` and `protenix2` are not downloaded by FoldJet: get the official file from the
+publisher, read its terms, and register it once. FoldJet accepts no terms on your behalf.
+
+```bash
+foldjet weights register af3 /path/to/af3.bin.zst
+```
+
+`foldjet weights register MODEL FILE` identifies FILE by its SHA-256 (the name does not matter), converts it once on the CPU to the
+file inference loads, and leaves your file untouched. `foldjet weights register MODEL` without a file prints this page's
+information for that model. `foldjet fold MODEL` before registering prints the same.
+
+| model | official file | where | terms |
+|---|---|---|---|
+| `af3` | `af3.bin.zst` | [alphafold3, "Obtaining model parameters"](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters) | [weights terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md): non-commercial use by non-commercial organisations only, no sharing of the parameters; [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) |
+| `openfold3` | `of3-ob-2025-06-30-174k.pt` (OpenBind-0) | [openfold-3](https://github.com/aqlaboratory/openfold-3), [direct link](https://openfold3-data.s3.amazonaws.com/openfold3-parameters/of3-ob-2025-06-30-174k.pt) | the page and its [parameter documentation](https://openfold-3.readthedocs.io/en/latest/parameters_reference.html) |
+| `openfold3-preview2` | `of3-p2-155k.pt` | [openfold-3](https://github.com/aqlaboratory/openfold-3), [direct link](https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt) | as above |
+| `opendde` | `opendde.pt` (v1) | [OpenDDE on Hugging Face](https://huggingface.co/aurekaresearch/OpenDDE), [direct link](https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt) | the model page; the v2 checkpoints there are under another licence and are not what FoldJet runs |
+| `protenix2` | `protenix-v2.pt` | [Protenix](https://github.com/bytedance/Protenix) | the Protenix README calls the v2 weights proprietary and confidential, with no public download and no redistribution without the rights holder's consent; register your copy only if you are permitted to use it |
+
+```bash
+foldjet weights register openfold3 ~/Downloads/of3-ob-2025-06-30-174k.pt
+foldjet weights register opendde   ~/Downloads/opendde.pt
+foldjet fold openfold3 complex.fasta
+```
+
+Details, shared storage and offline installs: [WEIGHTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md).
 
 ## Common options
 
@@ -160,7 +198,7 @@ with foldjet.load_model("boltz2", device="cuda:0") as model:
             model.sample_diffusion(trunk, samples=5, seed=seed).save(f"results/ubiquitin-seed{seed}")
 ```
 
-As with the CLI, weights and the CCD database are downloaded on first use (`download=False` turns this off).
+As with the CLI, the weights of the automatic models and the CCD database are downloaded on first use (`download=False` turns this off); the other models need a one-time `foldjet weights register` first ([Weights](#weights)).
 [PYTHON-API.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/PYTHON-API.md).
 
 ## More
@@ -202,5 +240,5 @@ FoldJet also builds on:
 `MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](https://github.com/CSSB-SNU/foldjet/blob/main/LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
 of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
 Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause); the dihedral-error gradient follows RoseTTAFold3 (BSD-3-Clause).
-No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial). Per-file attributions:
+No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial); FoldJet hosts converted weights only for models whose licence allows it, and has you download the others yourself. Per-file attributions:
 [licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md).
