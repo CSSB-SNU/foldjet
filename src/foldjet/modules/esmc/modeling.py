@@ -89,8 +89,9 @@ if _flash_attn_available:
 else:
     flash_attn_func = None  # type: ignore[assignment]
 
+# info, not warning: FoldJet installs none of these, so this is every user's normal run
 if not _te_available:
-    logger.warning(
+    logger.info(
         "ESMC: transformer_engine is not installed; falling back to "
         "pure-PyTorch LayerNorm+Linear / LayerNorm+MLP. Outputs will differ "
         "numerically — measured on the unnormalized residual stream (before "
@@ -101,8 +102,9 @@ if not _te_available:
         "reduction LayerNorm."
     )
 
+# info, not warning: FoldJet installs none of these, so this is every user's normal run
 if not _xformers_available and not _flash_attn_available:
-    logger.warning(
+    logger.info(
         "ESMC: neither xformers nor flash-attn is installed; falling back "
         "to PyTorch ``F.scaled_dot_product_attention``. The attention "
         "reduction order in bf16 differs from a fused kernel by ~1 bf16 "
@@ -112,8 +114,9 @@ if not _xformers_available and not _flash_attn_available:
         "fused attention kernel."
     )
 
+# info, not warning: FoldJet installs none of these, so this is every user's normal run
 if torch.cuda.is_available() and not _flash_attn_rotary_available:
-    logger.warning(
+    logger.info(
         "ESMC: flash-attn rotary kernel not installed; falling back to "
         "pure-PyTorch RoPE. For faster GPU inference run `pip install flash-attn`."
     )
