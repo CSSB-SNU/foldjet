@@ -6,19 +6,19 @@ IntelliFold-v2, OpenDDE (v1, v2), Mol-1, ESMFold2 and AlphaFold 3 run on one PyT
 
 ## Speed
 
-![Warm time per 5I28 size, FoldJet against each model's PyTorch Anthropic kit, one H100](docs/images/speed_h100.png)
+![Warm time per 5I28 size, FoldJet against each model's Anthropic kit, one H100](docs/images/speed_h100.png)
 
 | Model | Baseline | Speed-up on H100, 1 copy (128 tokens) | 8 copies (1,024) | 16 copies (2,048) | Largest input, H100 |
 |---|---|---:|---:|---:|---:|
-| AlphaFold 3 | PyTorch Anthropic kit | 2.59x | 1.60x | 1.54x | 5,120 |
-| OpenFold3 | PyTorch Anthropic kit | 2.22x | 1.57x | 1.39x | 5,120 |
-| Protenix v1 | PyTorch Anthropic kit | 3.30x | 1.68x | 1.89x | 4,608 |
-| Protenix v2 | PyTorch Anthropic kit | 1.72x | 1.21x | 1.22x | 3,840 |
-| Boltz-2 | PyTorch Anthropic kit | 1.69x | 1.70x | OOM | 4,352 |
-| RoseTTAFold3 | PyTorch Anthropic kit | 5.20x | 2.40x | 1.71x | 4,224 |
-| ESMFold2 | PyTorch Anthropic kit | 1.26x | 1.22x | OOM | 3,200 |
-| OpenDDE (v1) | PyTorch Anthropic kit | 6.92x | 1.83x | OOM | 2,432 |
-| Chai-1 | PyTorch Anthropic kit | **12.48x** | **3.68x** | **2.48x** | 2,816 |
+| AlphaFold 3 | Anthropic kit | **2.59x** | **1.60x** | **1.54x** | 5,120 |
+| OpenFold3 | Anthropic kit | 2.22x | 1.57x | 1.39x | 5,120 |
+| Protenix v1 | Anthropic kit | 3.30x | 1.68x | 1.89x | 4,608 |
+| Protenix v2 | Anthropic kit | 1.72x | 1.21x | 1.22x | 3,840 |
+| Boltz-2 | Anthropic kit | 1.69x | 1.70x | OOM | 4,352 |
+| RoseTTAFold3 | Anthropic kit | 5.20x | 2.40x | 1.71x | 4,224 |
+| ESMFold2 | Anthropic kit | 1.26x | 1.22x | OOM | 3,200 |
+| OpenDDE (v1) | Anthropic kit | 6.92x | 1.83x | OOM | 2,432 |
+| Chai-1 | Anthropic kit | **12.48x** | **3.68x** | **2.48x** | 2,816 |
 | OpenDDE-v2 | PyTorch backend | 3.41x | OOM | OOM | 2,432 |
 | Mol-1 | PyTorch backend | 3.67x | OOM | OOM | 2,560 |
 

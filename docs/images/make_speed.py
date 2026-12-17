@@ -102,8 +102,8 @@ for i, (k, l, b) in enumerate(rows):
 fig.text(0.53, 0.995, "NVIDIA H100 80GB  ·  bf16  ·  warm time per 5I28 size (copies of 5I28 / tokens)", ha="center", va="top", fontsize=8, fontweight="bold")
 leg = fig.add_axes([0.07, 0.90, 0.92, 0.07]); leg.axis("off")
 h = [Patch(color=VIOLET, label="FoldJet (engine CUDA kernels)"), Patch(fc="none", ec="none", label=""),
-     Patch(color=ORANGE, label="PyTorch Anthropic kit"),
-     Patch(fc="none", ec=ORANGE, hatch="////", lw=0.8, label="OOM: PyTorch Anthropic kit"),
+     Patch(color=ORANGE, label="Anthropic kit"),
+     Patch(fc="none", ec=ORANGE, hatch="////", lw=0.8, label="OOM: Anthropic kit"),
      Patch(color=GREY, label="FoldJet PyTorch backend (OpenDDE-v2, Mol-1)"),
      Patch(fc="none", ec=GREY, hatch="////", lw=0.8, label="OOM: PyTorch backend")]
 leg.legend(handles=h, loc="center", ncol=3, frameon=False, fontsize=6.5, columnspacing=1.6, handlelength=1.4)
