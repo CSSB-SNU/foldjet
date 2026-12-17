@@ -575,6 +575,32 @@ def _install(
     _auxiliary(model, root, cache, source_dir, report)
 
 
+def _to_download(model: str, root: Path, cache: Path) -> list[Artifact]:
+    """List the files installing ``model`` will fetch (not what is already here)."""
+    spec = catalog()["models"][model]
+    target = root / model_pin(model).path
+    needed = []
+    if not (native_path(model, root).exists() or target.exists() or spec["reason"]):
+        needed += [Artifact(**item) for item in spec["files"]]
+    placed = [
+        (target.parent / item.name, item)
+        for item in _extras(model)
+        if item.url or item.repo
+    ]
+    placed += [
+        (root / dependency / item["name"], Artifact(**item))
+        for dependency in spec["aux"]
+        for item in catalog()["aux"][dependency]
+    ]
+    needed += [item for destination, item in placed if not destination.exists()]
+    missing = {
+        item.sha256: item
+        for item in needed
+        if not (cache / "downloads" / item.sha256 / Path(item.name).name).exists()
+    }
+    return list(missing.values())
+
+
 @dataclass(frozen=True)
 class DownloadResult:
     """Per-model completion, including dependency checks and useful errors."""
@@ -621,6 +647,12 @@ def download_weights(
         for model in names:
             report(f"Checking {model}")
             try:
+                if source_dir is None and (
+                    files := _to_download(model, root, root / ".weights")
+                ):
+                    total = sum(item.size for item in files) / 1e9
+                    noun = "file" if len(files) == 1 else "files"
+                    report(f"{model} downloads {total:.1f} GB ({len(files)} {noun})")
                 _install(model, root, root / ".weights", source_dir, report)
                 if not keep:
                     for path in originals(model, root):

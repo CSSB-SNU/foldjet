@@ -183,3 +183,14 @@ def test_a_download_without_a_terminal_reports_progress(
         assert reported.wait(5)
     assert "w.bin" in lines[0]
     assert "(50%)" in lines[0]
+
+
+def test_first_use_download_size_counts_the_language_model(tmp_path: Path) -> None:
+    cache = tmp_path / ".weights"
+    files = download._to_download("esmfold2", tmp_path, cache)
+    assert sum(item.size for item in files) > 25e9
+    native = download.native_path("esmfold2", tmp_path)
+    native.parent.mkdir(parents=True)
+    native.touch()
+    converted = download._to_download("esmfold2", tmp_path, cache)
+    assert 0 < len(converted) < len(files)
