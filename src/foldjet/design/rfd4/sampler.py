@@ -412,11 +412,27 @@ def graphed_autoencoder() -> Iterator[None]:
 
     def encode(self: Any, batch: dict) -> Any:
         if rfd4.NETWORK_GRAPHS:
+            if not self.__dict__.get("_foldjet_ae_enc_connected"):
+                try:
+                    from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+
+                    rfd4_ae.connect(self.encoder)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.__dict__["_foldjet_ae_enc_connected"] = True
             runner(self, "_foldjet_encoder_graphs", self.encoder)
         return self.encoder(batch)
 
     def decode(self: Any, batch: dict, required_atom_mask: Any = None) -> Any:
         if rfd4.NETWORK_GRAPHS:
+            if not self.__dict__.get("_foldjet_ae_dec_connected"):
+                try:
+                    from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+
+                    rfd4_ae.connect(self.decoder)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.__dict__["_foldjet_ae_dec_connected"] = True
             runner(self, "_foldjet_decoder_graphs", self.decoder)
         return decode_upstream(self, batch, required_atom_mask)
 

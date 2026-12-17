@@ -145,9 +145,10 @@ def _outside(module: torch.nn.Module) -> bool:
 
 
 @contextlib.contextmanager
-def _no_gc() -> Iterator[None]:
+def _no_gc(*, collect: bool = True) -> Iterator[None]:
     """No garbage collection during a capture: a collected tensor frees CUDA memory."""
-    gc.collect()
+    if collect:
+        gc.collect()
     enabled = gc.isenabled()
     gc.disable()
     try:
@@ -216,6 +217,7 @@ class NetworkRunner:
         self.calls = 0
         self._pool = None
         self._last: dict = {}
+        self._warmed_shapes: set[tuple] = set()
 
     @staticmethod
     def _layout(leaves: list, spec: object) -> tuple:
@@ -329,12 +331,23 @@ class NetworkRunner:
             )
             _INSIDE_STEP_GRAPH = True
             features = None
+            shape_sig = (
+                tuple(
+                    (tuple(leaf.shape), leaf.dtype)
+                    for leaf in leaves
+                    if isinstance(leaf, torch.Tensor)
+                ),
+                int(batch.get("n_recycle", 1)) > 1 if isinstance(batch, dict) else False,
+            )
             try:
                 with context:
-                    for _ in range(2):
-                        self.call(batch)  # these run the input checks
-                    clear_weight_caches()
-                    self.call(batch)  # forms a capture reads are built outside it
+                    if not self.graphs:
+                        self.call(batch)  # input checks and lazy init
+                        clear_weight_caches()
+                        self.call(batch)  # forms a capture reads are built outside it
+                    elif shape_sig not in self._warmed_shapes:
+                        self.call(batch)  # warm kernels for this shape / recycle path
+                    self._warmed_shapes.add(shape_sig)
                     # the shapes of these depend on the data (a `unique`, a random
                     # relabelling per call): computed eagerly before every replay
                     hosted = [
@@ -356,7 +369,7 @@ class NetworkRunner:
 
                     # thread_local: the data loader's pinning thread may touch CUDA
                     with (
-                        _no_gc(),
+                        _no_gc(collect=not self.graphs),
                         capture_graph(pool=self._pool) as graph,
                     ):
                         outputs = self.call(batch)
@@ -1550,11 +1563,25 @@ def deferred_lora() -> Iterator[None]:
         setattr(stub, name, deferred(name))
     stub.__getattr__ = attribute  # pyright: ignore[reportAttributeAccessIssue]
     sys.modules[LORA] = stub
+
+    wandb_stub = None
+    if "wandb" not in sys.modules:
+        wandb_stub = types.ModuleType("wandb")
+
+        def _real_wandb(name: str) -> Any:
+            if sys.modules.get("wandb") is wandb_stub:
+                del sys.modules["wandb"]
+            return getattr(importlib.import_module("wandb"), name)
+
+        wandb_stub.__getattr__ = _real_wandb  # pyright: ignore[reportAttributeAccessIssue]
+        sys.modules["wandb"] = wandb_stub
     try:
         yield
     finally:
         if sys.modules.get(LORA) is stub:
             del sys.modules[LORA]
+        if wandb_stub is not None and sys.modules.get("wandb") is wandb_stub:
+            del sys.modules["wandb"]
 
 
 @contextlib.contextmanager
