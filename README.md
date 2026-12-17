@@ -6,24 +6,24 @@ IntelliFold-v2, OpenDDE (v1, v2), Mol-1, ESMFold2 and AlphaFold 3 run on one PyT
 
 ## Speed
 
-![Warm time per 5I28 size, FoldJet against each model's official implementation, one H100](docs/images/speed_h100.png)
+![Warm time per 5I28 size, FoldJet against each model's Anthropic kit, one H100](docs/images/speed_h100.png)
 
 | Model | Baseline | 1 copy (128 tokens) | 8 copies (1,024) | 16 copies (2,048) | Largest input, 80 GB |
 |---|---|---:|---:|---:|---:|
 | AlphaFold 3 | Anthropic kit, JAX / PyTorch | 2.74x / 2.59x | 2.19x / 1.60x | 1.89x / 1.54x | 5,120 |
-| OpenFold3 | release | 2.22x | 1.57x | 1.39x | 5,120 |
-| Protenix v1 | release | 3.30x | 1.68x | 1.89x | 4,608 |
-| Protenix v2 | release | 1.72x | 1.21x | 1.22x | 3,840 |
-| Boltz-2 | release | 1.69x | 1.70x | OOM | 4,352 |
-| RoseTTAFold3 | release | 5.20x | 2.40x | 1.71x | 4,224 |
-| ESMFold2 | release | 1.26x | 1.22x | OOM | 3,200 |
-| OpenDDE (v1) | release | 6.92x | 1.83x | OOM | 2,432 |
-| Chai-1 | release | **12.48x** | **3.68x** | **2.48x** | 2,816 |
+| OpenFold3 | Anthropic kit | 2.22x | 1.57x | 1.39x | 5,120 |
+| Protenix v1 | Anthropic kit | 3.30x | 1.68x | 1.89x | 4,608 |
+| Protenix v2 | Anthropic kit | 1.72x | 1.21x | 1.22x | 3,840 |
+| Boltz-2 | Anthropic kit | 1.69x | 1.70x | OOM | 4,352 |
+| RoseTTAFold3 | Anthropic kit | 5.20x | 2.40x | 1.71x | 4,224 |
+| ESMFold2 | Anthropic kit | 1.26x | 1.22x | OOM | 3,200 |
+| OpenDDE (v1) | Anthropic kit | 6.92x | 1.83x | OOM | 2,432 |
+| Chai-1 | Anthropic kit | **12.48x** | **3.68x** | **2.48x** | 2,816 |
 | OpenDDE-v2 | PyTorch backend | 3.41x | OOM | OOM | 2,432 |
 | Mol-1 | PyTorch backend | 3.67x | OOM | OOM | 2,560 |
 
 *Speed-up = baseline time / FoldJet time (OOM: the baseline ran out of memory). One H100 80GB, bf16, compile + CUDA graphs; n copies of 5I28
-with real MSA and 4 templates, 200 steps, 5 samples, warm median, model forward only. OpenDDE-v2 and Mol-1 have no comparable release run and are compared with
+with real MSA and 4 templates, 200 steps, 5 samples, warm median, model forward only. OpenDDE-v2 and Mol-1 have no Anthropic kit and are compared with
 FoldJet's own PyTorch backend, whose dense triangle attention runs out of memory from 512 tokens (OpenDDE-v2) / 1,024 tokens (Mol-1). IntelliFold-v2 is not measured yet.
 Records: [engine 2.5.12](docs/records/5i28_foldforge_20261117_engine_2512.md), [OpenDDE-v2 / Mol-1](docs/records/opendde-v2-mol1-official-20261217.md); data: [speed_h100.csv](docs/images/speed_h100.csv), vector figure: [svg](docs/images/speed_h100.svg).*
 
@@ -67,7 +67,7 @@ batch: [BATCH.md](docs/guides/BATCH.md) · Python API: [PYTHON-API.md](docs/guid
 **Automatic** models download on first use (FoldJet's converted copies on [Hugging Face](https://huggingface.co/PSK1123/foldjet-weights), SHA-256 checked;
 `opendde-v2` and the language models come from their publishers). **Register** models you fetch from the publisher and read the terms of yourself, once:
 `foldjet weights register af3 /path/to/af3.bin.zst` (`foldjet weights register MODEL` prints where to get the file). FoldJet accepts no terms on your behalf.
-Sources, hashes, offline installs: [WEIGHTS.md](docs/guides/WEIGHTS.md); terms: [LICENSES.md](docs/guides/LICENSES.md). Every model reproduces its release
+Sources, hashes, offline installs: [WEIGHTS.md](docs/guides/WEIGHTS.md); terms: [LICENSES.md](docs/guides/LICENSES.md). Every model reproduces its official release
 ([validation](docs/validation/README.md)); memory and largest inputs: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory).
 
 ## More

@@ -54,7 +54,7 @@ for r in csv.DictReader(open(REC / "opendde-v2-mol1-20261217_5i28.csv")):
         d = ours if r["arm"] == "cuda" else ref
         d.setdefault(r["model"], {})[n] = v
 
-rows = [(k, l, "official release / kit") for k, l, *_ in OLD] + [(k, l, "PyTorch backend") for k, l in NEW]
+rows = [(k, l, "Anthropic kit") for k, l, *_ in OLD] + [(k, l, "PyTorch backend") for k, l in NEW]
 with open(HERE / "speed_h100.csv", "w", newline="") as f:
     w = csv.writer(f)
     w.writerow(["model", "n_copies", "tokens", "foldjet_cuda_s", "baseline", "baseline_s", "speedup"])
@@ -73,7 +73,7 @@ BW = 0.38
 x = np.arange(len(NS))
 for i, (k, l, b) in enumerate(rows):
     ax = fig.add_subplot(top[i // 4, i % 4])
-    kitcol = ORANGE if b.startswith("official") else GREY
+    kitcol = ORANGE if b.startswith("Anthropic") else GREY
     vals = [v for v in list(ours[k].values()) + list(ref[k].values()) if v is not None]
     lo = 10 ** np.floor(np.log10(min(vals)) - 0.0)
     hi = max(vals) * 4.0
@@ -102,8 +102,8 @@ for i, (k, l, b) in enumerate(rows):
         ax.set_xlabel("copies / tokens", fontsize=6, labelpad=1)
 leg = fig.add_axes([0.07, 0.91, 0.92, 0.07]); leg.axis("off")
 h = [Patch(color=VIOLET, label="FoldJet (engine CUDA kernels)"), Patch(fc="none", ec="none", label=""),
-     Patch(color=ORANGE, label="official release / Anthropic kit"),
-     Patch(fc="none", ec=ORANGE, hatch="////", lw=0.8, label="OOM: official release"),
+     Patch(color=ORANGE, label="Anthropic kit"),
+     Patch(fc="none", ec=ORANGE, hatch="////", lw=0.8, label="OOM: Anthropic kit"),
      Patch(color=GREY, label="FoldJet PyTorch backend (OpenDDE-v2, Mol-1)"),
      Patch(fc="none", ec=GREY, hatch="////", lw=0.8, label="OOM: PyTorch backend")]
 leg.legend(handles=h, loc="center", ncol=3, frameon=False, fontsize=6.5, columnspacing=1.6, handlelength=1.4)

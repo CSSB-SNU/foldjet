@@ -1,64 +1,64 @@
 model,n_copies,tokens,foldjet_cuda_s,baseline,baseline_s,speedup
-AlphaFold 3 (JAX kit),1,128,0.38,official release / kit,1.04,2.74
-AlphaFold 3 (JAX kit),2,256,0.575,official release / kit,1.58,2.75
-AlphaFold 3 (JAX kit),4,512,1.181,official release / kit,2.89,2.45
-AlphaFold 3 (JAX kit),8,1024,3.38,official release / kit,7.39,2.19
-AlphaFold 3 (JAX kit),12,1536,7.838,official release / kit,15.16,1.93
-AlphaFold 3 (JAX kit),16,2048,14.474,official release / kit,27.39,1.89
-AlphaFold 3 (PyTorch kit),1,128,0.38,official release / kit,0.986,2.59
-AlphaFold 3 (PyTorch kit),2,256,0.575,official release / kit,1.177,2.05
-AlphaFold 3 (PyTorch kit),4,512,1.181,official release / kit,1.949,1.65
-AlphaFold 3 (PyTorch kit),8,1024,3.38,official release / kit,5.401,1.60
-AlphaFold 3 (PyTorch kit),12,1536,7.838,official release / kit,11.924,1.52
-AlphaFold 3 (PyTorch kit),16,2048,14.474,official release / kit,22.243,1.54
-OpenFold3,1,128,0.392,official release / kit,0.872,2.22
-OpenFold3,2,256,0.605,official release / kit,1.196,1.98
-OpenFold3,4,512,1.297,official release / kit,2.28,1.76
-OpenFold3,8,1024,3.883,official release / kit,6.09,1.57
-OpenFold3,12,1536,9.215,official release / kit,13.104,1.42
-OpenFold3,16,2048,17.333,official release / kit,24.096,1.39
-Protenix v1,1,128,0.35,official release / kit,1.156,3.30
-Protenix v1,2,256,0.558,official release / kit,1.302,2.33
-Protenix v1,4,512,1.226,official release / kit,2.13,1.74
-Protenix v1,8,1024,3.728,official release / kit,6.264,1.68
-Protenix v1,12,1536,8.858,official release / kit,14.459,1.63
-Protenix v1,16,2048,16.726,official release / kit,31.655,1.89
-Protenix v2,1,128,0.389,official release / kit,0.669,1.72
-Protenix v2,2,256,0.69,official release / kit,1.02,1.48
-Protenix v2,4,512,1.789,official release / kit,2.246,1.26
-Protenix v2,8,1024,6.298,official release / kit,7.596,1.21
-Protenix v2,12,1536,15.555,official release / kit,17.639,1.13
-Protenix v2,16,2048,31.538,official release / kit,38.462,1.22
-Boltz-2,1,128,0.398,official release / kit,0.674,1.69
-Boltz-2,2,256,0.672,official release / kit,1.182,1.76
-Boltz-2,4,512,1.497,official release / kit,2.692,1.80
-Boltz-2,8,1024,4.811,official release / kit,8.184,1.70
-Boltz-2,12,1536,11.669,official release / kit,18.011,1.54
-Boltz-2,16,2048,22.323,official release / kit,,
-RoseTTAFold3,1,128,0.42,official release / kit,2.182,5.20
-RoseTTAFold3,2,256,0.642,official release / kit,3.341,5.20
-RoseTTAFold3,4,512,1.35,official release / kit,4.185,3.10
-RoseTTAFold3,8,1024,3.904,official release / kit,9.358,2.40
-RoseTTAFold3,12,1536,9.515,official release / kit,17.361,1.82
-RoseTTAFold3,16,2048,17.375,official release / kit,29.779,1.71
-ESMFold2,1,128,0.246,official release / kit,0.311,1.26
-ESMFold2,2,256,0.432,official release / kit,0.565,1.31
-ESMFold2,4,512,1.022,official release / kit,1.277,1.25
-ESMFold2,8,1024,3.202,official release / kit,3.919,1.22
-ESMFold2,12,1536,7.203,official release / kit,9.407,1.31
-ESMFold2,16,2048,13.444,official release / kit,,
-OpenDDE (v1),1,128,0.589,official release / kit,4.073,6.92
-OpenDDE (v1),2,256,1.227,official release / kit,3.715,3.03
-OpenDDE (v1),4,512,3.474,official release / kit,7.034,2.02
-OpenDDE (v1),8,1024,13.002,official release / kit,23.745,1.83
-OpenDDE (v1),12,1536,32.18,official release / kit,58.994,1.83
-OpenDDE (v1),16,2048,63.868,official release / kit,,
-Chai-1,1,128,0.365,official release / kit,4.556,12.48
-Chai-1,2,256,0.716,official release / kit,4.165,5.82
-Chai-1,4,512,2.009,official release / kit,10.093,5.02
-Chai-1,8,1024,7.465,official release / kit,27.501,3.68
-Chai-1,12,1536,19.112,official release / kit,51.804,2.71
-Chai-1,16,2048,36.146,official release / kit,89.661,2.48
+AlphaFold 3 (JAX kit),1,128,0.38,Anthropic kit,1.04,2.74
+AlphaFold 3 (JAX kit),2,256,0.575,Anthropic kit,1.58,2.75
+AlphaFold 3 (JAX kit),4,512,1.181,Anthropic kit,2.89,2.45
+AlphaFold 3 (JAX kit),8,1024,3.38,Anthropic kit,7.39,2.19
+AlphaFold 3 (JAX kit),12,1536,7.838,Anthropic kit,15.16,1.93
+AlphaFold 3 (JAX kit),16,2048,14.474,Anthropic kit,27.39,1.89
+AlphaFold 3 (PyTorch kit),1,128,0.38,Anthropic kit,0.986,2.59
+AlphaFold 3 (PyTorch kit),2,256,0.575,Anthropic kit,1.177,2.05
+AlphaFold 3 (PyTorch kit),4,512,1.181,Anthropic kit,1.949,1.65
+AlphaFold 3 (PyTorch kit),8,1024,3.38,Anthropic kit,5.401,1.60
+AlphaFold 3 (PyTorch kit),12,1536,7.838,Anthropic kit,11.924,1.52
+AlphaFold 3 (PyTorch kit),16,2048,14.474,Anthropic kit,22.243,1.54
+OpenFold3,1,128,0.392,Anthropic kit,0.872,2.22
+OpenFold3,2,256,0.605,Anthropic kit,1.196,1.98
+OpenFold3,4,512,1.297,Anthropic kit,2.28,1.76
+OpenFold3,8,1024,3.883,Anthropic kit,6.09,1.57
+OpenFold3,12,1536,9.215,Anthropic kit,13.104,1.42
+OpenFold3,16,2048,17.333,Anthropic kit,24.096,1.39
+Protenix v1,1,128,0.35,Anthropic kit,1.156,3.30
+Protenix v1,2,256,0.558,Anthropic kit,1.302,2.33
+Protenix v1,4,512,1.226,Anthropic kit,2.13,1.74
+Protenix v1,8,1024,3.728,Anthropic kit,6.264,1.68
+Protenix v1,12,1536,8.858,Anthropic kit,14.459,1.63
+Protenix v1,16,2048,16.726,Anthropic kit,31.655,1.89
+Protenix v2,1,128,0.389,Anthropic kit,0.669,1.72
+Protenix v2,2,256,0.69,Anthropic kit,1.02,1.48
+Protenix v2,4,512,1.789,Anthropic kit,2.246,1.26
+Protenix v2,8,1024,6.298,Anthropic kit,7.596,1.21
+Protenix v2,12,1536,15.555,Anthropic kit,17.639,1.13
+Protenix v2,16,2048,31.538,Anthropic kit,38.462,1.22
+Boltz-2,1,128,0.398,Anthropic kit,0.674,1.69
+Boltz-2,2,256,0.672,Anthropic kit,1.182,1.76
+Boltz-2,4,512,1.497,Anthropic kit,2.692,1.80
+Boltz-2,8,1024,4.811,Anthropic kit,8.184,1.70
+Boltz-2,12,1536,11.669,Anthropic kit,18.011,1.54
+Boltz-2,16,2048,22.323,Anthropic kit,,
+RoseTTAFold3,1,128,0.42,Anthropic kit,2.182,5.20
+RoseTTAFold3,2,256,0.642,Anthropic kit,3.341,5.20
+RoseTTAFold3,4,512,1.35,Anthropic kit,4.185,3.10
+RoseTTAFold3,8,1024,3.904,Anthropic kit,9.358,2.40
+RoseTTAFold3,12,1536,9.515,Anthropic kit,17.361,1.82
+RoseTTAFold3,16,2048,17.375,Anthropic kit,29.779,1.71
+ESMFold2,1,128,0.246,Anthropic kit,0.311,1.26
+ESMFold2,2,256,0.432,Anthropic kit,0.565,1.31
+ESMFold2,4,512,1.022,Anthropic kit,1.277,1.25
+ESMFold2,8,1024,3.202,Anthropic kit,3.919,1.22
+ESMFold2,12,1536,7.203,Anthropic kit,9.407,1.31
+ESMFold2,16,2048,13.444,Anthropic kit,,
+OpenDDE (v1),1,128,0.589,Anthropic kit,4.073,6.92
+OpenDDE (v1),2,256,1.227,Anthropic kit,3.715,3.03
+OpenDDE (v1),4,512,3.474,Anthropic kit,7.034,2.02
+OpenDDE (v1),8,1024,13.002,Anthropic kit,23.745,1.83
+OpenDDE (v1),12,1536,32.18,Anthropic kit,58.994,1.83
+OpenDDE (v1),16,2048,63.868,Anthropic kit,,
+Chai-1,1,128,0.365,Anthropic kit,4.556,12.48
+Chai-1,2,256,0.716,Anthropic kit,4.165,5.82
+Chai-1,4,512,2.009,Anthropic kit,10.093,5.02
+Chai-1,8,1024,7.465,Anthropic kit,27.501,3.68
+Chai-1,12,1536,19.112,Anthropic kit,51.804,2.71
+Chai-1,16,2048,36.146,Anthropic kit,89.661,2.48
 OpenDDE-v2,1,128,0.68,PyTorch backend,2.32,3.41
 OpenDDE-v2,2,256,1.52,PyTorch backend,6.92,4.55
 OpenDDE-v2,4,512,4.71,PyTorch backend,,
