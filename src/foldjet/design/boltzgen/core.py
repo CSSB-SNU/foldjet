@@ -2691,13 +2691,17 @@ def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, to
                 cached = False
         model.__dict__["_foldjet_engine_mpnn"] = cached
     if cached:
-        enc = cached.encode_backbone(
-            f["X"],
-            f["mask"],
-            f["R_idx"].long(),
-            f["chain_labels"].long(),
-        )
-        return enc.node_states, enc.edge_states, enc.neighbor_indices
+        dev_type = f["X"].device.type
+        out_dtype = f["X"].dtype
+        ac = torch.autocast("cuda", dtype=torch.bfloat16) if dev_type == "cuda" else contextlib.nullcontext()
+        with ac:
+            enc = cached.encode_backbone(
+                f["X"],
+                f["mask"],
+                f["R_idx"].long(),
+                f["chain_labels"].long(),
+            )
+        return enc.node_states.to(out_dtype), enc.edge_states.to(out_dtype), enc.neighbor_indices
     return model.encode(f)
 
 
