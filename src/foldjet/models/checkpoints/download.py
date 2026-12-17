@@ -18,6 +18,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,6 +132,59 @@ def _cache_copy(source: Path, destination: Path, artifact: Artifact) -> None:
         _copy(source, destination, artifact)
 
 
+_HEARTBEAT_SECONDS = 30.0
+
+
+@contextlib.contextmanager
+def _heartbeat(
+    artifact: Artifact,
+    received: Callable[[], int],
+    report: Callable[[str], None],
+) -> Iterator[None]:
+    """Report bytes received every so often where no live bar is drawn (a log file)."""
+    if sys.stderr.isatty():
+        yield
+        return
+    name = Path(artifact.name).name
+    total = artifact.size
+    done = threading.Event()
+
+    def run() -> None:
+        start = time.monotonic()
+        while not done.wait(_HEARTBEAT_SECONDS):
+            have = min(received(), total)
+            minutes = (time.monotonic() - start) / 60
+            report(
+                f"  {name}: {have / 1e9:.2f} of {total / 1e9:.2f} GB "
+                f"({100 * have / max(total, 1):.0f}%), {minutes:.1f} min"
+            )
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def _size(path: Path) -> int:
+    with contextlib.suppress(OSError):
+        return path.stat().st_size
+    return 0
+
+
+def _hub_received(artifact: Artifact, hub: Path) -> int:
+    """Bytes of the file huggingface_hub is writing now (its newest ``.incomplete``)."""
+    blobs = hub / ("models--" + str(artifact.repo).replace("/", "--")) / "blobs"
+    newest = (0.0, 0)
+    for path in blobs.glob("*.incomplete"):
+        with contextlib.suppress(OSError):
+            status = path.stat()
+            newest = max(newest, (status.st_mtime, status.st_size))
+    return newest[1]
+
+
 def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Path:
     destination = cache / "downloads" / artifact.sha256 / Path(artifact.name).name
     if destination.exists():
@@ -141,18 +196,22 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
             from huggingface_hub import hf_hub_download
         except ImportError as error:
             message = (
-                "Install download dependencies: pip install -e '.[weights]' "
-                "(in the FoldJet checkout)"
+                "huggingface-hub, a FoldJet dependency, is not importable. Reinstall "
+                'FoldJet: pip install "foldjet @ '
+                'git+https://github.com/CSSB-SNU/foldjet.git" '
+                "--extra-index-url https://download.pytorch.org/whl/cu129"
             )
             raise RuntimeError(message) from error
-        source = Path(
-            hf_hub_download(
-                artifact.repo,
-                artifact.name,
-                revision=artifact.revision,
-                cache_dir=cache / "huggingface",
+        hub = cache / "huggingface"
+        with _heartbeat(artifact, lambda: _hub_received(artifact, hub), report):
+            source = Path(
+                hf_hub_download(
+                    artifact.repo,
+                    artifact.name,
+                    revision=artifact.revision,
+                    cache_dir=hub,
+                )
             )
-        )
         _cache_copy(source, destination, artifact)
     else:
         if not artifact.url.startswith("https://"):
@@ -162,7 +221,8 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
         partial = destination.with_suffix(destination.suffix + ".partial")
         # Public HTTPS sources receive no Hugging Face credentials. A failed or
         # interrupted transfer stays uninstalled; the next run resumes it.
-        _download(artifact, partial)
+        with _heartbeat(artifact, lambda: _size(partial), report):
+            _download(artifact, partial)
         received = partial.stat().st_size
         if received < artifact.size:
             # http.client returns a short body when the connection drops: keep

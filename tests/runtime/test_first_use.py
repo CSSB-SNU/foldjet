@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 from typing import TYPE_CHECKING, Any, Self
 
 import pytest
@@ -154,13 +155,31 @@ def test_load_model_downloads_on_first_use(
         lambda model, *, weights, ccd: calls.append((model, weights, ccd)),
     )
 
-    class Stop(Exception):
+    class StopError(Exception):
         pass
 
     def stop(*_: object) -> None:
-        raise Stop
+        raise StopError
 
     monkeypatch.setattr(api, "_model_options", stop)
-    with pytest.raises(Stop):
+    with pytest.raises(StopError):
         foldjet.load_model("boltz2", download=download)
     assert calls == ([("boltz2", True, True)] if download else [])
+
+
+def test_a_download_without_a_terminal_reports_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lines: list[str] = []
+    reported = threading.Event()
+
+    def report(line: str) -> None:
+        lines.append(line)
+        reported.set()
+
+    monkeypatch.setattr(download.sys.stderr, "isatty", lambda: False)
+    monkeypatch.setattr(download, "_HEARTBEAT_SECONDS", 0.01)
+    with download._heartbeat(_artifact(), lambda: len(DATA) // 2, report):
+        assert reported.wait(5)
+    assert "w.bin" in lines[0]
+    assert "(50%)" in lines[0]
