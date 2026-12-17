@@ -590,3 +590,54 @@ def test_saved_miniworld_file_is_read_back_and_recorded(tmp_path):
     assert int(size) == out.stat().st_size
     assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
     assert not list(tmp_path.glob("*.part"))
+
+
+def test_dropped_http_connection_keeps_the_partial_file_and_resumes(
+    tmp_path, monkeypatch
+):
+    content = bytes(range(256)) * 64
+    cut = len(content) // 3
+    ranges: list[str | None] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked = self.headers.get("Range")
+            ranges.append(asked)
+            start = int(asked[len("bytes=") : -1]) if asked else 0
+            body = content[start:]
+            self.send_response(206 if asked else 200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            # the first answer promises the whole file and closes after a third
+            self.wfile.write(body if asked else body[:cut])
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    original = urllib.request.urlopen
+
+    def routed(request, **kwargs: Any) -> HTTPResponse:
+        local = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/weights.pt",
+            headers=dict(request.header_items()),
+        )
+        return original(local, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", routed)
+    item = weights.Artifact(
+        **artifact("weights.pt", content, url="https://example.test/weights.pt")
+    )
+    partial = tmp_path / "downloads" / item.sha256 / "weights.pt.partial"
+    try:
+        with pytest.raises(CheckpointMismatchError, match="Run the same command"):
+            weights._fetch(item, tmp_path, lambda _: None)
+        assert partial.read_bytes() == content[:cut]
+        assert weights._fetch(item, tmp_path, lambda _: None).read_bytes() == content
+        assert ranges == [None, f"bytes={cut}-"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()

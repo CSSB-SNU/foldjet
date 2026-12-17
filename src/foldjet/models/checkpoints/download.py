@@ -163,6 +163,16 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
         # Public HTTPS sources receive no Hugging Face credentials. A failed or
         # interrupted transfer stays uninstalled; the next run resumes it.
         _download(artifact, partial)
+        received = partial.stat().st_size
+        if received < artifact.size:
+            # http.client returns a short body when the connection drops: keep
+            # what arrived, or the next run would download it all again.
+            message = (
+                f"Download of {Path(artifact.name).name} stopped at "
+                f"{received / 1e9:.2f} of {artifact.size / 1e9:.2f} GB (the connection "
+                "closed). Run the same command again to continue where it stopped."
+            )
+            raise CheckpointMismatchError(message)
         report(f"Checking {Path(artifact.name).name} (SHA-256)")
         try:
             _verify(partial, artifact)
