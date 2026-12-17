@@ -120,7 +120,7 @@ input each model fits: [INPUTS-AND-OUTPUTS.md](docs/guides/INPUTS-AND-OUTPUTS.md
 | `--samples N` | structures to sample (default 5) |
 | `--seed N` | random seed (default 0) |
 | `--device cuda:1` | which GPU |
-| `--cuda-graph` | faster sampling with CUDA graphs (the first fold pays for the capture) |
+| `--no-cuda-graph` | sample without CUDA graphs (on by default: faster, same structures) |
 | `--config FILE` | settings file ([CONFIG.md](docs/guides/CONFIG.md)) |
 | `--no-download` | fail instead of downloading missing weights |
 

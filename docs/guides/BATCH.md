@@ -84,8 +84,8 @@ foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out runs/5i28-sca
 ## Speed
 
 The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--recycles`, `--steps`, `--msa-depth`,
-`--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`). For more than a handful of inputs use CUDA
-graphs and size buckets (`docs/examples/inference/graph-buckets-bf16.yaml`): a target's graphs are captured for its size bucket and
+`--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`). CUDA graphs and size buckets are on by
+default (`docs/examples/inference/graph-buckets-bf16.yaml` spells them out): a target's graphs are captured for its size bucket and
 replayed for every other target of that bucket, and the scheduler runs the targets bucket by bucket. `execution.scope: model` is not
 available (the batch runs the trunk and the sampler as separate stages), and `execution.benchmark_repeats` is set to 0 (timing repeats
 would re-run every forward).

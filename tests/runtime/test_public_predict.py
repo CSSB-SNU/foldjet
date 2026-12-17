@@ -179,6 +179,30 @@ def test_cli_only_explicit_flags_override_config(tmp_path):
     assert resolved.trunk.recycles == 3
 
 
+@pytest.mark.parametrize(
+    ("yaml_text", "flags", "expected"),
+    [
+        (None, [], True),
+        (None, ["--no-cuda-graph"], False),
+        (None, ["--compile"], False),
+        (None, ["--compile", "--cuda-graph"], True),
+        (None, ["--execution-scope", "model"], False),
+        ("execution:\n  cuda_graph: false\n", [], False),
+        ("execution:\n  cuda_graph: false\n", ["--cuda-graph"], True),
+        ("execution:\n  bucketing: true\n", [], True),
+    ],
+)
+def test_cli_samples_with_cuda_graphs_by_default(tmp_path, yaml_text, flags, expected):
+    from foldjet.models.inference import resolve_cli_config
+
+    if yaml_text is not None:
+        config = tmp_path / "config.yaml"
+        config.write_text(yaml_text)
+        flags = [*flags, "--config", str(config)]
+    arguments = parse("af3", ["--spec", "input.yaml", *flags])
+    assert resolve_cli_config(arguments).execution.cuda_graph is expected
+
+
 def _fake_predict(seen: list) -> Callable[..., SimpleNamespace]:
     def predict(inputs, config, **options: Any) -> SimpleNamespace:
         seen.append((inputs, config, options))

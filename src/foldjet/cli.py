@@ -57,8 +57,9 @@ def dispatch(result: Any, **_: Any) -> int:
             message = (
                 f"GPU out of memory: {str(error).splitlines()[0]}\n"
                 "Try fewer samples (--samples), a shallower MSA (--msa-depth), "
-                "execution.confidence_sample_chunk: 1, or a larger GPU; sizes that "
-                "fit each model: https://github.com/CSSB-SNU/foldjet/blob/main/"
+                "--no-cuda-graph, execution.confidence_sample_chunk: 1, or a larger "
+                "GPU; sizes that fit each model: "
+                "https://github.com/CSSB-SNU/foldjet/blob/main/"
                 "docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory"
             )
             raise click.ClickException(message) from error

@@ -264,8 +264,8 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--cuda-graph/--no-cuda-graph",
     default=None,
-    help="Faster sampling with CUDA graphs; the first fold pays for the capture "
-    "(default: off).",
+    help="Sample with CUDA graphs: faster, same outputs "
+    "(default: on, except with --compile or another --execution-scope).",
 )
 @click.option(
     "--bucketing/--no-bucketing",

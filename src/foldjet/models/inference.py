@@ -33,7 +33,8 @@ def _explicit(arguments: FoldArguments, names: tuple[str, ...]) -> dict:
 
 def resolve_cli_config(arguments: FoldArguments) -> Config:
     """Merge explicit options; omitted booleans never overwrite YAML."""
-    data = resolve_config(arguments.config).model_dump()
+    config = resolve_config(arguments.config)
+    data = config.model_dump()
     data.update(
         _explicit(
             arguments,
@@ -64,6 +65,15 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
     )
     if arguments.execution_scope is not None:
         data["execution"]["scope"] = arguments.execution_scope
+    if arguments.cuda_graph is None and (
+        "cuda_graph" not in config.execution.model_fields_set
+    ):
+        # The CLI's default (the library's stays off): sampler graphs are faster for
+        # one fold and for many, with the same outputs.
+        data["execution"]["cuda_graph"] = (
+            not data["execution"]["compile"]
+            and data["execution"]["scope"] == "denoiser"
+        )
     data["trunk"].update(_explicit(arguments, ("recycles", "msa_depth")))
     if arguments.steps is not None:
         data["diffusion"]["steps"] = arguments.steps

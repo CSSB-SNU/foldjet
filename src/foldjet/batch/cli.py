@@ -125,7 +125,9 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
     help="Compile the configured execution boundary.",
 )
 @click.option(
-    "--cuda-graph/--no-cuda-graph", default=None, help="Capture and replay CUDA graphs."
+    "--cuda-graph/--no-cuda-graph",
+    default=None,
+    help="Sample with CUDA graphs: faster, same outputs (default: on, except with --compile or another --execution-scope).",
 )
 @click.option(
     "--execution-scope",
