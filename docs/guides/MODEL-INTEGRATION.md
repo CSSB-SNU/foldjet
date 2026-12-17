@@ -108,11 +108,11 @@ random reference pose; `rel rms` = rms error / rms of the release tensor):
 
 **Engine.** With foldjet-engine 1.0.4 (the shipped wheel, H100) every class runs `cuda` except three the kernels do not build
 for v2's shapes: `MSAPairWeightedAveraging` (d_msa 128, d_pair 512, 8 x 8), `AttentionPairBias` with 8 heads x d_single 512 (the
-structural-token refiner) and `TokenDiTProtenix` with d_cond 512. Under the default `engine.unsupported: fallback` the engine ladder
+structural-token refiner) and `TokenDiTProtenix` with d_cond 512. Under the default `engine.unsupported: fallback` and engine 1.0.4 the engine ladder
 serves them on Triton; `engine.unsupported: pytorch` (added with this model) runs the PyTorch reference instead. The engine's
 `newshapes` kernels (foldjet-engine 1.0.5) take all three: a strict fold (`engine.unsupported: error`) of 1UBQ, 3PTB and the
 validation targets completes with every call served by `cuda` and no refusal, i.e. no Triton and no PyTorch fallback
-([record](../records/opendde-v2-mol1-official-20261217.md)). Before 1.0.5 is published, an H100 user gets the 1.0.4 behaviour above;
+([record](../records/opendde-v2-mol1-official-20261217.md)). With the 1.0.4 wheel an H100 user got the behaviour above;
 the fold is the same. [ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md) (U-backend), request R28 (done on H100).
 
 **Input: `distance_constraint`** (2026-12-17). FoldJet's own YAML block ([INPUTS-AND-OUTPUTS](INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only),
