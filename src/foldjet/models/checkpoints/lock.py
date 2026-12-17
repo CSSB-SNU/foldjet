@@ -98,13 +98,47 @@ def sha256(path: Path, chunk: int = 1 << 24) -> str:
     return digest.hexdigest()
 
 
+def _native_problem(path: Path, *, quick: bool) -> str | None:
+    """Check a miniworld-format file against the SHA-256 recorded when it was written.
+
+    ``""`` if it matches (or predates the record), a problem word if not, ``None`` if
+    there is no such file.
+    """
+    if not path.is_file():
+        return None
+    record = path.with_name(path.name + ".sha256")
+    if not record.is_file():
+        return ""
+    digest, size = record.read_text().split()
+    if path.stat().st_size != int(size):
+        return "size"
+    if not quick and sha256(path) != digest:
+        return "sha256"
+    return ""
+
+
 def verify(root: Path, *, quick: bool = False) -> list[str]:
-    """Problems with the blobs under ``root``: missing, resized or rehashed."""
+    """Problems with the weights under ``root``: missing, resized or rehashed.
+
+    A model whose blob was converted and deleted is checked through its
+    miniworld-format file.
+    """
+    from foldjet.models.checkpoints import (  # noqa: PLC0415 - keep lock importable alone
+        DEFAULT_FILES,
+        NATIVE_FILES,
+    )
+
+    natives = {DEFAULT_FILES[model]: name for model, name in NATIVE_FILES.items()}
     problems = []
     for pin in pins().values():
         path = root / pin.path
         if not path.is_file():
-            problems.append(f"missing  {pin.path}")
+            native = path.parent / natives.get(path.name, path.name)
+            state = _native_problem(native, quick=quick) if native != path else None
+            if state is None:
+                problems.append(f"missing  {pin.path}")
+            elif state:
+                problems.append(f"{state:<8} {native.relative_to(root)}")
         else:
             matching = [
                 version

@@ -69,6 +69,11 @@ def list_weights(*, as_json: bool) -> None:
     type=click.Path(path_type=Path, file_okay=False, exists=True),
     help="Import an authorized locked checkpoint tree without network access.",
 )
+@click.option(
+    "--keep-originals",
+    is_flag=True,
+    help="Keep the downloaded release files after conversion (deleted by default).",
+)
 def download(
     models: tuple[str, ...],
     *,
@@ -77,12 +82,16 @@ def download(
     dry_run: bool,
     root: Path | None,
     source_dir: Path | None,
+    keep_originals: bool,
 ) -> None:
     """Fetch MODELS and their language models, convert and check SHA-256.
 
     Examples: foldjet weights download boltz2 opendde
 
     foldjet weights download --all --dry-run
+
+    A model is left as the one file inference loads; its release files are deleted
+    once that file is written and verified.
     """
     from foldjet import paths
     from foldjet.models.checkpoints.download import (
@@ -103,7 +112,11 @@ def download(
         return
     try:
         results = download_weights(
-            selected, root=destination, source_dir=source_dir, report=click.echo
+            selected,
+            root=destination,
+            source_dir=source_dir,
+            report=click.echo,
+            keep_originals=keep_originals,
         )
     except OSError as error:
         raise click.ClickException(str(error)) from error
@@ -238,16 +251,18 @@ def convert(
     selected = list(NATIVE_FILES) if all_models else list(dict.fromkeys(models))
     failures = 0
     for model in selected:
-        try:
+        if blob is None and not _present(model, DEFAULT_FILES[model]):
+            if _present(model, NATIVE_FILES[model]):
+                click.echo(
+                    f"OK {model}: {resolve(model, NATIVE_FILES[model])} "
+                    "(already converted)"
+                )
+                continue
             if all_models:
-                # --all: skip the models whose blob is not installed
-                resolve(model, DEFAULT_FILES[model])
-        except FileNotFoundError:
-            click.echo(
-                f"SKIP {model}: no released blob ({DEFAULT_FILES[model]}); "
-                f"foldjet weights download {model}"
-            )
-            continue
+                click.echo(
+                    f"SKIP {model}: not installed; foldjet weights download {model}"
+                )
+                continue
         try:
             report = convert_model(model, blob=blob, out=out, mode=mode)
         except Exception as error:  # noqa: BLE001 - report each model, keep going
@@ -258,3 +273,46 @@ def convert(
     if failures:
         message = f"{failures} conversion(s) failed."
         raise click.ClickException(message)
+
+
+def _present(model: str, filename: str) -> bool:
+    from foldjet.models.checkpoints import resolve
+
+    try:
+        resolve(model, filename)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+@weights.command("clean")
+@click.argument("models", nargs=-1)
+@click.option(
+    "--dry-run", is_flag=True, help="Say what would be freed, delete nothing."
+)
+@click.option(
+    "--root",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Checkpoint directory; default: FOLDJET_CHECKPOINT_DIR or cache.",
+)
+def clean(models: tuple[str, ...], *, dry_run: bool, root: Path | None) -> None:
+    """Delete the files installed models no longer need (default: all models).
+
+    For each model whose <model>.miniworld.pt exists: its release files, their
+    download cache, and a <model>.bin.zst an older FoldJet left behind (only if it is
+    exactly the pinned file). Models that are not converted yet are not touched.
+    """
+    from foldjet.models.checkpoints.download import catalog, clean_weights
+
+    known = catalog()["models"]
+    selected = _select_models(
+        catalog(), models, all_models=not models, all_public=False
+    )
+    freed = clean_weights(
+        [name for name in selected if name in known], root=root, dry_run=dry_run
+    )
+    verb = "would free" if dry_run else "freed"
+    for model, size in freed.items():
+        if size:
+            click.echo(f"{model}: {verb} {size / 1e9:.2f} GB")
+    click.echo(f"Total {verb}: {sum(freed.values()) / 1e9:.2f} GB")

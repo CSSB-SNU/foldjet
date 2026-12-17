@@ -1,7 +1,8 @@
 """Explicit, hash-checked weight provisioning, independent of inference.
 
-Original releases stay in a cache; only fully verified conversion products are
-published into the checkpoint tree. Converters run in a separate interpreter.
+A release is converted straight to the file inference loads and then deleted; only
+fully verified conversion products are published into the checkpoint tree. Converters
+run in a separate interpreter.
 """
 # ruff: noqa: PLC0415 - downloading never imports Torch in the caller
 
@@ -13,6 +14,7 @@ import fcntl
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from foldjet import paths
-from foldjet.models.checkpoints import DEFAULT_FILES
+from foldjet.models.checkpoints import DEFAULT_FILES, NATIVE_FILES
 from foldjet.models.checkpoints.lock import (
     CheckpointMismatchError,
     Pin,
@@ -208,40 +210,195 @@ def _download(artifact: Artifact, partial: Path) -> None:
                 raise
 
 
-def _convert(model: str, source: Path, output: Path) -> None:
+def _run(model: str, command: list[str], output: Path) -> None:
+    """Run one conversion in its own interpreter, logging to ``output``."""
+    log_file = output / "conversion.log"
     with (
-        (output / "conversion.log").open("w") as log,
+        log_file.open("w") as log,
         spinner(f"Converting {model} (CPU, a few minutes)"),
     ):
         try:
-            _run_converter(model, source, output, log)
+            subprocess.run(  # noqa: S603 - fixed modules and explicit arguments
+                [sys.executable, "-m", *command],
+                check=True,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
         except subprocess.CalledProcessError as error:
-            message = f"Conversion failed for {model}; see {output / 'conversion.log'}."
+            message = f"Conversion failed for {model}; see {log_file}."
             raise RuntimeError(message) from error
 
 
-def _run_converter(model: str, source: Path, output: Path, log: Any) -> None:
-    # FoldJet's own converters: nothing is fetched besides the release.
-    subprocess.run(  # noqa: S603 - fixed module and explicit arguments
-        [
-            sys.executable,
-            "-m",
-            "foldjet.models.checkpoints.convert",
-            "--model",
-            model,
-            "--checkpoint",
-            str(source),
-            "--out",
-            str(output),
-        ],
-        check=True,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-    )
+def _convert(model: str, source: Path, output: Path) -> None:
+    """Write ``model``'s miniworld-format file in ``output``, from its release files.
+
+    One step: the intermediate ``<model>.bin.zst`` is hashed against its pin in memory
+    and never written. FoldJet's own converters: nothing is fetched.
+    """
+    command = [
+        "foldjet.models.checkpoints.convert",
+        "--model",
+        catalog()["models"][model]["converter"],
+        "--checkpoint",
+        str(source),
+        "--out",
+        str(output),
+        "--native",
+        str(output / NATIVE_FILES[model]),
+        "--registered",
+        model,
+    ]
+    _run(model, command, output)
+
+
+def _convert_blob(model: str, blob: Path, output: Path) -> None:
+    """Write ``model``'s miniworld-format file in ``output``, from a verified blob."""
+    command = [
+        "foldjet.models.checkpoints.miniworld",
+        "convert",
+        model,
+        "--blob",
+        str(blob),
+        "--out",
+        str(output / NATIVE_FILES[model]),
+    ]
+    _run(model, command, output)
 
 
 def _extras(model: str) -> list[Artifact]:
     return [Artifact(**item) for item in catalog()["models"][model].get("extras", [])]
+
+
+def native_path(model: str, root: Path) -> Path:
+    """Return the file inference loads for ``model``, under checkpoint root ``root``."""
+    return root / Path(model_pin(model).path).parent / NATIVE_FILES[model]
+
+
+def _publish(staged: Path, native: Path) -> None:
+    """Give a finished conversion its final name: the last step of an install."""
+    native.parent.mkdir(parents=True, exist_ok=True)
+    record = staged.with_name(staged.name + ".sha256")
+    if record.exists():
+        record.replace(native.with_name(record.name))
+    staged.replace(native)
+
+
+def _place(
+    artifact: Artifact, destination: Path, cache: Path, report: Callable[[str], None]
+) -> None:
+    """Install a downloaded file that is loaded as it is: a link, not a second copy."""
+    if destination.exists():
+        _verify(destination, artifact)
+        return
+    source = _fetch(artifact, cache, report)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(source.resolve(), destination)
+    except OSError:
+        _copy(source, destination, artifact)
+
+
+def _cached(artifact: Artifact, cache: Path) -> list[Path]:
+    """Every name under ``cache`` that holds (or points at) ``artifact``'s bytes."""
+    names = [cache / "downloads" / artifact.sha256]
+    if artifact.repo and artifact.revision:
+        repo = cache / "huggingface" / ("models--" + artifact.repo.replace("/", "--"))
+        link = repo / "snapshots" / artifact.revision / artifact.name
+        if link.is_symlink() or link.exists():
+            # the hub keeps the bytes in blobs/ and a symlink to them per revision
+            names += dict.fromkeys([link, link.resolve()])
+    return [path for path in names if path.is_symlink() or path.exists()]
+
+
+def _remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def originals(model: str, root: Path) -> list[Path]:
+    """List what installing ``model`` left under ``root`` that inference never reads.
+
+    Release files and their download-cache names (every hard link, or no space is
+    freed), conversion scratch, and the second names of files that are loaded as
+    downloaded. Empty until the model's miniworld-format file exists. A release file
+    another, not yet converted model needs is not listed.
+    """
+    if not native_path(model, root).exists():
+        return []
+    data = catalog()
+    spec = data["models"][model]
+    cache = root / ".weights"
+    needed = {
+        item["sha256"]
+        for name, other in data["models"].items()
+        if name != model and not native_path(name, root).exists()
+        for item in other["files"]
+    }
+    found = [cache / "releases" / model, cache / "converted" / model]
+    for item in spec["files"]:
+        if item["sha256"] not in needed:
+            found += _cached(Artifact(**item), cache)
+    placed = [
+        (root / dependency / item["name"], Artifact(**item))
+        for dependency in spec["aux"]
+        for item in data["aux"][dependency]
+    ]
+    target = root / model_pin(model).path
+    placed += [(target.parent / item.name, item) for item in _extras(model)]
+    for destination, artifact in placed:
+        if destination.exists() and destination.stat().st_size == artifact.size:
+            found += _cached(artifact, cache)
+    return [p for p in dict.fromkeys(found) if p.is_symlink() or p.exists()]
+
+
+def freed_bytes(paths_: Sequence[Path]) -> int:
+    """Bytes that deleting ``paths_`` frees: a file with a name left elsewhere is 0."""
+    names: dict[tuple[int, int], list[os.stat_result]] = {}
+    for path in paths_:
+        files = path.rglob("*") if path.is_dir() and not path.is_symlink() else [path]
+        for file in files:
+            status = file.lstat()
+            if stat.S_ISREG(status.st_mode):
+                names.setdefault((status.st_dev, status.st_ino), []).append(status)
+    return sum(s[0].st_size for s in names.values() if len(s) >= s[0].st_nlink)
+
+
+def clean_weights(
+    models: Sequence[str], *, root: Path | None = None, dry_run: bool = False
+) -> dict[str, int]:
+    """Delete what installed models no longer need; bytes freed per model.
+
+    Besides :func:`originals`, this removes a ``<model>.bin.zst`` an older FoldJet
+    left next to the miniworld-format file, when it is exactly the pinned blob.
+    """
+    root = (root or paths.checkpoints()).expanduser().resolve()
+    freed = {}
+    with _locked(root / ".weights"):
+        found: dict[str, list[Path]] = {}
+        for model in models:
+            found[model] = originals(model, root)
+            blob = root / model_pin(model).path
+            if (
+                native_path(model, root).exists()
+                and blob.is_file()
+                and not blob.is_symlink()
+                and any(
+                    blob.stat().st_size == pin.size and sha256(blob) == pin.sha256
+                    for pin in accepted_pins(blob.name)
+                )
+            ):
+                found[model].append(blob)
+        claimed: set[Path] = set()
+        for model, items in found.items():
+            mine = [p for p in items if p not in claimed]
+            claimed.update(mine)
+            freed[model] = freed_bytes(mine)
+        if not dry_run:
+            for path in claimed:
+                _remove(path)
+    return freed
 
 
 def _auxiliary(
@@ -256,15 +413,10 @@ def _auxiliary(
         for item in data["aux"][dependency]:
             artifact = Artifact(**item)
             destination = root / dependency / artifact.name
-            if destination.exists():
-                _verify(destination, artifact)
-                continue
-            source = (
-                source_dir / dependency / artifact.name
-                if source_dir is not None
-                else _fetch(artifact, cache, report)
-            )
-            _copy(source, destination, artifact)
+            if source_dir is not None:
+                _copy(source_dir / dependency / artifact.name, destination, artifact)
+            else:
+                _place(artifact, destination, cache, report)
 
 
 def _from_release(
@@ -272,37 +424,43 @@ def _from_release(
 ) -> None:
     spec = catalog()["models"][model]
     pin = model_pin(model)
-    target = root / pin.path
-    extras = _extras(model)
+    native = native_path(model, root)
     raw = cache / "releases" / model
     if spec.get("terms"):
         report(f"Terms of use of {model}: {spec['terms']}")
     for item in spec["files"]:
         artifact = Artifact(**item)
         _cache_copy(_fetch(artifact, cache, report), raw / artifact.name, artifact)
-    if spec.get("format") == "converted":
-        # First-party releases already in the target record format need no key map.
-        source = raw / spec["checkpoint"]
-        _verify(source, pin)
-        _copy(source, target, pin)
-        return
-    # Preserve a failed candidate for diagnosis, without exposing it to load_model.
     output = cache / "converted" / model
     output.mkdir(parents=True, exist_ok=True)
     report(f"Converting {model} on CPU; log: {output / 'conversion.log'}")
-    _convert(spec["converter"], raw / spec["checkpoint"], output)
-    _verify(output / Path(pin.path).name, pin)
-    for artifact in extras:
-        if (target.parent / artifact.name).exists():
-            _verify(target.parent / artifact.name, artifact)
-            continue
-        source = (
-            _fetch(artifact, cache, report)
-            if artifact.url or artifact.repo
-            else output / artifact.name
-        )
-        _copy(source, target.parent / artifact.name, artifact)
-    _copy(output / Path(pin.path).name, target, pin)
+    source = raw / spec["checkpoint"]
+    if spec.get("format") == "converted":
+        # First-party releases already in the blob format need no key map.
+        _verify(source, pin)
+        _convert_blob(model, source, output)
+    else:
+        _convert(model, source, output)
+    for artifact in _extras(model):
+        if not artifact.url and not artifact.repo:
+            _copy(output / artifact.name, native.parent / artifact.name, artifact)
+    _publish(output / NATIVE_FILES[model], native)
+
+
+def _from_blob(
+    model: str,
+    blob: Path,
+    root: Path,
+    cache: Path,
+    report: Callable[[str], None],
+) -> None:
+    """Install from a ``<model>.bin.zst`` already on disk; the blob is left alone."""
+    _verify_existing(blob, model_pin(model))
+    output = cache / "converted" / model
+    output.mkdir(parents=True, exist_ok=True)
+    report(f"Converting {model} on CPU; log: {output / 'conversion.log'}")
+    _convert_blob(model, blob, output)
+    _publish(output / NATIVE_FILES[model], native_path(model, root))
 
 
 def _install(
@@ -315,37 +473,32 @@ def _install(
     spec = catalog()["models"][model]
     pin = model_pin(model)
     target = root / pin.path
+    native = native_path(model, root)
     extras = _extras(model)
-    if target.exists():
-        _verify_existing(target, pin)
-    complete = target.exists() and all(
-        (target.parent / item.name).exists() or item.url or item.repo for item in extras
-    )
-    if complete:
-        pass
-    elif source_dir is not None:
+    if source_dir is not None:
         for artifact in extras:
             _copy(
                 source_dir / target.parent.name / artifact.name,
                 target.parent / artifact.name,
                 artifact,
             )
-        _copy(source_dir / pin.path, target, pin)
+    if native.exists():
+        pass
+    elif target.exists():
+        _from_blob(model, target, root, cache, report)
+    elif source_dir is not None:
+        _from_blob(model, source_dir / pin.path, root, cache, report)
     elif spec["reason"]:
         raise RuntimeError(spec["reason"])
     else:
         _from_release(model, root, cache, report)
-    # Existing blobs can still need their LM sidecar or shared language model.
+    # An installed model can still need its LM sidecar or shared language model.
     for artifact in extras:
         destination = target.parent / artifact.name
-        if destination.exists():
+        if artifact.url or artifact.repo:
+            _place(artifact, destination, cache, report)
+        elif destination.exists():
             _verify(destination, artifact)
-        elif source_dir is not None:
-            _copy(
-                source_dir / target.parent.name / artifact.name, destination, artifact
-            )
-        elif artifact.url or artifact.repo:
-            _copy(_fetch(artifact, cache, report), destination, artifact)
         else:
             message = f"Missing sidecar {destination}; supply it with --from-dir."
             raise FileNotFoundError(message)
@@ -361,18 +514,29 @@ class DownloadResult:
     message: str
 
 
+def _keep_originals() -> bool:
+    value = os.environ.get("FOLDJET_KEEP_ORIGINALS", "").strip().lower()
+    return value not in {"", "0", "false", "no"}
+
+
 def download_weights(
     models: Sequence[str],
     *,
     root: Path | None = None,
     source_dir: Path | None = None,
     report: Callable[[str], None] = lambda _: None,
+    keep_originals: bool = False,
 ) -> list[DownloadResult]:
     """Provision models explicitly, continuing after per-model failures.
 
+    Each model ends as the one file inference loads (``<model>.miniworld.pt``) plus
+    whatever it loads as downloaded (language models, sidecars). Once that file is
+    written and verified, the release files are deleted, unless ``keep_originals``
+    (or ``FOLDJET_KEEP_ORIGINALS=1``). A failed or interrupted conversion deletes
+    nothing: the next run starts from the same download.
+
     ``source_dir`` is an authorized local checkpoint tree in the locked layout;
-    it is copied and verified without accessing the network. No existing weight
-    is replaced. Inference never calls this function implicitly.
+    it is verified and read without accessing the network, and never modified.
     """
     names = list(dict.fromkeys(models))
     unknown = set(names) - catalog()["models"].keys()
@@ -381,12 +545,16 @@ def download_weights(
         raise ValueError(message)
     root = (root or paths.checkpoints()).expanduser().resolve()
     source_dir = source_dir.expanduser().resolve() if source_dir is not None else None
+    keep = keep_originals or _keep_originals()
     results = []
     with _locked(root / ".weights"):
         for model in names:
             report(f"Checking {model}")
             try:
                 _install(model, root, root / ".weights", source_dir, report)
+                if not keep:
+                    for path in originals(model, root):
+                        _remove(path)
             except (
                 OSError,
                 RuntimeError,

@@ -1653,11 +1653,14 @@ def get_translation_dict(model: ParameterModule) -> ParamTree:
 
 
 def import_jax_weights_(
-    model: ParameterModule, model_path: pathlib.Path
+    model: ParameterModule, model_path: pathlib.Path | dict[str, torch.Tensor]
 ) -> dict[str, int]:
     """Compute import jax weights."""
-    checkpoint = model_path / "af3.bin.zst" if model_path.is_dir() else model_path
-    params = get_alphafold3_params(checkpoint)
+    if isinstance(model_path, dict):  # records already in memory (first-use download)
+        params = model_path
+    else:
+        checkpoint = model_path / "af3.bin.zst" if model_path.is_dir() else model_path
+        params = get_alphafold3_params(checkpoint)
     # AF3's noise Fourier features are fixed constants; ported families train
     # theirs and carry them in the blob.
     trained_fourier = {

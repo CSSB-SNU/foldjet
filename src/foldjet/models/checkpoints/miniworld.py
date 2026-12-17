@@ -31,11 +31,14 @@ are in the file and set by :func:`load_into`.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
+
+from foldjet.models.checkpoints import NATIVE_FILES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -45,23 +48,6 @@ if TYPE_CHECKING:
 FORMAT = "miniworld"
 VERSION = 1
 SUFFIX = ".miniworld.pt"
-
-#: Registered model name -> the converted file in its checkpoint directory (the Haiku
-#: blob it is converted from is ``DEFAULT_FILES``).
-NATIVE_FILES = {
-    "af3": "af3.miniworld.pt",
-    "intellifold2": "intellifold2.miniworld.pt",
-    "openfold3": "openbind0.miniworld.pt",
-    "openfold3-preview2": "openfold3.miniworld.pt",
-    "boltz2": "boltz2.miniworld.pt",
-    "rosettafold3": "rosettafold3.miniworld.pt",
-    "chai1": "chai1.miniworld.pt",
-    "esmfold2": "esmfold2.miniworld.pt",
-    "esmfold2-fast": "esmfold2_fast.miniworld.pt",
-    "protenix1": "protenix1.miniworld.pt",
-    "protenix2": "protenix2.miniworld.pt",
-    "opendde": "opendde.miniworld.pt",
-}
 
 #: Buffers the graph registers at load time (not in a freshly built model's
 #: ``state_dict``).
@@ -478,12 +464,19 @@ def convert_state(
 
 
 def convert_haiku(
-    blob: Path, family: str, out: Path, *, mode: str = "fast"
+    blob: Path | dict[str, torch.Tensor],
+    family: str,
+    out: Path,
+    *,
+    mode: str = "fast",
+    source: str | None = None,
 ) -> dict[str, Any]:
     """Convert a released Haiku blob of ``family`` to a miniworld-format file.
 
-    The file is written at ``out``; the blob has the ``af3.bin.zst`` layout; returns a
-    report.
+    The file is written atomically at ``out``, after it was read back and compared
+    with the converted tensors. ``blob`` is a file of the ``af3.bin.zst`` layout, or
+    its records already in memory (emptied here, to bound peak memory) with ``source``
+    naming the blob they are. Returns a report.
     """
     from foldjet.models.architectures.af3 import (  # noqa: PLC0415 - deferred until called (import time)
         AlphaFold3,
@@ -501,32 +494,85 @@ def convert_haiku(
         skip_engine_init,
     )
 
+    if source is None:
+        if isinstance(blob, dict):
+            message = "Records in memory need the name of the blob they are (source=)"
+            raise ValueError(message)
+        source = blob.name
     kwargs = {"num_recycles": 1, "num_samples": 1, "diffusion_steps": 1}
     spec = spec_for(family, mode)
     dense = dense_model(spec, **kwargs)
     mapped = import_jax_weights_(dense, blob)
+    if isinstance(blob, dict):
+        blob.clear()
+    released_state = dense.state_dict()
+    del dense
     with skip_engine_init():
         engine = AlphaFold3(spec=spec, **kwargs)
-    state = convert_state(dense.state_dict(), engine)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(out.name + ".part")
-    torch.save(
+    state = convert_state(released_state, engine)
+    del released_state, engine
+    save(
         {
             "format": FORMAT,
             "version": VERSION,
             "family": family,
-            "source": blob.name,
+            "source": source,
             "state_dict": state,
         },
-        tmp,
+        out,
     )
-    tmp.replace(out)
     return {
         "out": str(out),
         "records": len(state),
         "source_records": mapped["source_records"],
         "format_version": VERSION,
     }
+
+
+def record_path(native: Path) -> Path:
+    """Where the SHA-256 and size of a written miniworld-format file are recorded."""
+    return native.with_name(native.name + ".sha256")
+
+
+def _same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    a, b = a.reshape(-1).contiguous(), b.reshape(-1).contiguous()
+    return torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+def save(blob: dict[str, Any], out: Path) -> None:
+    """Write a miniworld-format file: to a temporary name, verified, then renamed.
+
+    The temporary file is read back and every tensor compared bit for bit with
+    ``blob`` before it takes the name ``out``, so a file at ``out`` is complete (a
+    caller may delete what it was converted from). Its SHA-256 is recorded beside it
+    for ``foldjet checkpoints verify``.
+    """
+    from foldjet.models.checkpoints.lock import (  # noqa: PLC0415 - deferred until called (import time)
+        sha256,
+    )
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".part")
+    try:
+        torch.save(blob, tmp)
+        with tmp.open("rb") as handle:
+            os.fsync(handle.fileno())
+        written = torch.load(tmp, map_location="cpu", weights_only=True, mmap=True)
+        state, back = blob["state_dict"], written["state_dict"]
+        if state.keys() != back.keys() or not all(
+            _same_bits(value, back[key]) for key, value in state.items()
+        ):
+            message = f"{tmp} does not read back as it was written; {out} not created"
+            raise ConversionError(message)
+        del written, back
+        digest = sha256(tmp)
+        size = tmp.stat().st_size
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    record_path(out).write_text(f"{digest} {size}\n")
 
 
 def convert_model(
@@ -574,8 +620,8 @@ def resolve_native(model: str) -> Path:
             resolve(model, DEFAULT_FILES[model])
         except FileNotFoundError:
             step = (
-                f"first fetch the released blob: foldjet weights download {model}; "
-                f"then convert it: foldjet weights convert {model}"
+                f"install it: foldjet weights download {model} (from a "
+                f"{DEFAULT_FILES[model]} of your own: foldjet weights convert {model})"
             )
         else:
             step = (

@@ -62,6 +62,12 @@ def tiny_catalog(monkeypatch):
     }
     monkeypatch.setattr(weights, "catalog", lambda: data)
     monkeypatch.setattr(weights, "model_pin", pins.__getitem__)
+
+    def from_blob(model, path, output) -> None:
+        native = output / weights.NATIVE_FILES[model]
+        native.write_bytes(b"native:" + path.read_bytes())
+
+    monkeypatch.setattr(weights, "_convert_blob", from_blob)
     return data, pins, blob, lm, sidecar, raw
 
 
@@ -89,11 +95,15 @@ def test_offline_import_verifies_every_dependency_and_is_repeatable(
     )
     assert [r.model for r in results] == ["boltz2", "af3"]
     assert all(r.installed for r in results)
-    stamp = (target / "boltz2/boltz2.bin.zst").stat().st_mtime_ns
+    native = target / "boltz2/boltz2.miniworld.pt"
+    assert native.read_bytes() == b"native:" + tiny_catalog[2]
+    assert not (target / "boltz2/boltz2.bin.zst").exists()  # no second copy
+    assert (source / "boltz2/boltz2.bin.zst").exists()  # the source is not ours
+    stamp = native.stat().st_mtime_ns
     assert weights.download_weights(["boltz2"], root=target, source_dir=source)[
         0
     ].installed
-    assert (target / "boltz2/boltz2.bin.zst").stat().st_mtime_ns == stamp
+    assert native.stat().st_mtime_ns == stamp
     assert (target / "boltz2/adapter.npz").read_bytes() == tiny_catalog[4]
     assert (target / "tower/model.bin").read_bytes() == tiny_catalog[3]
 
@@ -134,7 +144,7 @@ def test_manual_failure_does_not_stop_other_models(tmp_path, tiny_catalog, monke
 
     def convert(_model, source, output) -> None:
         assert (source).read_bytes() == raw
-        (output / "boltz2.bin.zst").write_bytes(blob)
+        (output / "boltz2.miniworld.pt").write_bytes(blob)
         (output / "adapter.npz").write_bytes(sidecar)
 
     monkeypatch.setattr(weights, "_fetch", fetch)
@@ -153,13 +163,14 @@ def test_invalid_conversion_stays_out_of_inference_tree(
     monkeypatch.setattr(weights, "_fetch", lambda *_: source)
 
     def convert(_model, _source, output) -> None:
-        (output / "boltz2.bin.zst").write_bytes(b"wrong converter output")
+        message = "wrong converter output"
+        raise RuntimeError(message)
 
     monkeypatch.setattr(weights, "_convert", convert)
     result = weights.download_weights(["boltz2"], root=tmp_path / "root")[0]
     assert not result.installed
     assert not (tmp_path / "root/boltz2/boltz2.bin.zst").exists()
-    assert (tmp_path / "root/.weights/converted/boltz2/boltz2.bin.zst").exists()
+    assert (tmp_path / "root/.weights/releases/boltz2/raw.pt").exists()
 
 
 def test_unknown_model_has_no_filesystem_side_effect(tmp_path, tiny_catalog):
@@ -355,7 +366,7 @@ def test_fresh_offline_import_accepts_an_original_qualified_release(
     )
     result = weights.download_weights(["boltz2"], root=target, source_dir=source)[0]
     assert result.installed, result.message
-    assert (target / original.path).read_bytes() == tiny_catalog[2]
+    assert (target / "boltz2/boltz2.miniworld.pt").exists()
 
 
 @pytest.mark.parametrize("corrupt", [False, True])
@@ -383,18 +394,19 @@ def test_ready_release_is_verified_and_installed_without_conversion(
     result = weights.download_weights(["af3"], root=target)[0]
     assert result.installed is not corrupt
     if corrupt:
-        assert not (target / pins["af3"].path).exists()
+        assert not (target / "af3/af3.miniworld.pt").exists()
     else:
-        assert (target / pins["af3"].path).read_bytes() == blob
+        assert (target / "af3/af3.miniworld.pt").read_bytes() == b"native:" + blob
+        assert not (target / pins["af3"].path).exists()
 
 
 def test_missing_external_language_model_is_repaired_without_reconversion(
     tmp_path, tiny_catalog, monkeypatch
 ):
-    data, pins, blob, lm, adapter, _ = tiny_catalog
+    data, _, blob, lm, adapter, _ = tiny_catalog
     data["models"]["boltz2"]["extras"][0]["url"] = "https://example.test/adapter.npz"
     target = tmp_path / "installed"
-    weight = target / pins["boltz2"].path
+    weight = target / "boltz2/boltz2.miniworld.pt"
     weight.parent.mkdir(parents=True)
     weight.write_bytes(blob)
 
@@ -411,3 +423,170 @@ def test_missing_external_language_model_is_repaired_without_reconversion(
     assert result.installed, result.message
     assert (weight.parent / "adapter.npz").read_bytes() == adapter
     assert (target / "tower/model.bin").read_bytes() == lm
+
+
+# --- what stays on disk -------------------------------------------------------------
+
+
+@pytest.fixture
+def hub_release(tmp_path, tiny_catalog, monkeypatch):
+    """A model whose release comes through a hub cache: blobs/ + snapshot symlink."""
+    data, _, _, lm, _, raw = tiny_catalog
+    data["models"]["boltz2"]["files"][0].update(repo="owner/repo", revision="a" * 40)
+    data["models"]["boltz2"]["extras"] = []
+    del data["models"]["af3"]
+    contents = {"raw.pt": raw, "model.bin": lm}
+
+    def urlopen_free_download(item, partial) -> None:
+        partial.write_bytes(contents[Path(item.name).name])
+
+    def hub(_repo, name, *, revision, cache_dir) -> str:
+        repo = Path(cache_dir) / "models--owner--repo"
+        stored = repo / "blobs" / "etag"
+        link = repo / "snapshots" / revision / name
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(raw)
+        if not link.exists():
+            link.symlink_to(Path("../../blobs/etag"))
+        return str(link)
+
+    def convert(model, source, output) -> None:
+        assert source.read_bytes() == raw
+        (output / weights.NATIVE_FILES[model]).write_bytes(b"native")
+
+    import types
+
+    monkeypatch.setitem(
+        sys.modules, "huggingface_hub", types.SimpleNamespace(hf_hub_download=hub)
+    )
+    monkeypatch.setattr(weights, "_download", urlopen_free_download)
+    monkeypatch.setattr(weights, "_convert", convert)
+    monkeypatch.delenv("FOLDJET_KEEP_ORIGINALS", raising=False)
+    return tmp_path / "root"
+
+
+def files_with(root: Path, content: bytes) -> list[Path]:
+    return [p for p in root.rglob("*") if p.is_file() and p.read_bytes() == content]
+
+
+def test_every_name_of_the_release_is_gone_after_conversion(hub_release, tiny_catalog):
+    root = hub_release
+    result = weights.download_weights(["boltz2"], root=root)[0]
+    assert result.installed, result.message
+    assert (root / "boltz2/boltz2.miniworld.pt").read_bytes() == b"native"
+    assert not files_with(root, tiny_catalog[-1])
+    assert not list(root.rglob("*.bin.zst"))
+    # a file loaded as downloaded is kept, under one name
+    kept = files_with(root, tiny_catalog[3])
+    assert kept == [root / "tower/model.bin"]
+    assert kept[0].stat().st_nlink == 1
+
+
+@pytest.mark.parametrize("how", ["argument", "environment"])
+def test_originals_can_be_kept(hub_release, tiny_catalog, monkeypatch, how):
+    root = hub_release
+    if how == "environment":
+        monkeypatch.setenv("FOLDJET_KEEP_ORIGINALS", "1")
+    result = weights.download_weights(
+        ["boltz2"], root=root, keep_originals=how == "argument"
+    )[0]
+    assert result.installed, result.message
+    assert files_with(root, tiny_catalog[-1])
+    freed = weights.clean_weights(["boltz2"], root=root, dry_run=True)
+    assert freed["boltz2"] >= len(tiny_catalog[-1])
+    assert files_with(root, tiny_catalog[-1])
+    assert weights.clean_weights(["boltz2"], root=root) == freed
+    assert not files_with(root, tiny_catalog[-1])
+    assert (root / "tower/model.bin").read_bytes() == tiny_catalog[3]
+
+
+@pytest.mark.parametrize("error", [RuntimeError, KeyboardInterrupt])
+def test_a_failed_or_interrupted_conversion_deletes_nothing(
+    hub_release, tiny_catalog, monkeypatch, error
+):
+    root = hub_release
+    finished = weights._convert
+
+    def stopped(model, _source, output) -> None:
+        (output / (weights.NATIVE_FILES[model] + ".part")).write_bytes(b"half")
+        raise error
+
+    monkeypatch.setattr(weights, "_convert", stopped)
+    if error is KeyboardInterrupt:
+        with pytest.raises(KeyboardInterrupt):
+            weights.download_weights(["boltz2"], root=root)
+    else:
+        assert not weights.download_weights(["boltz2"], root=root)[0].installed
+    assert not (root / "boltz2/boltz2.miniworld.pt").exists()
+    assert files_with(root, tiny_catalog[-1])
+    assert weights.clean_weights(["boltz2"], root=root) == {"boltz2": 0}
+    assert files_with(root, tiny_catalog[-1])
+    monkeypatch.setattr(weights, "_convert", finished)
+    monkeypatch.setattr(
+        sys.modules["huggingface_hub"],
+        "hf_hub_download",
+        lambda *_, **__: pytest.fail("downloaded the release again"),
+    )
+    assert weights.download_weights(["boltz2"], root=root)[0].installed
+
+
+def test_clean_removes_an_older_installs_pinned_blob_only(tmp_path, tiny_catalog):
+    blob = tiny_catalog[2]
+    folder = tmp_path / "boltz2"
+    folder.mkdir()
+    (folder / "boltz2.bin.zst").write_bytes(blob)
+    assert weights.clean_weights(["boltz2"], root=tmp_path) == {"boltz2": 0}
+    assert (folder / "boltz2.bin.zst").exists()  # not converted yet
+    (folder / "boltz2.miniworld.pt").write_bytes(b"native")
+    (folder / "boltz2.bin.zst").write_bytes(b"not the pinned blob")
+    assert weights.clean_weights(["boltz2"], root=tmp_path) == {"boltz2": 0}
+    assert (folder / "boltz2.bin.zst").exists()  # someone else's file
+
+
+def test_clean_removes_the_pinned_blob_of_a_converted_model(
+    tmp_path, tiny_catalog, monkeypatch
+):
+    _, pins, blob, *_ = tiny_catalog
+    monkeypatch.setattr(weights, "accepted_pins", lambda _name: (pins["boltz2"],))
+    folder = tmp_path / "boltz2"
+    folder.mkdir()
+    (folder / "boltz2.bin.zst").write_bytes(blob)
+    (folder / "boltz2.miniworld.pt").write_bytes(b"native")
+    assert weights.clean_weights(["boltz2"], root=tmp_path) == {"boltz2": len(blob)}
+    assert sorted(p.name for p in folder.iterdir()) == ["boltz2.miniworld.pt"]
+
+
+def test_verify_checks_a_model_whose_blob_is_gone(tmp_path, monkeypatch):
+    from foldjet.models.checkpoints import lock
+
+    pin = Pin("0" * 64, 5, "boltz2/boltz2.bin.zst")
+    monkeypatch.setattr(lock, "pins", lambda: {"boltz2.bin.zst": pin})
+    assert lock.verify(tmp_path) == ["missing  boltz2/boltz2.bin.zst"]
+    native = tmp_path / "boltz2" / "boltz2.miniworld.pt"
+    native.parent.mkdir()
+    native.write_bytes(b"native")
+    record = native.with_name(native.name + ".sha256")
+    record.write_text(f"{hashlib.sha256(b'native').hexdigest()} 6\n")
+    assert lock.verify(tmp_path) == []
+    native.write_bytes(b"nAtive")
+    assert lock.verify(tmp_path, quick=True) == []
+    assert lock.verify(tmp_path) == ["sha256   boltz2/boltz2.miniworld.pt"]
+
+
+def test_saved_miniworld_file_is_read_back_and_recorded(tmp_path):
+    import torch
+
+    from foldjet.models.checkpoints import miniworld
+
+    out = tmp_path / "x.miniworld.pt"
+    state = {"a": torch.randn(3, 4), "b": torch.tensor([float("nan"), -0.0])}
+    miniworld.save(
+        {"format": "miniworld", "version": 1, "family": "t", "state_dict": state}, out
+    )
+    back = miniworld.read(out)["state_dict"]
+    assert all(miniworld._same_bits(state[k], back[k]) for k in state)
+    digest, size = miniworld.record_path(out).read_text().split()
+    assert int(size) == out.stat().st_size
+    assert digest == hashlib.sha256(out.read_bytes()).hexdigest()
+    assert not list(tmp_path.glob("*.part"))

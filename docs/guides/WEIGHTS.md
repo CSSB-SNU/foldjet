@@ -1,14 +1,15 @@
 # Downloading and installing model weights
 
-Prepare the weights once, before inference, in two commands per model:
+`foldjet fold <model> ...` installs the model's weights on first use. To do it ahead of time, one command:
 
-| step | command | from -> to |
-|---|---|---|
-| 1 | `foldjet weights download <model>` | the release's own files -> `<model>.bin.zst`, FoldJet's checked archive of the release weights |
-| 2 | `foldjet weights convert <model>` | `<model>.bin.zst` -> `<model>.miniworld.pt`, the file inference loads ([below](#the-miniworld-format-after-the-download)) |
+```bash
+foldjet weights download <model>
+```
 
-`download` takes several models at once and checks every file's SHA-256; `convert` runs offline. `ff.load_model()` never downloads
-or converts by itself: a missing file fails with the command to run.
+It downloads the release's own files, converts them on the CPU into `<model>.miniworld.pt` (the one file inference loads,
+[below](#the-miniworld-format-after-the-download)) and, once that file is written, read back and verified, deletes the release
+files. Every file is checked by SHA-256, and so is the conversion (against `checkpoints.lock` / `conversions.lock`, hashed in
+memory: no intermediate file is written). `--keep-originals` (or `FOLDJET_KEEP_ORIGINALS=1`) keeps the release files.
 
 ## Quick start
 
@@ -46,8 +47,8 @@ result = model(inputs)
 
 ## Where each model is installed
 
-The model names are shared by the Python API and the CLI. GB is the decimal size of the converted main weight file, without the
-release cache and the separate language models.
+The model names are shared by the Python API and the CLI. The path and GB are those of the model's *blob* (`<model>.bin.zst`, what
+`--from-dir` imports and the lock files pin); the installed `<model>.miniworld.pt` is in the same directory and about the same size.
 
 | model | main weight path | GB | installs automatically | release / conditions |
 |---|---|---:|---|---|
@@ -110,16 +111,17 @@ accepts nothing on your behalf. A release that matches neither approved lock fil
   aside and run again.
 - Hugging Face transfers use that library's cache and resume; a public HTTPS link restarts only the interrupted file. A re-run does
   not download finished files again.
-- Release caches and conversion candidates live in `<root>/.weights/`. A failed conversion is never installed on the inference
-  path; its log is `.weights/converted/<model>/conversion.log`.
-- Release cache, working copies, conversion output and the installed file all take space. The `--dry-run` size is the release
-  files only, not the disk needed; installing every automatic model the first time wants generous free space (e.g. 120 GB or more).
+- Downloads and conversion scratch live in `<root>/.weights/` until the model is installed. A failed or interrupted conversion
+  deletes nothing and installs nothing; run the same command again. Its log is `.weights/converted/<model>/conversion.log`.
+- While a model installs it needs its release files plus the converted file (Boltz-2: 4.3 GB at the peak, 2.0 GB after).
+- `foldjet weights clean` deletes what installed models no longer need: release files kept with `--keep-originals`, and what an
+  older FoldJet left behind (release files, download cache, the pinned `<model>.bin.zst`). `--dry-run` says how much first.
 - Conversions run one after another on the CPU, no GPU, in FoldJet's own converters (`models/checkpoints/converters/`, built on af3-any-model's), every model;
-  no Git and no other repository are needed. They need conversion memory; on a cluster run them on a compute
+  no Git and no other repository are needed. They need conversion memory (about 8 GB RAM); on a cluster run them on a compute
   node, not the login node.
 
 ```bash
-foldjet checkpoints verify      # hash check of every main weight file; models not installed show as missing
+foldjet checkpoints verify      # hash check of every installed model's weight file; models not installed show as missing
 foldjet weights list --json     # the pinned release URLs, revisions and hashes
 ```
 
@@ -148,9 +150,8 @@ reference judgement. No numerical criterion was relaxed.
 
 ## The miniworld format (after the download)
 
-Inference does not read the downloaded blob (`<model>.bin.zst`) directly but a file converted once to the **miniworld format**
-(`<model>.miniworld.pt`). The conversion runs once, offline (a CPU allocation is enough); `load_model` never converts at run time
-and, when the file is missing, fails with the exact command to run.
+Inference reads one file per model, in the **miniworld format** (`<model>.miniworld.pt`). `foldjet weights download` writes it;
+`load_model` never converts an existing blob at run time. If you have a `<model>.bin.zst` of your own:
 
 ```bash
 foldjet weights convert af3 boltz2     # blob -> <model>.miniworld.pt in the same directory

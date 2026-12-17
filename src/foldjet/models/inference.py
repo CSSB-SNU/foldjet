@@ -114,13 +114,6 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
                     "See https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md"
                 )
                 raise click.ClickException(message) from None
-            # The release blob (<model>.bin.zst) -> the file the loader reads, once.
-            from foldjet.models.checkpoints.miniworld import convert_model
-            from foldjet.progress import spinner
-
-            _say(f"Writing the {model} checkpoint (once)")
-            with spinner(f"Writing the {model} checkpoint"):
-                convert_model(model)
     if ccd:
         from foldjet.data.ccd import default_path
         from foldjet.data.ccd.prepare import main as ccd_main
