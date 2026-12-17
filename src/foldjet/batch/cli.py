@@ -140,6 +140,14 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
     help="Maximum cached graphs per callable.",
 )
 @click.option(
+    "--msa-server",
+    is_flag=True,
+    default=False,
+    help="As in `foldjet fold`: fetch MSAs for protein chains without one from the "
+    "ColabFold MMseqs2 server (sends the sequences to that external service; inputs "
+    "are searched one after the other; no retries on a rate limit; FASTA / JSON inputs only).",
+)
+@click.option(
     "--ccd-db",
     type=click.Path(path_type=Path),
     help="CCD database for AF3 JSON inputs (YAML inputs declare their own).",
@@ -196,6 +204,7 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
         overlap=not options["no_overlap"],
         quiet=not options["verbose"],
         ccd_db=options["ccd_db"],
+        msa_server=options["msa_server"],
     )
     click.echo(
         f"{len(result.done)} done, {len(result.failed)} failed, {len(result.skipped)} already done before; "

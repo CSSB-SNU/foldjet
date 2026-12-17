@@ -81,7 +81,7 @@ def _validate_target(model: str, target: Input) -> None:
     if not spec.template_layers and target.spec.template:
         raise _no_templates(model, "`template` / `template_db` in the input YAML")
     if target.spec.save_trajectory:
-        message = "Released adapters write final structures; set save_trajectory: false"
+        message = "Released adapters write final structures only: remove save_trajectory (default false)"
         raise ValueError(message)
     if target.spec.n_trunk_samples != 1:
         message = "Released adapters currently require n_trunk_samples=1"
@@ -205,12 +205,23 @@ def _resolve_device(device: str | torch.device | None) -> torch.device:
     return torch.device("cuda", index)
 
 
-def _validate_chemistry(database: Any, target: Input | None) -> None:
+def _validate_chemistry(
+    database: Any, target: Input | None, data: dict[str, Any] | None = None
+) -> None:
     """Check referenced chemistry before creating artifacts or loading weights."""
+    from foldjet.inputs import check_ccd_codes
+
     if target is not None:
         for chain in target.chains:
-            for code in set(chain.ccds):
-                database.lookup[code]
+            for code in sorted(set(chain.ccds)):
+                if code not in database.lookup:
+                    message = (
+                        f"Chain {chain.id}: unknown CCD code {code!r}. Check the "
+                        "spelling (e.g. ATP, NAG, SEP)."
+                    )
+                    raise InputError(message)
+    elif data is not None:
+        check_ccd_codes(database.lookup, data)
 
 
 def plan_prediction(
@@ -278,7 +289,7 @@ def plan_prediction(
         )
         raise FileNotFoundError(message)
     database = CCDDatabase(database_path)
-    _validate_chemistry(database, target)
+    _validate_chemistry(database, target, data if target is None else None)
     request = Request.from_config(
         resolved,
         model=model,

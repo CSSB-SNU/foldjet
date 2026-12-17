@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from importlib import import_module
 from typing import Any
 
@@ -12,7 +13,8 @@ import rich_click as click
 
 from foldjet.batch.cli import fold_batch_command
 from foldjet.design.cli import design
-from foldjet.errors import InputError
+from foldjet.errors import InputError, InputWarning
+from foldjet.msa_server import MSAServerError
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
 from foldjet.models.io.options import FoldArguments, fold_command
@@ -150,11 +152,30 @@ _utility(
 )
 
 
+def _show_warning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    file: Any = None,
+    line: str | None = None,
+) -> None:
+    """Print an `InputWarning` as one `Warning:` line; other warnings as Python does."""
+    if issubclass(category, InputWarning):
+        click.secho(f"Warning: {message}", fg="yellow", err=True)
+    else:
+        _DEFAULT_SHOWWARNING(message, category, filename, lineno, file, line)
+
+
+_DEFAULT_SHOWWARNING = warnings.showwarning
+
+
 def main(argv: list[str] | None = None) -> int:
     """Console and module entry point with concise user errors."""
     # Kernel launch diagnostics of the engine's C++ code are for developers;
     # set TORCH_CPP_LOG_LEVEL=WARNING to see them.
     os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
+    warnings.showwarning = _show_warning
     try:
         result = app.main(args=argv, prog_name="foldjet", standalone_mode=False)
         return result if isinstance(result, int) else 0
@@ -164,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     except click.Abort:
         click.echo("Aborted.", err=True)
         return 130
-    except (InputError, FileNotFoundError) as error:
+    except (InputError, FileNotFoundError, MSAServerError) as error:
         # A user mistake, not a bug: one line instead of a traceback
         # (FOLDJET_DEBUG=1 keeps the traceback).
         if os.environ.get("FOLDJET_DEBUG"):

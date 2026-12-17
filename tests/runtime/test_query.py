@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from foldjet.errors import InputError
+from foldjet.errors import InputError, InputWarning
 from foldjet.inputs import load_inputs
 from foldjet.query import from_fasta, from_sequence, read_query
 
@@ -109,3 +109,111 @@ def test_read_query_explains_a_missing_file(tmp_path, monkeypatch):
         read_query("does/not/exist.fasta")
     with pytest.raises(InputError, match="fold-batch"):
         read_query(str(tmp_path))
+
+
+def _entries(payload):
+    return [(k, v) for c in payload["sequences"] for k, v in c.items()]
+
+
+def test_rcsb_headers_give_one_copy_per_listed_chain():
+    payload = from_fasta(
+        ">1HSG_1|Chains A, B|HIV-1 PROTEASE|Human immunodeficiency virus 1 (11676)\n"
+        "PQITLWQRPLVTIKIGG\n",
+        name="1hsg",
+    )
+    ((kind, body),) = _entries(payload)
+    assert (kind, body["id"]) == ("protein", ["A", "B"])
+    assert body["sequence"] == "PQITLWQRPLVTIKIGG"
+    assert len(load_inputs(payload).payload["sequences"]) == 1
+
+
+def test_rcsb_headers_with_three_chains_auth_ids_and_a_single_chain():
+    three = from_fasta(">X_1|Chains A, B, C|P\nMKTA\n", name="x")
+    assert _entries(three)[0][1]["id"] == ["A", "B", "C"]
+    auth = from_fasta(">X_1|Chains A[auth H], B[auth L]|FAB\nMKTA\n>X_2|Chain C|Z\nGGGG\n", name="x")
+    assert [b["id"] for _, b in _entries(auth)] == [["H", "L"], "C"]
+    single = from_fasta(">1UBQ_1|Chain A|UBIQUITIN\nMQIF\n", name="x")
+    assert _entries(single)[0][1]["id"] == "A"
+
+
+def test_rcsb_chain_names_never_collide_with_explicit_or_free_ids():
+    payload = from_fasta(">A|protein\nMKTA\n>X_1|Chains B, C|P\nGGGG\n>plain\nTTTT\n", name="x")
+    ids = [b["id"] for _, b in _entries(payload)]
+    assert ids == ["A", ["B", "C"], "D"]
+
+
+def test_rcsb_chain_names_that_are_no_chain_ids_are_numbered_not_dropped():
+    payload = from_fasta(">X_1|Chains a, b|P\nMKTA\n", name="x")
+    assert _entries(payload)[0][1]["id"] == ["A", "B"]  # numbered: lowercase ids are not used
+    again = from_fasta(">X_1|Chains 1, 2, 3|P\nMKTA\n", name="x")
+    assert _entries(again)[0][1]["id"] == ["A", "B", "C"]
+
+
+def test_rcsb_header_with_an_unreadable_list_warns_loudly():
+    with pytest.warns(InputWarning, match="ONE copy"):
+        payload = from_fasta(">X_1|Chains A; B??|P\nMKTA\n", name="x")
+    assert _entries(payload)[0][1]["id"] == "A"
+
+
+def test_explicit_typed_records_are_unchanged():
+    payload = from_fasta(">A|protein\nMKTA\n>B|protein\nMKTA\n", name="x")
+    assert [b["id"] for _, b in _entries(payload)] == ["A", "B"]
+
+
+def test_modified_residues_inline_become_af3_modifications():
+    payload = from_fasta(
+        ">A|protein\nMQIFKE(SEP)TLH\n>B|dna\nAT(5CM)GC\n>C|rna\nA(PSU)GC\n"
+        ">D|protein\nMK(XYZ)TA\n",
+        name="x",
+    )
+    protein, dna, rna, unknown = (b for _, b in _entries(payload))
+    assert protein["sequence"] == "MQIFKESTLH"
+    assert protein["modifications"] == [{"ptmType": "SEP", "ptmPosition": 7}]
+    assert dna["sequence"] == "ATNGC"
+    assert dna["modifications"] == [{"modificationType": "5CM", "basePosition": 3}]
+    assert rna["modifications"] == [{"modificationType": "PSU", "basePosition": 2}]
+    assert unknown["sequence"] == "MKXTA"  # no known parent: X, the CCD code decides
+    assert unknown["modifications"] == [{"ptmType": "XYZ", "ptmPosition": 3}]
+    load_inputs(payload)  # accepted by the AF3 input parser
+
+
+def test_a_canonical_code_in_parentheses_is_just_the_letter():
+    payload = from_fasta(">B|dna\n(DC)(DG)(DT)A\n", name="x")
+    body = _entries(payload)[0][1]
+    assert body["sequence"] == "CGTA"
+    assert "modifications" not in body
+
+
+def test_unreadable_modification_says_how_to_write_one():
+    with pytest.raises(InputError, match=r"inline as its CCD code"):
+        from_fasta(">A|protein\nMK(SE\n", name="x")
+    with pytest.raises(InputError, match=r"inline as its CCD code"):
+        from_fasta(">A|protein\nMK*TA\n", name="x")
+
+
+def test_a_mistyped_type_lists_the_valid_ones():
+    with pytest.raises(InputError, match=r"unknown molecule type 'prot'.*protein, dna, rna, ccd, smiles"):
+        from_fasta(">A|prot\nMKTA\n", name="x")
+    with pytest.raises(InputError, match="did you mean 'smiles'"):
+        from_fasta(">B|smile\nCCO\n", name="x")
+    with pytest.raises(InputError, match="ligand"):
+        from_fasta(">B|ligand\nCCO\n", name="x")
+
+
+def test_database_headers_are_still_labels():
+    payload = from_fasta(">sp|P0CG48|UBC_HUMAN\nMQIF\n>tr|Q1|Z\nGGGG\n", name="x")
+    assert [b["id"] for _, b in _entries(payload)] == ["A", "B"]
+
+
+def test_x_in_a_protein_warns():
+    with pytest.warns(InputWarning, match="contains X"):
+        from_fasta(">A|protein\nMKXTA\n", name="x")
+
+
+def test_unknown_ccd_codes_are_named_with_their_chain():
+    from foldjet.inputs import check_ccd_codes
+
+    payload = from_fasta(">A|protein\nMKTA\n>B|ccd\nXYZ9\n>C|protein\nMK(SEP)\n", name="x")
+    with pytest.raises(InputError, match=r"Chain B: unknown CCD code 'XYZ9'"):
+        check_ccd_codes({"SEP"}, payload)
+    check_ccd_codes({"XYZ9", "SEP"}, payload)

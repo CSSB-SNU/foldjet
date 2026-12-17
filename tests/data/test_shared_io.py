@@ -281,3 +281,27 @@ def test_artifact_comparison_detects_absent_head_regressions(tmp_path):
     torch.save({**payload, "iptm": torch.zeros(1)}, new / "target.prediction.pt")
     with pytest.raises(AssertionError, match="absent head"):
         module.compare(old, new)
+
+
+def test_best_cif_is_a_copy_of_the_top_ranked_sample(tmp_path, monkeypatch):
+    from foldjet.eval import ranking
+
+    monkeypatch.setattr(
+        ranking, "rank_samples", lambda cifs, ptm, iptm: ([{"ranking_score": 0.9}] * 2, 1)
+    )
+    prediction = Prediction(
+        torch.zeros(2, 4, 3), plddt=torch.full((2, 3), 0.7), ptm=torch.tensor([0.5, 0.9])
+    )
+    report = write_output(
+        Decoded("complex", prediction, ["data_first\n", "data_second\n"]),
+        tmp_path,
+        expected_samples=2,
+    )
+    assert (tmp_path / "best.cif").read_text() == "data_second\n"
+    assert report["af3_ranking"]["best_cif"].endswith("complex-1.cif")
+
+
+def test_no_best_cif_without_a_ranking(tmp_path):
+    prediction = Prediction(torch.zeros(1, 4, 3), plddt=torch.full((1, 3), 0.7))
+    write_output(Decoded("c", prediction, ["data_x\n"]), tmp_path, expected_samples=1)
+    assert not (tmp_path / "best.cif").exists()

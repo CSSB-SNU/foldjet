@@ -5,7 +5,7 @@ loads the model once per GPU, keeps the GPUs busy and writes, for every input an
 pipeline of the FoldBench end-to-end runs ([benchmarks/foldbench](../../benchmarks/foldbench/README.md)), for any inputs.
 
 ```bash
-# every *.yaml / *.json in inputs/, trunk seeds 1, 2, 3, on GPUs 0 and 1
+# every FASTA / *.yaml / *.json in inputs/, trunk seeds 1, 2, 3, on GPUs 0 and 1
 foldjet fold-batch af3 inputs/ --out screen-1 --seeds 1,2,3 --gpus 0,1 \
     --config docs/examples/inference/graph-buckets-bf16.yaml
 ```
@@ -24,10 +24,22 @@ It needs no GPU in the calling process: the model runs in one worker process per
 
 ## Inputs
 
-`INPUTS` / `inputs` are any mix of: a directory (its `*.yaml`, `*.yml` and `*.json` files), a `.txt` list (one path per line, relative to
-the list; `#` comments), single input files. Every input is a MiniWorld YAML spec or an AlphaFold 3 JSON input, the same files `foldjet fold`
-takes ([INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md)). All of them are loaded and validated before any GPU work starts, so a broken input
+`INPUTS` / `inputs` are any mix of: a directory (its `*.fasta` / `*.fa` / `*.faa` / `*.fas`, `*.yaml`, `*.yml` and `*.json` files), a `.txt` list (one
+path per line, relative to the list; `#` comments), single input files. Every input is a FASTA file, a MiniWorld YAML spec or an AlphaFold 3
+JSON input, the same files `foldjet fold` takes ([INPUTS-AND-OUTPUTS.md](INPUTS-AND-OUTPUTS.md), [README](../../README.md#inputs)); a FASTA is
+named by its file name. All of them are loaded and validated before any GPU work starts, so a broken input
 fails the call at once. A target is named by its input's `name` (else the file name); two inputs with one name are an error.
+
+### MSAs from the server: `--msa-server`
+
+`foldjet fold-batch MODEL inputs/ --out runs --msa-server` (Python: `predict_batch(..., msa_server=True)`) does what `foldjet fold --msa-server`
+does for every FASTA / AF3 JSON input whose protein chains have no MSA, before any GPU work: the sequences go to the public ColabFold MMseqs2
+server (api.colabfold.com, or `$FOLDJET_MSA_SERVER`). The inputs are searched one after the other, each search prints its progress and
+elapsed time, A3M files are cached by sequence in `<out>/msa/` (a repeated sequence is not searched again), and the inputs with their
+alignments are written to `<out>/inputs_msa/<target>.json` (what the batch folds). Targets already finished in `<out>` are not searched
+again. A rate limit (HTTP 429), an outage or a search over 600 s (`$FOLDJET_MSA_TIMEOUT`) stops the batch with the reason and no GPU work
+started; there are no automatic retries. It is meant for a handful of inputs: for a large screen run your own ColabFold server or
+bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their MSA files themselves).
 
 ## Outputs
 

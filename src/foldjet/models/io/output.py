@@ -176,6 +176,10 @@ def write_output(
     torch.save(payload, directory / f"{name}.prediction.pt")
     for path, cif in zip(paths, result.cifs, strict=True):
         path.write_text(cif)
+    best = report.get("af3_ranking", {}).get("best_sample")
+    if best is not None and (directory / "best.cif") not in paths:
+        # the top-ranked sample under a fixed name (a copy: survives moving the folder)
+        (directory / "best.cif").write_text(result.cifs[best])
     if result.raw is not None:
         torch.save(cpu_tree(result.raw), directory / f"{name}.pt")
     if result.arrays is not None:

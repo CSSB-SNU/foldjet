@@ -436,6 +436,8 @@ class Structure:
         out["_atom_site.label_seq_id"] = tile(seq)
         out["_atom_site.auth_asym_id"] = tile(auth_asym)
         out["_atom_site.auth_seq_id"] = tile(auth_seq)
+        out["_atom_site.auth_comp_id"] = tile(comp)
+        out["_atom_site.auth_atom_id"] = tile(self.atom_name)
         out["_atom_site.pdbx_PDB_ins_code"] = tile(ins)
         out["_atom_site.pdbx_PDB_model_num"] = [
             str(m + 1) for m in range(n_models) for _ in range(self.num_atoms)

@@ -18,6 +18,12 @@ cif = result.cifs[0]         # mmCIF text
 saved = result.save("./results/boltz2")
 ```
 
+`ff.load_inputs(path)` takes a FASTA file (the same `>A|protein` / RCSB headers, inline `(SEP)` modified residues, `>B|smiles` ligands and
+`>C|ccd` ligands as the CLI; see the [README](../../README.md#inputs)), an AlphaFold 3 JSON file or a YAML spec, and also a dict in AF3
+JSON form or an `Inputs`. `ff.protein(sequence)` builds a single protein. `ff.__version__` is the installed version.
+Malformed input raises `ff.InputError` (a `ValueError`) naming the record or chain. `ff.predict_batch` takes the same files, FASTA included
+([BATCH.md](BATCH.md)).
+
 The predictor loads its structure weights and execution wrappers once. The same
 predictor accepts different targets; the same `Inputs` may be passed to different
 predictors. Conditioning must be supported by each selected checkpoint. Features

@@ -10,8 +10,20 @@ OpenDDE run off *one* set of blocks and one set of kernels, so a change to a
 triangle multiplication is a change to all of them at once.
 """
 
+import os
 from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
+
+# Kernel launch diagnostics of the engine's C++ code ("ln_vg_kernel<3,1>: ... blocks/SM") are
+# for developers; set TORCH_CPP_LOG_LEVEL=WARNING to see them. The level is read when torch is
+# imported, so this applies when foldjet is imported first (after `import torch`, set it yourself).
+os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
+
+try:
+    __version__ = version("foldjet")
+except PackageNotFoundError:  # running from a source tree that is not installed
+    __version__ = "unknown"
 
 # first: the pre-rename FOLDFORGE_* environment names (copied to FOLDJET_*)
 # first: the allocator default (expandable segments) before anything touches CUDA
@@ -53,6 +65,7 @@ _LAZY = {
 }
 
 __all__ = [
+    "__version__",
     "BatchResult",
     "ConcurrentCallError",
     "Config",

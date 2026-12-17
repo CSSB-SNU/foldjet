@@ -313,9 +313,10 @@ class InferenceSpec(BaseModel):
           the N samples into ``ceil(N / diffusion_batch_size)`` chunks and
           concatenates the results. Clamped to ``n_diffusion_samples`` if
           larger. Default 1.
-      save_trajectory: when True (default), write per-step trajectory CIFs
+      save_trajectory: when True, write per-step trajectory CIFs (default False;
+          the released adapters refuse True)
           (``x0hat`` / ``xt`` / ``x_with_noise``) for every produced
-          structure. Set to False to skip trajectory I/O when only the
+          structure. Leave it False when only the
           final predicted structure is needed.
       residue_indices: ``{chain_index_str: [r_1, r_2, ...]}`` per-chain
           override for the **original** residue positions (1-based) of
@@ -452,7 +453,7 @@ class InferenceSpec(BaseModel):
     n_trunk_samples: int = Field(default=1, ge=1)
     n_diffusion_samples: int = Field(default=1, ge=1)
     diffusion_batch_size: int = Field(default=1, ge=1)
-    save_trajectory: bool = True
+    save_trajectory: bool = False
 
     @field_validator("chain_letters", mode="before")
     @classmethod

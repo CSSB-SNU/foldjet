@@ -220,3 +220,36 @@ def load_inputs(
     except (ValueError, KeyError, TypeError) as error:
         raise InputError(str(error)) from error
     return Inputs(None, json.loads(parsed.filled().to_json()), origin)
+
+
+def _ids(body: dict[str, Any]) -> str:
+    ids = body.get("id")
+    return ", ".join(ids) if isinstance(ids, list) else str(ids)
+
+
+def check_ccd_codes(known: Any, payload: dict[str, Any]) -> None:
+    """Raise `InputError` naming the chain of a CCD code (ligand, PTM, base) not in ``known``.
+
+    ``known`` supports ``code in known`` (the CCD lookup). Codes of SMILES ligands
+    and plain residues are not looked up.
+    """
+    for chain in payload.get("sequences", []):
+        if not isinstance(chain, dict) or len(chain) != 1:
+            continue
+        kind, body = next(iter(chain.items()))
+        if not isinstance(body, dict):
+            continue
+        codes = list(body.get("ccdCodes") or [])
+        what = "ligand"
+        for mod in body.get("modifications") or []:
+            codes.append(mod.get("ptmType") or mod.get("modificationType"))
+        if kind != "ligand":
+            what = f"{kind} modification"
+        for code in codes:
+            if isinstance(code, str) and code not in known:
+                message = (
+                    f"Chain {_ids(body)}: unknown CCD code {code!r} in the {what}. "
+                    "Check the spelling (CCD codes are 1-5 letters/digits, e.g. ATP, "
+                    "NAG, SEP) or describe a ligand with '>ID|smiles'."
+                )
+                raise InputError(message)

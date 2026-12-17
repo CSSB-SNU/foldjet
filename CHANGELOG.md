@@ -19,6 +19,30 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
   as "not registered", not as a failure.
 - Documentation: README model table, [WEIGHTS.md](docs/guides/WEIGHTS.md) and [LICENSES.md](docs/guides/LICENSES.md) say which
   weights are hosted, under which licence, and how to register the rest.
+- FASTA inputs, from a new-user study:
+  - RCSB headers (`>1HSG_1|Chains A, B|HIV-1 PROTEASE|...`, also `Chain A` and `Chains A[auth H], B[auth L]`) now give one copy
+    per listed chain, named by the listed ids (author ids where given). Before, they silently gave one copy. A chain list that
+    cannot be read warns that one copy is folded.
+  - Modified residues: write `(CCD)` inline in a protein, DNA or RNA sequence (`QKE(SEP)TLH`); it becomes the AF3
+    `modifications` entry. Other non-letters now say how to write a modified residue or a ligand.
+  - `>A|prot` and other unknown types are an error that lists the valid types (before, the header was taken as a label). A
+    protein sequence containing `X` warns. A CCD code that does not exist is reported with its chain (`Chain B: unknown CCD
+    code 'XYZ9'`) before any weights load.
+- `foldjet fold-batch --msa-server` (and `predict_batch(msa_server=True)`): MSAs from the ColabFold server for FASTA / JSON inputs,
+  searched one after the other, cached in `<out>/msa/`, finished targets not searched again.
+- `--msa-server` prints the elapsed time of a search, stops after 600 s (`$FOLDJET_MSA_TIMEOUT`) and on a rate limit (HTTP 429 /
+  RATELIMIT) with a message pointing to `>A|protein|file.a3m`; it never retries by itself. Server problems are one-line errors,
+  not tracebacks.
+- `best.cif` in the output directory: a copy of the top-ranked structure (the one the `Best:` line names).
+- YAML: `save_trajectory` now defaults to false (true is still refused by the released models), so it need not be written.
+  A YAML input that uses the default CCD database fetches it on first use like the other inputs.
+- `foldjet.__version__`; `import foldjet` (before `import torch`) no longer lets the engine print `ln_vg_kernel ... blocks/SM` kernel diagnostics
+  (`TORCH_CPP_LOG_LEVEL=WARNING` shows them).
+- Documentation made consistent with the program: SMILES ligands work in FASTA, `--msa-server`, no manual `ccd download` or
+  `weights convert` before a fold, FASTA accepted by `fold-batch` and `load_inputs`, install size (about 11 GB) and Boltz-2's
+  download size, output files (`best.cif`, report JSON, `.prediction.pt`), and the limits: a FASTA glycan (`NAG NAG`) is a
+  non-covalent ligand (covalent bonds only via `bondedAtomPairs` / `bonded_atom_pairs`), no user template files, no contact
+  constraints.
 
 ## [0.2.1] - 2026-12-17
 

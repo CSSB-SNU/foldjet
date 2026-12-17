@@ -214,6 +214,32 @@ def warn_without_msa(model: str, source: dict | Path) -> None:
     )
 
 
+def _needs_default_ccd(arguments: FoldArguments, query: Query) -> bool:
+    """Whether the first fold should fetch the CCD database to its default place.
+
+    Not when ``--ccd-db`` names one; a YAML input that points at its own database
+    (``ccd_db:``) keeps it, one that leaves the default gets it provisioned too.
+    """
+    if arguments.ccd_db is not None:
+        return False
+    if not query.is_yaml:
+        return True
+    if not isinstance(query.source, (str, Path)):
+        return False  # an already loaded input names its own database
+    import yaml
+
+    from foldjet.data.ccd import default_path
+
+    try:
+        named = (yaml.safe_load(Path(query.source).read_text()) or {}).get("ccd_db")
+    except (OSError, yaml.YAMLError, AttributeError):
+        return False  # the loader reports a bad file
+    return named is None or (
+        (Path(query.source).parent / named).expanduser().resolve()
+        == default_path().expanduser().resolve()
+    )
+
+
 def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications."""
     query = _query(arguments)
@@ -225,7 +251,7 @@ def execute(arguments: FoldArguments) -> int:
         provision(
             arguments.model,
             weights=arguments.checkpoint is None,
-            ccd=arguments.ccd_db is None and not query.is_yaml,
+            ccd=_needs_default_ccd(arguments, query),
         )
     config = resolve_cli_config(arguments)
     inputs = query.source

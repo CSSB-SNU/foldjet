@@ -98,12 +98,19 @@ embeddings are computed by default; `--lm-cache <file>` explicitly selects exist
 embeddings. Compile and CUDA graphs remain off in these qualified inference runners.
 
 MiniWorld-specific contact conditioning, fragment-resolution tokenization,
-refinement/docking, chain-group diffusion and branched FASTA bonds
+refinement/docking, chain-group diffusion and bonds written inside a branched FASTA (use `bonded_atom_pairs`)
 are not defined by these released checkpoint adapters. These options raise
 at the adapter boundary rather than being ignored. This runner currently accepts
-one trunk sample, unchunked diffusion samples, and `save_trajectory: false`.
+one trunk sample, unchunked diffusion samples, and `save_trajectory: false` (the default; `true` raises).
 Native checkpoint JSON remains available for model-specific templates and features;
 it uses the same CCD database and precision/block plumbing.
+
+**Glycans and covalent bonds.** A glycan written as several CCD codes (`NAG NAG`, in a FASTA given to `foldjet fold`, or a `ccdCodes`
+list in AF3 JSON) is one multi-component ligand whose components are **not** bonded to each other or to the protein: the model places a
+non-covalent ligand, not a covalent glycan or a glycosylation site. A FASTA header cannot name atoms, so bonds cannot be stated there.
+Covalent bonds are given at atom level, as AF3's `bondedAtomPairs` (JSON) or the spec's `bonded_atom_pairs` (YAML; a `branched` chain
+without them is refused unless `allow_unbonded_branched` is set). There is no way to pass a user template structure either: templates
+come only from a template LMDB (below).
 
 ## MiniWorld MSA-LMDB and template-LMDB
 

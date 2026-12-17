@@ -11,7 +11,9 @@ same sequence is folded into the same output directory again.
 
 The server is a shared academic service: please cite ColabFold (Mirdita et al.,
 Nature Methods 2022) and MMseqs2 when you publish results that use it, and
-run your own server for large batches.
+run your own server for large batches. A search that is not finished after 600 s
+($FOLDJET_MSA_TIMEOUT) or an HTTP 429 / RATELIMIT answer stops with a message; there
+are no automatic retries.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from foldjet.errors import InputError
+from foldjet.errors import FoldJetError, InputError
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -37,8 +39,14 @@ if TYPE_CHECKING:
 DEFAULT_SERVER = "https://api.colabfold.com"
 USER_AGENT = "foldjet"
 POLL_SECONDS = 5
-TIMEOUT_SECONDS = 3600
+TIMEOUT_SECONDS = 600
+LOG_SECONDS = 15
+RATE_LIMITED = 429
 _FIRST_ID = 101  # the server's query numbering
+
+
+class MSAServerError(FoldJetError, RuntimeError):
+    """The MSA server is unreachable, rate-limiting, failing or too slow."""
 
 
 def server() -> str:
@@ -54,40 +62,72 @@ def _request(url: str, data: dict[str, str] | None = None) -> bytes:
     try:
         with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
             return response.read()
-    except urllib.error.URLError as error:
+    except urllib.error.HTTPError as error:
+        if error.code == RATE_LIMITED:
+            raise MSAServerError(_rate_limited(f"HTTP {RATE_LIMITED}")) from error
+        message = f"MSA server {server()} answered HTTP {error.code}: {error.reason}"
+        raise MSAServerError(message) from error
+    except (urllib.error.URLError, TimeoutError) as error:
         message = f"MSA server {server()} unreachable: {error}"
-        raise RuntimeError(message) from error
+        raise MSAServerError(message) from error
+
+
+def _rate_limited(what: str) -> str:
+    return (
+        f"MSA server {server()} is rate-limiting this client ({what}). FoldJet does "
+        "not retry automatically: wait a few minutes and run again, run your own "
+        "server (FOLDJET_MSA_SERVER), or give an a3m with `>A|protein|file.a3m`"
+    )
 
 
 def _submit(sequences: list[str], endpoint: str, mode: str) -> str:
     query = "".join(f">{_FIRST_ID + i}\n{s}\n" for i, s in enumerate(sequences))
     reply = json.loads(_request(f"{server()}/{endpoint}", {"q": query, "mode": mode}))
     status = reply.get("status")
-    if status in {"ERROR", "RATELIMIT", "MAINTENANCE", "UNKNOWN"} or "id" not in reply:
+    if status == "RATELIMIT":
+        raise MSAServerError(_rate_limited("status RATELIMIT"))
+    if status in {"ERROR", "MAINTENANCE", "UNKNOWN"} or "id" not in reply:
         message = (
             f"MSA server refused the request (status {status}); try again later or "
             "run your own server (FOLDJET_MSA_SERVER)"
         )
-        raise RuntimeError(message)
+        raise MSAServerError(message)
     return reply["id"]
+
+
+def timeout_seconds() -> float:
+    """Longest wait for one MSA search (``$FOLDJET_MSA_TIMEOUT`` seconds, default 600)."""
+    try:
+        return float(os.environ["FOLDJET_MSA_TIMEOUT"])
+    except (KeyError, ValueError):
+        return TIMEOUT_SECONDS
 
 
 def _wait(ticket: str, log: Callable[[str], object]) -> None:
     start = time.monotonic()
-    last = None
+    last, last_log = None, start
+    limit = timeout_seconds()
     while True:
         status = json.loads(_request(f"{server()}/ticket/{ticket}")).get("status")
+        elapsed = time.monotonic() - start
         if status == "COMPLETE":
+            log(f"MSA search complete ({elapsed:.0f} s)")
             return
+        if status == "RATELIMIT":
+            raise MSAServerError(_rate_limited("status RATELIMIT"))
         if status not in {"PENDING", "RUNNING"}:
             message = f"MSA search failed on the server (status {status})"
-            raise RuntimeError(message)
-        if time.monotonic() - start > TIMEOUT_SECONDS:
-            message = "MSA search did not finish within an hour"
-            raise RuntimeError(message)
-        if status != last:
-            log(f"MSA search {status.lower()}...")
-            last = status
+            raise MSAServerError(message)
+        if elapsed > limit:
+            message = (
+                f"MSA search did not finish within {limit:.0f} s (server {server()}, "
+                "busy or slow). Try again later, raise FOLDJET_MSA_TIMEOUT, or give "
+                "an a3m with `>A|protein|file.a3m`"
+            )
+            raise MSAServerError(message)
+        if status != last or time.monotonic() - last_log >= LOG_SECONDS:
+            log(f"MSA search {status.lower()}... ({elapsed:.0f} s elapsed)")
+            last, last_log = status, time.monotonic()
         time.sleep(POLL_SECONDS)
 
 

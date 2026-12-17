@@ -21,7 +21,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-__all__ = ["BatchResult", "collect_inputs", "plan_batch", "predict_batch"]
+__all__ = [
+    "BatchResult",
+    "add_msa_server_msas",
+    "collect_inputs",
+    "plan_batch",
+    "predict_batch",
+]
 
 _SUFFIXES = (".yaml", ".yml", ".json", ".fasta", ".fa", ".faa", ".fas")
 
@@ -72,6 +78,56 @@ def collect_inputs(inputs: str | Path | Iterable[str | Path]) -> list[Path]:
 def _name_of(inputs: Any, path: Path) -> str:
     name = inputs.name if inputs.name and inputs.name != "prediction" else path.stem
     return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+
+
+def _target_name(source: Any, path: Path) -> str:
+    """The name `plan_batch` will give a FASTA / JSON input (before it is loaded)."""
+    name = source.get("name") if isinstance(source, dict) else None
+    if name is None and isinstance(source, Path):
+        try:
+            name = json.loads(source.read_text()).get("name")
+        except (OSError, ValueError, AttributeError):
+            name = None
+    name = name if name and name != "prediction" else path.stem
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+
+
+def add_msa_server_msas(files: list[Path], out: Path, log: Any = print) -> list[Path]:
+    """Fetch MSAs (``foldjet fold --msa-server``) for every FASTA / JSON input without one.
+
+    Returns the files to fold: for each input that gained an alignment, a JSON copy
+    under ``<out>/inputs_msa/``; targets already finished in ``out`` are left alone
+    (a re-run does not search again). Inputs are searched one after the other (the
+    server is shared); the A3M files are cached in ``<out>/msa/`` by sequence. A
+    rate limit (HTTP 429), an outage or a timeout stops the batch before any GPU
+    work, with no retries.
+    """
+    from foldjet.errors import InputError
+    from foldjet.msa_server import add_msas
+    from foldjet.query import read_query
+
+    folder = out / "inputs_msa"
+    prepared = []
+    for number, path in enumerate(files, start=1):
+        if path.suffix.lower() in {".yaml", ".yml"}:
+            message = (
+                f"{path}: --msa-server works with FASTA / AF3 JSON inputs, not YAML "
+                "specs (a YAML input names its MSA files itself)"
+            )
+            raise InputError(message)
+        query = read_query(path)
+        name = _target_name(query.source, path)
+        if (out / name / "done").exists():
+            prepared.append(path)
+            continue
+        log(f"[{number}/{len(files)}] {path.name}: MSAs")
+        data = add_msas(query.source, cache=out / "msa", log=log)
+        data["name"] = data.get("name") or name
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"{name}.json"
+        target.write_text(json.dumps(data))
+        prepared.append(target)
+    return prepared
 
 
 def plan_batch(
@@ -175,17 +231,20 @@ def predict_batch(
     cost_tsv: str | Path | None = None,
     ccd_db: str | Path | None = None,
     worker_args: Iterable[str] = (),
+    msa_server: bool = False,
     quiet: bool = False,
 ) -> BatchResult:
     """Predict every input with one model on one or more GPUs; resumable (finished targets are skipped).
 
-    ``inputs``: a directory, a ``.txt`` list, input files (YAML specs or AF3 JSON). ``seeds``: trunk seeds, each run as ``--seed s``
+    ``inputs``: a directory, a ``.txt`` list, input files (YAML specs, AF3 JSON or FASTA). ``seeds``: trunk seeds, each run as ``--seed s``
     (trunk seed = diffusion seed), or (trunk, diffusion) pairs; default: the configuration's two seeds, once. ``samples``: diffusion
     samples per seed (default: each input's own). ``config``: what ``load_model`` takes (a Config, mapping or YAML path); for speed on many
     inputs use CUDA graphs, e.g. docs/examples/inference/graph-buckets-bf16.yaml. ``gpus``: device indices (default:
     CUDA_VISIBLE_DEVICES, else 0). ``group_seeds`` > 1 samples that many trunk seeds of a target (<= ``group_max_tokens`` tokens) in one
     sampler run: faster on small targets, but other (equally valid) samples than one by one. ``small_concurrency`` > 1 runs that many workers
     per GPU on targets <= ``small_max_tokens`` tokens, under CUDA MPS (``mps``). ``overlap=False`` waits for every seed on the GPU thread.
+    ``msa_server=True`` fetches MSAs from the ColabFold server for FASTA / JSON inputs without one (as ``foldjet fold --msa-server``; the
+    sequences leave the machine; see `add_msa_server_msas`).
     """
     from foldjet.api import resolve_config
     from foldjet.batch import runner, schedule
@@ -193,8 +252,10 @@ def predict_batch(
     out = Path(out).expanduser().resolve()
     files = collect_inputs(inputs)
     if not files:
-        message = f"no input files in {inputs!r} (YAML specs or AF3 JSON)"
+        message = f"no input files in {inputs!r} (YAML specs, AF3 JSON or FASTA)"
         raise ValueError(message)
+    if msa_server:
+        files = add_msa_server_msas(files, out)
     resolved = resolve_config(config)
     if resolved.execution.scope == "model":
         message = "a batch runs the trunk and the sampler as stages: execution.scope must be denoiser or trunk"

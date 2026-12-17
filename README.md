@@ -20,7 +20,8 @@ pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 ```
 
 The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt kernels. Without it you get PyPI's CUDA 13
-torch, which a CUDA 12 driver cannot run.
+torch, which a CUDA 12 driver cannot run. Plan for about 11 GB of disk for the install itself (CUDA torch and the prebuilt kernels),
+plus the weights of each model you use ([sizes](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md#where-each-model-is-installed)).
 
 Check the machine:
 
@@ -45,7 +46,8 @@ From source, with [pixi](https://pixi.sh): `git clone https://github.com/CSSB-SN
 foldjet fold boltz2 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG
 ```
 
-The first run downloads the model's weights and the chemical component database (once, into `~/.cache/foldjet`). Output:
+The first run downloads the model's weights (Boltz-2: about 2 GB) and the chemical component database (about 90 MB), once, into
+`~/.cache/foldjet`; no `foldjet weights convert` or `foldjet ccd download` is needed first. Output:
 
 ```
 Wrote 5 structure(s) to foldjet_out/query
@@ -53,6 +55,8 @@ Best: query-seed0-3.cif (ranking_score 0.913, ptm 0.913)
 Mean pLDDT: 93.5
 Full report (confidences, settings): foldjet_out/query/query-seed0.json
 ```
+
+The `Best:` line names the top-ranked sample; the same structure is also written as `best.cif` in the output directory.
 
 With an MSA from the public ColabFold server (sends your sequences to api.colabfold.com):
 
@@ -69,7 +73,7 @@ foldjet fold openfold3 complex.fasta --msa-server
 | a sequence | `MQIFVKTL...`; several chains: `SEQ1:SEQ2` |
 | a FASTA file | below |
 | an AlphaFold 3 JSON file | `input.json` (the AF3 server / AF3 input format) |
-| a FoldJet YAML file | MSAs, templates, bonds, constraints: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md) |
+| a FoldJet YAML file | one FASTA file per chain, optional A3M files, covalent bonds (`bonded_atom_pairs`), MSA / template LMDBs: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md) |
 
 FASTA headers are `>ID|TYPE` or `>ID|TYPE|MSA`:
 
@@ -84,10 +88,22 @@ NC(=N)c1ccccc1
 ACGTTGCA
 ```
 
-- `TYPE` is `protein`, `dna`, `rna`, `ccd` (one or more CCD codes, e.g. `ATP` or `NAG NAG`) or `smiles`.
-- `MSA` is an `.a3m` file next to the FASTA (protein and RNA chains).
-- Plain headers work too (e.g. PDB / RCSB FASTA downloads): chain ids are given in order and the type is read from the header or
-  the sequence.
+- `TYPE` is `protein`, `dna`, `rna`, `ccd` (one or more CCD codes, e.g. `ATP` or `NAG NAG`) or `smiles`. Any other word
+  (`>A|prot`) is an error that lists the valid types.
+- `MSA` is an `.a3m` file next to the FASTA (protein and RNA chains), or `--msa-server` fetches one.
+- **Modified residues**: write the residue inline as its CCD code in parentheses, in a protein, DNA or RNA sequence:
+  `...DYNIQKE(SEP)TLHLV...` (phosphoserine), `AT(5CM)GC`. FoldJet turns each into an AF3 `modifications` entry (`ptmType` /
+  `modificationType`) and, with `--msa-server`, searches the sequence with the parent residue (`SEP` as `S`; unknown codes as `X`).
+- **RCSB headers** work as they come: `>1HSG_1|Chains A, B|HIV-1 PROTEASE|...` gives one copy per listed chain (here A and B),
+  `Chains A[auth H], B[auth L]` names them H and L (the author ids). Other plain headers are labels: the type is read from the
+  header or the sequence and chain ids are given in order (A, B, ...). Write `>A|protein` to be explicit.
+- A protein sequence with an `X` (unknown residue) triggers a warning: for a modified residue use `(CCD)` instead.
+- A glycan written as `>B|ccd` with `NAG NAG` is **one ligand of two unconnected components** (non-covalent); a FASTA header cannot
+  state covalent bonds, so no covalent glycan or glycosylation site comes from a FASTA. Covalent bonds are `bondedAtomPairs` in an AF3
+  JSON input, or `bonded_atom_pairs` in the YAML spec.
+- Templates: FoldJet reads templates only from a template LMDB in the MiniWorld format (YAML `template_db`); there is no option to
+  pass a template structure file, so with FASTA, JSON or sequence input a fold runs without templates.
+- Contact / pocket constraints are not available: the released models define no such input, and the options raise.
 
 Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/tree/main/docs/examples/inference/).
 
@@ -167,18 +183,22 @@ Details, shared storage and offline installs: [WEIGHTS.md](https://github.com/CS
 
 ## Outputs
 
-In the output directory:
+In the output directory (`<name>` is the input name, `S` the seed, `k` the sample number):
 
-- `<name>-seed<S>-<k>.cif`: one structure per sample, with pLDDT in the B-factor column;
-- `<name>-seed<S>.json`: the report: per-sample confidences, AF3's sample ranking (`af3_ranking.best_cif`), and the settings that ran;
-- `<name>-seed<S>.prediction.pt`: the raw outputs as tensors (coordinates, pLDDT, PAE, PDE, pTM, ipTM);
+- `best.cif`: the top-ranked structure (the one the `Best:` line names; a copy of `<name>-seed<S>-<k>.cif`);
+- `<name>-seed<S>-<k>.cif`: one structure per sample, with pLDDT (0..100) in the B-factor column;
+- `<name>-seed<S>.json`: the report: per-sample confidences, AF3's sample ranking (`af3_ranking`: a score per sample and `best_cif`),
+  and the settings that ran. This is the "ranking JSON";
+- `<name>-seed<S>.prediction.pt`: the raw outputs as tensors (`torch.load`): coordinates, pLDDT (0..1), PAE and PDE (angstrom,
+  tokens x tokens), pTM, ipTM;
+- `<name>-seed<S>.npz` (some models): extra model-specific arrays, as a NumPy archive;
 - `msa/`: the alignments `--msa-server` fetched.
 
-Every file: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md).
+Every file: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#outputs).
 
 ## Many inputs
 
-A directory or list of inputs on one or more GPUs, the model loaded once per GPU, resumable ([BATCH.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BATCH.md)):
+A directory or list of inputs (FASTA, JSON, YAML) on one or more GPUs, the model loaded once per GPU, resumable ([BATCH.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BATCH.md)); `--msa-server` works here too:
 
 ```bash
 foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
@@ -199,6 +219,7 @@ with foldjet.load_model("boltz2", device="cuda:0") as model:
 ```
 
 As with the CLI, the weights of the automatic models and the CCD database are downloaded on first use (`download=False` turns this off); the other models need a one-time `foldjet weights register` first ([Weights](#weights)).
+`foldjet.load_inputs("complex.fasta")` reads a FASTA (same headers as the CLI), AF3 JSON or YAML file; `foldjet.__version__` is the installed version.
 [PYTHON-API.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/PYTHON-API.md).
 
 ## More

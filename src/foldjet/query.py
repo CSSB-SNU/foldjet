@@ -8,7 +8,11 @@ Accepted, detected from the file (or the argument itself):
   for protein / RNA, an A3M alignment (a path relative to the FASTA file; ``empty``
   for none). Any other header is only a label: the type is read from the sequence
   (only A/C/G/T: DNA; only A/C/G/U: RNA; else protein) and chain ids are given in
-  order (A, B, ...). A ``ccd`` record holds one or more CCD codes (``ATP``, or
+  order (A, B, ...). An RCSB header ``>1HSG_1|Chains A, B|HIV-1 PROTEASE|...``
+  (also ``Chain A`` and ``Chains A[auth H], B[auth L]``) gives one copy per listed
+  chain, named by its author id where given. In a protein, DNA or RNA sequence a
+  modified residue is written inline as its CCD code (``QKE(SEP)TLH``); it
+  becomes the AF3 ``modifications`` entry. A ``ccd`` record holds one or more CCD codes (``ATP``, or
   ``NAG NAG`` for a glycan); a ``smiles`` record holds one SMILES string.
 * AlphaFold 3 JSON (``.json``).
 * FoldJet's YAML input (``.yaml`` / ``.yml``; docs/guides/INPUTS-AND-OUTPUTS.md).
@@ -21,13 +25,15 @@ FASTA and bare sequences become AlphaFold 3 JSON payloads (``dict``), the form
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from foldjet.errors import InputError
+from foldjet.errors import InputError, InputWarning
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -112,14 +118,86 @@ def _pdb_type(header: str) -> str | None:
     return None
 
 
-def _header(header: str) -> tuple[str | None, str | None, str | None]:
-    """Split ``ID|TYPE[|MSA]`` into (chain id, type, msa); else only a type, if any."""
+_RCSB_CHAINS = re.compile(r"^chains?\s+(?P<list>.+)$", re.IGNORECASE)
+_RCSB_CHAIN = re.compile(
+    r"^(?P<label>[A-Za-z0-9]+)(?:\s*\[\s*auth\s+(?P<auth>[A-Za-z0-9]+)\s*\])?$"
+)
+# first words of database headers (">sp|P0CG48|UBC_HUMAN"): never a chain id + type
+_DATABASE_TAGS = {"sp", "tr", "gi", "ref", "pdb", "gb", "emb", "dbj", "lcl", "sw"}
+
+
+def _rcsb_chains(header: str) -> list[str] | None:
+    """Chain names of an RCSB header (``1HSG_1|Chains A, B|...``), else None.
+
+    ``Chains A[auth H], B[auth L]`` names the chains by their author ids (H, L),
+    the ones the PDB file shows. Returns the names in order, or ``[]`` when the
+    list cannot be read at all; names that are no FoldJet chain ids (lowercase
+    duplicates, digits) become "" so the caller numbers all the copies itself.
+    """
+    parts = [p.strip() for p in header.split("|")]
+    if len(parts) < 2:  # noqa: PLR2004 - ID|Chains LIST
+        return None
+    match = _RCSB_CHAINS.match(parts[1])
+    if match is None:
+        return None
+    names = []
+    for item in match["list"].split(","):
+        chain = _RCSB_CHAIN.match(item.strip())
+        if chain is None:
+            return []
+        names.append((chain["auth"] or chain["label"]).upper())
+    ok = all(n.isalpha() and n.isascii() for n in names) and len(set(names)) == len(
+        names
+    )
+    return names if ok else [""] * len(names)
+
+
+def _header(header: str) -> tuple[list[str] | None, str | None, str | None]:
+    """Split a header into (chain ids, type, msa).
+
+    ``ID|TYPE[|MSA]`` names one chain. An RCSB header (``ID|Chains A, B|...``) lists
+    the chains of one entity: one copy per chain. Any other header is only a label
+    (the type may follow from a PDB-style type word).
+    """
     parts = [p.strip() for p in header.split("|")]
     if len(parts) >= 2 and parts[1].lower() in TYPES:  # noqa: PLR2004 - ID|TYPE
         chain = parts[0].upper() or None
         msa = parts[2] if len(parts) > 2 else None  # noqa: PLR2004 - ID|TYPE|MSA
-        return chain, parts[1].lower(), msa
+        return ([chain] if chain else None), parts[1].lower(), msa
+    rcsb = _rcsb_chains(header)
+    if rcsb is not None:
+        if not rcsb:
+            warnings.warn(
+                f"FASTA header {header!r}: cannot read the chain list, so ONE copy "
+                "is folded. Write one record per chain, or '>A|protein' headers.",
+                InputWarning,
+                stacklevel=2,
+            )
+            rcsb = [""]
+        return rcsb, _pdb_type(header), None
+    _reject_mistyped(parts)
     return None, _pdb_type(header), None
+
+
+def _reject_mistyped(parts: list[str]) -> None:
+    """``>A|prot`` is a typo for ``>A|protein``: say so instead of folding a label."""
+    if (
+        len(parts) >= 2  # noqa: PLR2004 - ID|TYPE
+        and parts[0].isalpha()
+        and parts[0].isascii()
+        and len(parts[0]) <= 2  # noqa: PLR2004 - chain-id-like
+        and parts[0].lower() not in _DATABASE_TAGS
+        and re.fullmatch(r"[A-Za-z]{2,12}", parts[1])
+        and _pdb_type(parts[1]) is None
+    ):
+        guess = difflib.get_close_matches(parts[1].lower(), TYPES, n=1, cutoff=0.5)
+        hint = f" (did you mean {guess[0]!r}?)" if guess else ""
+        message = (
+            f"FASTA header {'|'.join(parts)!r}: unknown molecule type "
+            f"{parts[1]!r}{hint}. Valid types: {', '.join(TYPES)} "
+            "(>A|protein, >B|ccd, >C|smiles ...)"
+        )
+        raise InputError(message)
 
 
 def _ligand_in_parentheses(sequence: str) -> str | None:
@@ -141,7 +219,70 @@ def _msa_text(path: str | None, base_dir: Path, kind: str, chain: str) -> str | 
     return file.read_text()
 
 
-def _entry(kind: str, chain: str, sequence: str, msa: str | None) -> dict[str, Any]:
+_INLINE_CCD = re.compile(r"\(([A-Za-z0-9]{1,5})\)")
+_MODIFIED_HELP = (
+    "write a modified residue inline as its CCD code, e.g. QKE(SEP)TLH; "
+    "ligands: '>ID|ccd' or '>ID|smiles'"
+)
+_CANONICAL_NA = {"dna": {"DA": "A", "DT": "T", "DG": "G", "DC": "C"}}
+_CANONICAL_NA["rna"] = {"A": "A", "U": "U", "G": "G", "C": "C"}
+
+
+def _modified_residues(
+    sequence: str, kind: str, header: str
+) -> tuple[str, list[dict[str, Any]]]:
+    """Split ``QKE(SEP)TLH`` into a plain sequence and AF3 ``modifications``.
+
+    The residue letter at a modified position is its parent amino acid when known
+    (SEP -> S), else ``X`` (protein) / ``N`` (DNA, RNA); the CCD code decides the
+    chemistry. Protein entries are ``ptmType`` / ``ptmPosition``; DNA / RNA entries
+    ``modificationType`` / ``basePosition``.
+    """
+    if "(" not in sequence and ")" not in sequence:
+        return sequence, []
+    from foldjet.data.inputs.fasta import _MODRES_PROTEIN_PARENT  # noqa: PLC0415
+
+    plain: list[str] = []
+    mods: list[dict[str, Any]] = []
+    position = 0
+    while position < len(sequence):
+        char = sequence[position]
+        if char == "(":
+            match = _INLINE_CCD.match(sequence, position)
+            if match is None:
+                message = (
+                    f"FASTA record {header!r}: unreadable '(' in a {kind} sequence "
+                    f"(a modified residue is '(CCD)', 1-5 letters or digits); "
+                    + _MODIFIED_HELP
+                )
+                raise InputError(message)
+            code = match.group(1).upper()
+            canonical = _CANONICAL_NA.get(kind, {}).get(code)
+            if canonical is not None:  # (DC) is just C
+                plain.append(canonical)
+            else:
+                letter = (
+                    _MODRES_PROTEIN_PARENT.get(code, "X") if kind == "protein" else "N"
+                )
+                plain.append(letter)
+                if kind == "protein":
+                    mods.append({"ptmType": code, "ptmPosition": len(plain)})
+                else:
+                    mods.append({"modificationType": code, "basePosition": len(plain)})
+            position = match.end()
+        else:
+            plain.append(char)
+            position += 1
+    return "".join(plain), mods
+
+
+def _entry(
+    kind: str,
+    chain: str | list[str],
+    sequence: str,
+    msa: str | None,
+    modifications: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     if kind == "ccd":
         codes = [c for c in re.split(r"[\s,]+", sequence.strip().upper()) if c]
         return {"ligand": {"id": chain, "ccdCodes": codes}}
@@ -152,6 +293,8 @@ def _entry(kind: str, chain: str, sequence: str, msa: str | None) -> dict[str, A
         body.update(unpairedMsa=msa or "", pairedMsa="", templates=[])
     elif kind == "rna" and msa is not None:
         body["unpairedMsa"] = msa
+    if modifications:
+        body["modifications"] = modifications
     return {kind: body}
 
 
@@ -160,7 +303,7 @@ def from_fasta(text: str, *, name: str, base_dir: str | Path = ".") -> dict[str,
     base = Path(base_dir)
     parsed = []
     for header, record in _records(text):
-        chain, kind, msa = _header(header)
+        chains, kind, msa = _header(header)
         if not record:
             message = f"FASTA record {header!r} has no sequence"
             raise InputError(message)
@@ -168,27 +311,49 @@ def from_fasta(text: str, *, name: str, base_dir: str | Path = ".") -> dict[str,
         ligand = _ligand_in_parentheses(sequence)
         if ligand is not None and kind in {None, "ccd"}:
             kind, sequence = "ccd", ligand
+        modifications: list[dict[str, Any]] = []
+        if kind not in {"ccd", "smiles"} and ligand is None:
+            kind = kind or _infer_type(_INLINE_CCD.sub("", sequence))
+            sequence, modifications = _modified_residues(sequence, kind, header)
         kind = kind or _infer_type(sequence)
         if kind in {"protein", "dna", "rna"} and not sequence.isalpha():
             message = (
                 f"FASTA record {header!r}: a {kind} sequence may hold letters only; "
-                "mark a ligand with '>ID|ccd' or '>ID|smiles'"
+                + _MODIFIED_HELP
             )
             raise InputError(message)
-        if chain is not None and not (chain.isalpha() and chain.isascii()):
-            message = f"FASTA record {header!r}: chain ids are letters (A, B, ... AA)"
-            raise InputError(message)
-        parsed.append((chain, kind, sequence, msa, header))
-    taken = [c for c, *_ in parsed if c is not None]
+        if kind == "protein" and "X" in _INLINE_CCD.sub("", record).upper():
+            warnings.warn(
+                f"FASTA record {header!r}: the protein sequence contains X "
+                "(an unknown residue, folded as such); for a modified residue "
+                "write its CCD code inline, e.g. (SEP)",
+                InputWarning,
+                stacklevel=2,
+            )
+        for chain in chains or []:
+            if chain and not (chain.isalpha() and chain.isascii()):
+                message = (
+                    f"FASTA record {header!r}: chain ids are letters (A, B, ... AA)"
+                )
+                raise InputError(message)
+        parsed.append((chains, kind, sequence, msa, modifications))
+    taken = [c for chains, *_ in parsed for c in chains or [] if c]
     if len(taken) != len(set(taken)):
         message = "Chain ids in the FASTA headers must be unique"
         raise InputError(message)
     free = (c for c in _chain_ids() if c not in taken)
     sequences = []
-    for chain, kind, sequence, msa, _ in parsed:
-        chain_id = chain or next(free)
+    for chains, kind, sequence, msa, modifications in parsed:
+        ids = [c or next(free) for c in (chains or [""])]
+        chain_id: str | list[str] = ids[0] if len(ids) == 1 else ids
         sequences.append(
-            _entry(kind, chain_id, sequence, _msa_text(msa, base, kind, chain_id))
+            _entry(
+                kind,
+                chain_id,
+                sequence,
+                _msa_text(msa, base, kind, ids[0]),
+                modifications,
+            )
         )
     return {"name": target_name(name), "sequences": sequences}
 
