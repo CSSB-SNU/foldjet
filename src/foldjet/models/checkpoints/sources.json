@@ -242,7 +242,7 @@
       "converter": null,
       "files": [],
       "checkpoint": ".",
-      "reason": "Protenix v2 uses local authorized weights. Use --from-dir with a validated converted checkpoint tree; no public mirror is downloaded.",
+      "reason": "The Protenix v2 weights are not public, so FoldJet cannot download them. If you have them as protenix2.bin.zst, install them once with: foldjet weights download protenix2 --from-dir DIR (the file at DIR/protenix/protenix2.bin.zst).",
       "aux": []
     }
   },

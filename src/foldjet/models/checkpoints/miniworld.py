@@ -634,8 +634,7 @@ def resolve_native(model: str) -> Path:
             )
         message = (
             f"no miniworld-format checkpoint ({NATIVE_FILES[model]}) for {model!r}: "
-            f"{step} (same as: python -m foldjet.models.checkpoints.miniworld "
-            f"convert {model}). The loader never converts at run time.\n{error}"
+            f"{step}\n{error}"
         )
         raise FileNotFoundError(message) from error
 

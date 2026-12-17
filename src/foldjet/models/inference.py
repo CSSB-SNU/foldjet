@@ -116,7 +116,7 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
         try:
             resolve_native(model)
         except FileNotFoundError:
-            _say(f"First use of {model}: downloading and converting its weights")
+            _say(f"First use of {model}: {_first_use(model)}")
             (result,) = download_weights([model], report=_say)
             if not result.installed:
                 message = (
@@ -131,6 +131,20 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
         if not default_path().exists():
             _say("First use: setting up the chemical component database")
             ccd_main(["download"])
+
+
+def _first_use(model: str) -> str:
+    """Say what installing ``model`` is about to do: not every install downloads."""
+    from foldjet.models.checkpoints import DEFAULT_FILES, resolve
+    from foldjet.models.checkpoints.download import catalog
+
+    try:
+        resolve(model, DEFAULT_FILES[model])
+    except FileNotFoundError:
+        if catalog()["models"][model]["reason"]:
+            return "looking for its weights"
+        return "downloading and converting its weights"
+    return "converting its weights"
 
 
 def check_gpu(device: str | None) -> str | None:
