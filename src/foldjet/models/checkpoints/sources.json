@@ -1,7 +1,7 @@
 {
   "hosted_weights": {
     "repo": "PSK1123/foldjet-weights",
-    "revision": null
+    "revision": "192a277df1dc8ef38ccae1dfa9147c610fca12d3"
   },
   "models": {
     "boltz2": {
