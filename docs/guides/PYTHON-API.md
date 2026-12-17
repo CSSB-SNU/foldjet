@@ -1,8 +1,9 @@
 # Python API
 
-Load a model and its inputs independently. Inference requires CUDA, an available
-checkpoint (the converted `<model>.miniworld.pt`; loading never converts) and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold) (`foldjet ccd download`). Loading performs no weight
-download, MSA search or template search.
+Load a model and its inputs independently. Inference requires CUDA, the model's
+checkpoint and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold). `load_model` and `predict`
+download whichever is missing on first use, as the CLI does; pass `download=False` (or an explicit `checkpoint`)
+to turn that off. They never run an MSA or template search.
 
 ```python
 import foldjet as ff
@@ -162,15 +163,14 @@ and configuration artifacts during the inference request.
 convenience function: it opens a predictor, runs the same pipeline and closes it.
 For raw tensor batches, the lower-level `ff.load()` network loader remains available.
 
-The CLI chooses a run inside `$FOLDJET_RUNS` (default `$FOLDJET_HOME/runs`) before
-calling the library. Its path containment rule is separate from library saving.
+The CLI writes to `--out` (any path; default `./foldjet_out/<input name>`).
 Explicit CLI flags override config values; omitted flags preserve YAML/defaults.
 
 ```bash
 foldjet models
 foldjet fold --help
-foldjet fold boltz2 --spec input.yaml --config config.yaml --device cuda:1 --out my-run
-foldjet fold boltz2 --spec input.yaml --config config.yaml --no-compile --recycles 10
+foldjet fold boltz2 input.yaml --config config.yaml --device cuda:1 --out my-run
+foldjet fold boltz2 input.yaml --config config.yaml --no-compile --recycles 10
 ```
 
 `models --json` and `models --plain` are available for scripts. Legacy

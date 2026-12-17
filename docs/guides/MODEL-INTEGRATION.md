@@ -258,7 +258,8 @@ Two of this document's findings rest on folding the same target with the
 RELEASE, and neither was reachable from reasoning alone. Both are set up here
 so the next person does not rediscover the setup.
 
-**ESMFold2** ships inside `transformers`, so it needs nothing extra:
+**ESMFold2**: the release is `ESMFold2Model` of the Biohub Transformers fork. FoldJet itself does not use Transformers, so this
+control needs an environment of its own with that package:
 
 ```python
 ESMFold2Model.from_pretrained("$FOLDJET_HOME/checkpoints/esmfold2")
@@ -793,7 +794,6 @@ source tools/activate_env.sh
 # Once for all models, independently of their checkpoints:
 foldjet ccd prepare \
   --components $FOLDJET_HOME/checkpoints/opendde/common/components.cif \
-  --rdkit $FOLDJET_HOME/checkpoints/opendde/common/components.cif.rdkit_mol.pkl \
   --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 foldjet ccd verify --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 
@@ -816,7 +816,7 @@ samples. Use `--backend pytorch` for the corresponding ported reference equation
 Protenix/OpenDDE templates are opt-in (`--templates`). `--no-msa` is a smoke-test
 option. All commands use `--ccd-db` (default `FOLDJET_CCD_DB`, otherwise `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb`).
 The former model-specific `--assets` options are replaced. The database is MiniWorld-compatible BioMol LMDB. Per-record metadata preserves
-full CCD categories and prepared references, with a lazy AF3 mapping over those
+full CCD categories, with a lazy AF3 mapping over those
 same records. There are no runtime CIF/pickle database fallbacks. See
 [MiniWorld formats](MINIWORLD-FORMAT.md) for the standard YAML entry point;
 the JSON commands below remain explicit checkpoint-compatibility interfaces.

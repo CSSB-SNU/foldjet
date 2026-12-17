@@ -8,7 +8,7 @@ from typing import Any
 
 import rich_click as click
 
-from foldjet.models import known_models
+from foldjet.models.io.options import ModelChoice
 from foldjet.modules.engine.backends import BACKENDS
 
 
@@ -23,7 +23,7 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
 
 
 @click.command("fold-batch", context_settings={"help_option_names": ["-h", "--help"]})
-@click.argument("model", type=click.Choice(known_models()), metavar="MODEL")
+@click.argument("model", type=ModelChoice(), metavar="MODEL")
 @click.argument(
     "inputs", nargs=-1, required=True, type=click.Path(path_type=Path, exists=True)
 )
@@ -31,7 +31,7 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
     "--out",
     type=click.Path(path_type=Path),
     required=True,
-    help="Batch directory under the runs tree, as `foldjet fold --out`: NAME is <runs>/NAME; one sub-directory per target; a re-run resumes.",
+    help="Batch output directory (any path; one sub-directory per target; a re-run resumes).",
 )
 @click.option(
     "--config",
@@ -96,6 +96,11 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
     help="Decode and write every seed on the GPU thread (slower; same outputs).",
 )
 @click.option(
+    "--verbose",
+    is_flag=True,
+    help="Print every scheduler event (always written to <out>/multi_events.log).",
+)
+@click.option(
     "--backend",
     type=click.Choice(BACKENDS),
     help="Kernel backend (default: miniworld).",
@@ -120,7 +125,9 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
     help="Compile the configured execution boundary.",
 )
 @click.option(
-    "--cuda-graph/--no-cuda-graph", default=None, help="Capture and replay CUDA graphs."
+    "--cuda-graph/--no-cuda-graph",
+    default=None,
+    help="Sample with CUDA graphs: faster, same outputs (default: on, except with --compile or another --execution-scope).",
 )
 @click.option(
     "--execution-scope",
@@ -140,7 +147,7 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
 def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
     """Predict many inputs with one model on one or more GPUs.
 
-    INPUTS: directories (their *.yaml / *.json), .txt lists (one path per line) or input files.
+    INPUTS: directories (their FASTA / *.yaml / *.json files), .txt lists (one path per line) or input files.
     Each target gets <out>/<name>/seed-<s>/ with the files of `foldjet fold`, plus ranking.csv over
     all its seeds; <out>/batch_index.tsv lists every target and its best sample. For example:
 
@@ -148,9 +155,16 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
         --config docs/examples/inference/graph-buckets-bf16.yaml
     """
     from foldjet.batch import predict_batch
-    from foldjet.models.inference import resolve_cli_config
+    from foldjet.models.inference import check_gpu, provision, resolve_cli_config
     from foldjet.models.io.options import FoldArguments
     from foldjet.models.io.paths import run_directory
+
+    check_gpu(None)  # stop before any download where FoldJet cannot run
+    provision(
+        model,
+        weights=options["checkpoint"] is None,
+        ccd=options["ccd_db"] is None,
+    )
 
     fold = FoldArguments(
         model=model,
@@ -180,6 +194,7 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
         small_max_tokens=options["small_max_tokens"],
         mps=options["mps"],
         overlap=not options["no_overlap"],
+        quiet=not options["verbose"],
         ccd_db=options["ccd_db"],
     )
     click.echo(

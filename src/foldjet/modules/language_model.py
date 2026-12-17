@@ -1,4 +1,4 @@
-# A released tower loads through a pinned Transformers fork; import it only
+# A released tower loads the vendored ESM-C (foldjet.modules.esmc); import it only
 # where one is actually asked for.
 """Protein language models: their alphabets, their towers, and what reads them.
 
@@ -702,16 +702,17 @@ def _esmc_from_port(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
 def _load_esmc_weights(model_class: type, path: str) -> nn.Module:
     """``model_class`` with the released weights of ``path`` (a local checkpoint directory), whichever layout its safetensors carry.
 
-    The vendored model reads the layout of the retired Biohub Transformers fork; the published repos now carry the Transformers port's,
-    which ``from_pretrained`` would match against nothing and leave every weight at its random initialisation (a fold full of NaN).
-    Both layouts load here with every parameter accounted for (strict)."""
+    Single-file and sharded safetensors, in the layout of the retired Biohub Transformers fork (the vendored model's names) or
+    in that of the Transformers port the published repos carry now. Every parameter is accounted for (strict): one left at its
+    initial value is a fold full of NaN. Parameters come back on the CPU in float32; :func:`inference_precision` casts them."""
     from pathlib import Path
 
     from safetensors.torch import load_file
 
     shards = sorted(Path(path).glob("*.safetensors"))
     if not shards:
-        return model_class.from_pretrained(path)
+        message = f"no ESM-C weights (*.safetensors) in {path}"
+        raise FileNotFoundError(message)
     state: dict[str, torch.Tensor] = {}
     for shard in shards:
         state.update(load_file(str(shard)))
@@ -724,24 +725,48 @@ def _load_esmc_weights(model_class: type, path: str) -> nn.Module:
             for k, v in state.items()
             if not k.startswith("lm_head.")
         }
-    config = model_class.config_class.from_pretrained(path)
-    model, info = model_class.from_pretrained(
-        None, config=config, state_dict=state, output_loading_info=True
-    )
-    missing = [k for k in info["missing_keys"] if not k.endswith("inv_freq")]
-    if missing or info["unexpected_keys"] or info["mismatched_keys"]:
+    state = {k: v for k, v in state.items() if not k.endswith("._extra_state")}
+
+    from contextlib import nullcontext
+
+    from foldjet.modules.esmc.modeling import _te_available
+
+    # Built on the meta device: the parameters below are the checkpoint's own, so
+    # nothing is allocated or randomly initialised first (Transformer Engine's
+    # modules, where installed, are built as usual).
+    with nullcontext() if _te_available else torch.device("meta"):
+        model = model_class(model_class.config_class.from_pretrained(path))
+    expected = dict(model.named_parameters())
+    missing = sorted(expected.keys() - state.keys())
+    unexpected = sorted(state.keys() - expected.keys())
+    mismatched = [
+        (key, tuple(state[key].shape), tuple(value.shape))
+        for key, value in expected.items()
+        if key in state and state[key].shape != value.shape
+    ]
+    if missing or unexpected or mismatched:
         message = (
-            f"ESM-C weights at {path} do not match the model: missing {missing[:5]}, unexpected {info['unexpected_keys'][:5]}, "
-            f"mismatched {info['mismatched_keys'][:5]}"
+            f"ESM-C weights at {path} do not match the model: missing {missing[:5]}, unexpected {unexpected[:5]}, "
+            f"mismatched {mismatched[:5]}"
         )
         raise ValueError(message)
+    # One tensor at a time, each replacing its source, so the float32 copy and the
+    # file's copy of the whole model never coexist.
+    for key in expected:
+        state[key] = state[key].to(dtype=torch.float32, copy=True)
+    # strict=False: every parameter is checked above; TE adds `_extra_state` keys.
+    model.load_state_dict(state, strict=False, assign=True)
+    for module in model.modules():
+        inv_freq = getattr(module, "inv_freq", None)
+        if isinstance(inv_freq, torch.Tensor) and inv_freq.is_meta:
+            module.reset_parameters(device="cpu")
     return model.eval()
 
 
 def load_esmc(
     path: str, device: torch.device | None = None, dtype: torch.dtype = torch.bfloat16
 ) -> LanguageModel:
-    """Load the released ESMC model through ``transformers``.
+    """Load the released ESMC model.
 
     FoldJet vendors the ESM-C implementation (``foldjet.modules.esmc``); import it
     lazily when a language model is requested.
@@ -749,7 +774,7 @@ def load_esmc(
     Parameters
     ----------
     path : str
-        Checkpoint directory or Hugging Face id.
+        Local checkpoint directory (``config.json`` and safetensors).
     device : torch.device or None
         Device to place the model on.
     dtype : torch.dtype

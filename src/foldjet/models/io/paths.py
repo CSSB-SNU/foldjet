@@ -1,45 +1,57 @@
-"""Resolve every structure-prediction destination inside the runs tree.
+"""Resolve where a prediction is written.
 
-The tree is ``foldjet.paths.runs()`` (``$FOLDJET_RUNS``, else
-``$FOLDJET_HOME/runs``), outside the repository.
+``--out`` may be any directory: a relative path is taken from the current
+directory, an absolute one as given. Without ``--out`` a prediction goes to
+``foldjet_out/<target>`` under the current directory (or under ``$FOLDJET_RUNS``
+when that is set), with ``_2``, ``_3``, ... appended when the directory already
+holds files, so a rerun never overwrites an earlier result.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import os
 from pathlib import Path
-from uuid import uuid4
 
-from foldjet import paths
-
-RUNS_ROOT = paths.runs()
+DEFAULT_PARENT = "foldjet_out"
 
 
 def output_directory(value: str | Path) -> Path:
     """Resolve a library-owned destination relative to the caller's directory."""
-    return Path(value).expanduser().resolve()
+    path = Path(value).expanduser().resolve()
+    if path.exists() and not path.is_dir():
+        message = (
+            f"--out {value} is a file; give a directory (it is created if missing)"
+        )
+        raise ValueError(message)
+    return path
+
+
+def default_parent() -> Path:
+    """``$FOLDJET_RUNS`` (or the old ``$FOLDFORGE_RUNS``) if set, else ./foldjet_out."""
+    configured = os.environ.get("FOLDJET_RUNS") or os.environ.get("FOLDFORGE_RUNS")
+    return Path(configured).expanduser() if configured else Path.cwd() / DEFAULT_PARENT
+
+
+def _unused(directory: Path) -> Path:
+    """``directory`` itself if absent or empty, else the first free ``_N`` sibling."""
+    candidate, number = directory, 1
+    while candidate.exists() and (not candidate.is_dir() or any(candidate.iterdir())):
+        number += 1
+        candidate = directory.with_name(f"{directory.name}_{number}")
+    return candidate
 
 
 def run_directory(
-    value: str | Path | None = None, *, model: str = "prediction"
+    value: str | Path | None = None,
+    *,
+    model: str = "prediction",
+    name: str | None = None,
 ) -> Path:
-    """Resolve a run name or contained absolute path without creating directories.
+    """Resolve an output directory without creating it.
 
-    ``example`` and ``runs/example`` both name ``<runs>/example``.
-    An omitted destination receives a unique directory under the model name.
-    Traversal and directory symlinks cannot redirect output outside runs.
+    An explicit ``value`` is used as given (relative to the current directory).
+    ``None`` gives ``<default parent>/<name or model>``, made unique.
     """
-    root = RUNS_ROOT.resolve()
-    if value is None:
-        stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-        value = Path(model) / f"{stamp}-{uuid4().hex[:8]}"
-    selected = Path(value).expanduser()
-    if not selected.is_absolute():
-        if selected.parts and selected.parts[0] == "runs":
-            selected = Path(*selected.parts[1:])
-        selected = root / selected
-    selected = selected.resolve()
-    if not selected.is_relative_to(root):
-        message = f"Prediction output must be inside {root}; got {value}"
-        raise ValueError(message)
-    return selected
+    if value is not None:
+        return output_directory(value)
+    return _unused((default_parent() / (name or model)).resolve())

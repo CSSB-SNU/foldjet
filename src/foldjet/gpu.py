@@ -1,0 +1,231 @@
+"""Which GPUs this machine has and how FoldJet will run on them (``foldjet gpu``).
+
+Read before anything heavy happens, so a machine that cannot run FoldJet is told
+why, and what to do, before gigabytes of weights are downloaded.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+
+#: Architectures foldjet-engine ships prebuilt CUDA kernels for (its kernel wheels).
+PREBUILT = {
+    (8, 0): "sm80",
+    (9, 0): "sm90",
+    (10, 0): "sm100",
+    (12, 0): "sm120",
+}
+#: The CUDA build the prebuilt kernels were compiled with.
+PREBUILT_CUDA = "12.9"
+CU129_INSTALL = (
+    "pip install torch==2.13.0+cu129 "
+    "--extra-index-url https://download.pytorch.org/whl/cu129"
+)
+#: The cards FoldJet and its kernels were developed, tuned and validated on:
+#: (label, pattern in the device name, compute capability).
+DEVELOPED = (
+    ("H100", re.compile(r"\bH100\b"), (9, 0)),
+    ("A100", re.compile(r"\bA100\b"), (8, 0)),
+    ("B200", re.compile(r"\bB200\b"), (10, 0)),
+    ("RTX 5090", re.compile(r"\bRTX 5090\b"), (12, 0)),
+)
+ISSUES = "https://github.com/CSSB-SNU/foldjet/issues"
+
+
+def developed(gpu: Gpu) -> bool:
+    """Tell whether ``gpu`` is one of the cards FoldJet was developed on."""
+    return any(
+        pattern.search(gpu.name) and gpu.capability == capability
+        for _, pattern, capability in DEVELOPED
+    )
+
+
+def untested_warning(gpu: Gpu, kernels: str) -> str:
+    """Write the warning for a card FoldJet was not developed on."""
+    cards = ", ".join(label for label, _, _ in DEVELOPED)
+    return (
+        f"WARNING: {gpu.name} ({gpu.arch}) is NOT a GPU FoldJet was developed on "
+        f"({cards}).\n"
+        f"It will try to run ({kernels}), but nothing has been tested on this card:\n"
+        "  - kernels may fail, or fall back to much slower paths;\n"
+        "  - speed and memory use are unknown (it may run out of memory where the\n"
+        "    tested cards do not);\n"
+        "  - structures have not been checked against the released models here.\n"
+        f"Check results before relying on them; report problems at {ISSUES}."
+    )
+
+
+@dataclass(frozen=True)
+class Gpu:
+    """One visible CUDA device."""
+
+    index: int
+    name: str
+    capability: tuple[int, int]
+    total_gb: float
+    free_gb: float
+
+    @property
+    def arch(self) -> str:
+        """``sm90`` style name."""
+        major, minor = self.capability
+        return f"sm{major}{minor}"
+
+
+@dataclass(frozen=True)
+class Report:
+    """The machine as FoldJet sees it."""
+
+    torch_cuda: str | None  # CUDA version torch was built for (None: CPU build)
+    driver: str | None  # driver version from nvidia-smi
+    driver_cuda: str | None  # newest CUDA the driver runs, from nvidia-smi
+    gpus: tuple[Gpu, ...]
+    problem: str | None  # why FoldJet cannot run here, with the fix
+
+    def kernels(self, gpu: Gpu) -> str:
+        """How the engine runs on ``gpu``."""
+        arch = PREBUILT.get(gpu.capability)
+        if arch is None:
+            return "Triton kernels (no prebuilt CUDA kernels for this GPU)"
+        if not _kernel_wheel(arch):
+            return f"CUDA kernels compiled on first use (no kernel wheel for {arch})"
+        if self.torch_cuda != PREBUILT_CUDA:
+            return (
+                f"CUDA kernels compiled on first use (torch is CUDA {self.torch_cuda}, "
+                f"the prebuilt kernels are CUDA {PREBUILT_CUDA}; needs nvcc)"
+            )
+        return "prebuilt CUDA kernels"
+
+    def best(self) -> Gpu | None:
+        """Return the GPU with the most free memory."""
+        return max(self.gpus, key=lambda g: g.free_gb, default=None)
+
+
+def _kernel_wheel(arch: str) -> bool:
+    try:
+        importlib.metadata.version(f"foldjet-engine-kernels-{arch}-cu129")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _nvidia_smi() -> tuple[str | None, str | None]:
+    """(driver version, newest CUDA the driver runs), when nvidia-smi is present."""
+    exe = shutil.which("nvidia-smi")
+    if exe is None:
+        return None, None
+    try:
+        text = subprocess.run(  # noqa: S603 - fixed executable, no user input
+            [exe],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    driver = cuda = None
+    words = text.replace("|", " ").split()
+    for i, word in enumerate(words[:-2]):
+        if word == "Driver" and words[i + 1] == "Version:":
+            driver = words[i + 2]
+        if word == "CUDA" and words[i + 1] == "Version:":
+            cuda = words[i + 2]
+    return driver, cuda
+
+
+def _older(a: str, b: str) -> bool:
+    """Tell whether CUDA version ``a`` is older than ``b`` (``"12.9" < "13.0"``)."""
+
+    def parse(v: str) -> tuple[int, ...]:
+        return tuple(int(p) for p in v.split(".")[:2] if p.isdigit())
+
+    return parse(a) < parse(b)
+
+
+def detect(*, driver_info: bool = True) -> Report:
+    """Inspect torch, the driver and every visible GPU (imports torch).
+
+    ``driver_info=False`` asks nvidia-smi (a subprocess, ~0.3 s) only when torch
+    reaches no GPU, which is when the driver version is needed for the message.
+    """
+    import torch  # noqa: PLC0415 - `foldjet models` and help stay torch-free
+
+    driver = driver_cuda = None
+    if driver_info or torch.version.cuda is None or not torch.cuda.is_available():
+        driver, driver_cuda = _nvidia_smi()
+    built = torch.version.cuda
+    gpus: list[Gpu] = []
+    problem = None
+    if built is None:
+        problem = (
+            "This torch is a CPU-only build. Install the CUDA build: " + CU129_INSTALL
+        )
+    elif not torch.cuda.is_available():
+        if driver is None:
+            problem = (
+                "No NVIDIA driver found (nvidia-smi is missing). FoldJet needs an "
+                "NVIDIA GPU with its driver installed."
+            )
+        elif driver_cuda and _older(driver_cuda, built):
+            problem = (
+                f"torch is built for CUDA {built}, but the driver ({driver}) runs CUDA "
+                f"up to {driver_cuda}. Install the CUDA 12.9 build: " + CU129_INSTALL
+            )
+        else:
+            problem = (
+                "torch cannot reach a GPU (check CUDA_VISIBLE_DEVICES and nvidia-smi)."
+            )
+    else:
+        for index in range(torch.cuda.device_count()):
+            props = torch.cuda.get_device_properties(index)
+            try:
+                free, total = torch.cuda.mem_get_info(index)
+            except RuntimeError:
+                free, total = 0, props.total_memory
+            gpus.append(
+                Gpu(
+                    index=index,
+                    name=props.name,
+                    capability=(props.major, props.minor),
+                    total_gb=total / 1e9,
+                    free_gb=free / 1e9,
+                )
+            )
+    return Report(built, driver, driver_cuda, tuple(gpus), problem)
+
+
+def describe(report: Report) -> list[str]:
+    """Lines for ``foldjet gpu``."""
+    lines = [
+        f"torch CUDA build: {report.torch_cuda or 'none (CPU build)'}",
+        f"NVIDIA driver:    {report.driver or 'not found'}"
+        + (f" (runs CUDA up to {report.driver_cuda})" if report.driver_cuda else ""),
+    ]
+    lines.extend(
+        f"cuda:{gpu.index}  {gpu.name} ({gpu.arch}), "
+        f"{gpu.free_gb:.0f} of {gpu.total_gb:.0f} GB free: {report.kernels(gpu)}"
+        + ("" if developed(gpu) else "  [UNTESTED CARD]")
+        for gpu in report.gpus
+    )
+    if report.problem:
+        lines.append(f"Cannot run: {report.problem}")
+    else:
+        lines.append("Ready.")
+    return lines
+
+
+def warn_if_untested(report: Report, gpu: Gpu) -> bool:
+    """Print the untested-card warning, boxed and in red, on stderr; True if shown."""
+    if developed(gpu):
+        return False
+    import click  # noqa: PLC0415 - only the CLI prints
+
+    rule = "!" * 78
+    text = untested_warning(gpu, report.kernels(gpu))
+    click.secho(f"{rule}\n{text}\n{rule}", fg="red", bold=True, err=True)
+    return True

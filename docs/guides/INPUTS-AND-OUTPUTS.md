@@ -9,7 +9,7 @@ for ordinary folds. The full format (MSA / template LMDBs, species pairing, ever
 | what | command | where it goes |
 |---|---|---|
 | weights of a model | `foldjet weights download <model>` then `foldjet weights convert <model>` ([WEIGHTS.md](WEIGHTS.md)) | `$FOLDJET_HOME/checkpoints/` |
-| the chemical component database (every model, once) | `foldjet ccd download` (fetches the pinned wwPDB CCD + RDKit files, ~630 MB, and builds it; a few minutes on a CPU) | `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb` |
+| the chemical component database (every model, once) | `foldjet ccd download` (installs the prebuilt database, ~90 MB; without one it fetches the pinned wwPDB `components.cif`, ~490 MB, and builds it in a minute or two on a CPU) | `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb` |
 
 `FOLDJET_HOME` defaults to `~/.cache/foldjet`; `FOLDJET_CHECKPOINT_DIR` and `FOLDJET_CCD_DB` move the two parts separately.
 
@@ -90,8 +90,8 @@ pipeline a fold runs without templates. Format, key rules and which models read 
 ## Running
 
 ```bash
-foldjet fold boltz2 --spec docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb      # CLI
-foldjet fold boltz2 --spec my/input.yaml --config my-config.yaml --out ...                # recycles, steps, precision ...
+foldjet fold boltz2 docs/examples/inference/3ptb/3ptb.yaml --out boltz2-3ptb           # CLI
+foldjet fold boltz2 my/input.yaml --config my-config.yaml --out ...                # recycles, steps, precision ...
 ```
 
 ```python
@@ -128,7 +128,8 @@ GPU.
 
 ## Outputs
 
-`--out NAME` writes to `$FOLDJET_RUNS/NAME` (default `$FOLDJET_HOME/runs/NAME`; no `--out`: `<runs>/<model>/<timestamp-id>/`).
+`--out DIR` writes to `DIR` (any path). Without `--out`: `./foldjet_out/<input name>/` (`$FOLDJET_RUNS/<input name>/` when set), with
+`_2`, `_3`, ... added when that directory is already in use. `--msa-server` also keeps the fetched alignments in `msa/`.
 `result.save(dir)` writes the prediction files to `dir`. Files are named `<name>-seed<trunk seed>`; with `name: 3ptb`, seed 0 and five
 samples:
 

@@ -296,7 +296,10 @@ def test_every_catalog_converter_is_in_repo():
     assert set(convert_cli.MODELS) == set(converters.REGISTRY)
 
 
-@pytest.mark.parametrize("model", sorted(converters.REGISTRY))
+@pytest.mark.parametrize(
+    "model",
+    sorted(n for n, s in download.catalog()["models"].items() if s.get("converter")),
+)
 def test_download_conversion_fetches_no_external_repository(
     model, tmp_path, monkeypatch
 ):
@@ -304,7 +307,7 @@ def test_download_conversion_fetches_no_external_repository(
     monkeypatch.setattr(
         download.subprocess, "run", lambda command, **_: commands.append(command)
     )
-    download._run_converter(model, tmp_path / "raw", tmp_path / "out", None)
+    download._convert(model, tmp_path / "raw", tmp_path)
     assert len(commands) == 1
     (command,) = commands
     assert command[:3] == [sys.executable, "-m", "foldjet.models.checkpoints.convert"]

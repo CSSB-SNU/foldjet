@@ -13,7 +13,7 @@ trunk: {recycles: null, msa_depth: null}
 diffusion: {steps: null}
 execution:
   compile: false
-  cuda_graph: false
+  cuda_graph: false         # `foldjet fold` / `fold-batch` turn it on unless the key or flag is given, compile is on, or scope is not denoiser
   scope: denoiser           # denoiser | trunk | model
   confidence_sample_chunk: null   # samples per confidence-head call; null = the head's rule, 1 = sequential
   graph_pool_snapshot: false    # read each captured graph's memory pool (off: crashed a long run, see below)

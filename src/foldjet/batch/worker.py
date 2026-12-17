@@ -398,9 +398,8 @@ def main(argv: list[str] | None = None) -> None:
     }
 
     def _prefetchable(item) -> bool:
-        return (
-            Path(item["path"]).suffix.lower() != ".json"
-        )  # an AF3 JSON input featurises on the GPU thread
+        # only a YAML spec prefetches; AF3 JSON / FASTA inputs featurise on the GPU thread
+        return Path(item["path"]).suffix.lower() in {".yaml", ".yml"}
 
     def _pump():
         """Hand queued featurisations to the feature processes up to the outstanding limit (lock held)."""
@@ -503,7 +502,11 @@ def main(argv: list[str] | None = None) -> None:
     exit_code = 0
     busy_s = 0.0
     with ff.load_model(
-        args.model, config=config, checkpoint=args.checkpoint, device="cuda:0"
+        args.model,
+        config=config,
+        checkpoint=args.checkpoint,
+        device="cuda:0",
+        download=False,  # the parent process provisions once, before the workers
     ) as model:
         from foldjet.models.io.request import msa_depth_of
 

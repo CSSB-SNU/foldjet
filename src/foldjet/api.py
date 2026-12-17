@@ -187,6 +187,16 @@ def _resolve_device(device: str | torch.device | None) -> torch.device:
         raise InputError(message)
     if not torch.cuda.is_available():
         message = "CUDA is unavailable; load_model requires a CUDA runtime"
+        built = torch.version.cuda
+        if built is not None:
+            # The usual cause: a torch built for a newer CUDA than the driver runs
+            # (PyPI's default torch is the CUDA 13 build).
+            message += (
+                f". This torch is built for CUDA {built}; `nvidia-smi` shows "
+                "the newest CUDA your driver runs. For CUDA 12.x drivers: "
+                "pip install torch==2.13.0+cu129 "
+                "--extra-index-url https://download.pytorch.org/whl/cu129"
+            )
         raise RuntimeError(message)
     index = torch.cuda.current_device() if selected.index is None else selected.index
     if index >= torch.cuda.device_count():
@@ -619,13 +629,20 @@ def load_model(
     checkpoint: str | Path | None = None,
     engine_cache_dir: str | Path | None = None,
     device: str | torch.device | None = None,
+    download: bool = True,
 ) -> Predictor:
-    """Load weights once and return a callable predictor, independent of inputs."""
+    """Load weights once and return a callable predictor, independent of inputs.
+
+    Without ``checkpoint``, missing weights and the CCD database are downloaded on
+    first use; ``download=False`` raises instead.
+    """
     from foldjet.models.execution import Execution
     from foldjet.models.loading import load_configured
     from foldjet.modules.engine.configure import inference_settings
     from foldjet.utils.seed import seed_context
 
+    if download and checkpoint is None:
+        _provision(model, ccd=True)
     options = _model_options(model, config, checkpoint, engine_cache_dir)
     selected_device = _resolve_device(device)
     options = replace(options, device=selected_device)
@@ -647,6 +664,15 @@ def load_model(
     return Predictor(options, network, execution)
 
 
+def _provision(model: str, *, ccd: bool) -> None:
+    """Download a registered model's missing weights (and the default CCD database)."""
+    from foldjet.models import registered_models
+    from foldjet.models.inference import provision
+
+    if model in registered_models():  # an unknown name gets _model_options' error
+        provision(model, weights=True, ccd=ccd)
+
+
 def predict(
     inputs: Inputs | Input | Mapping[str, Any] | str | Path,
     config: Config | Mapping[str, Any] | str | Path | None = None,
@@ -660,14 +686,22 @@ def predict(
     engine_cache_dir: str | Path | None = None,
     verbose: bool = False,
     device: str | torch.device | None = None,
+    download: bool = True,
 ) -> PredictionResult:
     """Predict one target on CUDA and return CPU tensors, CIFs and metadata.
 
     Inputs are a MiniWorld YAML path, resolved Input, or AlphaFold3 JSON mapping/path.
     Config accepts Config, a mapping or YAML. No prediction files are written unless
     out is supplied; the result can be saved later. Missing MSA fields mean no MSA
-    search. Checkpoints must already be available through the registry or override.
+    search. Without ``checkpoint``, missing weights and the CCD database are
+    downloaded on first use; ``download=False`` raises instead.
     """
+    if download and checkpoint is None:
+        yaml_input = isinstance(inputs, (str, Path)) and Path(inputs).suffix in {
+            ".yaml",
+            ".yml",
+        }
+        _provision(model, ccd=ccd_db is None and not yaml_input)
     inputs = load_inputs(inputs, base_dir=base_dir)
     plan = plan_prediction(
         inputs,
@@ -689,6 +723,7 @@ def predict(
             checkpoint=plan.request.checkpoint,
             engine_cache_dir=plan.engine_cache_dir,
             device=device,
+            download=False,
         ) as predictor,
     ):
         return predictor(

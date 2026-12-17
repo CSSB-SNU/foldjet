@@ -43,6 +43,25 @@ DEFAULT_FILES = {
     "rosettafold3": "rosettafold3.bin.zst",
 }
 
+#: Registered model name -> the miniworld-format file inference loads, in the same
+#: directory as the model's ``DEFAULT_FILES`` blob (which it is converted from).
+NATIVE_FILES = {
+    "af3": "af3.miniworld.pt",
+    "intellifold2": "intellifold2.miniworld.pt",
+    "openfold3": "openbind0.miniworld.pt",
+    "openfold3-preview2": "openfold3.miniworld.pt",
+    "boltz2": "boltz2.miniworld.pt",
+    "rosettafold3": "rosettafold3.miniworld.pt",
+    "chai1": "chai1.miniworld.pt",
+    "esmfold2": "esmfold2.miniworld.pt",
+    "esmfold2-fast": "esmfold2_fast.miniworld.pt",
+    "protenix1": "protenix1.miniworld.pt",
+    "protenix2": "protenix2.miniworld.pt",
+    "opendde": "opendde.miniworld.pt",
+    "opendde-v2": "opendde_v2.miniworld.pt",
+    "mol1": "mol1.miniworld.pt",
+}
+
 #: Manifest of known models: ``{name: {path: ..., files: [...]}}``.
 REGISTRY = DEFAULT_DIR / "registry.yaml"
 
