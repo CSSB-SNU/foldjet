@@ -13,12 +13,11 @@ memory: no intermediate file is written). `--keep-originals` (or `FOLDJET_KEEP_O
 
 ## Quick start
 
-The pixi checkout's default environment already has the `weights` and `language` extras (`foldjet weights download --all-public`
-after `source tools/activate_env.sh`). The `pip` step below is for a separate Python environment; run it in the environment where
-FoldJet is installed (from a source checkout: `pip install -e '.[weights]'`).
+Downloading and converting need nothing beyond FoldJet itself: the [README's install](../../README.md#install) is enough, and so
+is a pixi checkout's default environment (after `source tools/activate_env.sh`).
 
 ```bash
-pip install -e '.[weights]'     # in the FoldJet checkout (FoldJet is not on PyPI)
+pip install "foldjet @ git+https://github.com/CSSB-SNU/foldjet.git" --extra-index-url https://download.pytorch.org/whl/cu129
 
 # shared storage: set the same variable for the download and for inference
 export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
@@ -109,7 +108,7 @@ accepts nothing on your behalf. A release that matches neither approved lock fil
   `checkpoints.lock` or `conversions.lock` (validated additional releases); LM sidecars and language models have their own hashes.
 - A correct installed file is reused; an unknown existing file is never overwritten. If an existing file fails its check, move it
   aside and run again.
-- Hugging Face transfers use that library's cache and resume; a public HTTPS link restarts only the interrupted file. A re-run does
+- Hugging Face transfers and public HTTPS links both resume an interrupted file. A re-run does
   not download finished files again.
 - Downloads and conversion scratch live in `<root>/.weights/` until the model is installed. A failed or interrupted conversion
   deletes nothing and installs nothing; run the same command again. Its log is `.weights/converted/<model>/conversion.log`.
