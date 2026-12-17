@@ -89,19 +89,25 @@ def test_a_rate_limit_stops_without_retrying(monkeypatch):
 
     calls = []
 
-    def urlopen(request, timeout):
+    def urlopen(request, timeout) -> object:
         calls.append(request.full_url)
-        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, None)
+        raise urllib.error.HTTPError(
+            request.full_url, 429, "Too Many Requests", {}, None
+        )
 
     monkeypatch.setattr(msa_server.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(msa_server.time, "sleep", lambda _: pytest.fail("retried"))
-    with pytest.raises(msa_server.MSAServerError, match=r"HTTP 429.*not retry.*file\.a3m"):
+    with pytest.raises(
+        msa_server.MSAServerError, match=r"HTTP 429.*not retry.*file\.a3m"
+    ):
         msa_server.search(["MKTA"], paired=False, log=lambda _: None)
     assert len(calls) == 1
 
 
 def test_ratelimit_status_stops_without_retrying(monkeypatch):
-    monkeypatch.setattr(msa_server, "_request", lambda *a, **k: b'{"status": "RATELIMIT"}')
+    monkeypatch.setattr(
+        msa_server, "_request", lambda *a, **k: b'{"status": "RATELIMIT"}'
+    )
     with pytest.raises(msa_server.MSAServerError, match="rate-limiting"):
         msa_server.search(["MKTA"], paired=False, log=lambda _: None)
 
@@ -110,10 +116,14 @@ def test_a_slow_search_reports_elapsed_time_and_times_out(monkeypatch):
     clock = iter(range(0, 10_000, 20))
     monkeypatch.setattr(msa_server.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(msa_server.time, "sleep", lambda _: None)
-    monkeypatch.setattr(msa_server, "_request", lambda *a, **k: b'{"status": "RUNNING"}')
+    monkeypatch.setattr(
+        msa_server, "_request", lambda *a, **k: b'{"status": "RUNNING"}'
+    )
     monkeypatch.setenv("FOLDJET_MSA_TIMEOUT", "100")
     lines = []
-    with pytest.raises(msa_server.MSAServerError, match=r"within 100 s.*>A\|protein\|file\.a3m"):
+    with pytest.raises(
+        msa_server.MSAServerError, match=r"within 100 s.*>A\|protein\|file\.a3m"
+    ):
         msa_server._wait("t", lines.append)
     assert any("s elapsed" in line for line in lines)
 
@@ -121,8 +131,9 @@ def test_a_slow_search_reports_elapsed_time_and_times_out(monkeypatch):
 def test_a_server_outage_is_a_one_line_error(monkeypatch):
     import urllib.error
 
-    def urlopen(request, timeout):
-        raise urllib.error.URLError("down")
+    def urlopen(request, timeout) -> object:
+        message = "down"
+        raise urllib.error.URLError(message)
 
     monkeypatch.setattr(msa_server.urllib.request, "urlopen", urlopen)
     with pytest.raises(msa_server.MSAServerError, match="unreachable"):
@@ -136,7 +147,7 @@ def test_batch_inputs_get_their_msas_in_json_copies(tmp_path, monkeypatch):
 
     searched = []
 
-    def search(sequences, *, paired, log):
+    def search(sequences, *, paired, log) -> tuple:
         searched.append(list(sequences))
         return [f">101\n{s}\n" for s in sequences], None
 
@@ -159,6 +170,8 @@ def test_batch_inputs_get_their_msas_in_json_copies(tmp_path, monkeypatch):
 def test_batch_msa_server_refuses_yaml(tmp_path):
     from foldjet.batch import add_msa_server_msas
 
-    (tmp_path / "x.yaml").write_text("name: x\nchain_letters: {0: A}\nfasta: {A: a.fasta}\n")
+    (tmp_path / "x.yaml").write_text(
+        "name: x\nchain_letters: {0: A}\nfasta: {A: a.fasta}\n"
+    )
     with pytest.raises(InputError, match=r"x\.yaml: --msa-server works with FASTA"):
         add_msa_server_msas([tmp_path / "x.yaml"], tmp_path / "o", log=print)

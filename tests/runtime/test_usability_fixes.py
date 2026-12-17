@@ -1,4 +1,4 @@
-"""Small usability guarantees: version, YAML defaults, fold-batch flags, CCD provisioning."""
+"""Small usability guarantees: version, YAML defaults, batch flags, CCD setup."""
 
 import foldjet
 from foldjet.batch.cli import fold_batch_command
@@ -22,4 +22,11 @@ def test_fold_batch_has_the_msa_server_flag():
 def test_kernel_diagnostics_are_quiet_by_default():
     import os
 
-    assert os.environ.get("TORCH_CPP_LOG_LEVEL") in {"ERROR", "WARNING", "INFO", "0", "1", "2"}
+    assert os.environ.get("TORCH_CPP_LOG_LEVEL") in {
+        "ERROR",
+        "WARNING",
+        "INFO",
+        "0",
+        "1",
+        "2",
+    }

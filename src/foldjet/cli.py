@@ -14,10 +14,10 @@ import rich_click as click
 from foldjet.batch.cli import fold_batch_command
 from foldjet.design.cli import design
 from foldjet.errors import InputError, InputWarning
-from foldjet.msa_server import MSAServerError
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
 from foldjet.models.io.options import FoldArguments, fold_command
+from foldjet.msa_server import MSAServerError
 from foldjet.scaling import scaling_command
 
 

@@ -22,4 +22,7 @@ class TrunkStateError(FoldJetError, ValueError):
 
 
 class InputWarning(UserWarning):
-    """An input is accepted but probably not what was meant (the CLI prints it as `Warning: ...`)."""
+    """An input is accepted but probably not what was meant.
+
+    The CLI prints it as `Warning: ...`.
+    """

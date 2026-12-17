@@ -146,7 +146,7 @@ def test_cli_help_and_model_metadata_use_no_gpu_imports():
     assert "--no-compile" in result.stdout
     listing = CliRunner().invoke(app, ["models", "--json"])
     assert listing.exit_code == 0
-    assert len(json.loads(listing.output)) == 12
+    assert len(json.loads(listing.output)) == 14
 
 
 def test_cli_only_explicit_flags_override_config(tmp_path):

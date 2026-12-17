@@ -914,11 +914,19 @@ def test_without_a_pinned_revision_the_release_is_converted(stand_in_hub):
     assert "raw.pt" in {item.name for item in files}
 
 
+# Automatic models FoldJet does not host: downloaded from the publisher, converted locally.
+PUBLISHER_DOWNLOADS = {"opendde-v2"}
+
+
 def test_real_catalog_hosts_exactly_the_automatic_models():
     data = weights.catalog()
     assert data["hosted_weights"]["repo"] == "PSK1123/foldjet-weights"
     for model, spec in data["models"].items():
         hosted = spec.get("hosted", [])
+        if model in PUBLISHER_DOWNLOADS:  # converted on the user's machine
+            assert not hosted
+            assert not spec.get("manual")
+            continue
         assert bool(hosted) is not bool(spec.get("manual")), model
         if hosted:
             expected = {f"{model}/{weights.NATIVE_FILES[model]}"} | {

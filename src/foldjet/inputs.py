@@ -228,7 +228,9 @@ def _ids(body: dict[str, Any]) -> str:
 
 
 def check_ccd_codes(known: Any, payload: dict[str, Any]) -> None:
-    """Raise `InputError` naming the chain of a CCD code (ligand, PTM, base) not in ``known``.
+    """Raise `InputError` naming the chain of a CCD code not in ``known``.
+
+    The code may be a ligand, a PTM or a base.
 
     ``known`` supports ``code in known`` (the CCD lookup). Codes of SMILES ligands
     and plain residues are not looked up.
@@ -241,8 +243,10 @@ def check_ccd_codes(known: Any, payload: dict[str, Any]) -> None:
             continue
         codes = list(body.get("ccdCodes") or [])
         what = "ligand"
-        for mod in body.get("modifications") or []:
-            codes.append(mod.get("ptmType") or mod.get("modificationType"))
+        codes.extend(
+            mod.get("ptmType") or mod.get("modificationType")
+            for mod in body.get("modifications") or []
+        )
         if kind != "ligand":
             what = f"{kind} modification"
         for code in codes:

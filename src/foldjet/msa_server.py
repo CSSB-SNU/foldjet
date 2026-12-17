@@ -96,7 +96,7 @@ def _submit(sequences: list[str], endpoint: str, mode: str) -> str:
 
 
 def timeout_seconds() -> float:
-    """Longest wait for one MSA search (``$FOLDJET_MSA_TIMEOUT`` seconds, default 600)."""
+    """Longest wait for one MSA search (``$FOLDJET_MSA_TIMEOUT``, default 600 s)."""
     try:
         return float(os.environ["FOLDJET_MSA_TIMEOUT"])
     except (KeyError, ValueError):

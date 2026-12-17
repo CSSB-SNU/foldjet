@@ -287,10 +287,14 @@ def test_best_cif_is_a_copy_of_the_top_ranked_sample(tmp_path, monkeypatch):
     from foldjet.eval import ranking
 
     monkeypatch.setattr(
-        ranking, "rank_samples", lambda cifs, ptm, iptm: ([{"ranking_score": 0.9}] * 2, 1)
+        ranking,
+        "rank_samples",
+        lambda cifs, ptm, iptm: ([{"ranking_score": 0.9}] * 2, 1),
     )
     prediction = Prediction(
-        torch.zeros(2, 4, 3), plddt=torch.full((2, 3), 0.7), ptm=torch.tensor([0.5, 0.9])
+        torch.zeros(2, 4, 3),
+        plddt=torch.full((2, 3), 0.7),
+        ptm=torch.tensor([0.5, 0.9]),
     )
     report = write_output(
         Decoded("complex", prediction, ["data_first\n", "data_second\n"]),

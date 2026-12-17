@@ -12,8 +12,9 @@ Accepted, detected from the file (or the argument itself):
   (also ``Chain A`` and ``Chains A[auth H], B[auth L]``) gives one copy per listed
   chain, named by its author id where given. In a protein, DNA or RNA sequence a
   modified residue is written inline as its CCD code (``QKE(SEP)TLH``); it
-  becomes the AF3 ``modifications`` entry. A ``ccd`` record holds one or more CCD codes (``ATP``, or
-  ``NAG NAG`` for a glycan); a ``smiles`` record holds one SMILES string.
+  becomes the AF3 ``modifications`` entry. A ``ccd`` record holds one or more CCD
+  codes (``ATP``, or ``NAG NAG`` for a glycan); a ``smiles`` record holds one
+  SMILES string.
 * AlphaFold 3 JSON (``.json``).
 * FoldJet's YAML input (``.yaml`` / ``.yml``; docs/guides/INPUTS-AND-OUTPUTS.md).
 * A bare sequence on the command line, chains separated by ``:``
@@ -298,6 +299,30 @@ def _entry(
     return {kind: body}
 
 
+def _check_record(
+    header: str, kind: str, sequence: str, record: str, chains: list[str] | None
+) -> None:
+    """Refuse a record whose sequence or chain ids cannot be folded; warn on `X`."""
+    if kind in {"protein", "dna", "rna"} and not sequence.isalpha():
+        message = (
+            f"FASTA record {header!r}: a {kind} sequence may hold letters only; "
+            + _MODIFIED_HELP
+        )
+        raise InputError(message)
+    if kind == "protein" and "X" in _INLINE_CCD.sub("", record).upper():
+        warnings.warn(
+            f"FASTA record {header!r}: the protein sequence contains X "
+            "(an unknown residue, folded as such); for a modified residue "
+            "write its CCD code inline, e.g. (SEP)",
+            InputWarning,
+            stacklevel=3,
+        )
+    for chain in chains or []:
+        if chain and not (chain.isalpha() and chain.isascii()):
+            message = f"FASTA record {header!r}: chain ids are letters (A, B, ... AA)"
+            raise InputError(message)
+
+
 def from_fasta(text: str, *, name: str, base_dir: str | Path = ".") -> dict[str, Any]:
     """Build an AlphaFold 3 JSON payload from FASTA text (headers: module doc)."""
     base = Path(base_dir)
@@ -316,26 +341,7 @@ def from_fasta(text: str, *, name: str, base_dir: str | Path = ".") -> dict[str,
             kind = kind or _infer_type(_INLINE_CCD.sub("", sequence))
             sequence, modifications = _modified_residues(sequence, kind, header)
         kind = kind or _infer_type(sequence)
-        if kind in {"protein", "dna", "rna"} and not sequence.isalpha():
-            message = (
-                f"FASTA record {header!r}: a {kind} sequence may hold letters only; "
-                + _MODIFIED_HELP
-            )
-            raise InputError(message)
-        if kind == "protein" and "X" in _INLINE_CCD.sub("", record).upper():
-            warnings.warn(
-                f"FASTA record {header!r}: the protein sequence contains X "
-                "(an unknown residue, folded as such); for a modified residue "
-                "write its CCD code inline, e.g. (SEP)",
-                InputWarning,
-                stacklevel=2,
-            )
-        for chain in chains or []:
-            if chain and not (chain.isalpha() and chain.isascii()):
-                message = (
-                    f"FASTA record {header!r}: chain ids are letters (A, B, ... AA)"
-                )
-                raise InputError(message)
+        _check_record(header, kind, sequence, record, chains)
         parsed.append((chains, kind, sequence, msa, modifications))
     taken = [c for chains, *_ in parsed for c in chains or [] if c]
     if len(taken) != len(set(taken)):

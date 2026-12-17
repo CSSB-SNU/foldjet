@@ -81,7 +81,10 @@ def _validate_target(model: str, target: Input) -> None:
     if not spec.template_layers and target.spec.template:
         raise _no_templates(model, "`template` / `template_db` in the input YAML")
     if target.spec.save_trajectory:
-        message = "Released adapters write final structures only: remove save_trajectory (default false)"
+        message = (
+            "Released adapters write final structures only: "
+            "remove save_trajectory (default false)"
+        )
         raise ValueError(message)
     if target.spec.n_trunk_samples != 1:
         message = "Released adapters currently require n_trunk_samples=1"
