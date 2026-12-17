@@ -278,14 +278,14 @@ def prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[
     yield from _prepare(args, database, runtime)
 
 
-def _log_checkpoint(report: Any, *, verbose: bool) -> None:
+def _log_checkpoint(model: str, report: Any, *, verbose: bool) -> None:
     """Keep adapter progress optional for library callers."""
     if not verbose:
         return
     if isinstance(report, dict) and "checkpoint" in report:
         # The full report (spec, per-module backends) is in the run's JSON report.
-        family = report.get("family", "model")
-        line = f"Loaded {family} weights: {report['checkpoint']}"
+        # The name the user asked for: several models share one family.
+        line = f"Loaded {model} weights: {report['checkpoint']}"
     else:
         line = f"Loaded {report}"
     print(line, flush=True)  # noqa: T201 - CLI progress
@@ -473,7 +473,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
 
     runtime.bind(model)
 
-    _log_checkpoint(model.foldjet_load_report, verbose=args.verbose)
+    _log_checkpoint(args.model, model.foldjet_load_report, verbose=args.verbose)
     from foldjet.data.features import dense_conventions
 
     for example_index, (seed, raw_example) in enumerate(
