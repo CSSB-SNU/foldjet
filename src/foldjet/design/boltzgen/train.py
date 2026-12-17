@@ -831,6 +831,163 @@ def _fast_boltz_norms() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
+    """Accelerate BoltzGen training DataLoader CPU hotspots without touching upstream files.
+
+    Profiled on ``small`` config (511.5 ms/batch single-worker):
+    * ``tokenizer.compute_frame``: 12,372 calls/16 batches (1.18 s) spent in ``np.cross``
+      + ``np.moveaxis`` overhead -> inline 3D scalar cross product (~30x faster).
+    * ``tokenizer.tokenize``: deterministic per ``(record_id, struct_dir, inverse_fold)``
+      (146 ms/batch) -> per-worker bounded LRU cache (256 entries) keyed by
+      ``(struct_dir, record.id, inverse_fold)`` via ``load_structure`` tagging.
+    * ``data.convert_atom_name``: 79,634 calls/16 batches (205 ms) -> ``lru_cache(4096)``.
+    * ``utils.center_random_augmentation``: 3,113 small-tensor calls/16 batches (1.06 s)
+      -> fast inline rotation/centering without multi-function dispatch overhead.
+    """
+    import collections
+    import copy
+    import functools
+    import math
+    import numpy as np
+    import torch
+
+    from boltzgen.data import data as bg_data
+    from boltzgen.data.feature import featurizer as bg_feat
+    from boltzgen.data.tokenize import tokenizer as bg_tok
+    from boltzgen.model.modules import utils as bg_utils
+    from boltzgen.task.train import data as bg_train_data
+
+    orig_compute_frame = bg_tok.compute_frame
+    orig_convert_atom = bg_data.convert_atom_name
+    orig_feat_convert = getattr(bg_feat, "convert_atom_name", None)
+    orig_load_struct = bg_train_data.load_structure
+    orig_tokenize = bg_tok.Tokenizer.tokenize
+    orig_cra = bg_utils.center_random_augmentation
+    orig_feat_cra = getattr(bg_feat, "center_random_augmentation", None)
+
+    def fast_compute_frame(n: np.ndarray, ca: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        v1x = float(c[0] - ca[0])
+        v1y = float(c[1] - ca[1])
+        v1z = float(c[2] - ca[2])
+        inv1 = 1.0 / (math.sqrt(v1x * v1x + v1y * v1y + v1z * v1z) + 1e-10)
+        e1x, e1y, e1z = v1x * inv1, v1y * inv1, v1z * inv1
+
+        v2x = float(n[0] - ca[0])
+        v2y = float(n[1] - ca[1])
+        v2z = float(n[2] - ca[2])
+        dot = e1x * v2x + e1y * v2y + e1z * v2z
+        u2x, u2y, u2z = v2x - e1x * dot, v2y - e1y * dot, v2z - e1z * dot
+        inv2 = 1.0 / (math.sqrt(u2x * u2x + u2y * u2y + u2z * u2z) + 1e-10)
+        e2x, e2y, e2z = u2x * inv2, u2y * inv2, u2z * inv2
+
+        e3x = e1y * e2z - e1z * e2y
+        e3y = e1z * e2x - e1x * e2z
+        e3z = e1x * e2y - e1y * e2x
+        rot = np.array(((e1x, e2x, e3x), (e1y, e2y, e3y), (e1z, e2z, e3z)), dtype=np.float64)
+        return rot, ca
+
+    @functools.lru_cache(maxsize=4096)
+    def fast_convert_atom_name(name: str) -> tuple[int, int, int, int]:
+        s = name.strip().upper()
+        out = [ord(ch) - 32 for ch in s]
+        while len(out) < 4:
+            out.append(0)
+        return (out[0], out[1], out[2], out[3])
+
+    # Per-process bounded LRU cache for deterministic (structure, tokenize) pairs
+    _tok_cache: collections.OrderedDict[tuple, Any] = collections.OrderedDict()
+    _MAX_TOK_CACHE = 256
+    _struct_keys: dict[int, tuple[str, str]] = {}
+
+    def tagged_load_structure(record, struct_dir):  # noqa: ANN001, ANN202
+        s = orig_load_struct(record, struct_dir)
+        _struct_keys[id(s)] = (str(struct_dir), str(record.id))
+        if len(_struct_keys) > 512:
+            _struct_keys.clear()
+            _struct_keys[id(s)] = (str(struct_dir), str(record.id))
+        return s
+
+    def cached_tokenize(self, data, *args, **kwargs):  # noqa: ANN001, ANN202
+        skey = _struct_keys.get(id(data))
+        if skey is not None and not args:
+            inv = bool(kwargs.get("inverse_fold", False))
+            ckey = (id(self), skey[0], skey[1], inv)
+            hit = _tok_cache.get(ckey)
+            if hit is not None:
+                _tok_cache.move_to_end(ckey)
+                return copy.copy(hit)
+            res = orig_tokenize(self, data, *args, **kwargs)
+            _tok_cache[ckey] = res
+            if len(_tok_cache) > _MAX_TOK_CACHE:
+                _tok_cache.popitem(last=False)
+            return copy.copy(res)
+        return orig_tokenize(self, data, *args, **kwargs)
+
+    def fast_center_random_augmentation(
+        atom_coords, atom_mask, s_trans=1.0, augmentation=True, centering=True, return_second_coords=False, second_coords=None
+    ):  # noqa: ANN001, ANN202, PLR0913
+        # Fast path for the hot CPU per-residue conformer loop: shape [1, N, 3]
+        if (
+            not return_second_coords
+            and second_coords is None
+            and augmentation
+            and centering
+            and atom_coords.device.type == "cpu"
+            and atom_coords.dim() == 3
+            and atom_coords.shape[0] == 1
+        ):
+            coords = atom_coords[0]
+            mask = atom_mask[0].to(coords.dtype).unsqueeze(-1)
+            denom = mask.sum(dim=0, keepdim=True).clamp(min=1.0)
+            centered = coords - (coords * mask).sum(dim=0, keepdim=True) / denom
+            # Random uniform unit quaternion -> 3x3 rotation matrix
+            q = torch.randn(4, dtype=coords.dtype)
+            q = q / q.norm().clamp(min=1e-12)
+            r, i, j, k = q[0], q[1], q[2], q[3]
+            two_s = 2.0
+            rot = torch.stack((
+                torch.stack((1 - two_s * (j * j + k * k), two_s * (i * j - k * r), two_s * (i * k + j * r))),
+                torch.stack((two_s * (i * j + k * r), 1 - two_s * (i * i + k * k), two_s * (j * k - i * r))),
+                torch.stack((two_s * (i * k - j * r), two_s * (j * k + i * r), 1 - two_s * (i * i + j * j))),
+            ))
+            out = centered @ rot.T
+            if s_trans != 0:
+                out = out + torch.randn(1, 3, dtype=coords.dtype) * s_trans
+            return out.unsqueeze(0)
+        return orig_cra(
+            atom_coords,
+            atom_mask,
+            s_trans=s_trans,
+            augmentation=augmentation,
+            centering=centering,
+            return_second_coords=return_second_coords,
+            second_coords=second_coords,
+        )
+
+    bg_tok.compute_frame = fast_compute_frame
+    bg_data.convert_atom_name = fast_convert_atom_name
+    if orig_feat_convert is not None:
+        bg_feat.convert_atom_name = fast_convert_atom_name
+    bg_train_data.load_structure = tagged_load_structure
+    bg_tok.Tokenizer.tokenize = cached_tokenize
+    bg_utils.center_random_augmentation = fast_center_random_augmentation
+    if orig_feat_cra is not None:
+        bg_feat.center_random_augmentation = fast_center_random_augmentation
+    try:
+        yield
+    finally:
+        bg_tok.compute_frame = orig_compute_frame
+        bg_data.convert_atom_name = orig_convert_atom
+        if orig_feat_convert is not None:
+            bg_feat.convert_atom_name = orig_feat_convert
+        bg_train_data.load_structure = orig_load_struct
+        bg_tok.Tokenizer.tokenize = orig_tokenize
+        bg_utils.center_random_augmentation = orig_cra
+        if orig_feat_cra is not None:
+            bg_feat.center_random_augmentation = orig_feat_cra
+
+
+@contextlib.contextmanager
 def _fast_training_loader(*, graph: bool) -> Iterator[None]:
     """Configure BoltzGen's training DataLoader with fork/unpinned/file_system and side-stream H2D."""
     import torch
@@ -867,7 +1024,7 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
     TrainingDataModule.train_dataloader = train_dataloader
     TrainingDataModule.transfer_batch_to_device = transfer_batch_to_device
     try:
-        with _dl.file_system_sharing():
+        with _dl.file_system_sharing(), _fast_boltzgen_cpu_pipeline():
             yield
     finally:
         TrainingDataModule.train_dataloader = orig_loader

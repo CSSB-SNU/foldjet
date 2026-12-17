@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import time
+
+_REGEX_CACHE: dict[str, re.Pattern[str]] = {}
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from enum import IntEnum
@@ -53,24 +55,37 @@ class Transform(ABC):
         return t if isinstance(t, str) else (t.__name__ if isinstance(t, type) else type(t).__name__)
 
     def _check_history(self, data: TransformedDict) -> None:
+        incompat = self.incompatible_previous_transforms
+        reqs = self.requires_previous_transforms
+        if not incompat and not reqs:
+            return
         history = [r["name"] for r in data.__transform_history__]
-        for t in self.incompatible_previous_transforms:
-            if self._name(t) in history:
-                message = f"Transform `{type(self).__name__}` cannot be applied after {self._name(t)}; history: {history}"
+        for t in incompat:
+            name = self._name(t)
+            if name in history:
+                message = f"Transform `{type(self).__name__}` cannot be applied after {name}; history: {history}"
                 raise ValueError(message)
+        if not reqs:
+            return
         indices = []
-        for t in self.requires_previous_transforms:
-            hits = [i for i, h in enumerate(history) if re.compile(self._name(t)).search(h)]
+        for t in reqs:
+            name = self._name(t)
+            pat = _REGEX_CACHE.get(name)
+            if pat is None:
+                pat = re.compile(name)
+                _REGEX_CACHE[name] = pat
+            hits = [i for i, h in enumerate(history) if pat.search(h)]
             if len(hits) != 1:
-                message = f"Transform `{self._name(t)}` must appear exactly once in the transform history {history}, found {len(hits)}."
+                message = f"Transform `{name}` must appear exactly once in the transform history {history}, found {len(hits)}."
                 raise ValueError(message)
             indices.append(hits[0])
         if self.previous_transforms_order_matters and indices != sorted(indices):
-            message = f"Transform `{type(self).__name__}` requires {self.requires_previous_transforms} in this order."
+            message = f"Transform `{type(self).__name__}` requires {reqs} in this order."
             raise ValueError(message)
 
     def __call__(self, data: dict, *args: Any, **kwargs: Any) -> dict:  # noqa: ANN401
-        data = TransformedDict(data)
+        if not isinstance(data, TransformedDict):
+            data = TransformedDict(data)
         if self.validate_input:
             try:
                 self._check_history(data)
@@ -80,22 +95,23 @@ class Transform(ABC):
                 if self.raise_if_invalid_input:
                     raise TransformPipelineError(text) from e
                 return data
-        if self._track_transform_history:
-            data.__transform_history__ = [*data.__transform_history__, {"name": type(self).__name__, "instance": hex(id(self)),
-                                                                        "start_time": time.time(), "end_time": None, "processing_time": None}]
+        track = self._track_transform_history
+        if track:
+            inst = id(self)
+            rec = {"name": type(self).__name__, "instance": inst, "start_time": time.time(), "end_time": None, "processing_time": None}
+            data.__transform_history__ = [*data.__transform_history__, rec]
         history = data.__transform_history__
         data = self.forward(data, *args, **kwargs)
         if not isinstance(data, dict):
             message = f"`forward` method of {type(self).__name__} must return a dictionary, not {type(data)}."
             raise AssertionError(message)
-        data = TransformedDict(data)
-        if not getattr(data, "__transform_history__", None):
-            data.__transform_history__ = history
-        if self._track_transform_history:
-            for rec in reversed(data.__transform_history__):
-                if rec["instance"] == hex(id(self)):
-                    rec["end_time"] = time.time()
-                    rec["processing_time"] = rec["end_time"] - rec["start_time"]
+        if not isinstance(data, TransformedDict):
+            data = TransformedDict(data)
+            if not data.__transform_history__:
+                data.__transform_history__ = history
+        if track:
+            rec["end_time"] = time.time()
+            rec["processing_time"] = rec["end_time"] - rec["start_time"]
         return data
 
     def __repr__(self) -> str:
