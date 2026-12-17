@@ -629,6 +629,148 @@ def _fast_pad_and_stack(
     return pad_and_stack
 
 
+#: Deterministic pre-crop transforms that commute with RandomRotationTransform.
+_DETERMINISTIC_PREFIX_NAMES: frozenset[str] = frozenset(
+    {
+        "AddSrcComponentAnnotation",
+        "AddData",
+        "RemoveKeys",
+        "RemoveHydrogens",
+        "RemoveTerminalOxygen",
+        "RemoveNucleicAcidTerminalOxygen",
+        "FilterToSpecifiedPNUnits",
+        "RemoveUnresolvedPNUnits",
+        "HandleUndesiredResTokens",
+        "RemovePolymersWithTooFewResolvedResidues",
+        "SetOccToZeroOnBfactor",
+        "ValidateNonEmptyStructure",
+        "AddGlobalAtomIdAnnotation",
+        "AnnotateCovalentModifications",
+    }
+)
+
+
+def _copy_prefix_val(v: object) -> object:
+    if hasattr(v, "coord") and hasattr(v, "copy") and hasattr(v, "array_length"):
+        return v.copy()
+    if isinstance(v, np.ndarray):
+        return v.copy()
+    if isinstance(v, dict):
+        return {k: _copy_prefix_val(val) for k, val in v.items()}
+    if isinstance(v, list):
+        return [_copy_prefix_val(item) for item in v]
+    if isinstance(v, set):
+        return set(v)
+    return v
+
+
+def _copy_prefix_data(data: dict) -> dict:
+    """Copy a cached pre-crop data dict so downstream in-place transforms never mutate the cache."""
+    out = type(data)({k: _copy_prefix_val(v) for k, v in data.items()})
+    hist = getattr(data, "__transform_history__", None)
+    if hist is not None:
+        out.__transform_history__ = list(hist)
+    return out
+
+
+def _cached_prefix_getitem(orig_getitem: Callable, *, max_entries: int = 512) -> Callable:
+    """Cache loader + deterministic pre-crop filtering (stages 0..14) per worker process.
+
+    ``RandomRotationTransform`` commutes with all deterministic filtering stages and is
+    applied freshly on every cache hit to the smaller filtered ``AtomArray``. Deterministic
+    filtering failures (e.g. empty structures after filtering) are cached too so fallback
+    retries do not re-filter huge structures on every sample.
+    """
+    import collections
+
+    cache: collections.OrderedDict[tuple[int, int], tuple[bool, object]] = collections.OrderedDict()
+    split_cache: dict[int, tuple[list, list, list] | None] = {}
+
+    def _split(transform: object) -> tuple[list, list, list] | None:
+        tid = id(transform)
+        if tid in split_cache:
+            return split_cache[tid]
+        transforms = getattr(transform, "transforms", None)
+        if not transforms:
+            split_cache[tid] = None
+            return None
+        det: list = []
+        rot: list = []
+        idx = 0
+        for idx, tr in enumerate(transforms):
+            name = type(tr).__name__
+            if name in _DETERMINISTIC_PREFIX_NAMES:
+                det.append(tr)
+            elif name == "RandomRotationTransform":
+                rot.append(tr)
+            else:
+                break
+        else:
+            idx = len(transforms)
+        if len(det) < 4:
+            split_cache[tid] = None
+            return None
+        res = (det, rot, list(transforms[idx:]))
+        split_cache[tid] = res
+        return res
+
+    def getitem(self, idx: int):  # noqa: ANN001, ANN202
+        parts = _split(self.transform)
+        if parts is None:
+            return orig_getitem(self, idx)
+        det, rot, rest = parts
+        key = (id(self), int(idx))
+        entry = cache.get(key)
+        if entry is not None:
+            cache.move_to_end(key)
+            ok, payload = entry
+            if not ok:
+                raise ValueError(str(payload))
+            data = _copy_prefix_data(payload)  # type: ignore[arg-type]
+        else:
+            row = self.data.iloc[idx]
+            example_id = self.idx_to_id(idx)
+            data = self.loader(row)
+            if isinstance(data, dict) and "example_id" not in data:
+                data["example_id"] = example_id
+            stage = None
+            try:
+                for stage in det:
+                    data = stage(data)
+            except KeyboardInterrupt:
+                raise
+            except Exception as err:
+                msg = f"Transforms failed at stage `{type(stage).__name__}`: {err}"
+                if isinstance(data, dict) and "example_id" in data:
+                    msg += f"\nFailure occurred for example ID: {data['example_id']}."
+                cache[key] = (False, msg)
+                while len(cache) > max_entries:
+                    cache.popitem(last=False)
+                err.args = (msg,)
+                raise
+            cache[key] = (True, _copy_prefix_data(data))
+            while len(cache) > max_entries:
+                cache.popitem(last=False)
+
+        stage = None
+        try:
+            for stage in rot:
+                data = stage(data)
+            for stage in rest:
+                data = stage(data)
+        except KeyboardInterrupt:
+            raise
+        except Exception as err:
+            msg = f"Transforms failed at stage `{type(stage).__name__}`: {err}"
+            if isinstance(data, dict) and "example_id" in data:
+                msg += f"\nFailure occurred for example ID: {data['example_id']}."
+            err.args = (msg,)
+            raise
+        return data
+
+    return getitem
+
+
 @contextlib.contextmanager
 def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
     """Upstream's training data with the two replacements of the module docstring.
@@ -793,6 +935,9 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
     if rfd4_cfg.parse_cache and hasattr(aw_datasets, "_resolve_parse_config"):
         restore.append((aw_datasets, "_resolve_parse_config", aw_datasets._resolve_parse_config))  # noqa: SLF001
         aw_datasets._resolve_parse_config = _cached_parse(aw_datasets._resolve_parse_config)  # noqa: SLF001
+    if rfd4_cfg.parse_cache and hasattr(aw_datasets, "PandasDataset"):
+        restore.append((aw_datasets.PandasDataset, "__getitem__", aw_datasets.PandasDataset.__getitem__))
+        aw_datasets.PandasDataset.__getitem__ = _cached_prefix_getitem(aw_datasets.PandasDataset.__getitem__)
     try:
         from hydra._internal import target_policy
     except ImportError:
