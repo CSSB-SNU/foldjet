@@ -537,6 +537,7 @@ def _fast_pad_and_stack(
     proteina_cls: type,
     specs: dict,
     padded_cls: type,
+    batch_recursive: Callable,
     *,
     allowed_keys: frozenset[str] | None = None,
 ) -> Callable:
@@ -618,9 +619,9 @@ def _fast_pad_and_stack(
             example_id=[s.example_id for s in samples],
             tensors=stacked_tensors,
             atom_array=[s.atom_array for s in samples],
-            task=[s.task for s in samples],
+            task=batch_recursive([s.task for s in samples]),
             metrics_tags=[s.metrics_tags for s in samples],
-            extra_info=[s.extra_info for s in samples],
+            extra_info=batch_recursive([s.extra_info for s in samples]),
             specification=[s.specification for s in samples],
             dataset_name=[s.dataset_name for s in samples],
         )
@@ -879,6 +880,7 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
             schema_proteina.ProteinaDataSample,
             schema_proteina.SPECS,
             schema_base.PaddedBatchedDataSample,
+            schema_base.batch_dataclass_recursive,
             allowed_keys=_AE_TRAIN_KEYS if ae_only else None,
         )
     try:
