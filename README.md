@@ -8,7 +8,7 @@ IntelliFold-v2, OpenDDE (v1, v2), Mol-1, ESMFold2 and AlphaFold 3 run on one PyT
 
 ![Warm time per 5I28 size, FoldJet against each model's Anthropic kit, one H100](docs/images/speed_h100.png)
 
-| Model | Baseline | 1 copy (128 tokens) | 8 copies (1,024) | 16 copies (2,048) | Largest input, H100 |
+| Model | Baseline | Speed-up on H100, 1 copy (128 tokens) | 8 copies (1,024) | 16 copies (2,048) | Largest input, H100 |
 |---|---|---:|---:|---:|---:|
 | AlphaFold 3 | Anthropic kit, JAX / PyTorch | 2.74x / 2.59x | 2.19x / 1.60x | 1.89x / 1.54x | 5,120 |
 | OpenFold3 | Anthropic kit | 2.22x | 1.57x | 1.39x | 5,120 |
