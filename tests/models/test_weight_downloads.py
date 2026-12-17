@@ -914,7 +914,7 @@ def test_without_a_pinned_revision_the_release_is_converted(stand_in_hub):
     assert "raw.pt" in {item.name for item in files}
 
 
-# Automatic models FoldJet does not host: downloaded from the publisher, converted locally.
+# Automatic but not hosted: downloaded from the publisher, converted locally.
 PUBLISHER_DOWNLOADS = {"opendde-v2"}
 
 
