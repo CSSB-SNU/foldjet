@@ -1236,7 +1236,7 @@ def mpnn_prepare_command(
     "--noise", type=float, help="Backbone noise in A [default: 0.2; ligand 0.1]."
 )
 @click.option("--dropout", default=0.1, show_default=True, type=float)
-@click.option("--compile/--no-compile", "compile_", default=False, show_default=True)
+@click.option("--compile/--no-compile", "compile_", default=True, show_default=True)
 @click.option("--graph/--no-graph", default=True, show_default=True)
 @click.option("--workers", default=6, show_default=True, type=int)
 @click.option("--seed", default=0, show_default=True, type=int)

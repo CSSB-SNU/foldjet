@@ -6,8 +6,7 @@ Adam under the Noam schedule (factor 2, 4000 warmup steps), 10000-token batches,
 teacher forcing. Mixed precision is bf16 (the original: fp16).
 
 Every padded shape gets one CUDA graph of forward + backward; the optimizer step runs
-outside it. torch.compile is off by default: on an A5000 it did not change the step
-time (70 ms) and costs tens of seconds per shape.
+outside it. ``torch.compile`` is on by default (``--no-compile`` disables it).
 """
 # ruff: noqa: T201 - progress lines of a long command
 
@@ -64,7 +63,7 @@ class TrainConfig:
     warmup: int = 4000
     factor: float = 2.0
     backend: str = "triton"
-    compile: bool = False
+    compile: bool = True
     graph: bool = True
     workers: int = 6
     seed: int = 0
