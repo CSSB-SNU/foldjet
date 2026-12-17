@@ -3476,6 +3476,60 @@ def checkpoint_read_ahead() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def _fast_infer_io() -> Iterator[None]:
+    """Memoize ``load_canonicals`` across pipeline steps and enable ``mmap=True`` on checkpoint loads.
+
+    BoltzGen's 5-step pipeline initializes ``FromGeneratedDataModule`` repeatedly
+    (up to 5+ times across inverse_folding, folding, design_folding, and analysis),
+    re-reading the canonical CCD molecule pickles from disk each time, and loads
+    multi-GB checkpoints via ``torch.load(..., map_location="cpu")`` without ``mmap``.
+    """
+    import os  # noqa: PLC0415
+
+    from boltzgen.data import mol as mol_mod  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_generated as gen_mod  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_yaml as yaml_mod  # noqa: PLC0415
+
+    orig_canon = mol_mod.load_canonicals
+    orig_gen_canon = getattr(gen_mod, "load_canonicals", None)
+    orig_yaml_canon = getattr(yaml_mod, "load_canonicals", None)
+    orig_load = torch.load
+    canon_cache: dict[str, Any] = {}
+
+    def cached_canonicals(moldir: Any) -> Any:  # noqa: ANN401
+        key = str(moldir)
+        hit = canon_cache.get(key)
+        if hit is None:
+            hit = orig_canon(moldir)
+            canon_cache[key] = hit
+        return hit
+
+    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
+            try:
+                return orig_load(f, *args, mmap=True, **kwargs)
+            except Exception:  # noqa: BLE001
+                pass
+        return orig_load(f, *args, **kwargs)
+
+    mol_mod.load_canonicals = cached_canonicals
+    if orig_gen_canon is not None:
+        gen_mod.load_canonicals = cached_canonicals
+    if orig_yaml_canon is not None:
+        yaml_mod.load_canonicals = cached_canonicals
+    torch.load = fast_load
+    try:
+        yield
+    finally:
+        mol_mod.load_canonicals = orig_canon
+        if orig_gen_canon is not None:
+            gen_mod.load_canonicals = orig_gen_canon
+        if orig_yaml_canon is not None:
+            yaml_mod.load_canonicals = orig_yaml_canon
+        torch.load = orig_load
+
+
+@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
@@ -3502,6 +3556,7 @@ def connected_models(
     _RUN.clear()
     with (
         cached_artifacts(),
+        _fast_infer_io(),
         warmed_imports(),
         chosen_workers(workers),
         background_writers(),

@@ -13,10 +13,10 @@ MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 8
 | **PXDesign** | Infer | H100 | **1.8x** | **9.45x** | **10.99x** | **99.6%** | 93.2% | N=48: 172.3→18.2 s (384), 233.1→21.2 s (512) |
 | **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **96.6%** | 85.9% | PXDesign-d Stage 2 PDB |
 | **RFD4-Proteina** | Infer | H100 | **1.85x** | **1.63x** | **1.68x** | **97.2%** | 69.7% | N=16: 150.2→92.0 s (384), 152.0→90.7 s (512) |
-| **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **97.3%** | 51.0% | steady step: 52.5 / 79.2 / 70.5 ms |
+| **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | 51.8% | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
 | **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **87.5%** | 58.6% | steady step: 28.8 / 31.4 / 37.0 ms |
 | **BoltzGen** | Infer | H100 | **1.4x** | **2.01x** | **>1.34x*** | **86.3%** | 80.8% | N=8: 115.4→57.3 s (384); L=512 fj 71.4 s ok (up crashes @ 95.3 s) |
-| **BoltzGen** | Train | H100 | **1.97x** | **2.03x** | OOM (80G) | **87.7%** | 76.9% | steady ms/mb: 228 / 363 ms (`gpu/wall` 98.6%) |
+| **BoltzGen** | Train | H100 | **2.34x** | **2.21x** | **up OOM (fj ok)** | **87.7%** | 76.9% | steady ms/mb: 192.5 / 333.1 / 553.4 ms (L512 gpu/wall 99.2%; small 50-step 148→113 s) |
 | **BoltzDesign1** | Infer | H100 | **2.3x** | OOM (80G) | OOM (80G) | **92.6%** | 91.9% | L=192: 1.06x fp32 / 2.34x bf16 (L=256 up OOM) |
 | **ef2inv** | Infer | H100 | **1.19x** | **2.59x** | **2.86x** | **97.1%** | 90.9% | trunk vs cueq; wall: 128.6 / 121.5 / 182.9 s |
 | **BindCraft** | Infer | H100 | **4.83x** | **5.65x** | **12.92x** | **94.8%** | 90.5% | vs JAX: 229.6→47.6 s (256), 373.5→66.2 s (384), 1294.3→100.2 s (512) |

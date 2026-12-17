@@ -223,6 +223,7 @@ class GraphedStructure:
         self.key_counts: dict[tuple, int] = {}
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
+        self._pool: Any = None
 
     @staticmethod
     def _key(args: tuple, feats: dict, multiplicity: int) -> tuple:
@@ -305,6 +306,8 @@ class GraphedStructure:
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
+            if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
+                torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
             probe = body(*sample)
             used = torch.autograd.grad(
@@ -316,7 +319,9 @@ class GraphedStructure:
             del probe, used
             from foldjet.models.execution import make_graphed  # noqa: PLC0415
 
-            graphed = make_graphed(body, sample)
+            if self._pool is None:
+                self._pool = torch.cuda.graph_pool_handle()
+            graphed = make_graphed(body, sample, pool=self._pool)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
@@ -365,6 +370,7 @@ class GraphedNoGrad:
         self.seen: dict[tuple, list] = {}
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
+        self._pool: Any = None
         self.stream: Any = None
         #: the template stack sees one shape per template count (0..4 distinct): all of them stay captured
         self.max_graphs = 8 if name.startswith("template") else MAX_GRAPHS
@@ -540,6 +546,7 @@ class GraphedGradModule:
         self.seen: set[tuple] = set()
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
+        self._pool: Any = None
 
     def __call__(self, *args: Any) -> Any:  # noqa: ANN401
         import torch
@@ -592,6 +599,8 @@ class GraphedGradModule:
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
+            if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
+                torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
             with torch.autocast("cuda", enabled=False):
                 probe = body(*sample)
@@ -865,6 +874,41 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
         TrainingDataModule.transfer_batch_to_device = orig_transfer
 
 
+@contextlib.contextmanager
+def _non_expandable_allocator() -> Iterator[None]:
+    """Disable VMM expandable segments during BoltzGen graph training.
+
+    With ``expandable_segments:True`` (FoldJet's process default) combined with
+    per-bucket CUDA graph private pools, PyTorch's caching allocator triggers
+    ~480 ``cuMemCreate/Map/Unmap/Release`` calls per 4 micro-batches (~18 ms/mb
+    CPU stall, cutting H100 steady GPU utilization from ~95% to ~87%). Switching
+    to standard caching segments eliminates the VMM thrashing.
+    """
+    import os
+    import torch
+
+    setter = getattr(torch._C, "_accelerator_setAllocatorSettings", None)  # noqa: SLF001
+    prev_env = os.environ.get("PYTORCH_CUDA_ALLOC_CONF")
+    changed = False
+    if prev_env is None or "expandable_segments:True" in prev_env:
+        os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:False"
+        if setter is not None and torch.cuda.is_available():
+            with contextlib.suppress(RuntimeError):
+                setter("expandable_segments:False")
+        changed = True
+    try:
+        yield
+    finally:
+        if changed:
+            if prev_env is None:
+                os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
+            else:
+                os.environ["PYTORCH_CUDA_ALLOC_CONF"] = prev_env
+                if setter is not None and torch.cuda.is_available():
+                    with contextlib.suppress(RuntimeError):
+                        setter(prev_env)
+
+
 def train(  # noqa: PLR0913
     cfg: Any,  # noqa: ANN401
     *,
@@ -882,27 +926,30 @@ def train(  # noqa: PLR0913
     from foldjet.design import dataloader as _dl  # noqa: PLC0415
     from foldjet.utils import seed as _seed  # noqa: PLC0415
 
-    _seed.seed_everything(seed, deterministic=False)
-    state: dict[str, Any] = {}
-    timer = step_timer(skip=timer_skip)
-    callbacks = [timer]
-    if engine or graph:
-        callbacks.append(
-            _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state, fast=fast)
-        )
-    task = instantiate(cfg)
-    trainer = dict(task.trainer or {})
-    trainer["callbacks"] = [*(trainer.get("callbacks") or []), *callbacks]
-    task.trainer = trainer
-    torch.cuda.reset_peak_memory_stats()
-    started = time.perf_counter()
-    with contextlib.ExitStack() as stack:
-        if fast:
-            stack.enter_context(_dl.deferred_lightning_logging())
-            stack.enter_context(_fast_boltz_norms())
-            stack.enter_context(_fast_training_loader(graph=graph))
-        task.run(cfg)
-    total = time.perf_counter() - started
+    with contextlib.ExitStack() as outer:
+        if graph:
+            outer.enter_context(_non_expandable_allocator())
+        _seed.seed_everything(seed, deterministic=False)
+        state: dict[str, Any] = {}
+        timer = step_timer(skip=timer_skip)
+        callbacks = [timer]
+        if engine or graph:
+            callbacks.append(
+                _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state, fast=fast)
+            )
+        task = instantiate(cfg)
+        trainer = dict(task.trainer or {})
+        trainer["callbacks"] = [*(trainer.get("callbacks") or []), *callbacks]
+        task.trainer = trainer
+        torch.cuda.reset_peak_memory_stats()
+        started = time.perf_counter()
+        with contextlib.ExitStack() as stack:
+            if fast:
+                stack.enter_context(_dl.deferred_lightning_logging())
+                stack.enter_context(_fast_boltz_norms())
+                stack.enter_context(_fast_training_loader(graph=graph))
+            task.run(cfg)
+        total = time.perf_counter() - started
     summary = timer.summary()
     runner = state.get("graph")
     summary.update(

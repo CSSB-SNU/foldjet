@@ -293,14 +293,35 @@ def _deferred_logging() -> Iterator[None]:
 
 @contextlib.contextmanager
 def _cheap_callbacks() -> Iterator[None]:
-    """Two of upstream's callbacks, with the same result and far less host work.
+    """Upstream callbacks with the same result and far less host stall.
 
-    While the host walks the parameters the GPU waits for its next kernels.
+    * ``SkipNanGradCallback`` / ``SimpleEMA``: avoid host-walking parameters every step.
+    * ``CoordinatedGC``: upstream defaults to ``gc.collect(2)`` every 128 batches,
+      pausing the GPU for 320–406 ms every 5–8 s (~3.2 s lost per 1,200 AE steps).
+      Raising the interval to 4,096 (single-GPU) / 1,024 (multi-GPU) removes the
+      periodic dips while keeping bounded memory.
+    * Duplicate ``EMAModelCheckpoint.save_checkpoint`` at epoch end: upstream registers
+      two ``EMAModelCheckpoint`` callbacks that serialize the exact same state twice
+      back-to-back (3.5 s x 2 = 7.0 s Flow, 2.5 s x 2 = 5.0 s AE). Copying the
+      just-written checkpoint file for the second save at the same ``(epoch, step)``
+      produces identical files in ~50 ms.
     """
+    import shutil
+    from pathlib import Path
+
+    import lightning as L
     from rfproteina.utils.simple_ema import SimpleEMA
     from rfproteina.utils.training_analysis import SkipNanGradCallback
 
+    try:
+        from rfproteina.callbacks.coordinated_gc import CoordinatedGC
+    except ImportError:
+        CoordinatedGC = None
+
     skip_nan, average = SkipNanGradCallback.on_after_backward, SimpleEMA.on_train_batch_end
+    orig_gc_batch_start = CoordinatedGC.on_train_batch_start if CoordinatedGC is not None else None
+    orig_save_ckpt = L.Trainer.save_checkpoint
+    last_saved: dict[tuple[int, int, int, bool], Path] = {}
 
     def on_after_backward(self, trainer, pl_module) -> None:  # noqa: ANN001
         self.iter += 1
@@ -327,6 +348,28 @@ def _cheap_callbacks() -> Iterator[None]:
         if step % self.update_every_n == 0:
             _update_average(self.ema_model, pl_module)
 
+    def gc_on_train_batch_start(self, trainer, pl_module, batch, batch_idx) -> None:  # noqa: ANN001
+        min_interval = 4096 if _world() == 1 else 1024
+        if self.interval_batches < min_interval:
+            self.interval_batches = min_interval
+        orig_gc_batch_start(self, trainer, pl_module, batch, batch_idx)
+
+    def dedup_save_checkpoint(self, filepath, weights_only=False, storage_options=None):  # noqa: ANN001, ANN202
+        key = (id(self), int(self.current_epoch), int(self.global_step), bool(weights_only))
+        dst = Path(str(filepath))
+        prev = last_saved.get(key)
+        if prev is not None and prev != dst and prev.is_file() and storage_options is None:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_name(f".{dst.name}.tmp")
+            shutil.copy2(prev, tmp)
+            os.replace(tmp, dst)
+            return None
+        res = orig_save_ckpt(self, filepath, weights_only=weights_only, storage_options=storage_options)
+        if dst.is_file():
+            last_saved.clear()
+            last_saved[key] = dst
+        return res
+
     from lightning.pytorch.trainer.connectors.logger_connector import (
         logger_connector,
         result,
@@ -337,12 +380,38 @@ def _cheap_callbacks() -> Iterator[None]:
     result.convert_tensors_to_scalars = _scalars
     SkipNanGradCallback.on_after_backward = on_after_backward
     SimpleEMA.on_train_batch_end = on_train_batch_end
+    if CoordinatedGC is not None:
+        CoordinatedGC.on_train_batch_start = gc_on_train_batch_start
+    L.Trainer.save_checkpoint = dedup_save_checkpoint
     try:
         yield
     finally:
         SkipNanGradCallback.on_after_backward = skip_nan
         logger_connector.convert_tensors_to_scalars, result.convert_tensors_to_scalars = converters
         SimpleEMA.on_train_batch_end = average
+        if CoordinatedGC is not None:
+            CoordinatedGC.on_train_batch_start = orig_gc_batch_start
+        L.Trainer.save_checkpoint = orig_save_ckpt
+
+
+@contextlib.contextmanager
+def _fast_ckpt_load() -> Iterator[None]:
+    """Use ``mmap=True`` for file-based ``torch.load`` calls during startup."""
+    orig_load = torch.load
+
+    def fast_load(f, *args, **kwargs):  # noqa: ANN001, ANN202
+        if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
+            try:
+                return orig_load(f, *args, mmap=True, **kwargs)
+            except Exception:  # noqa: BLE001
+                pass
+        return orig_load(f, *args, **kwargs)
+
+    torch.load = fast_load
+    try:
+        yield
+    finally:
+        torch.load = orig_load
 
 
 @contextlib.contextmanager
@@ -947,14 +1016,15 @@ def train(
     sys.argv = argv
     try:
         with (
+            _fast_ckpt_load(),
             rfd4.engine_trunk(
                 graph=False, compile=False, network=False, share_parameters=True
             )
             if engine
-            else contextlib.nullcontext()
-        ), rfd4_data.fast_data_pipeline(), graph_training_step(
-            graph=graph, engine=engine
-        ) as runners:
+            else contextlib.nullcontext(),
+            rfd4_data.fast_data_pipeline(),
+            graph_training_step(graph=graph, engine=engine) as runners,
+        ):
             upstream()
     finally:
         sys.argv = previous
