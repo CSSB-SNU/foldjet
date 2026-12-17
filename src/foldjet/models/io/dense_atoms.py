@@ -527,6 +527,24 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                 )
             )
 
+        constraint = getattr(
+            getattr(args.resolved_input, "spec", None), "distance_constraint", None
+        )
+        if constraint is not None:
+            # OpenDDE-v2's trained constraint embedder: its pair feature, resolved
+            # on the (bucketed) residue tokens of this example
+            if not model.spec.distance_constraint_channels:
+                message = (
+                    f"{args.model} has no distance-constraint embedder: remove "
+                    "distance_constraint from the input (only opendde-v2 reads it)"
+                )
+                raise ValueError(message)
+            from foldjet.data.features import distance_constraint
+
+            tensors["distance_constraint"] = distance_constraint.build(
+                tensors, constraint
+            ).to(runtime.device)
+
         from foldjet.models.io.images import input_images
 
         image_inputs = input_images(example, args.output.image_names, gap_id=31)

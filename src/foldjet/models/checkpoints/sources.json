@@ -264,7 +264,7 @@
       "converter": "opendde_v2",
       "files": [
         {
-          "name": "opendde_v2.pt",
+          "name": "checkpoints/v2/opendde_v2.pt",
           "url": "https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v2/opendde_v2.pt",
           "sha256": "7befb64c6007abc3c76bad105e9bb9ab44130eab937e82b85d4f65d4662fe492",
           "size": 2043703343,
@@ -272,7 +272,7 @@
           "revision": "e37b53cd1a703bb96a51daa48981126721768369"
         }
       ],
-      "checkpoint": "opendde_v2.pt",
+      "checkpoint": "checkpoints/v2/opendde_v2.pt",
       "reason": null,
       "aux": [],
       "terms": "OpenDDE-v2 weights (Aureka): OpenDDE-v2 Community License, not Apache-2.0 like the OpenDDE code and v1 weights. Research, internal use and drug development are free; running the model as an External Model Service for parties outside your organisation (API, website, hosted endpoint, commissioned/CRO model work, free or paid) needs prior notice to Aureka (interim authorisation) or a written agreement, and a hosting provider needs a signed agreement first; acceptable-use and biosecurity terms apply; voluntary publications of drug-discovery methods must acknowledge OpenDDE-v2. Text: https://github.com/aurekaresearch/OpenDDE/blob/main/LICENSE-OpenDDE-v2.md (copy as of upstream bc9ebfa: src/foldjet/models/checkpoints/provenance/opendde-v2/LICENSE-OpenDDE-v2.md). FoldJet downloads the weights from Aureka's Hugging Face repository to your machine and does not redistribute them."

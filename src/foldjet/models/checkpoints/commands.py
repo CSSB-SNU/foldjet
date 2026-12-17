@@ -51,7 +51,7 @@ def list_weights(*, as_json: bool) -> None:
 
 @weights.command("download")
 @click.argument("models", nargs=-1)
-@click.option("--all", "all_models", is_flag=True, help="Attempt all twelve models.")
+@click.option("--all", "all_models", is_flag=True, help="Attempt all fourteen models.")
 @click.option(
     "--all-public", is_flag=True, help="Select all automatically available releases."
 )

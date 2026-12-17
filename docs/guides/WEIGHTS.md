@@ -29,7 +29,7 @@ foldjet weights download --all-public              # every model that installs a
 foldjet weights download --all                     # every model, local-only ones included
 ```
 
-`--all` targets all 12 models; **11 install automatically from their public release**. Protenix2 is the exception: it is imported
+`--all` targets all 14 models; **13 install automatically from their public release**. Protenix2 is the exception: it is imported
 from local weights you are entitled to use. If any model fails, the command prints a per-model result at the end and exits with
 `1`; `--all` does not mean every model got installed.
 

@@ -255,7 +255,9 @@ def run_block_consuming(
     """
     first = None
     if isinstance(block, PairformerBlock) and not block.config.parallel:
-        first = getattr(block, "tri_multi", None) or getattr(block, "tri_multi_outgoing", None)
+        first = getattr(block, "tri_multi", None) or getattr(
+            block, "tri_multi_outgoing", None
+        )
     if (
         first is None
         or not pair.is_cuda
@@ -269,7 +271,11 @@ def run_block_consuming(
     pointer = storage.data_ptr()
 
     def release(_module: nn.Module, inputs: tuple, output: torch.Tensor) -> None:
-        if inputs and inputs[0].untyped_storage().data_ptr() == pointer and output.untyped_storage().data_ptr() != pointer:
+        if (
+            inputs
+            and inputs[0].untyped_storage().data_ptr() == pointer
+            and output.untyped_storage().data_ptr() != pointer
+        ):
             storage.resize_(0)
 
     handle = first.register_forward_hook(release)

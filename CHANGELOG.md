@@ -2,6 +2,21 @@
 
 Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features, MAJOR for breaking changes.
 
+## Unreleased
+
+- New models: **OpenDDE-v2** (`opendde-v2`: OpenDDE 2.0.0, 512 channels, with the distance-constraint embedder) and **Mol-1** (`mol1`:
+  Molence Bio, the Protenix v2 graph with a PairMixer trunk). Both work through every entry point (`foldjet fold`, `fold-batch`,
+  `foldjet weights`, the Python API) and are checked against their releases' own code ([validation](docs/validation/README.md)).
+  Weight terms: the OpenDDE-v2 weights are under the OpenDDE-v2 Community License (running the model as a service for third parties
+  needs notice to Aureka), Mol-1's weights terms are not stated by its authors ([LICENSES.md](docs/guides/LICENSES.md)). Both run on
+  foldjet-engine CUDA kernels on H100 with no Triton launches; this needs the kernels added after foldjet-engine 1.0.4 (until that
+  release is pinned, the missing shapes run on the engine's Triton / PyTorch fallbacks).
+- `engine.unsupported: pytorch`: a module the engine has no CUDA kernel for runs on PyTorch, skipping Triton (`fallback` stays the
+  default).
+- Mol-1 runs its trunk single-track Transitions on fp32 activations (one outlier channel makes bf16 rounding move the fold by up to
+  13 pLDDT).
+- Batch scheduling cost rows for `opendde-v2` and `mol1`.
+
 ## [0.2.1] - 2026-12-17
 
 The first release on PyPI (`pip install foldjet`). Runs on foldjet-engine 1.0.4. The package contains no model weights: each model's
