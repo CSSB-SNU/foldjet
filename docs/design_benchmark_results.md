@@ -6,7 +6,7 @@
 
 All structure generation (`Infer`) lengths `L = 256 / 384 / 512` are **total `target + binder` residue counts** under conditional binder design.
 All training (`Train`) speedups and GPU utilization exclude Python startup, model/ckpt loading, and epoch-end checkpoint saving: **Speedup** is steady-state per-step time (`ms/step` or `ms/microbatch`) after warmup/capture, **Train Whole Util** covers the full training loop (`step 0 ~ last_step`, including initial warmup/graph capture), and **Train Steady Util** covers post-warmup steady-state steps. (**Infer Whole Util** remains full E2E CLI execution.)
-MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 8 seqs` = 2,048 seqs/run for Sample).
+MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 256 seqs` = 65,536 seqs/run for Sample).
 
 | Model | Mode | GPU | L = 256 | L = 384 | L = 512 | Steady Util | Whole Util | Note |
 |---|---|---|---:|---:|---:|---:|---:|---|
@@ -20,10 +20,10 @@ MPNN rows are measured natively on **NVIDIA RTX A5000** (`N = 256 backbones × 8
 | **BoltzDesign1** | Infer | H100 | **2.3x** | OOM (80G) | OOM (80G) | **92.6%** | 91.9% | L=192: 1.06x fp32 / 2.34x bf16 (L=256 up OOM) |
 | **ef2inv** | Infer | H100 | **1.19x** | **2.59x** | **2.86x** | **97.1%** | 90.9% | trunk vs cueq; wall: 128.6 / 121.5 / 182.9 s |
 | **BindCraft** | Infer | H100 | **4.83x** | **5.65x** | **12.92x** | **94.8%** | 90.5% | vs JAX: 229.6→47.6 s (256), 373.5→66.2 s (384), 1294.3→100.2 s (512) |
-| **ProteinMPNN** | Sample | A5000 | **168.7x** | **130.2x** | **126.5x** | **99.1%** | 99.1% | N=256×8: 1.43 / 2.78 / 3.84 s; L=2048: **41.4x** (47.5 s, 100% util) |
+| **ProteinMPNN** | Sample | A5000 | **10.68x** | **15.18x** | **15.34x** | **99.8%** | **99.8%** | N=256×256: 40.1 / 61.3 / 82.3 s; L=2048: **36.6x** (479.5 s) |
 | **ProteinMPNN** | Score | A5000 | **22.1x** | **14.9x** | **12.4x** | — | — | 10k tok: 19.5 / 19.6 / 20.1 ms (5090: 13.2–19.7x) |
 | **ProteinMPNN** | Train | A5000 | **3.69x** | **3.73x** | **3.77x** | **100.0%** | — | steady step (10k tok): 70.9 / 71.2 / 73.5 ms |
-| **LigandMPNN** | Sample | A5000 | **103.5x** | **82.8x** | **77.6x** | **100.0%** | 100.0% | N=256×8: 1.61 / 3.04 / 4.33 s; L=2048: **27.4x** (49.5 s, 99.9% util) |
+| **LigandMPNN** | Sample | A5000 | **5.33x** | **5.32x** | **9.18x** | **99.5%** | **99.5%** | N=256×256: 37.0 / 56.6 / 75.8 s; L=2048: **22.8x** (470.0 s) |
 | **LigandMPNN** | Score | A5000 | **13.7x** | **13.4x** | **13.1x** | — | — | 3k tok: 16.4 / 16.3 / 16.3 ms (5090: 12.6–13.3x) |
 | **LigandMPNN** | Train | A5000 | **2.75x** | **2.76x** | **2.76x** | **100.0%** | — | steady step (3k tok): 71.1 / 71.4 / 71.8 ms |
 
