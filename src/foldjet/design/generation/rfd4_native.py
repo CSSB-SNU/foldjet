@@ -174,8 +174,23 @@ class NativeRFD4Backend:
         # Build native RFD4Trunk on foldjet-engine (H100 CUDA / 5090 Triton+CUDA)
         cap = torch.cuda.get_device_capability(device)
         backend, trimul_backend = ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
-        with torch.device(device), _skip_init():
-            trunk = RFD4Trunk(None, backend=backend, trimul_backend=trimul_backend)
+        def build() -> nn.Module:
+            return RFD4Trunk(None, backend=backend, trimul_backend=trimul_backend)
+
+        # A meta tensor holds no values, so the engine's initialisers (scipy truncated normals, ~1.5 s) draw nothing; the checkpoint
+        # then fills every parameter. A module with a buffer or a tensor attribute the checkpoint would not fill is built for real.
+        with torch.device("meta"):
+            trunk = build()
+        if any(True for _ in trunk.buffers()) or any(
+            isinstance(v, torch.Tensor) and v.is_meta
+            for m in trunk.modules()
+            for k, v in vars(m).items()
+            if k not in ("_parameters", "_buffers")
+        ):
+            with torch.device(device), _skip_init():
+                trunk = build()
+        else:
+            trunk = trunk.to_empty(device=device)
         sd = pending.result()
         reader.shutdown()
         trunk_sd = {
