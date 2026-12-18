@@ -120,3 +120,12 @@ def test_parsed_structure_cache_copies_on_read_and_evicts(tmp_path) -> None:
     assert calls == 2
     cache.get_or_parse(p1, "cfg", parse, list.copy)
     assert calls == 3
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="side-stream transfers need a card")
+@pytest.mark.parametrize("threaded", [False, True])
+def test_side_stream_prefetch_keeps_order_and_values(threaded: bool) -> None:
+    source = [{"x": torch.full((4,), float(i))} for i in range(9)]
+    pref = dl.SideStreamPrefetch(source, lambda b: {"x": b["x"].to("cuda")}, maxsize=2, threaded=threaded)
+    got = [float(b["x"][0]) for b in pref]
+    assert got == [float(i) for i in range(9)]

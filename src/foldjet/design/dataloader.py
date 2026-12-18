@@ -120,6 +120,10 @@ class SideStreamPrefetch:
     background thread). The main thread enqueues ``transfer_fn`` on a dedicated
     CUDA side stream one batch ahead, so H2D transfer overlaps with GPU kernels
     on the main stream and can never race with ``capture_graph()``.
+
+    ``threaded=True``: the side-stream transfers run on a second thread, so a batch's tens of pageable host-to-device
+    copies (each one a host wait) no longer take the launching thread's time; the batch is ready on the main stream by
+    an event as before. ``capture_graph`` captures per thread, so the copies may overlap a capture.
     """
 
     def __init__(
@@ -129,7 +133,9 @@ class SideStreamPrefetch:
         *,
         device: torch.device | None = None,
         maxsize: int = 2,
+        threaded: bool = False,
     ) -> None:
+        self._threaded = threaded
         self._source = source
         self._transfer_fn = transfer_fn
         self._device = device or torch.device("cuda", torch.cuda.current_device())
@@ -140,6 +146,58 @@ class SideStreamPrefetch:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
+
+    def _iter_threaded(self, cpu_ready, side, end, stop, producer) -> Iterator[Any]:  # noqa: ANN001
+        gpu_ready: _queue.Queue[Any] = _queue.Queue(maxsize=self._maxsize)
+
+        def move() -> None:
+            try:
+                with torch.cuda.device(self._device):
+                    while not stop.is_set():
+                        try:
+                            got = cpu_ready.get(timeout=0.1)
+                        except _queue.Empty:
+                            continue
+                        if got is end or isinstance(got, BaseException):
+                            gpu_ready.put(got)
+                            return
+                        with torch.cuda.stream(side):
+                            moved = self._transfer_fn(got)
+                            ev = torch.cuda.Event()
+                            ev.record(side)
+                        while not stop.is_set():
+                            try:
+                                gpu_ready.put((moved, ev), timeout=0.1)
+                                break
+                            except _queue.Full:
+                                continue
+            except BaseException as error:  # noqa: BLE001
+                gpu_ready.put(error)
+
+        mover = threading.Thread(target=move, daemon=True, name="foldjet-h2d")
+        mover.start()
+        try:
+            while True:
+                got = gpu_ready.get()
+                if got is end:
+                    return
+                if isinstance(got, BaseException):
+                    raise got
+                moved, ev = got
+                main = torch.cuda.current_stream(self._device)
+                main.wait_event(ev)
+                _record_stream_tree(moved, main)
+                yield moved
+        finally:
+            stop.set()
+            with contextlib.suppress(_queue.Empty):
+                while True:
+                    cpu_ready.get_nowait()
+            with contextlib.suppress(_queue.Empty):
+                while True:
+                    gpu_ready.get_nowait()
+            mover.join(timeout=5.0)
+            producer.join(timeout=5.0)
 
     def __iter__(self) -> Iterator[Any]:  # noqa: C901
         cpu_ready: _queue.Queue[Any] = _queue.Queue(maxsize=self._maxsize)
@@ -178,6 +236,10 @@ class SideStreamPrefetch:
                 ev = torch.cuda.Event()
                 ev.record(side)
             return moved, ev
+
+        if self._threaded:
+            yield from self._iter_threaded(cpu_ready, side, end, stop, thread)
+            return
 
         try:
             staged = pull_next_to_gpu()

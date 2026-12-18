@@ -1816,6 +1816,10 @@ def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iter
 
 
 @contextlib.contextmanager
+#: ``smooth_lddt_loss`` calls whose ground truth is compared across the rows of a structure before the engine loss is trusted with it
+CHECKED_CALLS = 8
+
+
 def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
     """Upstream's ``smooth_lddt_loss`` on the engine's ``SmoothLddtLoss`` kernels, for the duration.
 
@@ -1852,7 +1856,9 @@ def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
             and batch * multiplicity == rows
             and is_nucleotide.shape[0] == batch
         )
-        if same:
+        if same and calls["upstream"] + calls["engine"] < CHECKED_CALLS:
+            # upstream repeats one ground truth per structure (``repeat_interleave`` in ``compute_loss``); read back to confirm on
+            # the first calls only, a per-call ``torch.equal`` is a host wait that drains the launch queue
             gt = true_coords.view(batch, multiplicity, atoms, 3)
             same = bool(torch.equal(gt, gt[:, :1].expand_as(gt)))
         if not same:
