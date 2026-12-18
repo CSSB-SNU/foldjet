@@ -110,3 +110,23 @@ Row: BoltzGen Infer, 1g13prot, `--num_designs 8 --diffusion_batch_size 10 --step
 * **What would be needed for 95 %:** overlapping the next step's host work with the card's work of the previous one needs the GIL-free parts split into processes (model construction cannot be shipped to a
   process), or one persistent process with all stage models built before the first sampler and the fold/refold steps merged into one prediction loop (they read the same inverse-folded designs and write to
   different directories). Not done.
+
+### BoltzGen Infer: where the 95 % goes (2026-12-19, analysis of `prof_93857`; no code change, nothing merged for speed)
+
+Main-thread inclusive seconds per step (`tools/design_measure/incl.py` over the 50 ms stack samples of `prof_93857/r1`, N=8, same run as the util trace):
+
+* **design 10.7 s, card busy about 3.4 s.** `diffusion._sample_fast_graph` 3.0 s (graph replays 2.65 s), `Boltz.load_from_checkpoint` 1.2 s (`torch.load` 1.0 s, `kaiming_uniform_` init 0.3 s that the
+  checkpoint then overwrites), writer wait in `on_predict_epoch_end` 1.7 s, first-call kernel set-up (`custom_ops.backend_impl` / `_compile.run`) 1.4 s, the rest data and Lightning.
+* **inverse_folding 2.5 s:** 1.3 s waiting for the first batch of the loader, 0.7 s writer wait.
+* **folding 17.8 s:** the confidence pairformer runs eagerly (`pairformer.forward` 6.7 s, `confidence._forward_impl` 2.4 s), so the main thread launches kernels and the card follows it (71 %); sampler 3.3 s.
+* **design_folding 10.2 s:** eager pairformer 4.1 s, writer pipe wait 1.2 s, first-call set-up 0.8 s.
+* **Imports before the first step:** `-X importtime` (`bgi2_imp_93938`) 5.2 s: `boltzgen.task.predict.predict` 2.9 s (of it `pytorch_lightning` 2.3 s, through torchmetrics `text.bert`, which pulls in `transformers`
+  0.96 s), `boltzgen.cli` 1.2 s, `foldjet.design.generation` 1.0 s (torch 0.95 s). Stubbing the `transformers` debugger / flex-attention / loss modules with `lean_imports.stubbed(ef2inv._STUBS)` (4 repeats each,
+  `bgi2_imp2_93941`): 5.92/5.35/5.36/5.20 s without, 5.51/5.34/5.32/5.37 s with; `torch._dynamo` is imported by something else anyway. No gain, not adopted.
+
+Arithmetic of the steady window (39.6 s, 64 % = 25.6 s busy): the host-only stretches (design front and writer tail 7.3 s idle, inverse_folding 2.4 s, the folding and design_folding fronts 4-5 s, the
+eager-pairformer launch gaps) make up the 14 s between 64 % and 95 %. The two thread variants measured before (model pre-build, GPU staging of the checkpoints) lose to the GIL; a second *process* that
+imports, builds, moves and connects the folding model while the first runs design and inverse_folding would hide at most the folding front (build 1.2 s + weights 0.7 s + connect 0.5 s of the 4.6 s), because the
+packed weights and captured graphs are dropped by `_invalidate_inference_caches` when a model is reused and the graphs depend on the real inputs. That is about 2-3 s of 50 s (steady 64 -> about
+68 %, an estimate, not measured) for splitting the pipeline over two processes with a hand-off; it was not built. 95 % needs the eager confidence pairformer on a CUDA graph, the design step's front
+(checkpoint read, init, first-call set-up) and the writer tails gone, none of which is a startup-overlap problem.
