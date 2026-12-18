@@ -178,7 +178,7 @@ def _flush_group_logs(model, *, on_epoch_end: bool = False) -> None:  # noqa: AN
             for key, value in scalars.items():
                 model.log(
                     f"train_by_token_type/{name}/{key}",
-                    value,
+                    torch.tensor(value),  # on the host: a float becomes a tensor on the card by a blocking copy that waits for the step
                     on_step=not on_epoch_end,
                     on_epoch=on_epoch_end,
                     sync_dist=False,
@@ -248,8 +248,11 @@ def _log_scalars(
         sync_dist=False,
     )
     model.log("kl_weight", kl_weight, on_step=True, on_epoch=False, sync_dist=False)
-    model.log("scaling/nsamples_processed", model.nsamples_processed * 1.0, on_step=True, on_epoch=False, batch_size=1, sync_dist=False)
-    model.log_nparams()
+    # host tensors, not floats: Lightning makes a card tensor of a float by a copy that waits for the step's graphs (each of these
+    # waits was followed by milliseconds of Python before the next step could start); a host tensor stays on the host
+    model.log("scaling/nsamples_processed", torch.tensor(model.nsamples_processed * 1.0), on_step=True, on_epoch=False, batch_size=1, sync_dist=False)
+    for name, count in (("scaling/nparams_enc", model.nparams_enc), ("scaling/nparams_dec", model.nparams_dec)):  # upstream's log_nparams
+        model.log(name, torch.tensor(count * 1.0), on_step=True, on_epoch=False, prog_bar=False, logger=True, batch_size=1, sync_dist=False)
 
 
 def _log_epoch_sums(model) -> None:  # noqa: ANN001
