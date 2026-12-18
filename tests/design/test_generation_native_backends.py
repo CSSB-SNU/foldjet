@@ -28,7 +28,7 @@ def _families() -> list[tuple[str, str]]:
                 targets = [node.target]
             for target in targets:
                 value = getattr(node, "value", None)
-                if target.id == "checkpoint_family" and isinstance(value, ast.Constant):
+                if target.id == "checkpoint_family" and isinstance(value, ast.Constant) and value.value:
                     found.append((path.name, value.value))
         # also any literal first argument of load_checkpoint(...)
         for node in ast.walk(ast.parse(path.read_text())):
