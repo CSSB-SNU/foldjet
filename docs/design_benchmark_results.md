@@ -80,3 +80,33 @@ Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`
 * **RFD4 Infer** (`rfx_93642`, engine branch `w-util` dddfb259d, not merged): the nvcc host-compiler probe (1.7-2.8 s, `ops.ext > expand_flags`) is cached on disk:
   12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %.
 * **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the measurement harness of this pass failed (rc=1, test dataset path), so no number.
+
+## BoltzGen Infer: resident models (2026-12-19, H100 node01, N=8, `tools/design_measure/`; logs `$HOME/fj-w-bgi-logs/`)
+
+Row: BoltzGen Infer, 1g13prot, `--num_designs 8 --diffusion_batch_size 10 --steps design inverse_folding folding design_folding analysis`, CUDA graph, nvidia-smi 100 ms.
+
+* **Fix first:** the design head (`b590354`) raised `NameError: os` at every checkpoint load (`fast_load` in `core.py`, introduced with the staged-checkpoint opt-in), so no BoltzGen command ran
+  (`prof_93806/r1.log`). `import os` restored.
+* **Change:** `resident_models` (`FOLDJET_OFF=residentmodels` leaves it): Lightning's `Strategy.teardown` no longer moves the module to the host and `model_to_device` skips a module that is
+  already on the card. Upstream's `Boltz._apply` clears the packed weights and captured graphs on every such move, so the refold had re-packed what the fold had just built.
+* **Result, same job, 5 alternating repeats (`ab_93904`; before = design head + the `os` fix, after = + `resident_models`; no repeat dropped, cold runs included), median (min-max):**
+
+| | before | after | upstream (`up_93905`, 3 repeats, same node, other GPU) |
+|---|---|---|---|
+| wall, whole command | 55.0 s (53.0-58.3) | 50.4 s (49.2-51.4) | 83.5 s (79.4-85.4); after in that job 51.0 s (50.9-52.4) = 1.64x |
+| steady-window util | 57.8 % | 64.2 % | 44.7 % |
+| whole-command util | 39.6 % | 42.7 % | 31.0 % |
+
+  Per step (`ab_93904` r3, before -> after): design 14.0 -> 10.8 s, inverse_folding 4.6 -> 2.5 s, folding 19.6 -> 17.7 s (util 64 -> 71 %), design_folding 10.4 -> 8.7 s (51 -> 58 %).
+  `diff -rq` of the two output trees (metrics files excluded) is empty (`ab_93891`, `ab_93904`).
+* **Still far from 95 %.** Inside folding and design_folding the card is 93-96 % busy once running (`bgi_93601` 1 s bins); what is left is per-step host work with the card idle (`tools/design_measure/gaps.py`
+  over `prof_93814`): the design step's writer wait (1.5-1.9 s, one batch of ten written by one process), inverse_folding (2.5 s: dataloader first batch 0.9 s, MPNN move + graph capture, writer wait 0.6 s),
+  folding head (model build 1.2 s CPU for 5,880 modules + weights to the card 0.7 s + engine connect 0.5 s + first-call weight packing and graph capture about 2 s), design_folding head (~2 s of re-packing in the
+  first forward), and the tail of every step.
+* **Measured and dropped (all in `fj-w-bgi-logs`, no net gain):** (a) building the folding model on a thread during the design sampler, 3 repeats: folding 17.8 -> 15.6-15.9 s but design 10.4 -> 11.5-12 s
+  (`ab_93842`, `ab_93856`); the same thread started when the design step waits for its writers: design 13 s, wall 49.1-51.1 s against 48.9-50.9 s without it (`ab_93871`). The thread holds the GIL; the main thread
+  is not as idle as it looks. (b) Skipping `Predict.run`'s own `_invalidate_inference_caches` for resident models: design_folding 8.2-9.1 s, the same as without (`ab_93871` OLD arm). (c) `FoldingWriter` in the
+  background writer processes: wall 50.7-52.3 s against 48-50 s (`ab_93891`). (d) `Boltz.load_from_checkpoint` of the confidence checkpoint is 1.2 s on the host (`bgi_bprof_93888`), so a faster construction is worth at most that.
+* **What would be needed for 95 %:** overlapping the next step's host work with the card's work of the previous one needs the GIL-free parts split into processes (model construction cannot be shipped to a
+  process), or one persistent process with all stage models built before the first sampler and the fold/refold steps merged into one prediction loop (they read the same inverse-folded designs and write to
+  different directories). Not done.
