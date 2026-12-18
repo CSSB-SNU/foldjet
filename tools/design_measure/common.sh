@@ -9,5 +9,5 @@ meas() {
   local rc=$?
   local t1=$(date +%s.%N)
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
-  echo "MEAS $name rc=$rc wall=$(echo "$t1 - $t0" | bc) t0=$t0 t1=$t1 $($PY $UTIL $MD/$name.smi.csv $t0 $t1)"
+  echo "MEAS $name rc=$rc t0=$t0 t1=$t1 $($PY $UTIL $MD/$name.smi.csv $t0 $t1)"
 }
