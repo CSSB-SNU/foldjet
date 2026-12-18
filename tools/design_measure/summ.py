@@ -1,3 +1,4 @@
+# ruff: noqa: T201, D103
 """Summarise ``MEAS`` lines: per arm (``ARM_rK``), drop the cold and the 2nd run, median and spread.
 
 usage: summ.py JOBLOG [ARM ...]

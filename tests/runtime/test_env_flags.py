@@ -171,7 +171,7 @@ def test_env_overrides_parse_typed_values():
             "FOLDJET_BOLTZGEN_SINGLE": "bf16",
             "FOLDJET_OFF": "sampler, overlap",
             "FOLDJET_ON": "diffusion",
-            "FOLDJET_EXAMPLE_CACHE": "/tmp/x",
+            "FOLDJET_EXAMPLE_CACHE": "/cache/x",
             "FOLDJET_WRITERS": "5",
             "FOLDJET_PX_PAD": "off",
             "FOLDJET_RUNS": "",
@@ -191,7 +191,7 @@ def test_env_overrides_parse_typed_values():
 
 def test_load_config_applies_env_over_toml(tmp_path, monkeypatch):
     toml_file = tmp_path / "c.toml"
-    toml_file.write_text('[design.boltzgen]\nwriters = 5\n', encoding="utf-8")
+    toml_file.write_text("[design.boltzgen]\nwriters = 5\n", encoding="utf-8")
     monkeypatch.setenv("FOLDJET_WRITERS", "7")
     monkeypatch.setenv("FOLDJET_NATIVE_IO", "0")
     monkeypatch.setenv("FOLDJET_OFF", "sampler,overlap")
@@ -250,5 +250,7 @@ def test_boltzgen_single_bf16_switches_the_inference_pair_and_single_dtype(monke
         with config.scoped_config({"design.boltzgen.single_precision": "bf16"}):
             assert core._fp32_tracks(stack, torch.bfloat16) is False
             optout = core._prepare(stack, pair, residue, single)
-    assert default.pair.dtype == torch.float32 and default.single.dtype == torch.float32
-    assert optout.pair.dtype == torch.bfloat16 and optout.single.dtype == torch.bfloat16
+    assert default.pair.dtype == torch.float32
+    assert default.single.dtype == torch.float32
+    assert optout.pair.dtype == torch.bfloat16
+    assert optout.single.dtype == torch.bfloat16
