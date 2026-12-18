@@ -185,13 +185,12 @@ def select_pair(
     The pair is the two protein chains with the most atom contacts (< 5 A); the binder is the chain with fewer residues
     cut to a window of at most ``BINDER_LENGTHS[1]`` residues around its contacts.
     """
-    from foldjet.structure.atomarray import AtomArray
     from foldjet.structure.aw_metrics import filter_amino_acids
     from foldjet.structure.geom import CellList
     from foldjet.structure.io import read_cif
     from foldjet.utils import seed as seeds
 
-    array = AtomArray.from_table(read_cif(cif, model=1, use_author_fields=False))
+    array = read_cif(cif, model=1, use_author_fields=False)  # native AtomTable: the columns used below
     array = array[~array.hetero & filter_amino_acids(array)]
     chains = {str(c): array[array.chain_id == c] for c in np.unique(array.chain_id)}
     best = None
