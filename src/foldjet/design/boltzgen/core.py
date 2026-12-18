@@ -3682,7 +3682,8 @@ def resident_models() -> Iterator[None]:
 
     def kept_teardown(self) -> None:  # noqa: ANN001
         module = self.lightning_module
-        if module is None or not torch.cuda.is_available() or any(p.device.type != "cuda" for p in module.parameters()):
+        on_card = module is not None and all(p.device.type == "cuda" for p in module.parameters())
+        if not on_card:
             teardown(self)
             return
         strategy._optimizers_to_device(self.optimizers, torch.device("cpu"))  # noqa: SLF001
