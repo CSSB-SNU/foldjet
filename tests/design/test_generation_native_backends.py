@@ -57,7 +57,7 @@ def test_the_guard_rejects_an_unknown_family():
         models.entry("protenix")
 
 
-@pytest@pytest.mark.parametrize("model", ["pxdesign", "boltzgen"])
+@pytest.mark.parametrize("model", ["pxdesign", "boltzgen"])
 def test_af3_family_backends_resolve_their_family_and_name_missing_weights(model, tmp_path):
     torch = pytest.importorskip("torch")
     from foldjet import models
