@@ -338,15 +338,38 @@ def run_native_generation(
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=2, thread_name_prefix="foldjet-cif"
     ) as writer:
-        for bucket_len, design_idx, binder_len in plan:
-            seed_all(sample_seed(task.seed, design_idx))
-            design = backend.sample_one(
-                task,
-                design_idx=design_idx,
-                binder_len=binder_len,
-                bucket_len=bucket_len,
-                device=dev,
-            )
-            out_path = task.out_dir / f"{design.design_id}.cif"
-            written.append(writer.submit(write_design_cif, design, out_path))
+        if hasattr(backend, "sample_batch"):
+            # Group identical (bucket_len, binder_len) into batched GPU diffusion chunks
+            from collections import defaultdict  # noqa: PLC0415
+
+            groups: dict[tuple[int, int], list[int]] = defaultdict(list)
+            for bucket_len, design_idx, binder_len in plan:
+                groups[(bucket_len, binder_len)].append(design_idx)
+            chunk_size = int(task.extra.get("batch_size", 16))
+            for (bucket_len, binder_len), idxs in groups.items():
+                for start in range(0, len(idxs), chunk_size):
+                    sub = idxs[start : start + chunk_size]
+                    seed_all(sample_seed(task.seed, sub[0]))
+                    designs = backend.sample_batch(
+                        task,
+                        design_indices=sub,
+                        binder_len=binder_len,
+                        bucket_len=bucket_len,
+                        device=dev,
+                    )
+                    for design in designs:
+                        out_path = task.out_dir / f"{design.design_id}.cif"
+                        written.append(writer.submit(write_design_cif, design, out_path))
+        else:
+            for bucket_len, design_idx, binder_len in plan:
+                seed_all(sample_seed(task.seed, design_idx))
+                design = backend.sample_one(
+                    task,
+                    design_idx=design_idx,
+                    binder_len=binder_len,
+                    bucket_len=bucket_len,
+                    device=dev,
+                )
+                out_path = task.out_dir / f"{design.design_id}.cif"
+                written.append(writer.submit(write_design_cif, design, out_path))
         return [fut.result() for fut in written]

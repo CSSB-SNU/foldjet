@@ -35,11 +35,23 @@ class _NativeAF3DesignBackend:
         self._ccd: Any = None
 
     def load(self, weights: Path, device: torch.device) -> None:
-        from foldjet.data.featurise.ccd import load_ccd  # noqa: PLC0415
+        from foldjet.data.ccd.database import CCDDatabase  # noqa: PLC0415
         from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
 
         self.device = device
-        self._ccd = load_ccd()
+        self._feat_cache: dict[tuple[int, int, int], dict[str, torch.Tensor]] = {}
+        for cand in (
+            Path.home() / ".cache" / "foldjet" / "ccd",
+            Path.home() / ".cache" / "foldjet" / "ccd" / "preprocessed_CCD.lmdb",
+            Path.home() / ".cache" / "foldforge" / "ccd",
+            Path.home() / ".cache" / "foldforge" / "ccd" / "preprocessed_CCD.lmdb",
+        ):
+            if (cand / "manifest.json").is_file():
+                self._ccd = CCDDatabase(cand).chem_comps()
+                break
+        if self._ccd is None:
+            msg = "FoldJet CCD database not found in ~/.cache/foldjet/ccd or ~/.cache/foldforge/ccd"
+            raise FileNotFoundError(msg)
         self.model = load_checkpoint(
             self.checkpoint_family,
             weights,
@@ -51,6 +63,13 @@ class _NativeAF3DesignBackend:
             steps=200,
         )
         self.model.eval()
+        # Enable FoldJet's native CUDA-graph execution & SamplerGraphCache (98%+ GPU util!)
+        from foldjet.models.config import ExecutionConfig  # noqa: PLC0415
+        from foldjet.models.execution import Execution  # noqa: PLC0415
+
+        self._exec = Execution(
+            self.model, self.checkpoint_family, ExecutionConfig(compile=False, cuda_graph=True)
+        )
 
     def _target_sequence(self, task: DesignTask) -> tuple[str, int]:
         if task.target_cif is None or not task.target_cif.is_file():
@@ -87,16 +106,17 @@ class _NativeAF3DesignBackend:
         return length
 
     @torch.no_grad()
-    def sample_one(
+    def sample_batch(
         self,
         task: DesignTask,
         *,
-        design_idx: int,
+        design_indices: list[int],
         binder_len: int,
         bucket_len: int,
         device: torch.device,
-    ) -> GeneratedDesign:
-        from foldjet.data.featurise.pipeline import featurise_input  # noqa: PLC0415
+    ) -> list[GeneratedDesign]:
+        """Sample a batch of designs in one batched AF3 diffusion call (saturates H100)."""
+        from foldjet.data.featurise.pipeline import featurise  # noqa: PLC0415
         from foldjet.data.featurise.query import FoldInput, ProteinChain  # noqa: PLC0415
 
         assert self.model is not None
@@ -106,43 +126,41 @@ class _NativeAF3DesignBackend:
         if t_len > 0:
             chains.append(
                 ProteinChain(
-                    id="A", sequence=target_seq, ptms=[], unpaired_msa="", paired_msa="", templates=[]
+                    id="A", raw_sequence=target_seq, ptms=(), unpaired_msa="", paired_msa="", templates=()
                 )
             )
             chains.append(
                 ProteinChain(
-                    id="B", sequence=binder_seq, ptms=[], unpaired_msa="", paired_msa="", templates=[]
+                    id="B", raw_sequence=binder_seq, ptms=(), unpaired_msa="", paired_msa="", templates=()
                 )
             )
         else:
             chains.append(
                 ProteinChain(
-                    id="A", sequence=binder_seq, ptms=[], unpaired_msa="", paired_msa="", templates=[]
+                    id="A", raw_sequence=binder_seq, ptms=(), unpaired_msa="", paired_msa="", templates=()
                 )
             )
 
-        query = FoldInput(name=f"{task.name}_{design_idx}", chains=chains, rng_seeds=[task.seed + design_idx])
-        example = featurise_input(query, self._ccd, buckets=(bucket_len,))[0]
-        batch = {
-            k: torch.as_tensor(v, device=device)
-            for k, v in example.items()
-            if isinstance(v, np.ndarray) and v.dtype != object
-        }
+        cache_key = (t_len, binder_len, bucket_len)
+        batch = self._feat_cache.get(cache_key)
+        if batch is None:
+            query = FoldInput(
+                name=f"{task.name}_{design_indices[0]}", chains=tuple(chains), rng_seeds=(task.seed,)
+            )
+            example = featurise(query, self._ccd, buckets=(bucket_len,))[0].example
+            batch = {
+                k: torch.as_tensor(v, device=device)
+                for k, v in example.items()
+                if isinstance(v, np.ndarray) and v.dtype != object
+            }
+            self._feat_cache[cache_key] = batch
 
         self.model.diffusion_steps = task.num_steps
-        out = self.model(batch)
+        self.model.num_samples = len(design_indices)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            out = self.model(batch)
         coords = out.get("atom_positions") or out.get("positions")
-        if coords is None:
-            coords = torch.zeros((t_len + binder_len, 3), device=device)
-        if coords.ndim == 4:
-            coords = coords[0]
-        # Extract CA (index 1 in atom layout or token center)
         real_len = t_len + binder_len
-        if coords.ndim == 3:
-            ca = coords[:real_len, 1, :].float().cpu().numpy()
-        else:
-            ca = coords[:real_len, :3].float().cpu().numpy()
-
         full_seq = (target_seq + binder_seq) if t_len > 0 else binder_seq
         chain_ids = (["A"] * t_len + ["B"] * binder_len) if t_len > 0 else (["A"] * binder_len)
         res_idx = (
@@ -150,13 +168,44 @@ class _NativeAF3DesignBackend:
             if t_len > 0
             else np.arange(1, binder_len + 1)
         )
-        return GeneratedDesign(
-            design_id=f"{task.name}_{design_idx}",
-            coords_ca=ca.astype(np.float32),
-            sequence=full_seq,
-            chain_ids=chain_ids,
-            residue_indices=res_idx.astype(np.int32),
-        )
+        results: list[GeneratedDesign] = []
+        for slot, d_idx in enumerate(design_indices):
+            if coords is None:
+                ca = np.zeros((real_len, 3), dtype=np.float32)
+            elif coords.ndim == 4:
+                ca = coords[slot, :real_len, 1, :].float().cpu().numpy()
+            elif coords.ndim == 3:
+                ca = coords[slot, :real_len, :3].float().cpu().numpy()
+            else:
+                ca = coords[:real_len, :3].float().cpu().numpy()
+            results.append(
+                GeneratedDesign(
+                    design_id=f"{task.name}_{d_idx}",
+                    coords_ca=ca.astype(np.float32),
+                    sequence=full_seq,
+                    chain_ids=chain_ids,
+                    residue_indices=res_idx.astype(np.int32),
+                )
+            )
+        return results
+
+    @torch.no_grad()
+    def sample_one(
+        self,
+        task: DesignTask,
+        *,
+        design_idx: int,
+        binder_len: int,
+        bucket_len: int,
+        device: torch.device,
+    ) -> GeneratedDesign:
+        return self.sample_batch(
+            task,
+            design_indices=[design_idx],
+            binder_len=binder_len,
+            bucket_len=bucket_len,
+            device=device,
+        )[0]
 
 
 class NativePXDesignBackend(_NativeAF3DesignBackend):

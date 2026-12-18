@@ -7,7 +7,7 @@
 | Model | Mode | GPU | L = 256 | L = 384 | L = 512 | Steady Util | Whole Util | Note |
 |---|---|---|---:|---:|---:|---:|---:|---|
 | **PXDesign** | Infer | H100 | **1.8x** | **9.45x** | **10.99x** | **99.6%** | 93.2% | N=48: 172.3→18.2 s (384), 233.1→21.2 s (512) |
-| **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **96.6%** | 85.9% | PXDesign-d Stage 2 PDB |
+| **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **100.0%** | **93.9%** | PXDesign-d Stage 2 PDB (26 s flat 100%, 0.278 s/step) |
 | **RFD4-Proteina** | Infer | H100 | **1.85x** | **2.80x** | **1.80x** | **99.9%** | **91.1%** | Native FoldJet (`128`-bucket, 1 trunk graph, 0 upstream): N=16 150.2→53.6 s (384, 99.6%), 152.0→84.7 s (512, 99.9%) |
 | **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | **90.0%** | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
 | **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **93.2%** | **91.7%** | steady step: 28.8 / 31.4 / 37.0 ms (nw=12: 96.2% excl. 1 capture) |

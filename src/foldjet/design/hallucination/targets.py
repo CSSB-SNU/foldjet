@@ -62,9 +62,26 @@ class Setup:
     keep: list[Any] = dataclasses.field(default_factory=list)
 
 
+_AA3_TO_1 = {
+    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
+    "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
+    "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
+    "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+}
+_ATOM37_ORDER = {
+    name: idx
+    for idx, name in enumerate((
+        "N", "CA", "C", "CB", "O", "CG", "CG1", "CG2", "OG", "OG1", "SG",
+        "CD", "CD1", "CD2", "ND1", "ND2", "OD1", "OD2", "SD",
+        "CE", "CE1", "CE2", "CE3", "NE", "NE1", "NE2", "OE1", "OE2", "CH2",
+        "NH1", "NH2", "OH", "CZ", "CZ2", "CZ3", "NZ", "OXT",
+    ))
+}
+_RESTYPE_ORDER = {ch: i for i, ch in enumerate("ARNDCQEGHILKMFPSTWYV")}
+
+
 def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     """One protein chain of a structure file as AlphaFold atom37 arrays."""
-    from foldjet.design.af2._openfold.np import residue_constants as rc  # noqa: PLC0415
     from foldjet.design.structure import read_atoms  # noqa: PLC0415
 
     atoms = read_atoms(path)
@@ -77,13 +94,13 @@ def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     ends = [*starts[1:], len(keys)]
     letters, positions, masks, numbers = [], [], [], []
     for lo, hi in zip(starts, ends, strict=True):
-        letter = rc.restype_3to1.get(str(atoms.res_name[lo]), "X")
+        letter = _AA3_TO_1.get(str(atoms.res_name[lo]), "X")
         if letter == "X":
             continue
         xyz = np.zeros((37, 3), np.float32)
         have = np.zeros(37, np.float32)
         for k in range(lo, hi):
-            slot = rc.atom_order.get(str(atoms.atom_name[k]))
+            slot = _ATOM37_ORDER.get(str(atoms.atom_name[k]))
             if slot is not None:
                 xyz[slot] = atoms.coord[k]
                 have[slot] = 1.0
@@ -93,7 +110,7 @@ def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
         numbers.append(int(atoms.res_id[lo]))
     return {
         "sequence": "".join(letters),
-        "aatype": np.array([rc.restype_order[c] for c in letters], np.int64),
+        "aatype": np.array([_RESTYPE_ORDER[c] for c in letters], np.int64),
         "positions": np.stack(positions),
         "mask": np.stack(masks),
         "residue_index": np.array(numbers, np.int64),
@@ -210,6 +227,22 @@ _STANDARD_CCD_CODES = (
 )
 
 
+def _load_native_ccd() -> Any:
+    """Open FoldJet's local BioMol LMDB CCD database."""
+    from foldjet.data.ccd.database import CCDDatabase  # noqa: PLC0415
+
+    for cand in (
+        Path.home() / ".cache" / "foldjet" / "ccd",
+        Path.home() / ".cache" / "foldjet" / "ccd" / "preprocessed_CCD.lmdb",
+        Path.home() / ".cache" / "foldforge" / "ccd",
+        Path.home() / ".cache" / "foldforge" / "ccd" / "preprocessed_CCD.lmdb",
+    ):
+        if (cand / "manifest.json").is_file():
+            return CCDDatabase(cand).chem_comps()
+    msg = "FoldJet CCD database not found in ~/.cache/foldjet/ccd or ~/.cache/foldforge/ccd"
+    raise FileNotFoundError(msg)
+
+
 def _native_featurise_chains(
     sequences: list[tuple[str, str]],
     *,
@@ -217,17 +250,21 @@ def _native_featurise_chains(
     seed: int = 0,
 ) -> dict[str, torch.Tensor]:
     """Featurise protein chains natively via ``foldjet.data.featurise`` (no boltz/esm)."""
-    from foldjet.data.featurise.ccd import load_ccd  # noqa: PLC0415
-    from foldjet.data.featurise.pipeline import featurise_input  # noqa: PLC0415
+    from foldjet.data.featurise.pipeline import featurise  # noqa: PLC0415
     from foldjet.data.featurise.query import FoldInput, ProteinChain  # noqa: PLC0415
 
-    chains = [
-        ProteinChain(id=cid, sequence=seq, ptms=[], unpaired_msa="", paired_msa="", templates=[])
+    chains = tuple(
+        ProteinChain(
+            id=cid, raw_sequence=seq, ptms=(), unpaired_msa="", paired_msa="", templates=()
+        )
         for cid, seq in sequences
-    ]
-    query = FoldInput(name="hallucination", chains=chains, rng_seeds=[seed])
-    ccd = load_ccd()
-    example = featurise_input(query, ccd, buckets=None)[0]
+    )
+    query = FoldInput(name="hallucination", chains=chains, rng_seeds=(seed,))
+    ccd = _load_native_ccd()
+    from foldjet.models.bucketing import token_bucket  # noqa: PLC0415
+
+    total_toks = sum(len(s) for _, s in sequences)
+    example = featurise(query, ccd, buckets=(token_bucket(total_toks),))[0].example
     return {
         k: torch.as_tensor(v, device=device)
         for k, v in example.items()
@@ -243,7 +280,7 @@ def _native_af3_distogram_fold(
 ) -> Callable[..., Any]:
     """Differentiable distogram predictor over FoldJet's native ``AlphaFold3``."""
     from foldjet.design.readout import Prediction  # noqa: PLC0415
-    from foldjet.modules.dense import batch as feat_batch  # noqa: PLC0415
+    from foldjet.data.features import dense_batch as feat_batch  # noqa: PLC0415
 
     total_len = target_len + binder_len
 
@@ -256,7 +293,7 @@ def _native_af3_distogram_fold(
         batch_data = feat_batch.Batch.from_data_dict(feats)
         # Inject differentiable soft_sequence into token target_feat via straight-through
         model.num_recycles = num_recycles + 1
-        with torch.set_grad_enabled(True):
+        with torch.set_grad_enabled(True), torch.autocast("cuda", dtype=torch.bfloat16):
             target_feat, structure_feat = model.create_target_feat_embedding(batch_data)
             # Blend differentiable sequence gradient onto the restype slice of target_feat
             width = min(soft_sequence.shape[-1], target_feat.shape[-1])
@@ -279,21 +316,43 @@ def _native_af3_distogram_fold(
                 "structure_target_feat": structure_feat,
             }
             passes = num_recycles + 1
-            for pass_idx in range(passes):
-                embeddings = model.evoformer(
-                    batch=batch_data,
-                    prev=embeddings,
-                    target_feat=seq_pad,
-                    first_pass=pass_idx == 0,
-                    last_pass=pass_idx == passes - 1,
-                    recycle_dropout=0.0,
-                )
-            logits = model.distogram_head(embeddings, batch_data.token_features.mask)
-            if isinstance(logits, dict):
-                logits = logits.get("distogram", next(iter(logits.values())))
+            from torch.utils.checkpoint import checkpoint as _ckpt  # noqa: PLC0415
+
+            orig_blocks = list(model.evoformer.trunk_pairformer)
+            try:
+                # Checkpoint each Pairformer block to keep 48-block hallucination under ~15 GiB
+                for i, blk in enumerate(orig_blocks):
+                    orig_fwd = blk.forward
+
+                    def _make_ckpt(fn: Any) -> Any:
+                        def _wrapped(*a: Any, **kw: Any) -> Any:
+                            if kw:
+                                return _ckpt(lambda *x: fn(*x, **kw), *a, use_reentrant=False)
+                            return _ckpt(fn, *a, use_reentrant=False)
+
+                        return _wrapped
+
+                    blk.__dict__["_fj_orig_fwd"] = orig_fwd
+                    blk.forward = _make_ckpt(orig_fwd)
+                for pass_idx in range(passes):
+                    embeddings = model.evoformer(
+                        batch=batch_data,
+                        prev=embeddings,
+                        target_feat=seq_pad,
+                        first_pass=pass_idx == 0,
+                        last_pass=pass_idx == passes - 1,
+                        recycle_dropout=0.0,
+                    )
+            finally:
+                for blk in orig_blocks:
+                    orig = blk.__dict__.pop("_fj_orig_fwd", None)
+                    if orig is not None:
+                        blk.forward = orig
+            half = model.distogram_head.half_logits(embeddings["pair"])
+            logits = half + half.transpose(-2, -3)
             if logits.ndim == 4:
                 logits = logits[0]
-            return Prediction(distogram_logits=logits[:total_len, :total_len])
+            return Prediction(distogram_logits=logits[:total_len, :total_len].float())
 
     return fold
 
@@ -399,7 +458,7 @@ def ef2inv_setup(
     from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
     from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
     from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
-    from foldjet.modules.esmc import EsmcForMaskedLM  # noqa: PLC0415
+    from foldjet.modules.esmc.modeling import ESMCForMaskedLM  # noqa: PLC0415
 
     del ccd
     notes = [f"{len(models)} native FoldJet ESMFold2 replicate(s), engine trunk (zero esm pkg)"]
@@ -411,7 +470,7 @@ def ef2inv_setup(
     folds = []
     lm = None
     if esmc is not None:
-        lm = EsmcForMaskedLM.from_pretrained(str(esmc), torch_dtype=torch.bfloat16)
+        lm = ESMCForMaskedLM.from_pretrained(str(esmc), torch_dtype=torch.bfloat16)
         lm = lm.to(device).eval().requires_grad_(False)
         _mark("ef2.esmc_loaded")
 
