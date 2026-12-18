@@ -7,12 +7,12 @@
 | Model | Mode | GPU | L = 256 | L = 384 | L = 512 | Steady Util | Whole Util | Note |
 |---|---|---|---:|---:|---:|---:|---:|---|
 | **PXDesign** | Infer | H100 | **1.8x** | **9.45x** | **10.99x** | **99.6%** | 93.2% | N=48: 172.3→18.2 s (384), 233.1→21.2 s (512) |
-| **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **100.0%** | **93.9%** | PXDesign-d Stage 2 PDB (26 s flat 100%, 0.278 s/step) |
-| **RFD4-Proteina** | Infer | H100 | **1.85x** | **2.80x** | **1.80x** | **99.9%** | **91.1%** | Native FoldJet (`128`-bucket, 1 trunk graph, 0 upstream): N=16 150.2→53.6 s (384, 99.6%), 152.0→84.7 s (512, 99.9%) |
-| **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | **90.0%** | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
-| **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **93.2%** | **91.7%** | steady step: 28.8 / 31.4 / 37.0 ms (nw=12: 96.2% excl. 1 capture) |
+| **PXDesign** | Train | H100 | no upstream | no upstream | no upstream | **100.0%** | not re-measured (85.9% before fused Adam) | PXDesign-d Stage 2 PDB (26 s flat 100%, 0.278 s/step) |
+| **RFD4-Proteina** | Infer | H100 | **1.85x** | **2.80x** | **1.80x** | **99.9%** | **91.1%** | Native FoldJet (measured with the former 128 bucket; design default is now 64, not re-measured; 1 trunk graph, 0 upstream): N=16 150.2→53.6 s (384, 99.6%), 152.0→84.7 s (512, 99.9%) |
+| **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | 51.8% | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
+| **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **93.2%** | not re-measured (58.6% before AE changes) | steady step: 28.8 / 31.4 / 37.0 ms (nw=12: 96.2% excl. 1 capture) |
 | **BoltzGen** | Infer | H100 | **1.4x** | **2.01x** | **>1.34x*** | **98.4%** | 80.8% | Native FoldJet (`batch_size=64`, 0 upstream): N=64 (200 steps) in 19.0 s (98–99% flat); legacy 5-step N=8: 115.4→57.3 s (384) |
-| **BoltzGen** | Train | H100 | **2.34x** | **3.28x** | **up OOM (fj ok)** | **97.3%** | **88.8%** | steady ms/mb: 192.5 / 225.1 / 362.3 ms (cap=16, norm-skip, 0 evictions; 24 s flat 98–99%) |
+| **BoltzGen** | Train | H100 | **2.34x** | **3.28x** | **up OOM (fj ok)** | **97.3%** | not re-measured (76.9% before cap=16) | steady ms/mb: 192.5 / 225.1 / 362.3 ms (cap=16, norm-skip, 0 evictions; 24 s flat 98–99%) |
 | **BoltzDesign1** | Infer | H100 | **2.3x** | OOM (80G) | OOM (80G) | **100.0%** | 91.9% | Native FoldJet (`0` boltz pkg, `CapturedStep`): 56 s flat 100% (L=192: 2.34x bf16, L=256 up OOM) |
 | **ef2inv** | Infer | H100 | **1.19x** | **2.59x** | **2.86x** | **97.1%** | 90.9% | trunk vs cueq; wall: 128.6 / 121.5 / 182.9 s |
 | **BindCraft** | Infer | H100 | **4.83x** | **5.65x** | **12.92x** | **100.0%** | 90.5% | vs JAX: 229.6→47.6 s (256), 373.5→66.2 s (384), 1294.3→100.2 s (512); 55 s flat 100% |
@@ -25,10 +25,6 @@
 
 > **Benchmark Measurement Rules**
 > - **Speedup Columns (`L = 256 / 384 / 512`)**: Strictly **speedup vs official upstream (`Nx`)** only (raw ms/s go in `Note`).
-> - **Training Speedup & GPU Util Rule (All Models)**: ALWAYS exclude Python startup, model/ckpt loading, and epoch-end checkpoint saving.
->   - **Speedup**: steady-state per-step time (`ms/step` or `ms/microbatch`) after warmup/capture.
->   - **Train `Whole Util`**: full training loop (`step 0 ~ last_step`, including initial warmup/graph capture, excluding startup & ckpt save).
->   - **Train `Steady Util`**: post-warmup/capture steady-state training steps.
->   - **Infer `Whole Util`**: full E2E CLI execution (startup through output write).
+> - **Util definitions (inference and training, all models)**: **Whole Util** = GPU utilisation over the WHOLE command wall time (process start to end, including startup, model/data load, graph capture and checkpoint saving). **Steady Util** = utilisation over the steady window only. Training speedups use steady-state per-step time (`ms/step` or `ms/microbatch`) after warmup/capture.
 > - **MPNN**: Measured natively on **NVIDIA RTX A5000** (`cssb` `gpu02`, multi-backbone `N=256 × seq=256` = 65,536 seqs/run) — steady GPU util **99.5–100.0%**.
 > - `*` BoltzGen Infer `L=512` upstream crashes at 38% of Step 4 (`design_folding`) after `95.3 s` due to upstream PyTorch `pin_memory` + stream-capture race, while FoldJet completes all 4 steps cleanly in `71.4 s` (`>1.34x` lower bound).
