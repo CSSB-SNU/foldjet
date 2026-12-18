@@ -1,3 +1,4 @@
+# ruff: noqa: DTZ007, PLR2004
 """GPU utilisation of one command from an ``nvidia-smi`` 100 ms sampling log (stdlib only).
 
 usage: util.py SMI.csv T0 T1      (T0, T1: epoch seconds of the command's start and end)
