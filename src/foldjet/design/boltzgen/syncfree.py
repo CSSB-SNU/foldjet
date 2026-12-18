@@ -147,12 +147,22 @@ def syncfree_training() -> Iterator[dict[str, bool]]:
         encoders.RelativePositionEncoder.forward,
         boltz.torch,
     )
-    diffusion.weighted_rigid_align = rigid_align_kabsch(held[0])
-    boltz.distogram_loss = distogram_loss_on_device(held[1])
-    encoders.RelativePositionEncoder.forward = relative_position_forward
-    boltz.torch = _TorchWithDeviceScalars()
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    on = {
+        name: not switched_off(f"sf_{name}")  # FOLDJET_OFF=sf_rigid,sf_distogram,sf_relpos,sf_scalar bisects a difference
+        for name in ("rigid", "distogram", "relpos", "scalar")
+    }
+    if on["rigid"]:
+        diffusion.weighted_rigid_align = rigid_align_kabsch(held[0])
+    if on["distogram"]:
+        boltz.distogram_loss = distogram_loss_on_device(held[1])
+    if on["relpos"]:
+        encoders.RelativePositionEncoder.forward = relative_position_forward
+    if on["scalar"]:
+        boltz.torch = _TorchWithDeviceScalars()
     try:
-        yield {"rigid_align": True, "distogram": True, "relative_position": True, "device_scalars": True}
+        yield on
     finally:
         (
             diffusion.weighted_rigid_align,

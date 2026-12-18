@@ -3502,8 +3502,13 @@ def checkpoint_read_ahead() -> Iterator[None]:
         return
     execute = cli.execute_command
 
+    stage_on_card = not switched_off("gpuckpt")
+
     def read_all(paths: list[str]) -> None:
         for path in paths:
+            if stage_on_card and path.endswith(".ckpt"):
+                _stage_checkpoint(path)
+                continue
             with open(path, "rb", buffering=0) as handle:
                 while handle.read(16 << 20):
                     pass
@@ -3513,6 +3518,10 @@ def checkpoint_read_ahead() -> Iterator[None]:
 
         paths = _step_checkpoints(args.output)
         if paths:
+            if stage_on_card:
+                for path in paths:
+                    if path.endswith(".ckpt"):
+                        _STAGED.setdefault(path, _StagedCheckpoint())
             threading.Thread(target=read_all, args=(paths,), daemon=True, name="foldjet-read-ahead").start()
         return execute(args)
 
@@ -3521,6 +3530,62 @@ def checkpoint_read_ahead() -> Iterator[None]:
         yield
     finally:
         cli.execute_command = execute
+        _STAGED.clear()
+
+
+class _StagedCheckpoint:
+    """A checkpoint whose weights a thread is putting on the card (``ready`` is set when it is done, whatever came of it)."""
+
+    def __init__(self) -> None:
+        import threading  # noqa: PLC0415
+
+        self.ready = threading.Event()
+        self.checkpoint: dict[str, Any] | None = None
+
+
+#: Checkpoints being / done being put on the card by :func:`checkpoint_read_ahead`, by path.
+_STAGED: dict[str, _StagedCheckpoint] = {}
+
+
+def _stage_checkpoint(path: str) -> None:
+    """Load ``path`` (memory-mapped) and copy its ``state_dict`` to the card on a side stream, for the step that will load it.
+
+    A step builds its model from ``torch.load(path, mmap=True)`` and then moves it to the card (1.0-1.4 s of host copies out of
+    the mapping per step, the card idle); the consumer (:func:`_fast_infer_io`) gets this checkpoint with the weights already
+    there, as a copy, and the model upstream builds from it (``Boltz._try_fast_meta_load`` follows the device of the weights)
+    never moves."""
+    entry = _STAGED.setdefault(path, _StagedCheckpoint())
+    try:
+        raw = torch.serialization.load(path, map_location="cpu", mmap=True, weights_only=False)
+        state = raw.get("state_dict") if isinstance(raw, dict) else None
+        if isinstance(state, dict) and torch.cuda.is_available():
+            stream = torch.cuda.Stream()
+            with torch.cuda.stream(stream):
+                moved = {k: v.to("cuda") if isinstance(v, torch.Tensor) else v for k, v in state.items()}
+            stream.synchronize()
+            raw["state_dict"] = moved
+            entry.checkpoint = raw
+    except Exception:  # noqa: BLE001, S110 -- a staging is a hint: the step loads the file itself
+        pass
+    finally:
+        entry.ready.set()
+
+
+def _staged_copy(path: str) -> dict[str, Any] | None:
+    """The checkpoint :func:`_stage_checkpoint` put on the card for ``path`` as a fresh copy (weights cloned on the card; the
+    rest deep-copied, upstream edits it), waiting for a staging in progress; None when there is none."""
+    import copy  # noqa: PLC0415
+
+    entry = _STAGED.get(path)
+    if entry is None:
+        return None
+    entry.ready.wait()
+    raw = entry.checkpoint
+    if raw is None:
+        return None
+    out = {k: copy.deepcopy(v) for k, v in raw.items() if k != "state_dict"}
+    out["state_dict"] = {k: v.clone() if isinstance(v, torch.Tensor) else v for k, v in raw["state_dict"].items()}
+    return out
 
 
 @contextlib.contextmanager
@@ -3553,6 +3618,10 @@ def _fast_infer_io() -> Iterator[None]:
         return hit
 
     def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if _STAGED and isinstance(f, (str, os.PathLike)):
+            staged = _staged_copy(os.fspath(f))
+            if staged is not None:
+                return staged
         if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
             try:
                 return orig_load(f, *args, mmap=True, **kwargs)
