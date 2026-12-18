@@ -10,6 +10,7 @@ Architecture highlights vs the legacy upstream wrapper:
 
 from __future__ import annotations
 
+import concurrent.futures
 import math
 from pathlib import Path
 from typing import Any
@@ -153,7 +154,9 @@ class NativeRFD4Backend:
 
         self.device = device
         ckpt = weights / "model.safetensors" if weights.is_dir() else weights
-        sd = load_file(str(ckpt), device=str(device))
+        # the read (page cache, then card) runs on a thread beside the model build: neither waits for the other
+        reader = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="foldjet-weights")
+        pending = reader.submit(load_file, str(ckpt), device=str(device))
 
         # Skip random CPU weight draws: load_rfd4_trunk_state_dict strictly overwrites all weights
         @contextlib.contextmanager
@@ -171,8 +174,10 @@ class NativeRFD4Backend:
         # Build native RFD4Trunk on foldjet-engine (H100 CUDA / 5090 Triton+CUDA)
         cap = torch.cuda.get_device_capability(device)
         backend, trimul_backend = ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
-        with _skip_init():
+        with torch.device(device), _skip_init():
             trunk = RFD4Trunk(None, backend=backend, trimul_backend=trimul_backend)
+        sd = pending.result()
+        reader.shutdown()
         trunk_sd = {
             k.removeprefix("nn."): v
             for k, v in sd.items()

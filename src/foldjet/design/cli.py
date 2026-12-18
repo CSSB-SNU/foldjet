@@ -1101,6 +1101,12 @@ def generate_command(
 
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
+    if model == "rfd4" and weights is not None and not arguments:
+        # the checkpoint read needs neither Python nor the GPU: it runs behind the imports below
+        from foldjet.design.prefetch import prefetch
+
+        prefetch(weights / "model.safetensors" if weights.is_dir() else weights)
+
     from foldjet.design import generation
 
     if deterministic is None:

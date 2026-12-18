@@ -26,7 +26,7 @@ def main(path: str, arms: list[str]) -> None:
         ok = [r for r in rs if r["rc"] == 0]
         warm = ok[2:]
         print(f"ARM {arm}: runs={len(rs)} rc0={len(ok)} warm(after dropping cold+2nd)={len(warm)}")
-        for key in ("wall", "whole", "steady", "steady_s"):
+        for key in ("wall", "whole", "steady", "steady_s", "steady10", "idle10"):
             vals = [r[key] for r in warm if key in r]
             if vals:
                 print(f"  {key}: median={st.median(vals):.2f} min={min(vals):.2f} max={max(vals):.2f}")

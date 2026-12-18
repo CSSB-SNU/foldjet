@@ -5,7 +5,8 @@ usage: util.py SMI.csv T0 T1      (T0, T1: epoch seconds of the command's start 
 
 Whole util: mean of the samples inside [T0, T1] (process start to end, zeros included).
 Steady util: mean over the window from the first to the last 1 s bin whose mean is >= 50 %.
-Prints ``whole=<pct> steady=<pct> steady_s=<seconds> wall=<seconds> n=<samples>``.
+Steady10 util: the same span with its first and last 10 % cut (the ramp and the tail of a command), and ``idle`` = the share of its samples below 50 %.
+Prints ``whole=<pct> steady=<pct> steady_s=<seconds> steady10=<pct> idle10=<pct> wall=<seconds> n=<samples>``.
 """
 
 from __future__ import annotations
@@ -42,9 +43,16 @@ def main(path: str, t0: float, t1: float) -> None:
         lo, hi = busy[0], busy[-1]
         win = [u for stamp, u in rows if lo <= int(stamp - t0) <= hi]
         steady, span = sum(win) / len(win), hi - lo + 1
+        cut = 0.1 * span
+        core = [u for stamp, u in rows if lo + cut <= stamp - t0 <= hi + 1 - cut]
+        steady10 = sum(core) / len(core) if core else float("nan")
+        idle10 = 100.0 * sum(u < 50 for u in core) / len(core) if core else float("nan")
     else:
-        steady, span = 0.0, 0
-    print(f"whole={whole:.1f} steady={steady:.1f} steady_s={span} wall={t1 - t0:.1f} n={len(rows)}")
+        steady, span, steady10, idle10 = 0.0, 0, float("nan"), float("nan")
+    print(
+        f"whole={whole:.1f} steady={steady:.1f} steady_s={span} steady10={steady10:.1f} idle10={idle10:.1f}"
+        f" wall={t1 - t0:.1f} n={len(rows)}"
+    )
 
 
 if __name__ == "__main__":
