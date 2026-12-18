@@ -22,7 +22,7 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **RFD4-Proteina** | Train (AE) | batch 4, test dataset, 7 loader workers | 158 ms/step (derived) | 25 ms/step (derived) | **6.3x** per step; 3.08x whole 320-step command | 90.3 % (7-8 s) (74.6-93.1) | 27.0 % (24.2-29.5) | step time = (wall of 320 steps - wall of 80 steps)/240 from arm medians (UP 86.9 / 49.0 s; FoldJet 28.2 / 22.2 s), n=5 warm each; upstream steady util 47.1 % (windows of 0-24 s; loader-bound) |
 | **RFD4-Proteina** | Train (Flow) | | not measured | not measured | not measured | not measured | not measured | no harness run in this pass |
 | **BoltzGen** | Infer | `1g13prot.yaml`, N=8, 5 pipeline steps, `--budget 8` | 79.9 s (72.7-88.2), n=5 | 51.1 s (50.7-53.2), n=5 | **1.56x** | 58.3 % (36 s) (54.9-58.9) | 41.9 % (40.4-42.9) | upstream util: steady 42.7 / whole 30.4; 41 valid CIFs, same file list for upstream, FoldJet and the pre-c385840 tree |
-| **BoltzGen** | Train | small config, accumulate 16, 160 micro-batches/run | 426.8 / 425.0 ms/mb (plain fp32; TF32 upstream 433.1 / 423.7) | 126.0 / 139.8 ms/mb, 155 warm mb per run | **3.2x** (3.05-3.38x) | 78.1 / 80.9 % (23 s) | 42.9 / 48.8 % | 2 runs per arm; per-run micro-batch max 408 ms (graph capture) |
+| **BoltzGen** | Train | small config, accumulate 16, 160 micro-batches/run | 426.8 / 425.0 ms/mb (plain fp32; TF32 upstream 433.1 / 423.7), `fjf2_bgt_93460` | 166.9 / 165.9 ms/mb (two jobs, 5 warm runs each of 155 warm mb: 165.7-168.5 / 163.7-167.7) | **2.56x** (2.53-2.60x) | 85.9 / 87.1 % (28-29 s) | 53.2 / 54.4 % | `nvidia-smi` 100 ms; trunk and structure gradients both flow (the earlier 126.0 / 139.8 ms/mb, 3.2x, came from runs whose Pairformer received no gradient, see "BoltzGen Train: what the old 126 ms was"); no NaN loss in the 35 runs of the two jobs, per-run micro-batch max 423-609 ms (graph capture) |
 | **BoltzDesign1** | Infer | PDL1 (`pdl1.yaml`), binder 100, 155 steps (30/75/45/5), 3 recycles, native Boltz-2 weights (`foldjet weights` cache `boltz2.miniworld.pt`) | 642 s wall for 1 design, n=1: the run crashed in the semi-greedy step after the 155 epochs (upstream Boltz-1 `boltzdesign.py`, `--run_ligandmpnn/--run_alphafold/--run_rosetta False`) | 112.1-113.5 s per design (design loop, 2 designs), 246.6 s command wall for 2, n=1 | not measured (n=1 each, different model: Boltz-1 vs Boltz-2) | 100.0 % (225 s) (n=1) | 91.9 % (n=1) | rc 0, 2 designs written; upstream util: steady 99.6 / whole 92.5; the 7-repeat job (FoldJet) and 3 x 2-repeat jobs (upstream) sat in the queue for 60 min with a start estimate of 8 h and were cancelled |
 | **ef2inv** | Infer | 5o45 chain A, binder 60, 150 steps, native `esmfold2-fast` (converted, 64-bin head), 1 replicate, eager | not measured | 78.8-88.7 s per design (2 designs), 178.5 s command wall for 2, n=1 | not measured | not measured (eager step; the smoke window never reaches 50 %) | 36.7 % (n=1) | rc 0, 2 designs written, no NaN loss; upstream = ESM cookbook `binder_design.py` on ESMFold2-Experimental-Fast (128-bin head), a different checkpoint from the registry's ESMFold2-Fast, so there is no like-for-like baseline; whole-step CUDA graph not wired (host-side features + ESM-C pair) |
 | **BindCraft** | Infer | PDL1 5o45 chain A, binder 100, N=2, seed 0 | not measured (no JAX BindCraft baseline run) | 50.8 s (49.4-51.4), n=5 | not measured | 99.3 % (39 s) (98.9-100.0) | 78.5 % (77.6-79.4) | |
@@ -75,8 +75,8 @@ Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`
   card from a thread (opt-in `FOLDJET_ON=gpuckpt`) took folding 18.7 -> 17.2 s but the design step 11.3 -> 12-13 s: no net gain, off. Steady util stays 55-63 %.
 * **BoltzGen Train**: `torch.cuda.set_sync_debug_mode("warn")` shows 8 host waits per micro-batch (svd/`.any()` in `weighted_rigid_align`, `torch.eye(L).to(pred)` in the
   distogram loss, `torch.any(cyclic)`, `torch.tensor(0.0, device=cuda)`, the smooth-LDDT `torch.equal`) and ~80 pageable H2D copies on the main thread.
-  `design/boltzgen/syncfree.py` removes them and `SideStreamPrefetch(threaded=True)` moves the copies to a thread (both opt-in `FOLDJET_ON=syncfree,h2d_thread`):
-  steady util 71 -> 87 % (`bgt_93574`) but 128 -> 166 ms/mb and runs with non-finite gradients (also seen without the patches, 3 of 6 runs, `nan_93623`): off until understood.
+  `design/boltzgen/syncfree.py` removes them and `SideStreamPrefetch(threaded=True)` moves the copies to a thread. That pass saw 128 -> 166 ms/mb and non-finite
+  gradients and left both opt-in; the next section explains both numbers (neither came from the sync-free code) and the two are now on by default.
 * **RFD4 Infer** (`rfx_93642`, engine branch `w-util` dddfb259d, not merged): the nvcc host-compiler probe (1.7-2.8 s, `ops.ext > expand_flags`) is cached on disk:
   12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %; engine branch merged into `design` (`dddfb259d`) on 2026-12-19.
 * **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the harness of this pass failed (rc=1): `DATA_PATH` has to be `~/rfd4-testdata` for the test dataset (it was `~/rfd4-weights`). Measured in the section below.
@@ -171,3 +171,46 @@ What still blocks 95 % *whole*: the command, not the window. Infer: 8.9 s of whi
 modules, CUDA init) and the model build. AE Train: 22.2 s, window 8 s; imports ~6 s (rfproteina 3.3 s of which `cuequivariance_torch` 2.9 s, Lightning 1.7 s, run in parallel
 but GIL-bound), upstream's CPU model init ~1.5 s (kept: it is seeded and a from-scratch run depends on it), graph capture ~2.5 s. A whole-command 95 % would need those to be
 below a few hundred ms, i.e. a resident process; per command it is not reachable. `steady` over 1 s bins stays 92-94 % only because the 1 s bins at the two edges of an 8 s / 5 s window are partial.
+
+  12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %.
+* **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the measurement harness of this pass failed (rc=1, test dataset path), so no number.
+
+## BoltzGen Train: non-finite gradients, the old 126 ms, and what keeps util below 95 % (2026-12-19, H100, logs `$HOME/fj-w-bgt-logs/`)
+
+* **Non-finite gradients were a CUDA-graph bug, not the sync-free code.** A per-micro-batch check of every parameter's `.grad` (`nanhunt.py`, `nh1_93808`) found 1-3 non-finite
+  weights in 4 of 4 runs of the unmodified `design` head (`base1-4`), with the opt-ins off, and in the sync-free / thread runs alike. Bisection (`nh2_93824`, `nh4_93838`):
+  upstream eager, engine eager, engine + fast eager: 0 bad runs; structure graph on: bad; one private memory pool per structure-graph bucket (`pool=None`): 0 of 4;
+  a per-parameter clone hook: 0 of 4; a synchronising hook: 0 (so it is a race, not a numeric). Cause: `GraphedStructure` captured every bucket into ONE shared pool;
+  `own_cublas_workspace` frees the first graph's cuBLAS workspace after its capture, the next capture was handed that block as static gradient buffers, and the first
+  graph's split-K GEMMs then wrote into them on every replay. Second defect in the same code (`tests/design/test_boltzgen_graphed_param_grads.py`, 1 passed, accumulated
+  gradient 1.063x the reference without the fix): `make_graphed_callables` returns the backward graph's static buffers and autograd keeps them as `param.grad` after every
+  `zero_grad`, so the next replay rewrote an earlier micro-batch's gradient (`g2 + g2` instead of `g1 + g2`). Fixes: a private pool per bucket (+2.3 GiB for 5 buckets,
+  peak 17.6 -> 19.9 GiB), `own_gradient_buffers` (zero buffers refilled after `optimizer.zero_grad`, once per optimiser step; a per-parameter hook did the same but cost
+  45 ms/mb of host time), and a capture in the middle of an accumulation no longer sets the stack's `.grad` to `None`. After the fix: 0 non-finite gradients in 8 of 8
+  runs (`v1_93942`, 4 default + 4 sync-free + thread), 0 NaN losses in the 35 timing runs below.
+* **The 126-140 ms/mb headline was a step without the trunk's gradient.** In `design` head runs (`tm_94002`, `OLD_r1-7`) `Boltz.on_before_optimizer_step` printed
+  `Grad is None for: pairformer_module...` (the whole Pairformer, MSA module and recycling projections) in 4 of 7 runs; those runs took 125.6-130.4 ms/mb
+  (162.5 for the one with the fewest lines) at 65-72 % steady util, the 3 runs in which the trunk got its gradient took 173-177 ms/mb at 82-85 %. The same split is in
+  `fjf2_bgt_93460` (`NEW1/2` = 2088 / 1740 such lines). Upstream and the code in this branch never lose the trunk gradient (0 of 35 runs here, 0 in `fjf2_bgt_93460` UP/UPTF).
+  The mechanism of the intermittent loss is not isolated (it does not occur with the pool / buffer fix, and did not occur in 5 instrumented `design` runs, `rg1_93997`).
+* **Same-job medians (155 warm micro-batches per run, drop cold + 2nd, 5 warm runs; `tm_94002`, `tm_94003`, node01 H100, CUDA graph, TF32):**
+
+| Arm | ms/mb median (run-median range) | steady util, `nvidia-smi` 100 ms | whole-command util | x upstream 425.9 |
+|---|---|---|---|---|
+| `design` head 1743466 (trunk gradient lost in 4 of 7 runs) | 130.4 (125.6-173.3) | 72.0 (65.2-84.6) | 41.4 | 3.27 (not a valid step) |
+| this branch, `FOLDJET_OFF=syncfree,h2d_thread` | 175.6 / 174.8 (174.2-176.9) | 84.0 / 84.2 | 52.1 / 53.0 | 2.43 |
+| + sync-free pieces without the Kabsch kernel (`FOLDJET_OFF=sf_rigid`) | 174.5 (172.3-174.9) | 84.5 | 53.0 | 2.44 |
+| + sync-free + H2D thread (default now) | 166.9 / 165.9 (163.7-168.5) | 85.9 / 87.1 | 53.2 / 54.4 | 2.56 |
+| sync-free only (`FOLDJET_OFF=h2d_thread`, `tm_93957`, earlier tree state) | 169.4 (168.6-170.2) | 84.3 | 52.2 | 2.51 |
+| H2D thread only (`FOLDJET_OFF=syncfree`, `tm_93957`) | 177.8 (174.9-180.3) | 82.2 | 51.9 | 2.40 |
+
+  The whole gain of the sync-free set is the Kabsch kernel (`weighted_rigid_align`: two `.any()` waits and a `gesvd` status read per call, replaced by upstream's own
+  sync-free Triton kernel, `boltzgen/model/kernels/kabsch.py`): 174.5 -> 166.9 ms/mb. Accuracy against an fp64 SVD (`acc_94004`, 48 pairs, N = 64-2560): rms 3.9e-7 - 8.3e-6,
+  max 2.1e-6 - 8.3e-5 for the kernel, rms 1.5e-6 - 1.2e-5, max 1.1e-5 - 1.2e-4 for upstream's fp32 `gesvd`. The kernel is Triton (upstream BoltzGen's, not an engine
+  backend); `FOLDJET_OFF=sf_rigid` keeps the other pieces without it.
+* **What keeps steady util at 86-87 % (not 95 %).** `nsys --cuda-graph-trace=node` over micro-batches 40-71 (`ns2_93909`, the branch with the opt-ins off): kernel union busy
+  75 % of the span, 11.4-12.1 k kernel launches per micro-batch. The torch profiler (`tp1_93989`, 5 micro-batches, opt-ins on) puts 58 ms/mb of the 111 ms/mb of kernel time in
+  the two structure / trunk graphs (`GraphedBackward` 40.0, `Graphed` 18.0) and 53 ms/mb in eager ops, about 6 k launches: `aten::copy_` 619 launches, `aten::mm` 322, `aten::add_` 1054
+  (one `AccumulateGrad` add per parameter and micro-batch), `aten::mul` 192, `aten::add` 151, and the engine's `ieee_f32_*` trunk kernels (5 per micro-batch, eager). Those run launch-bound
+  on one host thread; with no host wait left the GPU still idles between them. Reaching 95 % needs these eager stretches inside a graph (the whole micro-batch from the
+  trunk to the loss per bucket, or at least the parameter-gradient accumulation and the loss), which this pass did not do.
