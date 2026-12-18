@@ -75,7 +75,9 @@ def test_import_ahead_imports_beside_the_caller_and_swallows_a_failure() -> None
     for thread in threads:
         thread.join(timeout=30)
     assert not any(t.is_alive() for t in threads)
-    assert "colorsys" in sys.modules  # the thread imported it; the absent one only failed inside its thread
+    assert (
+        "colorsys" in sys.modules
+    )  # the thread imported it; the absent one only failed inside its thread
     assert importlib.import_module("colorsys") is sys.modules["colorsys"]
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("foldjet_test_absent_pkg")

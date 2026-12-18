@@ -29,9 +29,9 @@ from __future__ import annotations
 
 import contextlib
 import importlib
-import threading
 import logging
 import sys
+import threading
 import types
 from typing import TYPE_CHECKING
 
@@ -168,7 +168,10 @@ def import_ahead(*names: str) -> list[threading.Thread]:
         with contextlib.suppress(Exception):
             importlib.import_module(name)
 
-    threads = [threading.Thread(target=run, args=(n,), name=f"foldjet-import-{n}", daemon=True) for n in names]
+    threads = [
+        threading.Thread(target=run, args=(n,), name=f"foldjet-import-{n}", daemon=True)
+        for n in names
+    ]
     for thread in threads:
         thread.start()
     return threads

@@ -986,6 +986,14 @@ def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -
     return 0
 
 
+def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tuple[str, ...]) -> None:
+    """Start reading the native RFD4 checkpoint: it needs neither Python nor the GPU, so it runs behind the imports that follow."""
+    if model == "rfd4" and weights is not None and not arguments:
+        from foldjet.design.prefetch import prefetch
+
+        prefetch(weights / "model.safetensors" if weights.is_dir() else weights)
+
+
 @design.command(
     "generate",
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
@@ -1104,11 +1112,7 @@ def generate_command(
 
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
-    if model == "rfd4" and weights is not None and not arguments:
-        # the checkpoint read needs neither Python nor the GPU: it runs behind the imports below
-        from foldjet.design.prefetch import prefetch
-
-        prefetch(weights / "model.safetensors" if weights.is_dir() else weights)
+    _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     from foldjet.design import generation
 
