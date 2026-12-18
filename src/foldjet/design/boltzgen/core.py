@@ -1815,11 +1815,11 @@ def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iter
             module.forward = original
 
 
-@contextlib.contextmanager
 #: ``smooth_lddt_loss`` calls whose ground truth is compared across the rows of a structure before the engine loss is trusted with it
 CHECKED_CALLS = 8
 
 
+@contextlib.contextmanager
 def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
     """Upstream's ``smooth_lddt_loss`` on the engine's ``SmoothLddtLoss`` kernels, for the duration.
 
