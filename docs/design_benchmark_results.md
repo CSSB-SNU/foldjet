@@ -189,8 +189,8 @@ below a few hundred ms, i.e. a resident process; per command it is not reachable
   45 ms/mb of host time), and a capture in the middle of an accumulation no longer sets the stack's `.grad` to `None`. After the fix: 0 non-finite gradients in 8 of 8
   runs (`v1_93942`, 4 default + 4 sync-free + thread), 0 NaN losses in the 35 timing runs below.
 * **The 126-140 ms/mb headline was a step without the trunk's gradient.** In `design` head runs (`tm_94002`, `OLD_r1-7`) `Boltz.on_before_optimizer_step` printed
-  `Grad is None for: pairformer_module...` (the whole Pairformer, MSA module and recycling projections) in 4 of 7 runs; those runs took 125.6-130.4 ms/mb
-  (162.5 for the one with the fewest lines) at 65-72 % steady util, the 3 runs in which the trunk got its gradient took 173-177 ms/mb at 82-85 %. The same split is in
+  `Grad is None for: pairformer_module...` (the whole Pairformer, MSA module and recycling projections) in 4 of 7 runs; three of them took 125.6-130.4 ms/mb at 65-72 % steady util
+  (the fourth, with a third of the lines, 162.5 at 80.7 %), the 3 runs in which the trunk got its gradient took 173-177 ms/mb at 82-85 %. The same split is in
   `fjf2_bgt_93460` (`NEW1/2` = 2088 / 1740 such lines). Upstream and the code in this branch never lose the trunk gradient (0 of 35 runs here, 0 in `fjf2_bgt_93460` UP/UPTF).
   The mechanism of the intermittent loss is not isolated (it does not occur with the pool / buffer fix, and did not occur in 5 instrumented `design` runs, `rg1_93997`).
 * **Same-job medians (155 warm micro-batches per run, drop cold + 2nd, 5 warm runs; `tm_94002`, `tm_94003`, node01 H100, CUDA graph, TF32):**
@@ -210,7 +210,7 @@ below a few hundred ms, i.e. a resident process; per command it is not reachable
   backend); `FOLDJET_OFF=sf_rigid` keeps the other pieces without it.
 * **What keeps steady util at 86-87 % (not 95 %).** `nsys --cuda-graph-trace=node` over micro-batches 40-71 (`ns2_93909`, the branch with the opt-ins off): kernel union busy
   75 % of the span, 11.4-12.1 k kernel launches per micro-batch. The torch profiler (`tp1_93989`, 5 micro-batches, opt-ins on) puts 58 ms/mb of the 111 ms/mb of kernel time in
-  the two structure / trunk graphs (`GraphedBackward` 40.0, `Graphed` 18.0) and 53 ms/mb in eager ops, about 6 k launches: `aten::copy_` 619 launches, `aten::mm` 322, `aten::add_` 1054
+  the two structure / trunk graphs (`GraphedBackward` 40.0, `Graphed` 18.0) and 53 ms/mb in eager ops (the ones listed here are about 2.4 k launches): `aten::copy_` 619 launches, `aten::mm` 322, `aten::add_` 1054
   (one `AccumulateGrad` add per parameter and micro-batch), `aten::mul` 192, `aten::add` 151, and the engine's `ieee_f32_*` trunk kernels (5 per micro-batch, eager). Those run launch-bound
   on one host thread; with no host wait left the GPU still idles between them. Reaching 95 % needs these eager stretches inside a graph (the whole micro-batch from the
   trunk to the loss per bucket, or at least the parameter-gradient accumulation and the loss), which this pass did not do.
