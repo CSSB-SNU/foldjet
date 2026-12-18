@@ -184,6 +184,13 @@ MAX_GRAPHS = get_config().design.boltzgen.max_graphs
 _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
 
+def _enabled(name: str) -> bool:
+    """An optimisation that is on unless ``FOLDJET_OFF`` names it (``FOLDJET_ON`` keeps it on)."""
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    return name in get_config().design.boltzgen.opt_in or not switched_off(name)
+
+
 def own_gradient_buffers(optimizer: Any, parameters: Any) -> Any:  # noqa: ANN401
     """Give every parameter of a graphed stack a gradient buffer of its own, before each backward.
 
@@ -778,7 +785,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["embedder"] = self.stack.enter_context(boltzgen.connect_embedder(module, backend=backend))
                 if "hoist" not in skip:
                     state["hoist"] = self.stack.enter_context(boltzgen.connect_hoisted(module, graph=() if "graph" in skip else True))
-                if "syncfree" not in skip and "syncfree" in get_config().design.boltzgen.opt_in:
+                if "syncfree" not in skip and _enabled("syncfree"):
                     from foldjet.design.boltzgen import syncfree  # noqa: PLC0415
 
                     state["syncfree"] = self.stack.enter_context(syncfree.syncfree_training())
@@ -1076,7 +1083,7 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
             moved["_fj_on_device"] = True
             return moved
 
-        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded="h2d_thread" in get_config().design.boltzgen.opt_in)
+        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded=_enabled("h2d_thread"))
 
     def transfer_batch_to_device(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
