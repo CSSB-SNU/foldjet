@@ -184,16 +184,38 @@ MAX_GRAPHS = get_config().design.boltzgen.max_graphs
 _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
 
-def _own_param_grads(module: Any) -> list[Any]:  # noqa: ANN401
-    """Hooks that hand autograd a COPY of every parameter gradient of ``module``.
+def own_gradient_buffers(optimizer: Any, parameters: Any) -> Any:  # noqa: ANN401
+    """Give every parameter of a graphed stack a gradient buffer of its own, before each backward.
 
-    ``torch.cuda.make_graphed_callables`` returns the backward graph's static gradient buffers; autograd's ``AccumulateGrad`` takes a gradient
-    nobody else references as the parameter's ``.grad`` without copying it, so ``param.grad`` IS the graph's buffer. The next replay of that graph
-    overwrites it (a second micro-batch of the accumulation then reads ``g2 + g2`` instead of ``g1 + g2``), and the buffer lives in a pool shared
-    with other graphs, which write over it as well (non-finite parameter gradients in 1-3 random weights per run, measured on H100: 4 of 4 runs
-    without the hook, 0 of 4 with it). One copy of the stack's gradients per micro-batch, in stream order after the backward replay.
+    ``torch.cuda.make_graphed_callables`` returns the backward graph's static gradient buffers, and autograd's ``AccumulateGrad`` keeps a gradient
+    nobody else references as the parameter's ``.grad`` without a copy when ``.grad`` is ``None`` (after every ``zero_grad``). ``param.grad`` is
+    then the graph's buffer: the next replay overwrites it (the second micro-batch of an accumulation adds ``g2`` to itself: ``g2 + g2`` instead of
+    ``g1 + g2``) and so do the other graphs of the shared pool (non-finite gradients in 1-3 random weights per run, 4 of 4 H100 runs). With a
+    ``.grad`` that exists, ``AccumulateGrad`` adds in place. ``optimizer.zero_grad`` is wrapped to refill the buffers after it clears them
+    (once per optimiser step, not per micro-batch: a per-parameter hook costs 40-50 ms per micro-batch of host time). Returns the undo.
     """
-    return [p.register_hook(lambda g: g.clone()) for p in module.parameters() if p.requires_grad]
+    import torch
+
+    owned = [p for p in parameters if p.requires_grad]
+
+    def refill() -> None:
+        for p in owned:
+            if p.grad is None:
+                p.grad = torch.zeros_like(p)
+
+    original = optimizer.zero_grad
+
+    def zero_grad(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        original(*args, **kwargs)
+        refill()
+
+    optimizer.zero_grad = zero_grad
+    refill()
+
+    def undo() -> None:
+        optimizer.__dict__.pop("zero_grad", None)
+
+    return undo
 
 
 class _Recorder(dict):
@@ -236,12 +258,6 @@ class GraphedStructure:
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
         self._pool: Any = None
-        self._hooks: list[Any] = []
-
-    def _drop_hooks(self) -> None:
-        for hook in self._hooks:
-            hook.remove()
-        self._hooks = []
 
     @staticmethod
     def _key(args: tuple, feats: dict, multiplicity: int) -> tuple:
@@ -277,8 +293,6 @@ class GraphedStructure:
                 self.fallbacks += 1
                 return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
         body, static, names = entry
-        if not self._hooks:
-            self._hooks = _own_param_grads(self.module)
         if any(feats[n].shape != b.shape or feats[n].dtype != b.dtype for n, b in static.items()):
             self.fallbacks += 1
             return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
@@ -339,7 +353,6 @@ class GraphedStructure:
             del probe, used
             from foldjet.models.execution import make_graphed  # noqa: PLC0415
 
-            self._drop_hooks()  # a hook present during the capture would be recorded into the backward graph
             if self._pool is None:
                 self._pool = torch.cuda.graph_pool_handle()
             graphed = make_graphed(
@@ -573,12 +586,6 @@ class GraphedGradModule:
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
         self._pool: Any = None
-        self._hooks: list[Any] = []
-
-    def _drop_hooks(self) -> None:
-        for hook in self._hooks:
-            hook.remove()
-        self._hooks = []
 
     def __call__(self, *args: Any) -> Any:  # noqa: ANN401
         import torch
@@ -599,8 +606,6 @@ class GraphedGradModule:
             if entry is None:
                 self.fallbacks += 1
                 return self.original(*args)
-        if not self._hooks:
-            self._hooks = _own_param_grads(self.module)
         self.replays += 1
         return entry(*tensors)
 
@@ -643,7 +648,6 @@ class GraphedGradModule:
             del probe, used
             from foldjet.models.execution import make_graphed  # noqa: PLC0415
 
-            self._drop_hooks()
             with _capture.mutable_weights():
                 graphed = make_graphed(body, sample)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
@@ -703,7 +707,6 @@ def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
         yield runner
     finally:
         module.forward = runner.original
-        runner._drop_hooks()
         print("structure graph keys (count, shapes of s_inputs/s_trunk):", sorted(((c, k[0], [s[0][1:2] + s[0][-1:] if len(s[0]) < 3 else s[0][1:] for s in k[1][2:]]) for k, c in runner.key_counts.items()), reverse=True)[:12], flush=True)
         print(f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}", flush=True)
 
@@ -793,6 +796,12 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                 bucket_atoms(batch, BUCKET_ATOMS)
 
         def on_train_start(self, trainer, module) -> None:  # noqa: ANN001
+            if graph or state.get("trunk_grad_graph"):
+                # the graphs hand back their static gradient buffers: give autograd buffers of its own to add into
+                params = list(module.structure_module.parameters()) if graph else []
+                for runner in (state.get("trunk_grad_graph") or {}).values():
+                    params += list(runner.module.parameters())
+                self.stack.callback(own_gradient_buffers(trainer.optimizers[0], params))
             if engine and fast:
                 # after Lightning has built the optimiser and the EMA callback has its weights
                 boltzgen.fast_optimizer(trainer.optimizers[0])
@@ -1225,8 +1234,6 @@ def graph_trunk_grad(model: Any, names: Sequence[str] = ("pairformer_module",)) 
             restore.append((module, previous))
         yield runners
     finally:
-        for runner in runners.values():
-            runner._drop_hooks()
         for name, runner in runners.items():
             print(f"{name} grad graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} off: {runner.off[:300]}", flush=True)
         for module, previous in restore:
