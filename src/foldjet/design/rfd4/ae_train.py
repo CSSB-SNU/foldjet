@@ -480,8 +480,13 @@ def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRun
     from foldjet.structure import compat
 
     compat.install("rfd4")
+    from foldjet.design import lean_imports  # noqa: PLC0415
+
     try:
-        from rfproteina.partial_autoencoder.train import main as upstream
+        # torchmetrics (imported by Lightning) binds names of ``transformers`` for BERTScore / CLIPScore, which makes ``transformers``
+        # load its model registry (3 s of a command whose training is 2 s); nothing here calls them
+        with lean_imports.stubbed({"transformers": "*"}):
+            from rfproteina.partial_autoencoder.train import main as upstream
     except ImportError as error:
         msg = (
             "RFD4 training needs the upstream rfd4-proteina package in this "

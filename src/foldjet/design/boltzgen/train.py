@@ -1016,6 +1016,7 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
     from boltzgen.task.train.data import TrainingDataModule
 
     from foldjet.design import dataloader as _dl
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
     orig_loader = TrainingDataModule.train_dataloader
     orig_transfer = TrainingDataModule.transfer_batch_to_device
@@ -1036,7 +1037,7 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
             moved["_fj_on_device"] = True
             return moved
 
-        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded=True)
+        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded=not switched_off("h2d_thread"))
 
     def transfer_batch_to_device(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):

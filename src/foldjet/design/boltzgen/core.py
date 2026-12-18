@@ -3462,23 +3462,30 @@ def item_scoped_rng() -> Iterator[None]:
             cls.__getitem__ = inner
 
 
-def _step_checkpoints(output: Any) -> list[str]:
-    """The checkpoint files the steps of a configured run will load, in step order (from its ``steps.yaml``)."""
+def _step_checkpoints(output: Any, *, after_first: bool = False) -> list[str]:
+    """The checkpoint files the steps of a configured run will load, in step order (from its ``steps.yaml``);
+    ``after_first``: only those no step before the second reads."""
     import pathlib  # noqa: PLC0415
 
     import yaml  # noqa: PLC0415
 
     root = pathlib.Path(output)
     found: list[str] = []
+    firsts: list[str] = []
     try:
         steps = yaml.safe_load((root / "steps.yaml").read_text())["steps"]
-        for step in steps:
+        for index, step in enumerate(steps):
             config = yaml.safe_load((root / step["config_file"]).read_text()) or {}
             listed = [config.get("checkpoint")]
             override = config.get("override") or {}
             for entry in ((override.get("checkpoints") or {}).get("checkpoint_list") or []):
                 listed.append(((entry or {}).get("checkpoint") or {}).get("path"))
-            found += [str(p) for p in listed if p and str(p).endswith((".ckpt", ".pt")) and pathlib.Path(str(p)).is_file()]
+            here = [str(p) for p in listed if p and str(p).endswith((".ckpt", ".pt")) and pathlib.Path(str(p)).is_file()]
+            if after_first and index == 0:
+                firsts += here
+            else:
+                found += here
+        found = [p for p in found if p not in firsts]
     except Exception:  # noqa: BLE001 -- a read-ahead is a hint: no manifest, no read-ahead
         return []
     return list(dict.fromkeys(found))
@@ -3506,7 +3513,7 @@ def checkpoint_read_ahead() -> Iterator[None]:
 
     def read_all(paths: list[str]) -> None:
         for path in paths:
-            if stage_on_card and path.endswith(".ckpt"):
+            if path in _STAGED:
                 _stage_checkpoint(path)
                 continue
             with open(path, "rb", buffering=0) as handle:
@@ -3517,11 +3524,15 @@ def checkpoint_read_ahead() -> Iterator[None]:
         import threading  # noqa: PLC0415
 
         paths = _step_checkpoints(args.output)
+        if stage_on_card:  # the first step loads its own: it would wait for the thread, which is no faster than itself
+            later = _step_checkpoints(args.output, after_first=True)
+            for path in later:
+                if path.endswith(".ckpt"):
+                    _STAGED.setdefault(path, _StagedCheckpoint())
+        else:
+            later = []
+        paths = [*(p for p in paths if p not in later), *later]
         if paths:
-            if stage_on_card:
-                for path in paths:
-                    if path.endswith(".ckpt"):
-                        _STAGED.setdefault(path, _StagedCheckpoint())
             threading.Thread(target=read_all, args=(paths,), daemon=True, name="foldjet-read-ahead").start()
         return execute(args)
 
