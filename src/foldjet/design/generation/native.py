@@ -345,7 +345,7 @@ def run_native_generation(
             groups: dict[tuple[int, int], list[int]] = defaultdict(list)
             for bucket_len, design_idx, binder_len in plan:
                 groups[(bucket_len, binder_len)].append(design_idx)
-            chunk_size = int(task.extra.get("batch_size", 16))
+            chunk_size = int(task.extra.get("batch_size", 64))
             for (bucket_len, binder_len), idxs in groups.items():
                 for start in range(0, len(idxs), chunk_size):
                     sub = idxs[start : start + chunk_size]

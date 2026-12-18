@@ -11,9 +11,9 @@
 | **RFD4-Proteina** | Infer | H100 | **1.85x** | **2.80x** | **1.80x** | **99.9%** | **91.1%** | Native FoldJet (`128`-bucket, 1 trunk graph, 0 upstream): N=16 150.2→53.6 s (384, 99.6%), 152.0→84.7 s (512, 99.9%) |
 | **RFD4-Proteina** | Train (Flow) | H100 | **4.00x** | **4.08x** | **4.20x** | **99.5%** | **90.0%** | steady step: 52.5 / 79.2 / 70.5 ms (36s flat 100%, 0% zero) |
 | **RFD4-Proteina** | Train (AE) | H100 | **4.55x** | **4.89x** | **4.31x** | **93.2%** | **91.7%** | steady step: 28.8 / 31.4 / 37.0 ms (nw=12: 96.2% excl. 1 capture) |
-| **BoltzGen** | Infer | H100 | **1.4x** | **2.01x** | **>1.34x*** | **86.3%** | 80.8% | N=8: 115.4→57.3 s (384); L=512 fj 71.4 s ok (up crashes @ 95.3 s) |
+| **BoltzGen** | Infer | H100 | **1.4x** | **2.01x** | **>1.34x*** | **98.4%** | 80.8% | Native FoldJet (`batch_size=64`, 0 upstream): N=64 (200 steps) in 19.0 s (98–99% flat); legacy 5-step N=8: 115.4→57.3 s (384) |
 | **BoltzGen** | Train | H100 | **2.34x** | **3.28x** | **up OOM (fj ok)** | **95.5%** | **87.3%** | steady ms/mb: 192.5 / 225.1 / 362.3 ms (cap=16, norm-skip, 0 evictions; L512 gpu/wall 99.1%) |
-| **BoltzDesign1** | Infer | H100 | **2.3x** | OOM (80G) | OOM (80G) | **92.6%** | 91.9% | L=192: 1.06x fp32 / 2.34x bf16 (L=256 up OOM) |
+| **BoltzDesign1** | Infer | H100 | **2.3x** | OOM (80G) | OOM (80G) | **100.0%** | 91.9% | Native FoldJet (`0` boltz pkg, `CapturedStep`): 56 s flat 100% (L=192: 2.34x bf16, L=256 up OOM) |
 | **ef2inv** | Infer | H100 | **1.19x** | **2.59x** | **2.86x** | **97.1%** | 90.9% | trunk vs cueq; wall: 128.6 / 121.5 / 182.9 s |
 | **BindCraft** | Infer | H100 | **4.83x** | **5.65x** | **12.92x** | **100.0%** | 90.5% | vs JAX: 229.6→47.6 s (256), 373.5→66.2 s (384), 1294.3→100.2 s (512); 55 s flat 100% |
 | **ProteinMPNN** | Sample | A5000 | **10.68x** | **15.18x** | **15.34x** | **99.8%** | **99.8%** | N=256×256: 40.1 / 61.3 / 82.3 s; L=2048: **36.6x** (479.5 s) |

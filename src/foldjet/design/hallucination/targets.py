@@ -248,6 +248,7 @@ def _native_featurise_chains(
     *,
     device: torch.device,
     seed: int = 0,
+    atom_keys_subset: int = 128,
 ) -> dict[str, torch.Tensor]:
     """Featurise protein chains natively via ``foldjet.data.featurise`` (no boltz/esm)."""
     from foldjet.data.featurise.pipeline import featurise  # noqa: PLC0415
@@ -265,6 +266,10 @@ def _native_featurise_chains(
 
     total_toks = sum(len(s) for _, s in sequences)
     example = featurise(query, ccd, buckets=(token_bucket(total_toks),))[0].example
+    if atom_keys_subset != 128:
+        from foldjet.data.features.dense_conventions import widen_key_subset  # noqa: PLC0415
+
+        widen_key_subset(example, atom_keys_subset)
     return {
         k: torch.as_tensor(v, device=device)
         for k, v in example.items()
@@ -283,6 +288,7 @@ def _native_af3_distogram_fold(
     from foldjet.data.features import dense_batch as feat_batch  # noqa: PLC0415
 
     total_len = target_len + binder_len
+    cached_batch: dict[int, Any] = {}
 
     def fold(
         feats: dict[str, torch.Tensor],
@@ -290,7 +296,13 @@ def _native_af3_distogram_fold(
         soft_sequence: torch.Tensor,
         num_recycles: int = 0,
     ) -> Prediction:
-        batch_data = feat_batch.Batch.from_data_dict(feats)
+        fid = id(feats)
+        batch_data = cached_batch.get(fid)
+        if batch_data is None:
+            batch_data = feat_batch.Batch.from_data_dict(feats)
+            if len(cached_batch) > 64:
+                cached_batch.clear()
+            cached_batch[fid] = batch_data
         # Inject differentiable soft_sequence into token target_feat via straight-through
         model.num_recycles = num_recycles + 1
         with torch.set_grad_enabled(True), torch.autocast("cuda", dtype=torch.bfloat16):
@@ -497,8 +509,12 @@ def ef2inv_setup(
     def features(binder: str) -> dict[str, torch.Tensor]:
         got = cache.get(binder)
         if got is None:
+            keys_sub = getattr(getattr(nets[0], "spec", None), "atom_keys_subset", 128)
             got = _native_featurise_chains(
-                [("A", target_sequence), ("B", binder)], device=device, seed=seed
+                [("A", target_sequence), ("B", binder)],
+                device=device,
+                seed=seed,
+                atom_keys_subset=keys_sub,
             )
             if len(cache) > 4096:
                 cache.clear()
