@@ -78,8 +78,8 @@ Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`
   `design/boltzgen/syncfree.py` removes them and `SideStreamPrefetch(threaded=True)` moves the copies to a thread (both opt-in `FOLDJET_ON=syncfree,h2d_thread`):
   steady util 71 -> 87 % (`bgt_93574`) but 128 -> 166 ms/mb and runs with non-finite gradients (also seen without the patches, 3 of 6 runs, `nan_93623`): off until understood.
 * **RFD4 Infer** (`rfx_93642`, engine branch `w-util` dddfb259d, not merged): the nvcc host-compiler probe (1.7-2.8 s, `ops.ext > expand_flags`) is cached on disk:
-  12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %.
-* **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the measurement harness of this pass failed (rc=1, test dataset path), so no number.
+  12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %; engine branch merged into `design` (`dddfb259d`) on 2026-12-19.
+* **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the harness of this pass failed (rc=1): `DATA_PATH` has to be `~/rfd4-testdata` for the test dataset (it was `~/rfd4-weights`). Measured in the section below.
 
 ## BoltzGen Infer: resident models (2026-12-19, H100 node01, N=8, `tools/design_measure/`; logs `$HOME/fj-w-bgi-logs/`)
 
@@ -130,3 +130,44 @@ imports, builds, moves and connects the folding model while the first runs desig
 packed weights and captured graphs are dropped by `_invalidate_inference_caches` when a model is reused and the graphs depend on the real inputs. That is about 2-3 s of 50 s (steady 64 -> about
 68 %, an estimate, not measured) for splitting the pipeline over two processes with a hand-off; it was not built. 95 % needs the eager confidence pairformer on a CUDA graph, the design step's front
 (checkpoint read, init, first-call set-up) and the writer tails gone, none of which is a startup-overlap problem.
+
+## RFD4 Infer and AE Train: startup and logging (2026-12-19, H100 node01, `tools/design_measure/`; logs `$HOME/fj-w-rfd-logs/`)
+
+Before = `design` 4deacd7 (engine `dddfb259d`, i.e. with the nvcc host-compiler cache merged); after = branch `w-rfd`. Same job, same node, arms alternating,
+7 runs per arm, cold and 2nd dropped, median of 5 (min-max). Run as the console script does (`bin/foldjet`, so `generation.leave` applies), byte-code
+cache on (`PYTHONPYCACHEPREFIX`); the pre-round harnesses ran `python -c` with `PYTHONDONTWRITEBYTECODE=1`, whose numbers are therefore higher and not comparable.
+Util columns: **steady10** = mean of the 100 ms `nvidia-smi` samples from the first to the last 1 s bin >= 50 %, first and last 10 % of that span cut;
+**steady** = the same span uncut (1 s bins); **whole** = process start to end (`tools/design_measure/util.py`).
+
+| Row | Config | Before | After | x upstream | Steady10 util | Steady util | Whole util | Log |
+|---|---|---|---|---|---|---|---|---|
+| RFD4 Infer | `binder.yaml`, N=8, seed 0 | 11.1 s (10.8-11.3) | **8.9 s** (8.8-9.4) | 5.73x (upstream 51.0 s, n=5, `fjf2_rfd_93459.log`, another job) | 99.5 % (96.0-100.0), 5 s window; before 99.3 % | 94.0 % (88.2-100.0); before 96.2 % | **52.3 %** (51.2-55.2); before 43.2 % | `rfd_iab_93964.log` |
+| RFD4 AE Train, 320 steps | batch 4, test dataset, 7 workers | 25.0 s (24.4-25.5) | **22.2 s** (21.8-23.5) | 3.72x (upstream 82.5 s, n=3 warm) | **97.9 %** (97.3-98.3), 8 s window; before 94.5 % | 92.6 % (90.7-97.9); before 91.5 % | 33.7 % (32.1-35.0); before 30.3 % | `rfd_aab_93963.log`, upstream `rfd_aup_93965.log` |
+| RFD4 AE Train, 80 steps | same | 19.1 s (18.7-20.9) | 16.2 s (15.7-16.8) | 2.77x (upstream 44.8 s) | 97.2 % (81.8-98.6); before 89.9 % | 91.5 %; before 83.0 % | 12.9 %; before 11.1 % | same |
+| RFD4 AE Train, per step | (320 - 80)/240 | 24.6 ms | 25.0 ms | 6.3x (upstream 157 ms) | | | | derived from the medians above |
+
+Equality: Infer, the 8 CIFs are byte-identical between before and after in 7 of 7 runs (`diff -rq`, `rfd_iab_93964.log`; seeds as before, sample i independent of N,
+untouched). AE, the first 14 logged `train/loss_step` rows (steps 9-139) equal in before and after, `metrics.csv` has the same header and 34 lines; the later rows
+differ in the 3rd digit between runs of the *same* arm too (before-run r3 diverges from r1 at step 139 exactly like the after-runs; `aab_93894/`), a nondeterminism that is not new.
+
+What changed and what it was worth (each measured on its own before it stayed):
+
+* **Infer**: the checkpoint is read into the page cache from the first line of `design generate rfd4` (`design/prefetch.py`), its `load_file` runs on a thread beside the
+  model build, the trunk is built on the meta device (the engine's initialisers draw nothing there: scipy's truncated normals were 1-1.5 s) and then `to_empty`;
+  `models/execution.py` no longer imports `torch._dynamo` at module level (1.0 s; a command that reads the compile counters imports it); the console-script run ends
+  through `generation.leave`, as before. 12.0 -> 10.0 s for read-ahead + thread + meta build (`rfd_iab_93861.log`, old harness), 11.1 -> 8.9 s in the final harness, which adds the lazy `torch._dynamo` (`rfd_iab_93964.log`).
+* **AE Train**: `transformers` is stubbed during upstream's import (torchmetrics binds its names for BERTScore/CLIPScore; scoped by `lean_imports.stubbed`, removed after),
+  `cuequivariance_torch` and `lightning` are imported on threads beside the structure compat layer (`lean_imports.import_ahead`), and the command ends through `generation.leave`
+  (about 2.3 s of teardown). 24.4 -> 21.7 s (`rfd_aab_93894.log`). Blocking `cuequivariance` out (`DISABLE_CUEQUIVARIANCE=1`, 0.8 s more) is not allowed: the loss trajectory changes
+  from the 6th logged row (`rfd_acq_93950.log`), so the AE does use it.
+* **AE steady util** (nsys, `--cuda-graph-trace=graph`, `nsae_93918/`): the step is two graphs of 11.1 and 11.6 ms; the 5 % of idle card were the logging steps: every `self.log`
+  of a Python float is a card tensor made by a blocking host-to-device copy, so the first waited for the step's graphs and the other ~24 ran, ~11 ms of Python, with the card
+  idle. The group metrics and the sample/parameter counters are now host tensors (no copy). Steady10 94.5 -> 97.9 %.
+* **Loader**: not the cause. With the step's `_next_data` timed (`aep2_93852`), the steady wait is 1.65 ms per batch (256 steady batches, none over 20 ms; 1.1 s over the whole
+  run, 0.53 s of it the first batch). The old "8 % loader wait" of the 5 s window was the first batch and the pageable copies. The batch copies are 21 small pageable copies per step
+  on the side stream (not on the compute stream), overlapped with the graphs; a prefetch thread would not move the number, so none was added.
+
+What still blocks 95 % *whole*: the command, not the window. Infer: 8.9 s of which about 5 s are the GPU window; the remaining ~4 s are Python imports (torch 1.1 s, engine
+modules, CUDA init) and the model build. AE Train: 22.2 s, window 8 s; imports ~6 s (rfproteina 3.3 s of which `cuequivariance_torch` 2.9 s, Lightning 1.7 s, run in parallel
+but GIL-bound), upstream's CPU model init ~1.5 s (kept: it is seeded and a from-scratch run depends on it), graph capture ~2.5 s. A whole-command 95 % would need those to be
+below a few hundred ms, i.e. a resident process; per command it is not reachable. `steady` over 1 s bins stays 92-94 % only because the 1 s bins at the two edges of an 8 s / 5 s window are partial.
