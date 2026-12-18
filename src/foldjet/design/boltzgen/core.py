@@ -2318,8 +2318,6 @@ def _serve_writes(
     connection: Any, write: Any, writer: Any, trainer: Any, inherited: Any = ()
 ) -> None:
     """A writer process: run upstream's own ``write_on_batch_end`` on what arrives."""
-    import os  # noqa: PLC0415
-    import pickle  # noqa: PLC0415
     import traceback  # noqa: PLC0415
 
     for end in inherited:  # the parent's ends: with them open here, a dead parent is never EOF
@@ -2432,8 +2430,6 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
         yield
         return
     import itertools  # noqa: PLC0415
-    import os  # noqa: PLC0415
-    import pickle  # noqa: PLC0415
     import threading  # noqa: PLC0415
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
@@ -3509,9 +3505,7 @@ def checkpoint_read_ahead() -> Iterator[None]:
         return
     execute = cli.execute_command
 
-    import os  # noqa: PLC0415
-
-    stage_on_card = "gpuckpt" in os.environ.get("FOLDJET_ON", "").split(",")  # opt-in: no net gain measured (folding -1.3 s, design step +1-2 s)
+    stage_on_card = "gpuckpt" in get_config().design.boltzgen.opt_in  # opt-in: no net gain measured (folding -1.3 s, design step +1-2 s)
 
     def read_all(paths: list[str]) -> None:
         for path in paths:
@@ -3610,8 +3604,6 @@ def _fast_infer_io() -> Iterator[None]:
     re-reading the canonical CCD molecule pickles from disk each time, and loads
     multi-GB checkpoints via ``torch.load(..., map_location="cpu")`` without ``mmap``.
     """
-    import os  # noqa: PLC0415
-
     from boltzgen.data import mol as mol_mod  # noqa: PLC0415
     from boltzgen.task.predict import data_from_generated as gen_mod  # noqa: PLC0415
     from boltzgen.task.predict import data_from_yaml as yaml_mod  # noqa: PLC0415

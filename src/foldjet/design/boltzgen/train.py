@@ -15,7 +15,6 @@ blocks and their training kernels, training upstream's own parameters
 from __future__ import annotations
 
 import contextlib
-import os
 import json
 import time
 from pathlib import Path
@@ -746,7 +745,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["embedder"] = self.stack.enter_context(boltzgen.connect_embedder(module, backend=backend))
                 if "hoist" not in skip:
                     state["hoist"] = self.stack.enter_context(boltzgen.connect_hoisted(module, graph=() if "graph" in skip else True))
-                if "syncfree" not in skip and "syncfree" in os.environ.get("FOLDJET_ON", "").split(","):
+                if "syncfree" not in skip and "syncfree" in get_config().design.boltzgen.opt_in:
                     from foldjet.design.boltzgen import syncfree  # noqa: PLC0415
 
                     state["syncfree"] = self.stack.enter_context(syncfree.syncfree_training())
@@ -1038,7 +1037,7 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
             moved["_fj_on_device"] = True
             return moved
 
-        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded="h2d_thread" in os.environ.get("FOLDJET_ON", "").split(","))
+        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded="h2d_thread" in get_config().design.boltzgen.opt_in)
 
     def transfer_batch_to_device(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
