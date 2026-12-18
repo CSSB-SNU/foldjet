@@ -549,8 +549,21 @@ def ef2inv_setup(
     def select(chosen: list[int]) -> None:
         state["model"] = chosen[0]
 
+    # the release carries its own distogram edges (`distogram_head.breaks`: bins - 1 of them); the registry's esmfold2-fast has 64
+    # bins, not the 128 of the experimental release the spec's ESMFOLD2_BINS describe, so the bins are read off the head
+    head = nets[0].distogram_head
+    breaks = head.breaks.detach().float().cpu()
+    bins = spec_for("ef2inv").bins
+    if int(breaks.numel()) + 1 != bins.bins:
+        first, last = float(breaks[0]), float(breaks[-1])
+        if not torch.allclose(breaks, torch.linspace(first, last, int(breaks.numel())), atol=1e-3):
+            msg = "the distogram head's edges are not evenly spaced; ef2inv's bin ladder does not describe them"
+            raise ValueError(msg)
+        bins = dataclasses.replace(bins, bins=int(breaks.numel()) + 1, first=first, last=last, above=last + 5.0)
+        notes.append(f"distogram head: {bins.bins} bins {first:.2f}-{last:.2f} A (read off the checkpoint)")
     spec = dataclasses.replace(
         spec_for("ef2inv"),
+        bins=bins,
         model_count=len(models),
         num_models=1,
         sample_models=len(models) > 1,
@@ -574,7 +587,7 @@ def ef2inv_setup(
         None,
         None,
         target_sequence,
-        graph,
+        False,  # eager: the step builds features and the binder's ESM-C pair on the host, which a graph cannot capture
         notes,
         keep=[nets, lm],
     )
