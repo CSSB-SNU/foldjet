@@ -1,4 +1,4 @@
-# ruff: noqa: DTZ007, PLR2004, T201, PTH123, SIM115
+# ruff: noqa: PLR2004, T201, PTH123, SIM115
 """Per-pipeline-step GPU util: stepsutil.py SMI.csv STAMPED.log
 
 STAMPED.log lines are ``<epoch> <text>`` (see stamp()); steps start at 'Pipeline step N of M: name'
@@ -7,6 +7,7 @@ and the last one ends at the last line. Prints mean util, idle seconds and 1 s b
 
 from __future__ import annotations
 
+import itertools
 import re
 import sys
 
@@ -28,7 +29,7 @@ def main(smi: str, log: str) -> None:
         if m:
             marks.append((t, m.group(2)))
     marks.append((last, "end"))
-    for (t0, name), (t1, _) in zip(marks, marks[1:]):
+    for (t0, name), (t1, _) in itertools.pairwise(marks):
         sel = [u for s, u in rows if t0 <= s < t1]
         if not sel:
             continue

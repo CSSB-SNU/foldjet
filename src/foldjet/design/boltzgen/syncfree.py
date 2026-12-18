@@ -27,11 +27,11 @@ if TYPE_CHECKING:
 class _TorchWithDeviceScalars:
     """``torch`` with ``torch.tensor(<python number>, device=cuda)`` made on the device (no host copy)."""
 
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+    def __getattr__(self, name: str) -> Any:
         return getattr(torch, name)
 
     @staticmethod
-    def tensor(data: Any, *args: Any, **kwargs: Any) -> torch.Tensor:  # noqa: ANN401
+    def tensor(data: Any, *args: Any, **kwargs: Any) -> torch.Tensor:
         device = kwargs.get("device")
         on_card = device is not None and torch.device(device).type == "cuda"
         if on_card and isinstance(data, (int, float)) and not isinstance(data, bool) and not args and set(kwargs) <= {"device", "dtype"}:
@@ -42,7 +42,7 @@ class _TorchWithDeviceScalars:
         return torch.tensor(data, *args, **kwargs)
 
 
-def rigid_align_kabsch(original: Any) -> Any:  # noqa: ANN401
+def rigid_align_kabsch(original: Any) -> Any:
     """``weighted_rigid_align`` on upstream's sync-free Kabsch kernel; anything the kernel does not take goes to ``original``."""
     from boltzgen.model.kernels.kabsch import (  # noqa: PLC0415
         kabsch_supported,
@@ -75,7 +75,7 @@ def rigid_align_kabsch(original: Any) -> Any:  # noqa: ANN401
     return weighted_rigid_align
 
 
-def distogram_loss_on_device(original: Any) -> Any:  # noqa: ANN401
+def distogram_loss_on_device(original: Any) -> Any:
     """Upstream's ``distogram_loss`` (aggregated distogram) with the off-diagonal mask built on the device."""
 
     def distogram_loss(output, feats, aggregate_distogram=True):  # noqa: ANN001, ANN202, FBT002
@@ -101,7 +101,7 @@ def distogram_loss_on_device(original: Any) -> Any:  # noqa: ANN401
     return distogram_loss
 
 
-def relative_position_forward(self, feats):  # noqa: ANN001, ANN202
+def relative_position_forward(self: Any, feats: dict[str, torch.Tensor]) -> torch.Tensor:
     """``RelativePositionEncoder.forward`` with the cyclic branch chosen on the device (both branches computed)."""
     from torch.nn.functional import one_hot  # noqa: PLC0415
 

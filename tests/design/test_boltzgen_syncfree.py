@@ -5,10 +5,10 @@ import torch
 
 pytest.importorskip("boltzgen.model.modules.encoders", reason="BoltzGen's modules are upstream's (docs/guides/DESIGN.md)")
 
-from boltzgen.model.loss import diffusion as upstream_loss  # noqa: E402
-from boltzgen.model.modules.encoders import RelativePositionEncoder  # noqa: E402
+from boltzgen.model.loss import diffusion as upstream_loss
+from boltzgen.model.modules.encoders import RelativePositionEncoder
 
-from foldjet.design.boltzgen import syncfree  # noqa: E402
+from foldjet.design.boltzgen import syncfree
 
 
 def _feats(batch: int, tokens: int, *, cyclic: bool) -> dict[str, torch.Tensor]:
@@ -28,7 +28,7 @@ def _feats(batch: int, tokens: int, *, cyclic: bool) -> dict[str, torch.Tensor]:
 
 
 @pytest.mark.parametrize("cyclic", [False, True])
-def test_relative_position_forward_equals_upstream(cyclic: bool) -> None:
+def test_relative_position_forward_equals_upstream(*, cyclic: bool) -> None:
     torch.manual_seed(0)
     encoder = RelativePositionEncoder(token_z=16)
     feats = _feats(2, 23, cyclic=cyclic)
@@ -57,7 +57,7 @@ class TestOnTheCard:
         assert ((fast - slow) ** 2).mean().sqrt() < 1e-5
 
     def test_distogram_mask_on_the_card_equals_upstream(self) -> None:
-        from boltzgen.model.loss.distogram import distogram_loss  # noqa: PLC0415
+        from boltzgen.model.loss.distogram import distogram_loss
 
         gen = torch.Generator(device="cuda").manual_seed(1)
         out = {"pdistogram": torch.randn(2, 17, 17, 1, 64, device="cuda", generator=gen)}
@@ -65,7 +65,7 @@ class TestOnTheCard:
             "disto_target": torch.rand(2, 17, 17, 3, 64, device="cuda", generator=gen),
             "token_disto_mask": (torch.rand(2, 17, device="cuda", generator=gen) > 0.1).float(),
         }
-        ours, ours_batch = syncfree.distogram_loss_on_device(distogram_loss)(out, feats, True)
+        ours, ours_batch = syncfree.distogram_loss_on_device(distogram_loss)(out, feats, aggregate_distogram=True)
         ref, ref_batch = distogram_loss(out, feats, aggregate_distogram=True)
         assert torch.equal(ours, ref)
         assert torch.equal(ours_batch, ref_batch)
