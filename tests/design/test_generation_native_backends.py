@@ -1,7 +1,8 @@
 """The native generation path names only checkpoint families that exist.
 
-c385840 shipped PXDesign/BoltzGen native backends with ``checkpoint_family = "protenix"``, which
-is no registered model (KeyError at load). No GPU, no weights.
+c385840 shipped PXDesign/BoltzGen native backends with
+``checkpoint_family = "protenix"``, which is no registered model (KeyError at
+load). No GPU, no weights.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ GEN = Path(generation.__file__).parent
 
 
 def _families() -> list[tuple[str, str]]:
-    found = []
+    found: list[tuple[str, str]] = []
     for path in sorted(GEN.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
             targets = []

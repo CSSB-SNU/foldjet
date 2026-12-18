@@ -606,7 +606,7 @@ def hand_over(tree: object, side: torch.cuda.Stream) -> None:
 
 
 def _grads_in_place(*, zeroed: bool = False) -> contextlib.AbstractContextManager:
-    """The engine's in-place parameter-gradient accumulation."""
+    """Return the engine's in-place parameter-gradient accumulation context."""
     if False:  # in-place parameter grad accumulation always enabled
         return contextlib.nullcontext()
     try:

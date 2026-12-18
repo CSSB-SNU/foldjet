@@ -37,10 +37,10 @@ from foldjet.design.generation.spec import (
 __all__ = [
     "BOLTZGEN",
     "MODELS",
+    "NATIVE_MODELS",
     "PXDESIGN",
     "RFD4",
     "SPECS",
-    "NATIVE_MODELS",
     "DesignBackend",
     "DesignTask",
     "GeneratedDesign",

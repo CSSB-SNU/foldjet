@@ -5,8 +5,9 @@ Configuration is loaded once from ``~/.config/foldjet/config.toml`` (or the path
 :func:`get_config`; tests and CLI commands can override any nested field via
 :func:`scoped_config` without touching ``os.environ``.
 
-A documented ``FOLDJET_<NAME>`` environment variable still works: :data:`ENV_OVERRIDES` maps each
-to its config field and :func:`load_config` is the only place that reads them.
+A documented ``FOLDJET_<NAME>`` environment variable still works:
+:data:`ENV_OVERRIDES` maps each to its config field and :func:`load_config` is the
+only place that reads them.
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ class IOConfig:
 
     threads: int | None = None
     native_level: str = ""
-    #: Native structure core under gemmi/biotite stand-ins (False: upstream packages, a debugging path).
+    #: Native structure core under gemmi/biotite stand-ins (False: upstream's own,
+    #: a debugging path).
     native: bool = True
 
 
@@ -59,7 +61,8 @@ class RuntimeConfig:
     engine_fp8: str = ""
     gather_grad: bool = True
     foreach_grad_accum: bool = True
-    #: Optimisations to switch off for a measurement (names as in the code: sampler, overlap, writers, ...).
+    #: Optimisations to switch off for a measurement (names as in the code:
+    #: sampler, overlap, writers, ...).
     off: tuple[str, ...] = ()
 
 
@@ -80,10 +83,16 @@ class BoltzGenConfig:
 
     def __post_init__(self) -> None:
         if self.single_precision not in ("fp32", "bf16"):
-            msg = f"design.boltzgen.single_precision must be fp32 or bf16, not {self.single_precision!r}"
+            msg = (
+                "design.boltzgen.single_precision must be fp32 or bf16, "
+                f"not {self.single_precision!r}"
+            )
             raise ValueError(msg)
         if self.diffusion_mode not in ("mixed", "bf16", "fp32", "mixed32"):
-            msg = f"design.boltzgen.diffusion_mode must be mixed, bf16, fp32 or mixed32, not {self.diffusion_mode!r}"
+            msg = (
+                "design.boltzgen.diffusion_mode must be mixed, bf16, fp32 or "
+                f"mixed32, not {self.diffusion_mode!r}"
+            )
             raise ValueError(msg)
 
 
@@ -93,7 +102,8 @@ class PXDesignConfig:
 
     ahead: int = 2
     pad_chunks: bool = True
-    #: PXDesign on the native structure stand-ins (False: the real biotite, the reference build).
+    #: PXDesign on the native structure stand-ins (False: the real biotite, the
+    #: reference build).
     compat: bool = True
 
 
@@ -291,10 +301,10 @@ def scoped_config(
 
 
 #: Environment variables that override a config field, read here and nowhere else
-#: (precedence: ``scoped_config`` > environment > ``config.toml`` > default). One row per
-#: variable: the name it has always had, and the dotted config field it sets. An empty
-#: value counts as unset. ``FOLDJET_CONFIG`` and ``FOLDJET_HOME`` are bootstrap variables
-#: (:mod:`foldjet.env`); the rest of the table is this.
+#: (precedence: ``scoped_config`` > environment > ``config.toml`` > default).
+#: One row per variable: the name it has always had, and the dotted config field
+#: it sets. An empty value counts as unset. ``FOLDJET_CONFIG`` and
+#: ``FOLDJET_HOME`` are bootstrap variables (:mod:`foldjet.env`).
 ENV_OVERRIDES: dict[str, str] = {
     "FOLDJET_CHECKPOINT_DIR": "paths.checkpoint_dir",
     "FOLDJET_CCD_DB": "paths.ccd_db",
@@ -342,7 +352,7 @@ _FALSE = frozenset({"0", "false", "no", "off"})
 
 
 def _field_type(dotted: str) -> str:
-    """The annotation (as written) of the config field at ``dotted``."""
+    """Return the annotation (as written) of the config field at ``dotted``."""
     cls: type = FoldJetConfig
     parts = dotted.split(".")
     for part in parts[:-1]:
@@ -359,7 +369,8 @@ def _parse_env(name: str, dotted: str, raw: str) -> Any:
                 return True
             if text.lower() in _FALSE:
                 return False
-            raise ValueError("expected 0/1, true/false, on/off")  # noqa: TRY301, EM101
+            msg = "expected 0/1, true/false, on/off"
+            raise ValueError(msg)  # noqa: TRY301
         if kind.startswith("int"):
             return int(text)
     except ValueError as error:
@@ -369,7 +380,7 @@ def _parse_env(name: str, dotted: str, raw: str) -> Any:
 
 
 def env_overrides(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """The config overrides the environment asks for (dotted field -> typed value)."""
+    """Return the config overrides the environment asks for (dotted field -> value)."""
     environ = os.environ if environ is None else environ
     found: dict[str, Any] = {}
     for name, dotted in ENV_OVERRIDES.items():

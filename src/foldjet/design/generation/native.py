@@ -1,6 +1,7 @@
 """Unified native backbone & all-atom design generation engine (zero upstream deps).
 
-Native pipeline for RFD4-Proteina (PXDesign and BoltzGen run their upstream programs on the engine):
+Native pipeline for RFD4-Proteina (PXDesign and BoltzGen run their upstream
+programs on the engine):
   1. Parse a plain YAML/JSON design spec (no Hydra, no OmegaConf, no Lightning).
   2. Read target structures with ``foldjet.structure`` (no biotite / atomworks / gemmi).
   3. Pad every design to ``foldjet.models.bucketing.DESIGN_TOKEN_BUCKET_SIZE`` (64 tokens)
@@ -28,11 +29,11 @@ from foldjet.models.bucketing import DESIGN_TOKEN_BUCKET_SIZE
 from foldjet.utils.seed import numpy_generator, sample_seed, seed_all
 
 __all__ = [
+    "NATIVE_MODELS",
+    "UPSTREAM_ENGINE_MODELS",
     "DesignBackend",
     "DesignTask",
     "GeneratedDesign",
-    "NATIVE_MODELS",
-    "UPSTREAM_ENGINE_MODELS",
     "get_backend",
     "parse_design_spec",
     "register_backend",
@@ -100,7 +101,8 @@ class DesignBackend(Protocol):
         ...
 
 
-#: Models whose generation runs the upstream program with the engine connected (not a native backend).
+#: Models whose generation runs the upstream program with the engine connected
+#: (not a native backend).
 UPSTREAM_ENGINE_MODELS = frozenset({"pxdesign", "boltzgen"})
 #: Models the native path (--spec/--weights/--out) serves.
 NATIVE_MODELS = frozenset({"rfd4"})
@@ -124,9 +126,11 @@ def get_backend(name: str) -> DesignBackend:
             register_backend("rfd4", rfd4_native.NativeRFD4Backend)
         elif key in UPSTREAM_ENGINE_MODELS:
             msg = (
-                f"{name!r} has no native backend: its released weights are not a registered FoldJet "
-                "checkpoint family (PXDesign ships a diffusion module only, BoltzGen its own design model). "
-                f"Run the engine-connected upstream program: foldjet design generate {key} -- <its own options>"
+                f"{name!r} has no native backend: its released weights are not a "
+                "registered FoldJet checkpoint family (PXDesign ships a diffusion "
+                "module only, BoltzGen its own design model). Run the "
+                f"engine-connected upstream program: foldjet design generate {key}"
+                " -- <its own options>"
             )
             raise ValueError(msg)
     if key not in _BACKENDS:
