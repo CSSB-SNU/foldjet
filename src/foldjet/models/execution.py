@@ -136,15 +136,19 @@ def make_graphed_accumulating(
     surface = [static_in[i] for i in wanted] + params
     with own_cublas_workspace(), torch.autocast("cuda", enabled=False):
         torch.cuda.synchronize()
+        got: tuple = (None,) * len(surface)
         with torch.cuda.stream(torch.cuda.Stream()):
             for _ in range(num_warmup_iters):
                 outs = tuple(module(*static_in))
                 og = tuple(o for o in outs if o.requires_grad)
                 if og:
-                    torch.autograd.grad(
+                    got = torch.autograd.grad(
                         og, surface, tuple(torch.empty_like(o) for o in og), only_inputs=True, allow_unused=True
                     )
-            del outs, og
+            used = [g is not None for g in got[len(wanted) :]]  # a parameter this module never reads keeps ``.grad`` None (the optimiser skips it)
+            del outs, og, got
+        # BEFORE the capture: a buffer allocated inside it would live in the graph's pool
+        buffers = [grad_buffer(p) if u else None for p, u in zip(params, used, strict=True)]
         torch.cuda.synchronize()
         pool = torch.cuda.graph_pool_handle()
         fwd_graph, bwd_graph = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
@@ -158,8 +162,7 @@ def make_graphed_accumulating(
                 grads = torch.autograd.grad(og, surface, static_go, only_inputs=True, allow_unused=True)
                 static_gi = tuple(grads[: len(wanted)])
                 targets, values = [], []
-                for p, g in zip(params, grads[len(wanted) :], strict=True):
-                    buffer = grad_buffer(p)
+                for buffer, g in zip(buffers, grads[len(wanted) :], strict=True):
                     if g is None or buffer is None:
                         continue
                     targets.append(buffer)
