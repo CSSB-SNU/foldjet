@@ -66,3 +66,17 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | FOLDJET_* env switches on H100 | `fjf2_i2_93461.log` | |
 
 Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`); job scripts `*.sbatch` next to the logs.
+
+## Where the GPU idles (2026-12-18, H100, `tools/design_measure/stepsutil.py`; logs `$HOME/fj-w-util-logs/`)
+
+* **BoltzGen Infer** (N=8, `bgprof_93530`, `bgi_93601`): per step GPU util design 32 % (11.3 s), inverse_folding 5-7 % (2.9 s), folding 67 % (18.7 s),
+  design_folding 49 % (10.3 s), analysis 0 % (1.1 s); about 5.7 s of imports before the first line and 2 s after the last. Each step spends 1.5-3 s on
+  trainer + model build (`Module._apply` host-to-device copy 1.0-1.4 s) and 1.4-1.6 s waiting for the writer processes. Staging the later steps' checkpoints on the
+  card from a thread (opt-in `FOLDJET_ON=gpuckpt`) took folding 18.7 -> 17.2 s but the design step 11.3 -> 12-13 s: no net gain, off. Steady util stays 55-63 %.
+* **BoltzGen Train**: `torch.cuda.set_sync_debug_mode("warn")` shows 8 host waits per micro-batch (svd/`.any()` in `weighted_rigid_align`, `torch.eye(L).to(pred)` in the
+  distogram loss, `torch.any(cyclic)`, `torch.tensor(0.0, device=cuda)`, the smooth-LDDT `torch.equal`) and ~80 pageable H2D copies on the main thread.
+  `design/boltzgen/syncfree.py` removes them and `SideStreamPrefetch(threaded=True)` moves the copies to a thread (both opt-in `FOLDJET_ON=syncfree,h2d_thread`):
+  steady util 71 -> 87 % (`bgt_93574`) but 128 -> 166 ms/mb and runs with non-finite gradients (also seen without the patches, 3 of 6 runs, `nan_93623`): off until understood.
+* **RFD4 Infer** (`rfx_93642`, engine branch `w-util` dddfb259d, not merged): the nvcc host-compiler probe (1.7-2.8 s, `ops.ext > expand_flags`) is cached on disk:
+  12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %.
+* **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the measurement harness of this pass failed (rc=1, test dataset path), so no number.
