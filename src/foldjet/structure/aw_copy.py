@@ -14,7 +14,7 @@ left is column work done once per call:
 Covered exactly: the semantics RFD4's generation exercises (input tokens that are masked or changed residues with
 residue-level annotation sets identical across the changed tokens, one annotation-column set for all pieces, tokens
 sorted, system annotations absent from templates).  Anything else raises :class:`CopyNotSupported`, which the installed
-function answers by running upstream's token loop for that call (``FOLDJET_COPY_FALLBACK=1`` does so for every call).
+function answers by running upstream's token loop for that call (there is no switch that does so for every call).
 """
 
 from __future__ import annotations

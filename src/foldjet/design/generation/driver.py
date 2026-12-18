@@ -103,9 +103,10 @@ def start_cuda() -> Any:
 
 
 def switched_off(name: str) -> bool:
-    """Legacy optimisation toggle hook (all winning optimisations are always enabled)."""
-    del name
-    return False
+    """Whether ``runtime.off`` (``FOLDJET_OFF``, comma-separated) names this optimisation (a measurement switch, not an option)."""
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    return name in get_config().runtime.off
 
 
 @contextlib.contextmanager

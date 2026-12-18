@@ -1,7 +1,7 @@
 """Environment-variable names: ``FOLDJET_*`` since the rename; ``FOLDFORGE_*`` work too.
 
-Imported first by ``foldjet/__init__.py``: each ``FOLDFORGE_X`` is copied to an unset
-``FOLDJET_X`` (one ``FutureWarning`` names them). The engine maps its own
+Imported first by ``foldjet/__init__.py``: each ``FOLDFORGE_<NAME>`` is copied to an unset
+``FOLDJET_<NAME>`` (one ``FutureWarning`` names them). The engine maps its own
 ``MINIWORLD_*`` names the same way (``foldjet_engine._envcompat``).
 """
 

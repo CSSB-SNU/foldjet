@@ -154,8 +154,10 @@ def geom_available() -> bool:
 
 
 def native_io_wanted() -> bool:
-    """The native structure core is always active."""
-    return True
+    """The native structure core is the default; ``io.native = false`` (``FOLDJET_NATIVE_IO=0``) leaves upstream's own."""
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    return get_config().io.native
 
 
 def enable(*, block_real: bool = False) -> None:

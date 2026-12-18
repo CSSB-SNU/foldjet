@@ -196,7 +196,7 @@ def _precapture(module, runner: rfd4.TrainStepRunner, batch: dict) -> None:  # n
     recycles left" (17 for depths up to 9). Left to the first time each is drawn, the
     captures (1-3 s of GPU idle each) come spread over the first few hundred steps;
     here they are made together, at the start, where the start-up cost is counted.
-    A capture runs no kernel and changes no parameter. ``FOLDJET_PRECAPTURE=0`` skips it.
+    A capture runs no kernel and changes no parameter.
     """
     from torch.utils._pytree import tree_flatten
 
@@ -497,7 +497,7 @@ def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
     in which the GPU waits for its next graph). The results are views of one device
     tensor per dtype; values, dtypes and shapes are those of a plain move. Anything that
     is not a CPU tensor stays where it is, as in Lightning's move.
-    Opt-in (``FOLDJET_PACKED_TRANSFER=1``): A/B on node02 showed no change (75.4, 75.8 vs 74.9, 76.1 % steady), so Lightning's own move stays the default.
+    Not enabled: an A/B on node02 showed no change (75.4, 75.8 vs 74.9, 76.1 % steady), so Lightning's own move stays.
     """
     from lightning_utilities.core.apply_func import apply_to_collection
 

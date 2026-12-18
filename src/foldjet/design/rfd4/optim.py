@@ -17,7 +17,7 @@ import torch
 from foldjet.config import get_config
 
 #: the Newton-Schulz baddbmms as GEMMs that read their addend (engine ``ops.gemm_beta``) instead of torch.baddbmm's copy of it into the
-#: result first; FOLDJET_FUSED_NS=0: torch.baddbmm
+#: result first
 FUSED_NS = True
 
 
@@ -165,7 +165,7 @@ class OptimizerGraph:
         """The fused passes (engine ``rfd4_optim``): per (optimizer, group) the Muon same-shape buckets or the Adam step buckets, with
         their address tables. ``self._fused_adam`` is the Adam half.
 
-        Empty when the kernels do not serve the parameters or ``FOLDJET_FUSED_OPT=0``; the step then runs the torch ops below.
+        Empty when the kernels do not serve the parameters or ``design.rfd4.fused_opt = false`` (``FOLDJET_FUSED_OPT=0``); the step then runs the torch ops below.
         """
         fused: dict = {}
         self._fused_adam: dict = {}

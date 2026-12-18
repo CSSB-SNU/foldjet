@@ -145,7 +145,7 @@ def _cached_examples(directory: str, variants: int) -> Callable:
     from foldjet.utils import seed as seeding
 
     log = logging.getLogger("datasets")
-    verify = [0, 0, 0]  # left to check, ok, bad
+    verify = [get_config().design.rfd4.example_verify, 0, 0]  # left to check, ok, bad
     keyed: dict = {}
 
     def folder(self) -> Path:  # noqa: ANN001

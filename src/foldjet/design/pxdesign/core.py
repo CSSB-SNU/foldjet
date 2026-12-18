@@ -1834,10 +1834,10 @@ def unblocked_sampler() -> Iterator[None]:
 def marked() -> Iterator[None]:
     """Print the wall-clock epoch at the start and end of each stage of a PXDesign command.
 
-    ``FOLDJET_PX_MARKS=1``: one ``MARK name begin|end epoch`` line per call of the
+    Disabled in this build (the patch body is kept for reference): one ``MARK name begin|end epoch`` line per call of the
     runner's set-up methods, the checkpoint read, the condition (trunk) embedding, the
     sampler, the dump and each structure write, so that a command's start and end can be
-    laid against a shell's ``date +%s.%N``. Off (the default) nothing is patched.
+    laid against a shell's ``date +%s.%N``. Nothing is patched.
     """
     import time  # noqa: PLC0415
 
@@ -1950,8 +1950,11 @@ def _px_compat_installed() -> Iterator[None]:
     duration ``biotite.*`` resolves to :mod:`foldjet.structure.px_compat` (``sys.modules`` entries;
     nothing on disk changes), which implements exactly those names, each tested for equality against
     ``biotite`` 1.0.1; any other ``biotite`` name PXDesign imports is a stub that raises when called.
-    ``FOLDJET_PX_COMPAT=0`` leaves the real package (the reference build).
+    ``design.pxdesign.compat = false`` (``FOLDJET_PX_COMPAT=0``) leaves the real package (the reference build).
     """
+    if not get_config().design.pxdesign.compat:
+        yield
+        return
     from foldjet.structure import px_compat  # noqa: PLC0415
 
     ccd = None
@@ -1971,9 +1974,9 @@ def _px_compat_installed() -> Iterator[None]:
 @contextlib.contextmanager
 def _native_cif_serialization() -> Iterator[None]:
     """PXDesign's ``CIFWriter`` serialises with biotite's looped-category method: use the native
-    one (byte-identical output). ``FOLDJET_NATIVE_IO=0`` leaves upstream's own."""
-    if _px_compat_active():
-        yield  # px_compat's CIFCategory already serialises natively
+    one (byte-identical output). ``io.native = false`` (``FOLDJET_NATIVE_IO=0``) leaves upstream's own."""
+    if not get_config().io.native or _px_compat_active():
+        yield  # io.native off: upstream's own; otherwise px_compat's CIFCategory already serialises natively
         return
     from foldjet.structure.biotite_speed import fast_cif_serialization  # noqa: PLC0415
 

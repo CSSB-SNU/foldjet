@@ -413,7 +413,7 @@ The A5000, same inputs and counts (its host is slower, so both commands' fixed c
 | 2GFB, 3464 → 3520 residues | 8, batch 4 | 27.99 s | 8.455 s | 5.474 s (5.283-5.493) | **5.11x** |
 
 The A5000 gains more because `triton_key()` reads `libtriton.so` over an NFS home there.
-Measured inside `generate` with the memo switched off (`FOLDJET_TRITON_KEY_CACHE=0`) against
+Measured inside `generate` with the memo switched off (a measurement switch of that build, not in this one) against
 the default, counting every call:
 
 | one-off host cost, inside `generate` | 5090 | A5000 (NFS home) |
@@ -1185,8 +1185,8 @@ Upstream's `rfd4-train-ae`, starting from `ae_checkpoints/rfd4_proteina_ae-ema.c
 (default: the tutorial on upstream's `test_dataset`). One GPU. A step is replayed from CUDA graphs, as for the flow model: the loss
 (KL, structure, sequence, atom presence) is upstream's own functions; the optimizer step (clip, `GroupedMuon`, Adam, NaN skip) is one
 graph; the logged metrics are computed on the GPU and read back once. On an H100 the 12 + 12 blocks run on the engine's LayerNorm
-kernels (`FOLDJET_AE_ENGINE=0` switches them off), and the Muon update runs through two fused engine passes
-(`FOLDJET_FUSED_OPT=0` switches them off; the Newton-Schulz iterations are upstream's code). The released recipe's
+kernels (always on), and the Muon update runs through two fused engine passes
+(`design.rfd4.fused_opt = false` or `FOLDJET_FUSED_OPT=0` switches them off; the Newton-Schulz iterations are upstream's code). The released recipe's
 `loss.struct.atom_permutation: true` searches permutations on the host, so with it the forward and backward run without a graph.
 
 Batch 4 x 256 tokens, one H100, the same 16 batches replayed to take the data loader out, steps 31 to 80: a step took
@@ -2989,8 +2989,7 @@ hook). The prediction side uses the same core: `foldjet.data.featurise.cif.parse
 `write_python` for tests.
 
 * **There is no silent fall-back.** `FOLDJET_NATIVE_IO=0` is the one switch that leaves the stand-ins and runs upstream's
-  own packages (a debugging aid, they must be installed); `FOLDJET_COPY_FALLBACK=1` makes the token-wise coordinate copy
-  (`aw_copy`) run upstream's loop. One input the native copy does not support (`CopyNotSupported`, e.g. a SAM pocket
+  own packages (a debugging aid, they must be installed); the token-wise coordinate copy (`aw_copy`) has no whole-run fall-back switch. One input the native copy does not support (`CopyNotSupported`, e.g. a SAM pocket
   whose annotations are partly constant) runs upstream's token loop for that call only and warns once; it is slower
   (about 140 ms per design) and gives the same coordinates.
 * **Where the libraries come from.** `bash src/foldjet/structure/_native/build.sh` (inside a CPU job) builds, for each CPU
@@ -3046,7 +3045,7 @@ run it:
 | training or a grad-enabled call | bf16 | fp32 | the engine's fp32 pair stream has no backward (`BackendUnsupported` otherwise) |
 | `pytorch` backend, other cards | the call's own dtype | fp32 | |
 
-`FOLDJET_BOLTZGEN_SINGLE=bf16` opts both tracks out (bf16 pair and single). The part that moves the denoiser step
+`FOLDJET_BOLTZGEN_SINGLE=bf16` opts both tracks out (bf16 pair and single). In the config: `[design.boltzgen] single_precision = "bf16"`; every variable named here maps to a config field in `docs/guides/ENV_FLAGS.md`. The part that moves the denoiser step
 (`diffusion`) is off by default (`FOLDJET_ON=diffusion` or `parts=[..., "diffusion"]` turn it on): with a bf16 residual
 stream its structures came out about 7x less accurate than upstream's, and the fp32-stream variant is slower than
 upstream's own step. The confidence Pairformer (`confidence`) is likewise opt-in. Mask checks: the outer-product test of a

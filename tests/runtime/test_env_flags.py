@@ -113,3 +113,142 @@ def test_foldjet_config_load_and_scoped_override(tmp_path):
     bad_toml.write_text("[design]\nnot_a_key = 1\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Unknown FoldJet config key"):
         config.load_config(bad_toml)
+
+
+# ---- documented FOLDJET_* switches work through the config -------------------------------
+
+#: Names docs may mention that are not config switches: read by shell tooling or by tests only.
+NOT_CONFIG = {
+    "FOLDJET_ENV": "tools/activate_env.sh: which pixi environment",
+    "FOLDJET_FLASH2": "tools/setup_env.sbatch: build FlashAttention-2",
+    "FOLDJET_ENGINE_ANTHROPIC_ROOT": "tests/models: checkout of the anthropic baseline",
+    "FOLDJET_ENGINE_TEST_SOURCE": "tests: engine source tree",
+    "FOLDJET_TEST_CCD_DB": "tests: CCD database",
+    "FOLDJET_IO_TIMING": "read by the native C++ core (fjstruct_fast.cpp), a profiling print",
+}
+
+
+def _declared() -> set[str]:
+    from foldjet.models.config.runtime import REMOVED_ENVIRONMENT
+
+    return set(env.FLAGS) | set(config.ENV_OVERRIDES) | set(REMOVED_ENVIRONMENT) | set(NOT_CONFIG)
+
+
+def test_docs_and_docstrings_name_only_declared_env_vars():
+    import re
+
+    root = SRC_ROOT.parents[1]
+    files = [*SRC_ROOT.rglob("*.py"), *(root / "docs").rglob("*.md"), root / "README.md"]
+    pattern = re.compile(r"\bFOLDJET_[A-Z0-9_]+")
+    declared = _declared()
+    bad = []
+    for path in files:
+        if path.name in ("config.py", "env.py") and path.parent == SRC_ROOT:
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            bad += [
+                f"{path.relative_to(root)}:{number}: {name}"
+                for name in pattern.findall(line)
+                if name not in declared
+            ]
+    assert not bad, "undeclared FOLDJET_* names (add to foldjet.config.ENV_OVERRIDES or fix the text):\n" + "\n".join(bad)
+
+
+def test_every_env_override_targets_a_real_typed_field():
+    import dataclasses
+
+    for name, dotted in config.ENV_OVERRIDES.items():
+        node = config.FoldJetConfig()
+        for part in dotted.split("."):
+            assert part in {f.name for f in dataclasses.fields(node)}, (name, dotted)
+            node = getattr(node, part)
+
+
+def test_env_overrides_parse_typed_values():
+    got = config.env_overrides(
+        {
+            "FOLDJET_NATIVE_IO": "0",
+            "FOLDJET_BOLTZGEN_SINGLE": "bf16",
+            "FOLDJET_OFF": "sampler, overlap",
+            "FOLDJET_ON": "diffusion",
+            "FOLDJET_EXAMPLE_CACHE": "/tmp/x",
+            "FOLDJET_WRITERS": "5",
+            "FOLDJET_PX_PAD": "off",
+            "FOLDJET_RUNS": "",
+        }
+    )
+    assert got["io.native"] is False
+    assert got["design.boltzgen.single_precision"] == "bf16"
+    assert got["runtime.off"] == "sampler, overlap"
+    assert got["design.boltzgen.writers"] == 5
+    assert got["design.pxdesign.pad_chunks"] is False
+    assert "paths.runs" not in got  # empty = unset
+    with pytest.raises(ValueError, match="FOLDJET_WRITERS"):
+        config.env_overrides({"FOLDJET_WRITERS": "many"})
+    with pytest.raises(ValueError, match="FOLDJET_NATIVE_IO"):
+        config.env_overrides({"FOLDJET_NATIVE_IO": "maybe"})
+
+
+def test_load_config_applies_env_over_toml(tmp_path, monkeypatch):
+    toml_file = tmp_path / "c.toml"
+    toml_file.write_text('[design.boltzgen]\nwriters = 5\n', encoding="utf-8")
+    monkeypatch.setenv("FOLDJET_WRITERS", "7")
+    monkeypatch.setenv("FOLDJET_NATIVE_IO", "0")
+    monkeypatch.setenv("FOLDJET_OFF", "sampler,overlap")
+    monkeypatch.setenv("FOLDJET_ON", "diffusion")
+    monkeypatch.setenv("FOLDJET_BOLTZGEN_SINGLE", "bf16")
+    monkeypatch.setenv("FOLDJET_EXAMPLE_CACHE", str(tmp_path / "ex"))
+    cfg = config.load_config(toml_file)
+    assert cfg.design.boltzgen.writers == 7
+    assert cfg.io.native is False
+    assert cfg.runtime.off == ("sampler", "overlap")
+    assert cfg.design.boltzgen.opt_in == ("diffusion",)
+    assert cfg.design.boltzgen.single_precision == "bf16"
+    assert cfg.design.rfd4.example_cache == tmp_path / "ex"
+    monkeypatch.setenv("FOLDJET_BOLTZGEN_SINGLE", "fp16")
+    with pytest.raises(ValueError, match="single_precision"):
+        config.load_config(toml_file)
+
+
+def test_foldjet_off_is_honoured_and_defaults_are_unchanged():
+    pytest.importorskip("foldjet.design.generation.driver")
+    from foldjet.design.generation.driver import switched_off
+
+    assert config.FoldJetConfig().io.native is True
+    assert config.FoldJetConfig().design.boltzgen.single_precision == "fp32"
+    assert not switched_off("sampler")
+    with config.scoped_config({"runtime.off": ("sampler",)}):
+        assert switched_off("sampler")
+        assert not switched_off("overlap")
+
+
+def test_native_io_switch_reaches_the_structure_core():
+    from foldjet.structure import bg_compat
+
+    assert bg_compat.native_io_wanted() is True
+    with config.scoped_config({"io.native": False}):
+        assert bg_compat.native_io_wanted() is False
+
+
+def test_boltzgen_single_bf16_switches_the_inference_pair_and_single_dtype(monkeypatch):
+    torch = pytest.importorskip("torch")
+    core = pytest.importorskip("foldjet.design.boltzgen.core")
+
+    class Stack(torch.nn.Module):
+        backend = "cuda"
+
+    stack = Stack().eval()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (9, 0))
+    pair = torch.zeros(1, 4, 4, 8)
+    residue = torch.ones(1, 4)
+    single = torch.zeros(1, 4, 8)
+    with torch.no_grad():
+        # default: fp32 pair stream and fp32 single on the H100 kernel backend
+        assert core._fp32_tracks(stack, torch.bfloat16) is True
+        default = core._prepare(stack, pair, residue, single)
+        with config.scoped_config({"design.boltzgen.single_precision": "bf16"}):
+            assert core._fp32_tracks(stack, torch.bfloat16) is False
+            optout = core._prepare(stack, pair, residue, single)
+    assert default.pair.dtype == torch.float32 and default.single.dtype == torch.float32
+    assert optout.pair.dtype == torch.bfloat16 and optout.single.dtype == torch.bfloat16

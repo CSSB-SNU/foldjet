@@ -46,7 +46,7 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
     return _BACKENDS[capability]
 
 
-#: ``FOLDJET_RFD4_PSK=1``: the rfd4-proteina-psk architecture variant (not the release).
+#: ``PSK`` (off in this build): the rfd4-proteina-psk architecture variant (not the release).
 #: Each pair update runs one bidirectional TriMul (``PSK_TRI_HIDDEN`` channels per
 #: direction) in place of the outgoing-then-incoming pair. A checkpoint's TriMul weights
 #: are dropped and the new module keeps its initial weights.
@@ -606,7 +606,7 @@ def hand_over(tree: object, side: torch.cuda.Stream) -> None:
 
 
 def _grads_in_place(*, zeroed: bool = False) -> contextlib.AbstractContextManager:
-    """The engine's in-place parameter-gradient accumulation (``FOLDJET_GRADS_IN_PLACE=0``: off)."""
+    """The engine's in-place parameter-gradient accumulation."""
     if False:  # in-place parameter grad accumulation always enabled
         return contextlib.nullcontext()
     try:
