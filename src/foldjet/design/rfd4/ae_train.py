@@ -477,11 +477,17 @@ def arguments(
 
 def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRunner]:
     """Run upstream's autoencoder training with ``argv``; ``DATA_PATH`` is ``data``."""
+    from foldjet.design import lean_imports
     from foldjet.structure import compat
 
-    compat.install("rfd4")
     try:
-        from rfproteina.partial_autoencoder.train import main as upstream
+        # torchmetrics (imported by Lightning) binds names of ``transformers`` for BERTScore / CLIPScore, which makes ``transformers``
+        # load its model registry (about 2 s here); nothing in this command calls them. The two packages that dominate the rest of
+        # the import (cuequivariance_torch, lightning) are imported beside each other and beside the structure compatibility layer.
+        with lean_imports.stubbed({"transformers": "*"}):
+            lean_imports.import_ahead("cuequivariance_torch", "lightning")
+            compat.install("rfd4")
+            from rfproteina.partial_autoencoder.train import main as upstream
     except ImportError as error:
         msg = (
             "RFD4 training needs the upstream rfd4-proteina package in this "

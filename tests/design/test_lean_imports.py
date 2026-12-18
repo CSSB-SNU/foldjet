@@ -67,3 +67,15 @@ def test_ef2inv_lean_imports_tables_name_only_stubs_and_blocks() -> None:
         if getattr(sys.modules.get(m), "__foldjet_stub__", False)
     ]
     assert lean.TOUCHED == []
+
+
+def test_import_ahead_imports_beside_the_caller_and_swallows_a_failure() -> None:
+    sys.modules.pop("colorsys", None)
+    threads = lean.import_ahead("colorsys", "foldjet_test_absent_pkg")
+    for thread in threads:
+        thread.join(timeout=30)
+    assert not any(t.is_alive() for t in threads)
+    assert "colorsys" in sys.modules  # the thread imported it; the absent one only failed inside its thread
+    assert importlib.import_module("colorsys") is sys.modules["colorsys"]
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("foldjet_test_absent_pkg")

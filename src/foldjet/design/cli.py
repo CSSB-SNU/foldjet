@@ -847,7 +847,10 @@ def train_command(
             )
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
-    return 0
+    # Lightning has written its last file: the interpreter teardown (loader workers, the model, the CUDA context) is seconds the OS reclaims anyway
+    from foldjet.design import generation
+
+    return generation.leave(0)
 
 
 def _pxdesign_train(

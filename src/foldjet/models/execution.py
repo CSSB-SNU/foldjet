@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 import numpy as np
 import torch
-from torch._dynamo.utils import counters
 
 from foldjet.utils.seed import RNGState, fork_torch_rng
 
@@ -21,6 +20,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from foldjet.models.config import ExecutionConfig
+
+
+def _unique_graphs() -> int:
+    """Graphs ``torch.compile`` has built so far; ``torch._dynamo`` (1 s to import) is loaded only by a command that asks."""
+    from torch._dynamo.utils import counters
+
+    return counters["stats"]["unique_graphs"]
 
 
 #: `Execution.release_fold_state` frees a fold's diffusion state (before that fold's heads and before the next fold's trunk) only when the kept pair
@@ -586,7 +592,7 @@ class Execution:
         self.config = config
         self.wrappers = []
         self.sampler_scope = None
-        self.initial_graphs = counters["stats"]["unique_graphs"]
+        self.initial_graphs = _unique_graphs()
         self.compiled_seen = False
         self.compiled_before_request = False
         if not (config.compile or config.cuda_graph):
@@ -685,7 +691,7 @@ class Execution:
         from foldjet.modules.engine.serving import reset_observations
 
         reset_observations(self.model)
-        self.initial_graphs = counters["stats"]["unique_graphs"]
+        self.initial_graphs = _unique_graphs()
         self.compiled_before_request = self.compiled_seen
         tf32 = bool(self.config.tf32 or getattr(self.model, "reference_tf32", False))
         torch.set_float32_matmul_precision("high" if tf32 else "highest")
@@ -720,7 +726,7 @@ class Execution:
         """Report observed compiler graphs and successful manual replays."""
         from foldjet.modules.engine.serving import report_observations
 
-        compiled = int(counters["stats"]["unique_graphs"] - self.initial_graphs)
+        compiled = int(_unique_graphs() - self.initial_graphs)
         # A second predictor of the same model in one process reuses the compiled code of the first (its guards pass: no new graph is counted).
         self.compiled_seen = (
             self.compiled_seen

@@ -28,6 +28,8 @@ and logged, because replacing a live module would change behaviour.
 from __future__ import annotations
 
 import contextlib
+import importlib
+import threading
 import logging
 import sys
 import types
@@ -150,3 +152,23 @@ def stubbed(
                     with contextlib.suppress(AttributeError):
                         if getattr(getattr(holder, child), "__foldjet_stub__", False):
                             delattr(holder, child)
+
+
+def import_ahead(*names: str) -> list[threading.Thread]:
+    """Start importing each of ``names`` on its own thread and return the threads.
+
+    A command's imports are serial only because one thread runs them. Most of an import is the interpreter waiting on the file
+    system (``stat`` over the search path, reading the byte code) or on the loader of a shared library, and those release the GIL,
+    so independent packages (``cuequivariance_torch`` 3 s, ``lightning`` 1.7 s) overlap. The import system's per-module locks make
+    the main thread's later ``import name`` wait for the thread that is already inside it; an import that fails is left to the main
+    thread's own ``import`` to report (the thread swallows the error).
+    """
+
+    def run(name: str) -> None:
+        with contextlib.suppress(Exception):
+            importlib.import_module(name)
+
+    threads = [threading.Thread(target=run, args=(n,), name=f"foldjet-import-{n}", daemon=True) for n in names]
+    for thread in threads:
+        thread.start()
+    return threads
