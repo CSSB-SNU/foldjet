@@ -1106,7 +1106,7 @@ def generate_command(
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
-    # Native generation path (rfd4 only: PXDesign and BoltzGen take their own line)
+    # Native generation path (--spec/--weights/--out, no passthrough arguments)
     native = model in generation.NATIVE_MODELS and not arguments
     if native and spec_file is not None and weights is not None and out is not None:
         try:

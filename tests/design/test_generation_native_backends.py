@@ -57,23 +57,14 @@ def test_the_guard_rejects_an_unknown_family():
         models.entry("protenix")
 
 
-@pytest.mark.parametrize("model", ["pxdesign", "boltzgen"])
-def test_upstream_engine_models_have_no_native_backend(model):
-    with pytest.raises(ValueError, match="no native backend"):
-        generation.get_backend(model)
-    assert model not in generation.NATIVE_MODELS
+@pytest@pytest.mark.parametrize("model", ["pxdesign", "boltzgen"])
+def test_af3_family_backends_resolve_their_family_and_name_missing_weights(model, tmp_path):
+    torch = pytest.importorskip("torch")
+    from foldjet import models
 
-
-def test_spec_weights_out_on_pxdesign_is_refused_not_routed_to_the_native_path(monkeypatch):
-    pytest.importorskip("rich_click")
-    from click.testing import CliRunner
-
-    from foldjet.design.cli import design
-
-    called = []
-    monkeypatch.setattr(generation, "run_native_generation", lambda *a, **k: called.append(1))
-    result = CliRunner().invoke(
-        design, ["generate", "pxdesign", "--spec", "s.yaml", "--weights", "w", "--out", "o"]
-    )
-    assert not called
-    assert result.exit_code != 0
+    backend = generation.get_backend(model)
+    assert backend.checkpoint_family in models.registered_models()
+    missing = tmp_path / "nope.pt"
+    with pytest.raises(FileNotFoundError, match=rf"weights missing: {model}.*{missing.name}"):
+        backend.load(missing, torch.device("cpu"))
+    assert model in generation.NATIVE_MODELS
