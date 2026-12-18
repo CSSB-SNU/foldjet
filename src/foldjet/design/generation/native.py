@@ -25,7 +25,7 @@ import torch
 import yaml
 
 from foldjet.models.bucketing import TOKEN_BUCKET_SIZE, token_bucket
-from foldjet.utils.seed import sample_seed, seed_all
+from foldjet.utils.seed import numpy_generator, sample_seed, seed_all
 
 __all__ = [
     "DesignBackend",
@@ -318,7 +318,7 @@ def run_native_generation(
     # Deterministic per-design binder lengths and unified 128-token bucketing
     plan: list[tuple[int, int, int]] = []  # (bucket_len, design_idx, binder_len)
     for i in range(task.num_designs):
-        rng = np.random.default_rng(sample_seed(task.seed, i))
+        rng = numpy_generator(sample_seed(task.seed, i))
         b_len = (
             task.binder_min_len
             if task.binder_min_len == task.binder_max_len

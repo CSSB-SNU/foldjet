@@ -23,6 +23,7 @@ import torch
 from torch.utils.data import ConcatDataset, Dataset, DistributedSampler, Sampler, WeightedRandomSampler
 
 from foldjet.structure import aw_parse, aw_prep
+from foldjet.utils import seed as seeding
 
 logger = logging.getLogger(__name__)
 
@@ -617,9 +618,7 @@ def set_sampler_epoch(sampler: Sampler, epoch: int, add_random_offset: bool = Fa
     if hasattr(sampler, "set_epoch"):
         sampler.set_epoch(epoch)
     elif hasattr(sampler, "generator"):
-        if sampler.generator is None:
-            sampler.generator = torch.Generator()
-        sampler.generator.manual_seed(epoch)
+        sampler.generator = seeding.make_generator(epoch)
 
 
 class DistributedMixedSampler(Sampler):
@@ -676,8 +675,7 @@ class DistributedMixedSampler(Sampler):
             indices = indices[: self.total_size]
         if self.shuffle:
             t = torch.tensor(indices)
-            g = torch.Generator()
-            g.manual_seed(self.epoch)
+            g = seeding.make_generator(self.epoch)
             indices = t[torch.randperm(len(t), generator=g)].tolist()
         return iter(indices[self.rank : self.total_size : self.num_replicas])
 
