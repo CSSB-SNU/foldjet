@@ -136,7 +136,10 @@ def relative_position_forward(self: Any, feats: dict[str, torch.Tensor]) -> torc
 
 @contextlib.contextmanager
 def syncfree_training() -> Iterator[dict[str, bool]]:
-    """Swap the four host-waiting pieces of the training step for their device-side forms, for the duration."""
+    """Swap the four host-waiting pieces of the training step for their device-side forms, for the duration.
+
+    Opt-in (``FOLDJET_ON=syncfree``): measured on H100 it lifts steady util 71 -> 87 % but the step gets slower (166 vs 128 ms/mb)
+    and some runs produce non-finite gradients (also seen, rarely, without it); not understood, so it stays off."""
     import boltzgen.model.models.boltz as boltz  # noqa: PLC0415
     import boltzgen.model.modules.diffusion as diffusion  # noqa: PLC0415
     import boltzgen.model.modules.encoders as encoders  # noqa: PLC0415
