@@ -9,6 +9,8 @@ from foldjet.gpu import Gpu, Report
 
 H100 = Gpu(0, "NVIDIA H100 80GB HBM3", (9, 0), 85.0, 80.0)
 A5000 = Gpu(1, "NVIDIA RTX A5000", (8, 6), 25.0, 24.0)
+A6000 = Gpu(2, "NVIDIA RTX A6000", (8, 6), 51.0, 48.0)
+L40S = Gpu(3, "NVIDIA L40S", (8, 9), 48.0, 46.0)
 
 
 def test_older_compares_cuda_versions() -> None:
@@ -21,7 +23,8 @@ def test_kernels_per_card_and_torch_build(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(gpu, "_kernel_wheel", lambda _arch: True)
     ready = Report("12.9", "575.51", "12.9", (H100, A5000), None)
     assert ready.kernels(H100) == "prebuilt CUDA kernels"
-    assert ready.kernels(A5000).startswith("Triton kernels")
+    assert ready.kernels(A5000).startswith("sm80 CUDA kernels where they fit")
+    assert ready.kernels(L40S).startswith("Triton kernels")
     cu13 = Report("13.0", "580.95", "13.0", (H100,), None)
     assert "compiled on first use" in cu13.kernels(H100)
 
@@ -77,12 +80,26 @@ def test_developed_cards(
     assert gpu.developed(Gpu(0, name, capability, 80.0, 80.0)) is expected
 
 
+@pytest.mark.parametrize("card", [A5000, A6000])
+def test_a5000_a6000_are_partly_tuned_not_untested(
+    card: Gpu, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = Report("12.9", "575.51", "12.9", (card,), None)
+    assert not gpu.developed(card)
+    assert gpu.partial(card)
+    assert "[PARTLY TUNED]" in gpu.describe(report)[2]
+    assert gpu.warn_if_untested(report, card)
+    err = capsys.readouterr().err
+    assert "supported but only partly tuned" in err
+    assert "NOT a GPU" not in err
+
+
 def test_untested_card_warns_loudly(capsys: pytest.CaptureFixture[str]) -> None:
-    report = Report("12.9", "575.51", "12.9", (H100, A5000), None)
+    report = Report("12.9", "575.51", "12.9", (H100, L40S), None)
     assert not gpu.warn_if_untested(report, H100)
     assert capsys.readouterr().err == ""
-    assert gpu.warn_if_untested(report, A5000)
+    assert gpu.warn_if_untested(report, L40S)
     err = capsys.readouterr().err
     assert "NOT a GPU FoldJet was developed on" in err
-    assert "RTX A5000" in err
+    assert "L40S" in err
     assert "[UNTESTED CARD]" in gpu.describe(report)[3]

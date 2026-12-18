@@ -15,6 +15,7 @@ from dataclasses import dataclass
 #: Architectures foldjet-engine ships prebuilt CUDA kernels for (its kernel wheels).
 PREBUILT = {
     (8, 0): "sm80",
+    (8, 6): "sm80",  # RTX A5000 / A6000: the sm_80 cubins run there; kernels whose tiles need more than its 99 KB of shared memory fall to Triton
     (9, 0): "sm90",
     (10, 0): "sm100",
     (12, 0): "sm120",
@@ -33,6 +34,12 @@ DEVELOPED = (
     ("B200", re.compile(r"\bB200\b"), (10, 0)),
     ("RTX 5090", re.compile(r"\bRTX 5090\b"), (12, 0)),
 )
+#: Cards that run FoldJet but are only partly tuned and validated: (label, pattern in the device name, compute capability).
+#: The sm_80 CUDA kernels serve the modules that fit their 99 KB of shared memory, Triton the rest.
+PARTIAL = (
+    ("RTX A5000", re.compile(r"\bA5000\b"), (8, 6)),
+    ("RTX A6000", re.compile(r"\bA6000\b"), (8, 6)),
+)
 ISSUES = "https://github.com/CSSB-SNU/foldjet/issues"
 
 
@@ -44,8 +51,26 @@ def developed(gpu: Gpu) -> bool:
     )
 
 
+def partial(gpu: Gpu) -> bool:
+    """Tell whether ``gpu`` is a card FoldJet runs on with partial tuning (RTX A5000 / A6000)."""
+    return any(
+        pattern.search(gpu.name) and gpu.capability == capability
+        for _, pattern, capability in PARTIAL
+    )
+
+
 def untested_warning(gpu: Gpu, kernels: str) -> str:
     """Write the warning for a card FoldJet was not developed on."""
+    if partial(gpu):
+        return (
+            f"NOTE: {gpu.name} ({gpu.arch}) is supported but only partly tuned.\n"
+            f"Kernels: {kernels}.\n"
+            "  - modules whose CUDA kernels need more than this card's 99 KB of shared\n"
+            "    memory run on Triton, which is slower than on the developed cards;\n"
+            "  - launch tables for this card are still being completed;\n"
+            "  - memory is 24 GB (A5000) / 48 GB (A6000): large inputs may not fit.\n"
+            f"Report problems at {ISSUES}."
+        )
     cards = ", ".join(label for label, _, _ in DEVELOPED)
     return (
         f"WARNING: {gpu.name} ({gpu.arch}) is NOT a GPU FoldJet was developed on "
@@ -93,6 +118,11 @@ class Report:
             return "Triton kernels (no prebuilt CUDA kernels for this GPU)"
         if not _kernel_wheel(arch):
             return f"CUDA kernels compiled on first use (no kernel wheel for {arch})"
+        if gpu.capability == (8, 6):
+            return (
+                f"{arch} CUDA kernels where they fit the card's 99 KB of shared memory, "
+                "Triton elsewhere"
+            )
         if self.torch_cuda != PREBUILT_CUDA:
             return (
                 f"CUDA kernels compiled on first use (torch is CUDA {self.torch_cuda}, "
@@ -209,7 +239,7 @@ def describe(report: Report) -> list[str]:
     lines.extend(
         f"cuda:{gpu.index}  {gpu.name} ({gpu.arch}), "
         f"{gpu.free_gb:.0f} of {gpu.total_gb:.0f} GB free: {report.kernels(gpu)}"
-        + ("" if developed(gpu) else "  [UNTESTED CARD]")
+        + ("" if developed(gpu) else "  [PARTLY TUNED]" if partial(gpu) else "  [UNTESTED CARD]")
         for gpu in report.gpus
     )
     if report.problem:
