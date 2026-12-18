@@ -14,6 +14,7 @@ condition on and what they produce are fields of
 from foldjet.design.generation.driver import entry_point, generate, leave
 from foldjet.design.generation.native import (
     NATIVE_MODELS,
+    NOT_NATIVE,
     DesignBackend,
     DesignTask,
     GeneratedDesign,
@@ -38,6 +39,7 @@ __all__ = [
     "BOLTZGEN",
     "MODELS",
     "NATIVE_MODELS",
+    "NOT_NATIVE",
     "PXDESIGN",
     "RFD4",
     "SPECS",

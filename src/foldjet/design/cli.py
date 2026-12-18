@@ -1108,6 +1108,12 @@ def generate_command(
 
     # Native generation path (--spec/--weights/--out, no passthrough arguments)
     native = model in generation.NATIVE_MODELS and not arguments
+    if model in generation.NOT_NATIVE and not arguments and (spec_file is not None or weights is not None):
+        msg = (
+            f"{model} has no native generation path: {generation.NOT_NATIVE[model]}. "
+            f"Use: foldjet design generate {model} -- <its own command line>"
+        )
+        raise click.UsageError(msg)
     if native and spec_file is not None and weights is not None and out is not None:
         try:
             task = generation.parse_design_spec(

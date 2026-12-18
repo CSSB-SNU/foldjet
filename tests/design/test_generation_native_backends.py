@@ -58,13 +58,11 @@ def test_the_guard_rejects_an_unknown_family():
 
 
 @pytest.mark.parametrize("model", ["pxdesign", "boltzgen"])
-def test_af3_family_backends_resolve_their_family_and_name_missing_weights(model, tmp_path):
-    torch = pytest.importorskip("torch")
-    from foldjet import models
+def test_pxdesign_and_boltzgen_have_no_native_backend_and_say_why(model):
+    assert model not in generation.NATIVE_MODELS
+    with pytest.raises(ValueError, match=rf"{model} has no native generation path"):
+        generation.get_backend(model)
 
-    backend = generation.get_backend(model)
-    assert backend.checkpoint_family in models.registered_models()
-    missing = tmp_path / "nope.pt"
-    with pytest.raises(FileNotFoundError, match=rf"weights missing: {model}.*{missing.name}"):
-        backend.load(missing, torch.device("cpu"))
-    assert model in generation.NATIVE_MODELS
+
+def test_rfd4_stays_native():
+    assert "rfd4" in generation.NATIVE_MODELS

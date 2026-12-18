@@ -504,6 +504,7 @@ def ef2inv_setup(
 
     state = {"model": 0}
     cache: dict[str, dict[str, torch.Tensor]] = {}
+    lm_cache: dict[str, Any] = {}  # the ESM-C tower and the shim, loaded once
     letters = np.array(list(AA_ALPHABET))
 
     def features(binder: str) -> dict[str, torch.Tensor]:
@@ -516,6 +517,22 @@ def ef2inv_setup(
                 seed=seed,
                 atom_keys_subset=keys_sub,
             )
+            # ESMFold2 folds from ESM-C's pair read through the release's shim (`<model>.lm.npz` beside the blob); a fold
+            # without it is refused by the model. The pair is the one of the current (argmax) binder sequence.
+            language_model = getattr(getattr(nets[0], "spec", None), "language_model", None)
+            if language_model is not None:
+                from foldjet.models.io.dense_atoms import _language_features  # noqa: PLC0415
+
+                got.update(
+                    _language_features(
+                        language_model,
+                        models[0],
+                        got,
+                        torch.bfloat16,
+                        lm_cache,
+                        getattr(nets[0], "foldjet_backend_plan", None),
+                    )
+                )
             if len(cache) > 4096:
                 cache.clear()
             cache[binder] = got

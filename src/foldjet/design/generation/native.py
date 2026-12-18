@@ -29,6 +29,7 @@ from foldjet.utils.seed import numpy_generator, sample_seed, seed_all
 
 __all__ = [
     "NATIVE_MODELS",
+    "NOT_NATIVE",
     "DesignBackend",
     "DesignTask",
     "GeneratedDesign",
@@ -99,8 +100,21 @@ class DesignBackend(Protocol):
         ...
 
 
-#: Models the native path (--spec/--weights/--out) serves.
-NATIVE_MODELS = frozenset({"rfd4", "pxdesign", "boltzgen"})
+#: Models the native path (--spec/--weights/--out) serves.  PXDesign and BoltzGen are not here: their releases are not
+#: AF3 folding models (see :data:`NOT_NATIVE`), so they run through their own command line.
+NATIVE_MODELS = frozenset({"rfd4"})
+
+#: Why a model has no native path (checked against the release checkpoints, 2026-12-18).
+NOT_NATIVE = {
+    "pxdesign": (
+        "pxdesign_v0.1.0.pt holds a design-condition embedder and a Protenix diffusion module only (732 tensors, no trunk), "
+        "which no registered folding family (protenix1 has the trunk) can load"
+    ),
+    "boltzgen": (
+        "boltzgen1_*.ckpt is BoltzGen's own design model (4739 tensors: contact conditioning, design-mask and binding-type "
+        "embeddings), not the boltz2 folding family; folding a poly-G binder with a folding model is not design"
+    ),
+}
 
 _BACKENDS: dict[str, type[Any]] = {}
 
@@ -119,13 +133,11 @@ def get_backend(name: str) -> DesignBackend:
             from foldjet.design.generation import rfd4_native  # noqa: PLC0415
 
             register_backend("rfd4", rfd4_native.NativeRFD4Backend)
-        elif key in ("pxdesign", "boltzgen"):
-            from foldjet.design.generation import af3_design_native  # noqa: PLC0415
-
-            register_backend("pxdesign", af3_design_native.NativePXDesignBackend)
-            register_backend("boltzgen", af3_design_native.NativeBoltzGenBackend)
+        elif key in NOT_NATIVE:
+            msg = f"{key} has no native generation path: {NOT_NATIVE[key]}. Use: foldjet design generate {key} -- <its own command line>"
+            raise ValueError(msg)
     if key not in _BACKENDS:
-        available = ", ".join(sorted(_BACKENDS)) or "rfd4, pxdesign, boltzgen"
+        available = ", ".join(sorted(_BACKENDS)) or "rfd4"
         msg = f"Unknown native design model {name!r} (available: {available})"
         raise ValueError(msg)
     return _BACKENDS[key]()
