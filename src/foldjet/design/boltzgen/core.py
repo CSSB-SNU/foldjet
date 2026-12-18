@@ -3509,7 +3509,9 @@ def checkpoint_read_ahead() -> Iterator[None]:
         return
     execute = cli.execute_command
 
-    stage_on_card = not switched_off("gpuckpt")
+    import os  # noqa: PLC0415
+
+    stage_on_card = "gpuckpt" in os.environ.get("FOLDJET_ON", "").split(",")  # opt-in: no net gain measured (folding -1.3 s, design step +1-2 s)
 
     def read_all(paths: list[str]) -> None:
         for path in paths:
