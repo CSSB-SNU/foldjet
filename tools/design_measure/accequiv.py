@@ -21,6 +21,8 @@ task = bt.instantiate(cfg)
 model = task.model.cuda().train()
 model.training_log = lambda *x, **k: None; model.log = lambda *x, **k: None; model.log_dict = lambda *x, **k: None
 model.no_random_recycling_training = True
+for p in model.parameters():  # zero-initialised weights make most downstream gradients exactly zero: perturb them so every gradient is a real signal
+    if float(p.detach().abs().max()) == 0.0: p.data.normal_(0.0, 0.02)
 model.training_args.recycling_steps = a.recycles
 from boltzgen.task.train.data import TrainingDataModule
 dm = TrainingDataModule(task.data); dm.setup("fit")
@@ -87,3 +89,5 @@ with contextlib.ExitStack() as st:
         rep = one("replay")
         cmp(f"graphed replay{k} vs eager1", rep[0], rep[1], e1[0], e1[1])
     print("EQ structure graph: captures", runner.captures, "replays", runner.replays, "eager", runner.fallbacks, "off", runner.off, flush=True)
+    miss = [n for n in e1[1] if n not in rep[1]]
+    print("EQ missing from the graphed arm (first 8):", miss[:8], "eager norms", [float(e1[1][n].norm()) for n in miss[:8]], flush=True)
