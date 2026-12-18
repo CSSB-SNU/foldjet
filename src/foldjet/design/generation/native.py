@@ -1,6 +1,6 @@
 """Unified native backbone & all-atom design generation engine (zero upstream deps).
 
-One pipeline for RFD4-Proteina, PXDesign, and BoltzGen:
+Native pipeline for RFD4-Proteina (PXDesign and BoltzGen run their upstream programs on the engine):
   1. Parse a plain YAML/JSON design spec (no Hydra, no OmegaConf, no Lightning).
   2. Read target structures with ``foldjet.structure`` (no biotite / atomworks / gemmi).
   3. Pad every design to ``foldjet.models.bucketing.DESIGN_TOKEN_BUCKET_SIZE`` (64 tokens)
@@ -31,6 +31,8 @@ __all__ = [
     "DesignBackend",
     "DesignTask",
     "GeneratedDesign",
+    "NATIVE_MODELS",
+    "UPSTREAM_ENGINE_MODELS",
     "get_backend",
     "parse_design_spec",
     "register_backend",
@@ -98,6 +100,11 @@ class DesignBackend(Protocol):
         ...
 
 
+#: Models whose generation runs the upstream program with the engine connected (not a native backend).
+UPSTREAM_ENGINE_MODELS = frozenset({"pxdesign", "boltzgen"})
+#: Models the native path (--spec/--weights/--out) serves.
+NATIVE_MODELS = frozenset({"rfd4"})
+
 _BACKENDS: dict[str, type[Any]] = {}
 
 
@@ -115,16 +122,15 @@ def get_backend(name: str) -> DesignBackend:
             from foldjet.design.generation import rfd4_native  # noqa: PLC0415
 
             register_backend("rfd4", rfd4_native.NativeRFD4Backend)
-        elif key == "pxdesign":
-            from foldjet.design.generation import af3_design_native  # noqa: PLC0415
-
-            register_backend("pxdesign", af3_design_native.NativePXDesignBackend)
-        elif key == "boltzgen":
-            from foldjet.design.generation import af3_design_native  # noqa: PLC0415
-
-            register_backend("boltzgen", af3_design_native.NativeBoltzGenBackend)
+        elif key in UPSTREAM_ENGINE_MODELS:
+            msg = (
+                f"{name!r} has no native backend: its released weights are not a registered FoldJet "
+                "checkpoint family (PXDesign ships a diffusion module only, BoltzGen its own design model). "
+                f"Run the engine-connected upstream program: foldjet design generate {key} -- <its own options>"
+            )
+            raise ValueError(msg)
     if key not in _BACKENDS:
-        available = ", ".join(sorted(_BACKENDS)) or "rfd4, pxdesign, boltzgen"
+        available = ", ".join(sorted(_BACKENDS)) or "rfd4"
         msg = f"Unknown native design model {name!r} (available: {available})"
         raise ValueError(msg)
     return _BACKENDS[key]()

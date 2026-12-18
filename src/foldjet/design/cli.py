@@ -1106,8 +1106,8 @@ def generate_command(
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
-    # Unified native generation path (zero rfproteina/hydra/lightning/pxdesign/protenix/boltzgen)
-    if spec_file is not None and weights is not None and out is not None and not arguments:
+    # Unified native generation path (rfd4 only: PXDesign and BoltzGen take their own command line)
+    if model in generation.NATIVE_MODELS and spec_file is not None and weights is not None and out is not None and not arguments:
         try:
             task = generation.parse_design_spec(
                 spec_file,
