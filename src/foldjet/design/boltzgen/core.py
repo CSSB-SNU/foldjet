@@ -50,6 +50,7 @@ is here is BoltzGen's own: the leaf maps, the pair mask reading and the graph ca
 from __future__ import annotations
 
 import contextlib
+import os
 from typing import TYPE_CHECKING, Any
 
 import torch
