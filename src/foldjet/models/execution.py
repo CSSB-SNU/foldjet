@@ -113,6 +113,99 @@ def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int
         )
 
 
+def make_graphed_accumulating(
+    module: torch.nn.Module,
+    sample_args: tuple,
+    grad_buffer: Callable[[torch.nn.Parameter], torch.Tensor | None],
+    *,
+    num_warmup_iters: int = 3,
+) -> Callable[..., tuple]:
+    """A module's forward AND backward as two CUDA graphs whose parameter gradients accumulate INSIDE the backward graph.
+
+    ``torch.cuda.make_graphed_callables`` hands the parameters' gradients back to autograd: one ``AccumulateGrad`` (an eager ``add_``, one
+    launch from the host) per parameter per backward, and, while ``param.grad`` is ``None``, ``param.grad`` IS the graph's static buffer (the next
+    replay rewrites it). Here the parameters are not inputs of the autograd function: the backward graph computes their gradients and adds them,
+    with one foreach kernel, into the buffer ``grad_buffer(param)`` (a tensor that lives as long as the graph, e.g. a persistent ``param.grad``;
+    ``None`` leaves that parameter's gradient out). The caller zeroes the buffers in place between optimiser steps. Graph capture is
+    ``make_graphed``'s (the module's own cuBLAS workspace, autocast off, one private pool for the pair of graphs); the outputs are tensors, the
+    arguments tensors (a ``requires_grad`` argument gets its gradient returned to autograd, as before). Returns ``fn(*tensors) -> tuple``."""
+    n_user = len(sample_args)
+    static_in = tuple(sample_args)
+    params = [p for p in module.parameters() if p.requires_grad]
+    wanted = [i for i, a in enumerate(static_in) if a.requires_grad]
+    surface = [static_in[i] for i in wanted] + params
+    with own_cublas_workspace(), torch.autocast("cuda", enabled=False):
+        torch.cuda.synchronize()
+        with torch.cuda.stream(torch.cuda.Stream()):
+            for _ in range(num_warmup_iters):
+                outs = tuple(module(*static_in))
+                og = tuple(o for o in outs if o.requires_grad)
+                if og:
+                    torch.autograd.grad(
+                        og, surface, tuple(torch.empty_like(o) for o in og), only_inputs=True, allow_unused=True
+                    )
+            del outs, og
+        torch.cuda.synchronize()
+        pool = torch.cuda.graph_pool_handle()
+        fwd_graph, bwd_graph = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
+        with torch.cuda.graph(fwd_graph, pool=pool):
+            static_outs = tuple(module(*static_in))
+        og = tuple(o for o in static_outs if o.requires_grad)
+        static_go = tuple(torch.empty_like(o) for o in og)
+        static_gi: tuple = ()
+        if og:
+            with torch.cuda.graph(bwd_graph, pool=pool):
+                grads = torch.autograd.grad(og, surface, static_go, only_inputs=True, allow_unused=True)
+                static_gi = tuple(grads[: len(wanted)])
+                targets, values = [], []
+                for p, g in zip(params, grads[len(wanted) :], strict=True):
+                    buffer = grad_buffer(p)
+                    if g is None or buffer is None:
+                        continue
+                    targets.append(buffer)
+                    values.append(g if g.dtype == buffer.dtype else g.to(buffer.dtype))
+                if targets:
+                    torch._foreach_add_(targets, values)  # noqa: SLF001
+                del targets, values, grads
+    grad_slots = {j: i for j, i in enumerate(wanted)}
+    out_requires = [o.requires_grad for o in static_outs]
+
+    class Graphed(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx: Any, anchor: torch.Tensor, *inputs: torch.Tensor) -> tuple:  # noqa: ANN401, ARG004
+            for static, live in zip(static_in, inputs, strict=True):
+                if static.data_ptr() != live.data_ptr():
+                    static.copy_(live)
+            fwd_graph.replay()
+            return tuple(o.detach() for o in static_outs)
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(ctx: Any, *grads: torch.Tensor) -> tuple:  # noqa: ANN401, ARG004
+            it = iter(zip(out_requires, grads, strict=True))
+            targets = [g for need, g in it if need]
+            for static, g in zip(static_go, targets, strict=True):
+                if g is None:
+                    static.zero_()
+                elif static.data_ptr() != g.data_ptr():
+                    static.copy_(g)
+            bwd_graph.replay()
+            result: list = [None] * (n_user + 1)
+            for j, i in grad_slots.items():
+                g = static_gi[j]
+                result[i + 1] = None if g is None else g.detach()
+            return tuple(result)
+
+    anchor = torch.zeros((), device=static_in[0].device if static_in else "cuda", requires_grad=True)
+
+    def graphed(*user_args: torch.Tensor) -> tuple:
+        # ``anchor`` makes the outputs require grad even when no argument does (the parameters are not inputs here)
+        return Graphed.apply(anchor, *user_args)
+
+    graphed.fwd_graph, graphed.bwd_graph = fwd_graph, bwd_graph  # type: ignore[attr-defined]
+    return graphed
+
+
 class ExecutionPolicy(Protocol):
     """Configuration supplied by the terminal application."""
 

@@ -191,38 +191,99 @@ def _enabled(name: str) -> bool:
     return name in get_config().design.boltzgen.opt_in or not switched_off(name)
 
 
-def own_gradient_buffers(optimizer: Any, parameters: Any) -> Any:  # noqa: ANN401
-    """Give every parameter of a graphed stack a gradient buffer of its own, before each backward.
+class OwnedGrads:
+    """Persistent gradient buffers the graphs of a training step accumulate into, inside their backward graphs.
 
-    ``torch.cuda.make_graphed_callables`` returns the backward graph's static gradient buffers, and autograd's ``AccumulateGrad`` keeps a gradient
-    nobody else references as the parameter's ``.grad`` without a copy when ``.grad`` is ``None`` (after every ``zero_grad``). ``param.grad`` is
-    then the graph's buffer: the next replay overwrites it (the second micro-batch of an accumulation adds ``g2`` to itself: ``g2 + g2`` instead of
-    ``g1 + g2``) and so do the other graphs of the shared pool (non-finite gradients in 1-3 random weights per run, 4 of 4 H100 runs). With a
-    ``.grad`` that exists, ``AccumulateGrad`` adds in place. ``optimizer.zero_grad`` is wrapped to refill the buffers after it clears them
-    (once per optimiser step, not per micro-batch: a per-parameter hook costs 40-50 ms per micro-batch of host time). Returns the undo.
+    A graph made by :func:`foldjet.models.execution.make_graphed_accumulating` adds its parameters' gradients (one foreach kernel) into
+    ``buffer(p)``, a tensor of fixed address that is also ``p.grad``: no ``AccumulateGrad`` (one eager ``add_`` per parameter per micro-batch),
+    and no gradient that aliases a graph's static buffer (the earlier ``make_graphed_callables`` fault: ``g2 + g2`` instead of ``g1 + g2``, non-finite
+    gradients when another graph's replay rewrote the pool). :meth:`attach` wraps ``optimizer.zero_grad`` so the buffers are zeroed in place (never
+    set to ``None``, a graph holds their address). The two halves of a packed weight (``core._PACKED``: the engine's views of upstream's fused weight)
+    accumulate straight into the matching rows of the fused weight's buffer and keep ``.grad`` ``None``, so ``sync_packed_gradients`` skips them.
     """
-    import torch
 
-    owned = [p for p in parameters if p.requires_grad]
+    def __init__(self) -> None:
+        self.buffers: dict[Any, Any] = {}  # parameter -> its buffer (the parameter's ``.grad`` unless it is half of a packed weight)
+        self.views: dict[Any, Any] = {}
+        self.attached: list[Any] = []
+        self.packed: dict[Any, tuple[Any, int]] | None = None
 
-    def refill() -> None:
-        for p in owned:
-            if p.grad is None:
-                p.grad = torch.zeros_like(p)
+    def _halves(self) -> dict[Any, tuple[Any, int]]:
+        if self.packed is None:
+            from foldjet.design.boltzgen import core  # noqa: PLC0415
 
-    original = optimizer.zero_grad
+            self.packed = {}
+            for fused, halves in core._PACKED:  # noqa: SLF001
+                row = 0
+                for half in halves:
+                    self.packed[half] = (fused, row)
+                    row += half.shape[0]
+        return self.packed
 
-    def zero_grad(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
-        original(*args, **kwargs)
-        refill()
+    def _own(self, p: Any) -> Any:  # noqa: ANN401
+        import torch
 
-    optimizer.zero_grad = zero_grad
-    refill()
+        buffer = self.buffers.get(p)
+        if buffer is None:
+            buffer = torch.zeros_like(p)
+            if p.grad is not None:
+                buffer.copy_(p.grad)
+            p.grad = buffer
+            self.buffers[p] = buffer
+        elif p.grad is not buffer:
+            buffer.copy_(p.grad) if p.grad is not None else None
+            p.grad = buffer
+        return buffer
 
-    def undo() -> None:
-        optimizer.__dict__.pop("zero_grad", None)
+    def buffer(self, p: Any) -> Any:  # noqa: ANN401
+        """The tensor a graph accumulates ``p``'s gradient into (stable address)."""
+        halves = self._halves()
+        if p in halves:
+            fused, row = halves[p]
+            view = self.views.get(p)
+            if view is None:
+                view = self._own(fused)[row : row + p.shape[0]]
+                if view.shape != p.shape or view.stride() != p.stride():
+                    raise RuntimeError("a packed half is not a row slice of its fused weight's buffer")
+                self.views[p] = view
+            return view
+        return self._own(p)
 
-    return undo
+    def attach(self, optimizer: Any) -> Any:  # noqa: ANN401
+        """Zero the buffers in place after every ``optimizer.zero_grad`` (once per optimiser step). Returns the undo."""
+        import torch
+
+        original = optimizer.zero_grad
+
+        def zero_grad(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+            original(*args, **kwargs)
+            self.zero()
+
+        optimizer.zero_grad = zero_grad
+        self.attached.append(optimizer)
+        self.zero()
+
+        def undo() -> None:
+            optimizer.__dict__.pop("zero_grad", None)
+
+        del torch
+        return undo
+
+    def zero(self) -> None:
+        import torch
+
+        if self.buffers:
+            torch._foreach_zero_(list(self.buffers.values()))  # noqa: SLF001
+            for p, buffer in self.buffers.items():
+                p.grad = buffer
+
+    def check(self) -> int:
+        """Raise unless every owned parameter's ``.grad`` is still its buffer (a graph accumulates into the buffer, not into whatever
+        ``.grad`` became); returns the number of buffers."""
+        for p, buffer in self.buffers.items():
+            if p.grad is None or p.grad.data_ptr() != buffer.data_ptr():
+                raise RuntimeError("an owned gradient buffer was replaced: a CUDA graph would accumulate into a stale tensor")
+        return len(self.buffers)
 
 
 class _Recorder(dict):
@@ -256,8 +317,9 @@ class GraphedStructure:
     eagerly, upstream's own.
     """
 
-    def __init__(self, module: Any) -> None:  # noqa: ANN401
+    def __init__(self, module: Any, owned: "OwnedGrads") -> None:  # noqa: ANN401
         self.module = module
+        self.owned = owned
         self.original = module.forward
         self.entries: dict[tuple, Any] = {}
         self.seen: dict[tuple, _Recorder] = {}
@@ -322,7 +384,6 @@ class GraphedStructure:
             def __init__(self, net) -> None:  # noqa: ANN001
                 super().__init__()
                 self.net = net
-                self.unused: list = []
 
             def forward(self, s_inputs, s_trunk, *conditioning):  # noqa: ANN001, ANN202
                 dc = dict(zip(_CONDITIONING, conditioning, strict=True))
@@ -332,43 +393,24 @@ class GraphedStructure:
                 )
                 tensors = {k: v for k, v in out.items() if torch.is_tensor(v)}
                 names_out[:] = list(tensors)
-                if self.unused:
-                    # a parameter this configuration never reads (make_graphed_callables
-                    # differentiates every parameter): connected with a zero
-                    zero = sum(p.sum() for p in self.unused) * 0.0
-                    first = next(k for k, v in tensors.items() if v.requires_grad)
-                    tensors[first] = tensors[first] + zero
                 return tuple(tensors.values())
 
         body = Body(self.module)
-        body.unused = []
         sample = tuple(a.detach().clone().requires_grad_(a.requires_grad) for a in args)
-        saved_grads = [(p, p.grad) for p in self.module.parameters()]
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
             if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
                 torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
-            probe = body(*sample)
-            used = torch.autograd.grad(
-                [o.float().sum() for o in probe if o.requires_grad],
-                list(body.parameters()),
-                allow_unused=True,
-            )
-            body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
-            del probe, used
-            from foldjet.models.execution import make_graphed  # noqa: PLC0415
+            from foldjet.models.execution import make_graphed_accumulating  # noqa: PLC0415
 
-            # one private pool per bucket: graphs sharing a pool share its free blocks, and a block the first graph's cuBLAS workspace left behind
-            # (own_cublas_workspace frees it after the capture) was handed to the next capture as its static gradient buffers, which the first
-            # graph's split-K GEMMs then overwrote on every replay (non-finite weight gradients in 1-3 random weights, 4 of 4 H100 runs)
-            graphed = make_graphed(body, sample, num_warmup_iters=1 if self.captures else 3)
+            # one private pool per bucket (a graph pair's own pool): graphs sharing a pool share its free blocks, and a block the first graph's
+            # cuBLAS workspace left behind was handed to the next capture as static buffers that the first graph's split-K GEMMs then overwrote
+            graphed = make_graphed_accumulating(body, sample, self.owned.buffer, num_warmup_iters=1 if self.captures else 3)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
-        for parameter, held in saved_grads:  # a capture in the middle of an accumulation keeps what the earlier micro-batches added
-            parameter.grad = held
         self.captures += 1
         # keep up to 16 atom-bucket graphs without triggering LRU eviction / shape-churn fallback
         cap = max(MAX_GRAPHS, 16)
@@ -583,8 +625,8 @@ class GraphedGradModule:
     that fails run the module's own forward (``off`` says why).
     """
 
-    def __init__(self, module: Any, name: str, *, tensors: int) -> None:  # noqa: ANN401
-        self.module, self.name, self.tensors = module, name, tensors
+    def __init__(self, module: Any, name: str, *, tensors: int, owned: "OwnedGrads") -> None:  # noqa: ANN401
+        self.module, self.name, self.tensors, self.owned = module, name, tensors, owned
         self.original = module.forward
         self.entries: dict[tuple, Any] = {}
         self.seen: set[tuple] = set()
@@ -628,39 +670,27 @@ class GraphedGradModule:
             def __init__(self) -> None:
                 super().__init__()
                 self.net = owner
-                self.unused: list = []
 
             def forward(self, *ts):  # noqa: ANN002, ANN202
                 with torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False):
                     outs = original(*ts, *constants)
-                if self.unused:
-                    # a parameter this configuration never reads (make_graphed_callables differentiates every parameter)
-                    outs = (outs[0] + sum(p.sum() for p in self.unused) * 0.0, *outs[1:])
                 return tuple(outs)
 
         body = Body()
         sample = tuple(t.detach().clone().requires_grad_(t.requires_grad) for t in tensors)
-        saved_grads = [(p, p.grad) for p in self.module.parameters()]
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
             if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
                 torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
-            with torch.autocast("cuda", enabled=False):
-                probe = body(*sample)
-                used = torch.autograd.grad([o.float().sum() for o in probe if o.requires_grad], list(body.parameters()), allow_unused=True)
-            body.unused = [p for p, g in zip(body.parameters(), used, strict=True) if g is None]
-            del probe, used
-            from foldjet.models.execution import make_graphed  # noqa: PLC0415
+            from foldjet.models.execution import make_graphed_accumulating  # noqa: PLC0415
 
             with _capture.mutable_weights():
-                graphed = make_graphed(body, sample)
+                graphed = make_graphed_accumulating(body, sample, self.owned.buffer)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
             return None
-        for parameter, held in saved_grads:  # a capture in the middle of an accumulation keeps what the earlier micro-batches added
-            parameter.grad = held
         self.captures += 1
         self.entries[key] = graphed
         return graphed
@@ -704,10 +734,10 @@ def graph_recycles(model: Any, names: Sequence[str] = DEFAULT_GRAPHS) -> Iterato
 
 
 @contextlib.contextmanager
-def graph_structure(model: Any) -> Iterator[GraphedStructure]:  # noqa: ANN401
+def graph_structure(model: Any, owned: OwnedGrads) -> Iterator[GraphedStructure]:  # noqa: ANN401
     """Replay ``model.structure_module``'s training forward / backward from a CUDA graph."""
     module = model.structure_module
-    runner = GraphedStructure(module)
+    runner = GraphedStructure(module, owned)
     module.forward = runner
     try:
         yield runner
@@ -759,6 +789,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
             self.stack = contextlib.ExitStack()
 
         def on_fit_start(self, trainer, module) -> None:  # noqa: ANN001
+            state["owned"] = OwnedGrads()
             if engine:
                 state["moved"] = self.stack.enter_context(
                     boltzgen.connect_training(
@@ -793,9 +824,9 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
                 if "graph" not in skip:
                     state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
-                    state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module))
+                    state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module, state["owned"]))
             if graph:
-                state["graph"] = self.stack.enter_context(graph_structure(module))
+                state["graph"] = self.stack.enter_context(graph_structure(module, state["owned"]))
 
         def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
             if graph and BUCKET_ATOMS and not batch.pop("_fj_bucketed", False):
@@ -803,17 +834,18 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
 
         def on_train_start(self, trainer, module) -> None:  # noqa: ANN001
             if graph or state.get("trunk_grad_graph"):
-                # the graphs hand back their static gradient buffers: give autograd buffers of its own to add into
-                params = list(module.structure_module.parameters()) if graph else []
-                for runner in (state.get("trunk_grad_graph") or {}).values():
-                    params += list(runner.module.parameters())
-                self.stack.callback(own_gradient_buffers(trainer.optimizers[0], params))
+                # the graphs accumulate their parameters' gradients inside their backward graphs, into buffers that never move
+                self.stack.callback(state["owned"].attach(trainer.optimizers[0]))
             if engine and fast:
                 # after Lightning has built the optimiser and the EMA callback has its weights
                 boltzgen.fast_optimizer(trainer.optimizers[0])
                 for callback in trainer.callbacks:
                     if type(callback).__name__ == "EMA":
                         boltzgen.fast_ema(callback)
+
+        def on_before_optimizer_step(self, trainer, module, optimizer) -> None:  # noqa: ANN001, ARG002
+            if state["owned"].buffers:
+                state["owned_checked"] = state["owned"].check()
 
         def on_after_backward(self, trainer, module) -> None:  # noqa: ANN001
             if engine:
@@ -1212,7 +1244,7 @@ def dump(summary: dict[str, Any], path: Path | None) -> None:
 
 
 @contextlib.contextmanager
-def graph_trunk_grad(model: Any, names: Sequence[str] = ("pairformer_module",)) -> Iterator[dict[str, GraphedGradModule]]:  # noqa: ANN401
+def graph_trunk_grad(model: Any, owned: OwnedGrads, names: Sequence[str] = ("pairformer_module",)) -> Iterator[dict[str, GraphedGradModule]]:  # noqa: ANN401
     """The differentiated pass of the trunk modules ``names`` (forward + backward) from CUDA graphs; no-gradient calls go to
     whatever ``forward`` the module had (its recycle graph)."""
     import torch
@@ -1226,7 +1258,7 @@ def graph_trunk_grad(model: Any, names: Sequence[str] = ("pairformer_module",)) 
                 continue
             runner = getattr(module, "_fj_grad_graph", None)
             if runner is None:
-                runner = GraphedGradModule(module, name, tensors=4)
+                runner = GraphedGradModule(module, name, tensors=4, owned=owned)
                 object.__setattr__(module, "_fj_grad_graph", runner)
             runners[name] = runner
             previous = module.forward
