@@ -3653,6 +3653,53 @@ def _fast_infer_io() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def resident_models() -> Iterator[None]:
+    """Leave a model on the card between the steps of one command.
+
+    Lightning's strategy moves the module to the host when a step ends (``Strategy.teardown``: ``.cpu()``, 0.8-1.2 s of
+    device-to-host copies with the card idle) and back at the start of the next (``model_to_device``: ``.to(cuda)``). Upstream's
+    ``Boltz._apply`` drops every cached packed weight and CUDA graph on each of those moves, so the refold after the fold re-packed
+    and re-captured everything it had just built. Here a module whose parameters are already on the strategy's device is not
+    moved at either end; the weights are the same tensors the whole command, which is what upstream's own cross-step model cache
+    assumes. ``FOLDJET_OFF=residentmodels`` leaves upstream's.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if switched_off("residentmodels"):
+        yield
+        return
+    from pytorch_lightning.strategies import single_device, strategy  # noqa: PLC0415
+
+    to_device = single_device.SingleDeviceStrategy.model_to_device
+    teardown = strategy.Strategy.teardown
+
+    def model_to_device(self) -> None:  # noqa: ANN001
+        module = self.model
+        root = self.root_device
+        if module is not None and all(p.device == root for p in module.parameters()):
+            return
+        to_device(self)
+
+    def kept_teardown(self) -> None:  # noqa: ANN001
+        module = self.lightning_module
+        if module is None or not torch.cuda.is_available() or any(p.device.type != "cuda" for p in module.parameters()):
+            teardown(self)
+            return
+        strategy._optimizers_to_device(self.optimizers, torch.device("cpu"))  # noqa: SLF001
+        self.precision_plugin.teardown()
+        self.accelerator.teardown()
+        self.checkpoint_io.teardown()
+
+    single_device.SingleDeviceStrategy.model_to_device = model_to_device
+    strategy.Strategy.teardown = kept_teardown
+    try:
+        yield
+    finally:
+        single_device.SingleDeviceStrategy.model_to_device = to_device
+        strategy.Strategy.teardown = teardown
+
+
+@contextlib.contextmanager
 def connected_models(
     *,
     backend: str = "auto",
@@ -3686,6 +3733,7 @@ def connected_models(
         item_scoped_rng(),
         checkpoint_read_ahead(),
         early_analysis(),
+        resident_models(),
         seeded_sampler_noise(),
         batched_inverse_folding(),
         connector.on_first_use(
