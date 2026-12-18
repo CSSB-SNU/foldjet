@@ -257,7 +257,6 @@ class GraphedStructure:
         self.key_counts: dict[tuple, int] = {}
         self.off = ""
         self.captures = self.replays = self.fallbacks = 0
-        self._pool: Any = None
 
     @staticmethod
     def _key(args: tuple, feats: dict, multiplicity: int) -> tuple:
@@ -337,6 +336,7 @@ class GraphedStructure:
         body = Body(self.module)
         body.unused = []
         sample = tuple(a.detach().clone().requires_grad_(a.requires_grad) for a in args)
+        saved_grads = [(p, p.grad) for p in self.module.parameters()]
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
@@ -353,19 +353,17 @@ class GraphedStructure:
             del probe, used
             from foldjet.models.execution import make_graphed  # noqa: PLC0415
 
-            if self._pool is None:
-                self._pool = torch.cuda.graph_pool_handle()
-            graphed = make_graphed(
-                body, sample, num_warmup_iters=1 if self.captures else 3, pool=self._pool
-            )
+            # one private pool per bucket: graphs sharing a pool share its free blocks, and a block the first graph's cuBLAS workspace left behind
+            # (own_cublas_workspace frees it after the capture) was handed to the next capture as its static gradient buffers, which the first
+            # graph's split-K GEMMs then overwrote on every replay (non-finite weight gradients in 1-3 random weights, 4 of 4 H100 runs)
+            graphed = make_graphed(body, sample, num_warmup_iters=1 if self.captures else 3)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
-        for parameter in self.module.parameters():
-            parameter.grad = None
+        for parameter, held in saved_grads:  # a capture in the middle of an accumulation keeps what the earlier micro-batches added
+            parameter.grad = held
         self.captures += 1
-        # All GraphedStructure graphs share self._pool (zero extra pool memory per bucket),
-        # so keep up to 16 atom-bucket graphs without triggering LRU eviction / shape-churn fallback.
+        # keep up to 16 atom-bucket graphs without triggering LRU eviction / shape-churn fallback
         cap = max(MAX_GRAPHS, 16)
         while len(self.entries) >= cap:
             self.entries.pop(next(iter(self.entries)))  # least recently used first (replays re-insert below)
@@ -635,6 +633,7 @@ class GraphedGradModule:
 
         body = Body()
         sample = tuple(t.detach().clone().requires_grad_(t.requires_grad) for t in tensors)
+        saved_grads = [(p, p.grad) for p in self.module.parameters()]
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
@@ -653,8 +652,8 @@ class GraphedGradModule:
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
             return None
-        for parameter in self.module.parameters():
-            parameter.grad = None
+        for parameter, held in saved_grads:  # a capture in the middle of an accumulation keeps what the earlier micro-batches added
+            parameter.grad = held
         self.captures += 1
         self.entries[key] = graphed
         return graphed
