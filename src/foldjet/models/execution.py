@@ -113,6 +113,29 @@ def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int
         )
 
 
+def _reachable_leaves(outputs: tuple, exclude: set[int]) -> list[torch.Tensor]:
+    """Every leaf tensor that requires grad and that autograd reaches from ``outputs`` (an ``AccumulateGrad`` node's ``variable``), in discovery order.
+
+    A module's ``parameters()`` is not that set: a block of the engine reads weights that live in another module (the conditioning's pair-bias
+    projections) or are views over one fused weight (the swish gate's two halves). ``torch.autograd.grad`` over ``module.parameters()`` alone
+    never computes their gradients."""
+    seen: set[int] = set()
+    leaves: list[torch.Tensor] = []
+    stack = [o.grad_fn for o in outputs if o.grad_fn is not None]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        variable = getattr(node, "variable", None)
+        if variable is not None:
+            if variable.requires_grad and id(variable) not in exclude:
+                leaves.append(variable)
+            continue
+        stack.extend(fn for fn, _ in node.next_functions)
+    return leaves
+
+
 def make_graphed_accumulating(
     module: torch.nn.Module,
     sample_args: tuple,
@@ -131,11 +154,16 @@ def make_graphed_accumulating(
     arguments tensors (a ``requires_grad`` argument gets its gradient returned to autograd, as before). Returns ``fn(*tensors) -> tuple``."""
     n_user = len(sample_args)
     static_in = tuple(sample_args)
-    params = [p for p in module.parameters() if p.requires_grad]
     wanted = [i for i, a in enumerate(static_in) if a.requires_grad]
-    surface = [static_in[i] for i in wanted] + params
     with own_cublas_workspace(), torch.autocast("cuda", enabled=False):
         torch.cuda.synchronize()
+        with torch.cuda.stream(torch.cuda.Stream()):
+            probe = tuple(module(*static_in))
+            found = _reachable_leaves(tuple(o for o in probe if o.requires_grad), {id(a) for a in static_in})
+            del probe
+        torch.cuda.synchronize()
+        params = list(dict.fromkeys([*(p for p in module.parameters() if p.requires_grad), *found]))
+        surface = [static_in[i] for i in wanted] + params
         got: tuple = (None,) * len(surface)
         with torch.cuda.stream(torch.cuda.Stream()):
             for _ in range(num_warmup_iters):

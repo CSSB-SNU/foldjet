@@ -115,7 +115,7 @@ def test_unused_parameter_gets_no_gradient_and_packed_halves_land_in_the_fused_r
     class Body(torch.nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            self.halves = torch.nn.ParameterList(halves)
+            self.halves = halves  # NOT registered: parameters() does not list them, autograd reaches them
             self.unused = unused
 
         def forward(self, x: torch.Tensor) -> tuple[torch.Tensor]:

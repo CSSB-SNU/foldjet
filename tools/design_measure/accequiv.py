@@ -71,8 +71,8 @@ conns = [lambda m: boltzgen.connect_training(m, compute_dtype=None), lambda m: b
          lambda m: boltzgen.connect_hoisted(m, graph=True), lambda m: boltzgen.connect_transitions(m), lambda m: boltzgen.connect_distance_encoder(m)]
 with contextlib.ExitStack() as st:
     for c in conns: st.enter_context(c(model))
-    e1 = one("eager1"); e2 = one("eager2")
-    cmp("noise floor eager2 vs eager1", e2[0], e2[1], e1[0], e1[1])
+    e0 = one("eager0"); e2 = one("eager2"); e3 = one("eager3"); e1 = e2  # the first eager call differs (lazy state); e2 is the reference
+    cmp("noise floor eager3 vs eager2", e3[0], e3[1], e2[0], e2[1]); cmp("eager0 (first call) vs eager2", e0[0], e0[1], e2[0], e2[1])
     st.enter_context(bt.graph_recycles(model))
     if NEW:
         st.enter_context(bt.graph_trunk_grad(model, owned)); runner = st.enter_context(bt.graph_structure(model, owned))
@@ -83,11 +83,11 @@ with contextlib.ExitStack() as st:
         for r in trunk.values(): params += list(r.module.parameters())
         bt.own_gradient_buffers(opt, params)
     seen = one("seen"); cap = one("capture")
-    cmp("graphed seen(eager first call) vs eager1", seen[0], seen[1], e1[0], e1[1])
-    cmp("graphed capture-step vs eager1", cap[0], cap[1], e1[0], e1[1])
+    cmp("graphed seen(eager first call) vs eager2", seen[0], seen[1], e1[0], e1[1])
+    cmp("graphed capture-step vs eager2", cap[0], cap[1], e1[0], e1[1])
     for k in range(3):
         rep = one("replay")
-        cmp(f"graphed replay{k} vs eager1", rep[0], rep[1], e1[0], e1[1])
+        cmp(f"graphed replay{k} vs eager2", rep[0], rep[1], e1[0], e1[1])
     print("EQ structure graph: captures", runner.captures, "replays", runner.replays, "eager", runner.fallbacks, "off", runner.off, flush=True)
     miss = [n for n in e1[1] if n not in rep[1]]
     print("EQ missing from the graphed arm (first 8):", miss[:8], "eager norms", [float(e1[1][n].norm()) for n in miss[:8]], flush=True)
