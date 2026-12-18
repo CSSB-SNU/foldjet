@@ -262,10 +262,10 @@ def _native_featurise_chains(
     )
     query = FoldInput(name="hallucination", chains=chains, rng_seeds=(seed,))
     ccd = _load_native_ccd()
-    from foldjet.models.bucketing import token_bucket  # noqa: PLC0415
+    from foldjet.models.bucketing import design_token_bucket  # noqa: PLC0415
 
     total_toks = sum(len(s) for _, s in sequences)
-    example = featurise(query, ccd, buckets=(token_bucket(total_toks),))[0].example
+    example = featurise(query, ccd, buckets=(design_token_bucket(total_toks),))[0].example
     if atom_keys_subset != 128:
         from foldjet.data.features.dense_conventions import widen_key_subset  # noqa: PLC0415
 

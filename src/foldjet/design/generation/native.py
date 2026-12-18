@@ -3,8 +3,8 @@
 One pipeline for RFD4-Proteina, PXDesign, and BoltzGen:
   1. Parse a plain YAML/JSON design spec (no Hydra, no OmegaConf, no Lightning).
   2. Read target structures with ``foldjet.structure`` (no biotite / atomworks / gemmi).
-  3. Pad every design to ``foldjet.models.bucketing.TOKEN_BUCKET_SIZE`` (128 tokens)
-     so variable-length binder runs share a single bucket instead of fracturing.
+  3. Pad every design to ``foldjet.models.bucketing.DESIGN_TOKEN_BUCKET_SIZE`` (64 tokens)
+     so variable-length binder runs share few buckets.
   4. Dispatch to a native ``DesignBackend`` built on ``foldjet_engine`` and
      ``foldjet.models.execution.capture_graph`` (one trunk graph replayed in a loop,
      never unrolled across recycle depths).
@@ -24,7 +24,7 @@ import numpy as np
 import torch
 import yaml
 
-from foldjet.models.bucketing import TOKEN_BUCKET_SIZE, token_bucket
+from foldjet.models.bucketing import DESIGN_TOKEN_BUCKET_SIZE
 from foldjet.utils.seed import numpy_generator, sample_seed, seed_all
 
 __all__ = [
@@ -54,7 +54,7 @@ class DesignTask:
     target_chains: tuple[str, ...] = ()
     hotspots: tuple[tuple[str, int], ...] = ()
     name: str = "design"
-    bucket_size: int = TOKEN_BUCKET_SIZE
+    bucket_size: int = DESIGN_TOKEN_BUCKET_SIZE
     extra: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
@@ -315,7 +315,7 @@ def run_native_generation(
     backend.load(task.weights, dev)
     target_len = backend.target_length(task)
 
-    # Deterministic per-design binder lengths and unified 128-token bucketing
+    # Deterministic per-design binder lengths and design 64-token bucketing
     plan: list[tuple[int, int, int]] = []  # (bucket_len, design_idx, binder_len)
     for i in range(task.num_designs):
         rng = numpy_generator(sample_seed(task.seed, i))
@@ -326,8 +326,6 @@ def run_native_generation(
         )
         total_len = target_len + b_len
         b_size = ((total_len + task.bucket_size - 1) // task.bucket_size) * task.bucket_size
-        if task.bucket_size == TOKEN_BUCKET_SIZE:
-            b_size = token_bucket(total_len)
         plan.append((b_size, i, b_len))
 
     # Group by bucket so one CUDA graph serves the entire bucket back-to-back

@@ -4,7 +4,7 @@ Zero upstream dependencies: no ``pxdesign``, no ``protenix``, no ``boltzgen``, n
 no ``lightning``. Both models share the exact same FoldJet native backbone:
   * ``foldjet.models.loading.load_checkpoint`` (native ``AlphaFold3`` on ``foldjet-engine``)
   * ``foldjet.data.featurise.pipeline.featurise_input`` (native AF3/Boltz featurizer)
-  * ``foldjet.models.bucketing.TOKEN_BUCKET_SIZE = 128`` (unified 128-token bucketing)
+  * ``foldjet.models.bucketing.DESIGN_TOKEN_BUCKET_SIZE = 64`` (design 64-token bucketing)
   * ``foldjet.models.sampler_graph`` (per-shape CUDA-graphed EDM sampler)
   * ``foldjet_engine.modules.mpnn.ProteinMPNN`` (native inverse folding for BoltzGen)
 """

@@ -2,7 +2,7 @@
 
 Architecture highlights vs the legacy upstream wrapper:
   * Loads ``model.safetensors`` directly onto GPU (~0.5 s vs ~19 s NFS imports).
-  * Uses FoldJet's unified ``TOKEN_BUCKET_SIZE = 128`` (1 bucket for typical binders).
+  * Uses FoldJet's design ``DESIGN_TOKEN_BUCKET_SIZE = 64``.
   * Captures **ONE** ``RFD4Trunk`` CUDA graph per bucket and replays it ``n_recycle``
     times in a loop (just like structure prediction in ``foldjet.models``), instead of
     unrolling 6 separate full-network graphs per length.
