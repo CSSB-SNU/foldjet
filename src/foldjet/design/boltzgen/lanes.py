@@ -67,6 +67,11 @@ KIND: list[str] = [""]
 WATCH: dict[str, Any] = {}
 
 
+def is_lane_process() -> bool:
+    """Whether this process is a lane the coordinator started (not the command's own process)."""
+    return bool(os.environ.get(ENV))
+
+
 def design_index(stem: str) -> int | None:
     """The design number a file stem ends in (``1g13prot_7`` -> 7)."""
     head, sep, tail = str(stem).rpartition("_")

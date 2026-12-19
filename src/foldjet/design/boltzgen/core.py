@@ -3863,6 +3863,7 @@ def connected_models(
     ``workers``: :func:`chosen_workers` for the prediction dataloader (default
     ``"auto"``), ``"upstream"`` to leave upstream's ``--num_workers`` alone.
     """
+    from foldjet.design.boltzgen import handoff as stage_handoff  # noqa: PLC0415
     from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
     from foldjet.structure import compat  # noqa: PLC0415
 
@@ -3883,6 +3884,7 @@ def connected_models(
         resident_models(),
         seeded_sampler_noise(),
         stage_lanes.patches(),
+        stage_handoff.patches(),
         batched_inverse_folding(),
         connector.on_first_use(
             released.Boltz,
