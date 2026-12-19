@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import pickle
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -3102,27 +3103,34 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
             return predict_step(self, batch, batch_idx, dataloader_idx)
         decode = self.model.sample
 
+        from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
+
+        items = batch["_group"]
+        base = _if_next[0]
+        where = {id(item): at for item, at in zip(items, stage_lanes.positions(items, base), strict=True)}
+
         def one(item: dict[str, Any], sampler: Any) -> Any:
             self.model.sample = sampler  # per-lane: the lane's own parking call
+            # the decoding order's ``torch.randn`` (upstream draws it in ``predict_step`` from the device's stream) is the design's own
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed(seeding.derive(_run_seed(), "inverse_folding", "order", where[id(item)]))
             return predict_step(self, item, batch_idx, dataloader_idx)
 
         # ``self.model.sample`` is one attribute; lanes run one at a time up to their
         # park, so each one sets it for itself and nothing else reads it meanwhile.
-        items = batch["_group"]
         while len(lane_pool) < len(items):
             lane_pool.append(_Lane())
         lanes = lane_pool[: len(items)]
         try:
             for lane, item in zip(lanes, items, strict=True):
                 lane.run(one, item)
-            base = _if_next[0]
             _if_next[0] += len(lanes)
             self.model.sample = decode
             parked = [lane for lane in lanes if not lane.done.is_set()]
             if parked:
                 sampled = _grouped_sample(
                     self.model, [lane.features for lane in parked], decode,
-                    [base + k for k, lane in enumerate(lanes) if not lane.done.is_set()],
+                    [where[id(item)] for lane, item in zip(lanes, items, strict=True) if not lane.done.is_set()],
                 )
                 for lane, result in zip(parked, sampled, strict=True):
                     lane.resume(result)
@@ -3213,6 +3221,66 @@ def _analysis_child(  # noqa: PLR0913
         conn.send(("error", repr(error)))
     finally:
         conn.close()
+        os._exit(0)  # a forked child that has sent its result: no interpreter teardown (the parent waits for the exit)
+
+
+#: the per-design metrics the analysis children computed, by refold directory
+_COVERED: dict[str, set[str]] = {}
+
+
+def start_analysis_watch(output: Any, processes: int = ANALYSIS_PROCS, design_dir: Any = None) -> Any:  # noqa: ANN401
+    """Fork the analysis children over a configured run's refold directory (for the stage-pipeline lanes): they take
+    each design as a lane refolds it, until :func:`finish_analysis_watch`. ``None`` when there is nothing to start."""
+    import multiprocessing  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    import omegaconf  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    config = Path(output) / "config" / "analysis.yaml"
+    refold = Path(output) / "config" / "design_folding.yaml"
+    if processes < 1 or switched_off("earlyanalysis") or not (config.is_file() and refold.is_file()):
+        return None
+    configured = str(omegaconf.OmegaConf.load(refold).data.design_dir)
+    if design_dir is not None and Path(configured) != Path(design_dir):
+        return None
+    design_dir = configured
+    context = multiprocessing.get_context("fork")
+    stop = context.Event()
+    pipes, children = [], []
+    for index in range(processes):
+        parent, child = context.Pipe()
+        process = context.Process(
+            target=_analysis_child, args=(child, stop, str(config), design_dir, index, processes),
+            name="foldjet-boltzgen-analysis", daemon=True,
+        )
+        process.start()
+        child.close()
+        pipes.append(parent)
+        children.append(process)
+    return design_dir, stop, pipes, children
+
+
+def finish_analysis_watch(watch: Any) -> None:  # noqa: ANN401
+    """Stop the children of :func:`start_analysis_watch` once every design is refolded and record what they computed."""
+    if watch is None:
+        return
+    design_dir, stop, pipes, children = watch
+    stop.set()
+    names: set[str] = set()
+    for parent, process in zip(pipes, children, strict=True):
+        if parent.poll(900.0):
+            kind, value = parent.recv()
+            if kind == "ok":
+                names |= set(value)
+            else:
+                print(f"[lane] analysis child: {value}", flush=True)
+        process.join(timeout=60.0)
+        if process.is_alive():
+            process.kill()
+    _COVERED[design_dir] = names
+    print(f"[lane] analysis children computed the metrics of {len(names)} designs", flush=True)
 
 
 @contextlib.contextmanager
@@ -3241,9 +3309,13 @@ def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
     from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
 
     run, distribute = predicted.Predict.run, analysed.Analyze.distribute_tasks
-    covered: dict[str, set[str]] = {}
+    covered = _COVERED
 
     def predict_run(self, *args, **kwargs):  # noqa: ANN001, ANN202
+        from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+
+        if lanes.STATE is not None:  # a stage-pipeline lane: the command's process watches the whole directory
+            return run(self, *args, **kwargs)
         data = getattr(self, "data", None)
         paths = getattr(getattr(data, "predict_set", None), "generated_paths", None)
         if not (getattr(getattr(data, "cfg", None), "return_designfolding", False) and paths):
@@ -3442,12 +3514,15 @@ def item_scoped_rng() -> Iterator[None]:
         def getitem(self, idx, _inner=inner):  # noqa: ANN001, ANN202
             import torch.utils.data as data  # noqa: PLC0415
 
-            seed = seeding.derive(_run_seed(), "item", int(idx))
+            from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+
+            idx, scope = lanes.item_map(self, int(idx))  # a stage-pipeline lane's item -> the command's own item
+            seed = seeding.derive(_run_seed(), "item", scope)
             if data.get_worker_info() is not None:  # a worker's generators are its own: seed them for this item
                 seeding.seed_all(seed)
-                with seeding.rng_scope("item", int(idx)):
+                with seeding.rng_scope("item", scope):
                     return _inner(self, idx)
-            with seeding.seed_context(seed), seeding.rng_scope("item", int(idx)):  # the parent's streams are put back
+            with seeding.seed_context(seed), seeding.rng_scope("item", scope):  # the parent's streams are put back
                 return _inner(self, idx)
 
         patched.append((cls, inner))
@@ -3718,6 +3793,7 @@ def connected_models(
     ``workers``: :func:`chosen_workers` for the prediction dataloader (default
     ``"auto"``), ``"upstream"`` to leave upstream's ``--num_workers`` alone.
     """
+    from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
     from foldjet.structure import compat  # noqa: PLC0415
 
     compat.install("boltzgen")
@@ -3736,6 +3812,7 @@ def connected_models(
         early_analysis(),
         resident_models(),
         seeded_sampler_noise(),
+        stage_lanes.patches(),
         batched_inverse_folding(),
         connector.on_first_use(
             released.Boltz,

@@ -33,6 +33,10 @@ __all__ = ["entry_point", "generate", "leave"]
 #: that calls the CLI in process.
 CONSOLE_SCRIPT = ("foldjet", "foldjet.exe")
 
+#: The arguments of the running :func:`generate` call (model, argv, seed, options), so a program that
+#: starts a sibling process of the same command (the BoltzGen stage pipeline's lanes) can repeat it.
+CALL: dict[str, Any] = {}
+
 
 def leave(code: int = 0) -> int:
     """End a generation command without the interpreter's own teardown.
@@ -194,6 +198,8 @@ def generate(
         msg = f"{spec.model} declares no way to put the engine under it"
         raise ValueError(msg)
     command = spec.arguments(argv, **(arguments or {}))
+    CALL.clear()
+    CALL.update(model=spec.model, argv=list(argv), arguments=arguments, seed=seed, deterministic=deterministic, options=options)
     start_cuda()
     if seed is not None:
         command = with_seed(spec, command, seed)

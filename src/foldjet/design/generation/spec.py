@@ -133,8 +133,10 @@ def _boltzgen_imports():  # noqa: ANN202
     """The native gemmi / biotite are registered BEFORE ``boltzgen`` is imported: its modules bind ``biotite`` at import."""
     from contextlib import nullcontext  # noqa: PLC0415
 
+    from foldjet.design.boltzgen import lanes  # noqa: PLC0415
     from foldjet.structure import bg_compat  # noqa: PLC0415
 
+    lanes.spawn_standby()  # the stage pipeline's other lanes import while this process does
     if bg_compat.native_io_wanted():
         bg_compat.enable()
     return nullcontext()

@@ -1,0 +1,482 @@
+"""BoltzGen Infer as a stage pipeline: the designs of one command in chunks, each chunk in its own process (a lane).
+
+One sequential process leaves the card idle whenever the host works: building a model, packing weights, capturing graphs,
+waiting for the writers, the first batch of a loader. Here the designs are split into chunks that run the whole
+``design -> inverse_folding -> folding -> design_folding`` chain in separate processes on the same card, so while one lane
+is on the host another one is on the device; the last stage, ``analysis``, runs once over all of them.
+
+* The command's process is lane 0 and the **coordinator**: after upstream's ``configure`` it starts the other lanes (a fresh
+  interpreter of the same ``generate`` call, :data:`foldjet.design.generation.driver.CALL`, whose imports overlap lane 0's
+  design step), runs its own chunk, waits for them, then runs ``analysis`` in-process. Its forked analysis children watch the
+  whole refold directory, so the metrics of a design are computed as soon as any lane has refolded it.
+* **Chunks.** The design step's item is a batch of ``diffusion_samples`` designs. A lane runs the same config with
+  ``diffusion_samples = chunk`` and ``multiplicity * (diffusion_samples / chunk)`` items; everything that depended on the item
+  is mapped back to the original item (the step-scale / checkpoint schedule position, the featuriser's random scope, the file
+  numbers) and the sampler's noise rows keep their global sample index, so design ``i`` is a function of ``(--seed, i)``
+  only. The later stages take the files whose design index falls in the lane's range.
+* ``FOLDJET_OFF=stagepipeline`` leaves upstream's sequential pipeline; ``FOLDJET_LANES`` (default 2) and ``FOLDJET_LANE_CHUNK``
+  (default: half of ``diffusion_samples``) size it. A command the lanes cannot express (several inputs, a step other than the
+  five, devices != 1, a resumed run) takes the sequential path.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+#: The stages a lane runs, in upstream's order; ``analysis`` runs once at the end.
+LANE_STEPS = ("design", "inverse_folding", "folding", "design_folding")
+ENV = "FOLDJET_LANE"
+
+
+@dataclasses.dataclass
+class Lane:
+    """One lane's share of a command."""
+
+    index: int
+    count: int
+    chunk: int  # designs per lane item (the lane's ``diffusion_samples``)
+    split: int  # lane items per original item
+    items: int  # original design items
+    lo: int  # this lane's first / last+1 lane item
+    hi: int
+    steps: tuple[str, ...]
+    first: int = 0  # the designs (numbers first .. last-1) this lane runs after the design step
+    last: int = 0
+    kind: str = ""  # "design" or "generated": what the running Predict step reads
+    full_len: bool = False
+    output: str = ""  # the run's output directory
+
+    @property
+    def design_range(self) -> tuple[int, int]:
+        return self.first, self.last
+
+
+STATE: Lane | None = None
+#: the coordinator's analysis children (``core.start_analysis_watch``), once forked
+WATCH: dict[str, Any] = {}
+
+
+def design_index(stem: str) -> int | None:
+    """The design number a file stem ends in (``1g13prot_7`` -> 7)."""
+    head, sep, tail = str(stem).rpartition("_")
+    return int(tail) if sep and tail.isdigit() else None
+
+
+def plan(output: Path, args: Any, count: int, chunk: int | None) -> Lane | None:  # noqa: ANN401
+    """The lane layout of a configured run, or ``None`` when the sequential pipeline has to run it."""
+    import omegaconf  # noqa: PLC0415
+    import yaml  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if count < 2 or any(switched_off(name) for name in ("stagepipeline", "itemrng", "batchednoise", "ifbatch")):
+        return None
+    steps_file = Path(output) / "steps.yaml"
+    if not steps_file.is_file():
+        return None
+    names = [s["name"] for s in yaml.safe_load(steps_file.read_text())["steps"]]
+    enabled = [n for n in names if args.steps is None or n in args.steps]
+    if not enabled or enabled[0] != "design" or any(n not in (*LANE_STEPS, "analysis") for n in enabled):
+        return None
+    if getattr(args, "subprocess", None):
+        return None
+    cfg = omegaconf.OmegaConf.load(Path(output) / "config" / "design.yaml")
+    data = cfg.get("data")
+    if data is None or not str(data.get("_target_", "")).endswith("FromYamlDataModule"):
+        return None
+    inner = data.cfg
+    paths = inner.yaml_path
+    if not isinstance(paths, str) and len(paths) != 1:
+        return None
+    if inner.get("skip_existing") or int(cfg.trainer.get("devices", 1)) != 1:
+        return None
+    samples, items = int(cfg.diffusion_samples), int(inner.multiplicity)
+    # a design item (one sampler call over ``diffusion_samples`` designs) is never split: the engine's kernels are not
+    # batch-invariant (a batch of 5 draws other bf16 roundings than a batch of 10), so a chunk is a whole item for the design
+    # step and a range of designs for the stages after it
+    if count > samples * items:
+        count = samples * items
+    if count < 2:
+        return None
+    steps = tuple(n for n in enabled if n in LANE_STEPS)
+    return Lane(0, count, samples, 1, items, 0, 0, steps, output=str(output))
+
+
+def lane_of(base: Lane, index: int) -> Lane:
+    """Lane ``index`` of ``base.count``: whole design items when there are as many as lanes, else lane 0 designs them all."""
+    if base.items >= base.count:
+        lo, hi = base.items * index // base.count, base.items * (index + 1) // base.count
+        return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=lo * base.chunk, last=hi * base.chunk)
+    designs = base.items * base.chunk
+    first, last = designs * index // base.count, designs * (index + 1) // base.count
+    lo, hi = (0, base.items) if index == 0 else (0, 0)
+    return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=first, last=last)
+
+
+# ----------------------------------------------------------------------------------------------------------- patches
+
+
+def _item_map(dataset: Any, idx: int) -> tuple[int, int]:  # noqa: ANN401
+    """``(index to read, index the featuriser's random scope is named by)`` of lane item ``idx`` of a dataset."""
+    lane = STATE
+    if lane is None:
+        return idx, idx
+    if hasattr(dataset, "generated_paths"):
+        stem = Path(dataset.generated_paths[idx % len(dataset.generated_paths)]).stem
+        scope = design_index(stem)
+        return idx, idx if scope is None else scope
+    glob = lane.lo + idx
+    return glob, glob // lane.split
+
+
+def item_map(dataset: Any, idx: int) -> tuple[int, int]:  # noqa: ANN401
+    """Public wrapper of :func:`_item_map` (used by ``core.item_scoped_rng``)."""
+    return _item_map(dataset, idx)
+
+
+#: the lane interpreters started at the command's first line (:func:`spawn_standby`) and the directory they listen in
+STANDBY: dict[str, Any] = {}
+SYNC = "FOLDJET_LANE_SYNC"
+_CHILD = (
+    "import json, sys\n"
+    "from foldjet.design import generation\n"
+    "c = json.loads(sys.argv[1])\n"
+    "row = generation.spec_for(c['model'])\n"
+    "generation.generate(row, tuple(c['argv']), arguments=c['arguments'], seed=c['seed'], "
+    "deterministic=c['deterministic'], **c['options'])\n"
+    "sys.exit(generation.leave(0))\n"
+)
+
+
+def _spawn(output: Any, steps: Any, count: int, sync: str | None = None) -> list[subprocess.Popen]:  # noqa: ANN401
+    """Start lanes ``1 .. count-1``: the same ``generate`` call, running ``execute`` on ``output`` for the lane's stages."""
+    from foldjet.design.generation import driver  # noqa: PLC0415
+
+    payload = json.dumps({**driver.CALL, "argv": ["execute", str(output), "--steps", *steps]}, default=str)
+    children = []
+    for index in range(1, count):
+        env = {**os.environ, ENV: f"{index}:{count}"}
+        if sync:
+            env[SYNC] = sync
+        children.append(subprocess.Popen([sys.executable, "-c", _CHILD, payload], env=env))  # noqa: S603
+    return children
+
+
+def spawn_standby() -> None:
+    """At the first line of a ``run`` command, start the other lanes' interpreters.
+
+    Their imports (6 s) then overlap lane 0's own instead of its design step; they wait for the coordinator's verdict
+    (:func:`_await_go`) once ``configure`` has written the run's configs.
+    """
+    import tempfile  # noqa: PLC0415
+
+    from foldjet.design.generation import driver  # noqa: PLC0415
+
+    argv = list(driver.CALL.get("argv", ()))
+    count = int(os.environ.get("FOLDJET_LANES", "2"))
+    if os.environ.get(ENV) or count < 2 or not argv or argv[0] != "run" or driver.switched_off("stagepipeline"):
+        return
+    output = None
+    for k, token in enumerate(argv):
+        if token == "--output" and k + 1 < len(argv):
+            output = argv[k + 1]
+        elif token.startswith("--output="):
+            output = token.split("=", 1)[1]
+    if output is None:
+        return
+    asked = None
+    if "--steps" in argv:
+        tail = argv[argv.index("--steps") + 1 :]
+        asked = [t for t in tail[: next((i for i, t in enumerate(tail) if t.startswith("-")), len(tail))]]
+    steps = [s for s in LANE_STEPS if asked is None or s in asked]
+    if not steps or steps[0] != "design":
+        return
+    sync = tempfile.mkdtemp(prefix="foldjet-lanes-")
+    STANDBY.update(sync=sync, children=_spawn(Path(output).resolve(), steps, count, sync))
+
+
+def _await_go(output: Path, timeout: float = 600.0) -> bool:
+    """A standby lane: wait for the coordinator's verdict (``go`` / ``no``) and for the run's configs; ``False``: stand down."""
+    import time  # noqa: PLC0415
+
+    sync = os.environ.get(SYNC)
+    if not sync:
+        return True
+    parent = os.getppid()
+    start = time.monotonic()
+    while time.monotonic() - start < timeout and os.getppid() == parent:
+        if Path(sync, "no").exists():
+            return False
+        if Path(sync, "go").exists() and (output / "steps.yaml").is_file():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _prebuild(lane: Lane) -> None:
+    """A lane that waits for designs builds the refold model meanwhile (its host is idle, so no GIL is contended).
+
+    It goes into upstream's own cross-step model cache under the key the folding step looks it up by, and on to the card.
+    """
+    import omegaconf  # noqa: PLC0415
+    from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
+    from boltzgen.model.models.boltz import Boltz  # noqa: PLC0415
+    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+
+    cache = predicted._ACTIVE_MODEL_CACHE  # noqa: SLF001
+    folding = Path(lane.output) / "config" / "folding.yaml"
+    if cache is None or "folding" not in lane.steps or not folding.is_file():
+        return
+    cfg = omegaconf.OmegaConf.load(folding)
+    key = cli._predict_step_cache_key(cfg)  # noqa: SLF001
+    if key is None or key in cache["models"]:
+        return
+    predict_args = {
+        "recycling_steps": cfg.recycling_steps,
+        "sampling_steps": cfg.sampling_steps,
+        "diffusion_samples": cfg.diffusion_samples,
+        "save_traj": False,
+    }
+    override = cfg.get("override")
+    model = Boltz.load_from_checkpoint(
+        cfg.checkpoint, strict=True, use_ema=bool(cfg.get("use_ema", False)),
+        checkpoint_diffusion_conditioning=bool(cfg.get("checkpoint_diffusion_conditioning", False)),
+        map_location="cpu", weights_only=False, predict_args=predict_args, **(override if override is not None else {}),
+    )
+    model.eval()
+    model.to("cuda")
+    cache["models"][key] = model
+
+
+def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0) -> None:
+    """Block until every design of the lane's range has its structure and its archive in ``directory``.
+
+    A lane runs the stages after ``design`` on a range of designs another lane may still be making; the files are
+    written atomically (the archive after the structure), so a design is complete when both exist.
+    """
+    import time  # noqa: PLC0415
+
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    first, last = lane.design_range
+    want = set(range(first, last))
+    parent = os.getppid()
+    start = time.monotonic()
+    announced = False
+    prebuilt = False
+    while True:
+        have: dict[str, set[int]] = {".cif": set(), ".npz": set()}
+        for path in directory.iterdir() if directory.is_dir() else ():
+            number = design_index(path.stem)
+            if number is not None and path.suffix in have:
+                have[path.suffix].add(number)
+        if want <= have[".cif"] and want <= have[".npz"]:
+            return
+        if not announced:
+            print(f"[lane {lane.index}] waiting for designs {first}..{last - 1} in {directory.name}", flush=True)
+            announced = True
+        if lane.index and not prebuilt and not switched_off("lanemodel"):
+            prebuilt = True
+            try:
+                _prebuild(lane)
+            except Exception as error:  # noqa: BLE001 -- the folding step builds its model itself
+                print(f"[lane {lane.index}] model pre-build failed: {error!r}", flush=True)
+            continue
+        if time.monotonic() - start > timeout or (lane.index and os.getppid() != parent):
+            return  # nothing more is coming: the step takes what exists, as the sequential pipeline would
+        time.sleep(0.05)
+
+
+def positions(items: list[Any], base: int) -> list[int]:
+    """The step positions of a group of inverse-folding items: the design numbers in a lane, else ``base + k``."""
+    if STATE is None:
+        return [base + k for k in range(len(items))]
+    out = []
+    for k, item in enumerate(items):
+        number = design_index(item["id"][0] if isinstance(item.get("id"), (list, tuple)) else item.get("id", ""))
+        out.append(base + k if number is None else number)
+    return out
+
+
+@contextlib.contextmanager
+def patches() -> contextlib.AbstractContextManager:
+    """What a lane needs of upstream, active while a lane runs; and the entry point that starts the lanes."""
+    import omegaconf  # noqa: PLC0415
+    from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
+    from boltzgen.model.models import boltz as boltz_mod  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_yaml as yaml_data  # noqa: PLC0415
+    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+
+    from foldjet.design.boltzgen import core  # noqa: PLC0415
+
+    load = omegaconf.OmegaConf.load
+    schedule = boltz_mod._schedule_position  # noqa: SLF001
+    predict_step = boltz_mod.Boltz.predict_step
+    run = predicted.Predict.run
+    gen_init = generated.FromGeneratedDataset.__init__
+    init = generated.FromGeneratedDataModule.init_dataset
+    yaml_len = yaml_data.PredictionDataset.__len__
+    execute = cli.execute_command
+
+    def loaded(path: Any, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+        cfg = load(path, *a, **k)
+        lane = STATE
+        if lane is not None and lane.split > 1 and Path(str(path)).name == "design.yaml":
+            cfg.diffusion_samples = lane.chunk
+            cfg.data.cfg.multiplicity = lane.items * lane.split
+        return cfg
+
+    def length(self: Any) -> int:  # noqa: ANN401
+        lane = STATE
+        if lane is None:
+            return yaml_len(self)
+        return yaml_len(self) // lane.split if lane.full_len else lane.hi - lane.lo
+
+    def gen_dataset(self: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        lane = STATE
+        if lane is not None:
+            lo, hi = lane.design_range
+            kept = [lo <= (design_index(Path(p).stem) or 0) < hi for p in kwargs["generated_paths"]]
+            for name in ("generated_paths", "metadata_paths", "native_paths"):  # parallel lists
+                values = kwargs.get(name)
+                if values is not None and len(values) == len(kept):
+                    kwargs[name] = [v for v, keep in zip(values, kept, strict=True) if keep]
+        gen_init(self, *args, **kwargs)
+
+    def init_dataset(self: Any, design_dir: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if STATE is not None:
+            _wait_for_designs(Path(design_dir), STATE)
+        return init(self, design_dir, *args, **kwargs)
+
+    def position(module: Any, batch_idx: int) -> int:  # noqa: ANN401
+        lane = STATE
+        if lane is not None and lane.kind == "design":
+            return (lane.lo + batch_idx) // lane.split
+        return schedule(module, batch_idx)
+
+    def step(self: Any, batch: Any, batch_idx: int = 0, dataloader_idx: int = 0) -> Any:  # noqa: ANN401
+        lane = STATE
+        if lane is not None:
+            if lane.kind == "design":
+                core._sampler_position["call"] = lane.lo + batch_idx  # noqa: SLF001
+            else:
+                number = design_index(batch["id"][0]) if "id" in batch else None
+                if number is not None:
+                    core._sampler_position["call"] = number  # noqa: SLF001
+        return predict_step(self, batch, batch_idx, dataloader_idx)
+
+    def predict_run(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        lane = STATE
+        if lane is not None:
+            name = type(getattr(self, "data", None)).__name__
+            lane.kind = "design" if name == "FromYamlDataModule" else "generated"
+            paths = getattr(getattr(getattr(self, "data", None), "predict_set", None), "generated_paths", None)
+            if lane.index == 0 and lane.kind == "generated" and paths and "watch" not in WATCH:
+                # the refold directory exists from the first inverse-folded design on: the analysis children (forked
+                # here, as in the sequential pipeline) take each design as any lane refolds it
+                started = core.start_analysis_watch(Path(self.output).parent, design_dir=Path(paths[0]).parent)
+                if started is not None:
+                    WATCH["watch"] = started
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            if lane is not None:
+                lane.kind = ""
+
+    setup = boltz_mod.Boltz.setup
+
+    def boltz_setup(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        lane = STATE
+        if lane is not None:
+            lane.full_len = True
+        try:
+            return setup(self, *args, **kwargs)
+        finally:
+            if lane is not None:
+                lane.full_len = False
+
+    def execute_command(args: Any) -> None:  # noqa: ANN401
+        global STATE  # noqa: PLW0603
+
+        env = os.environ.get(ENV)
+        output = Path(args.output)
+        if env:  # a lane process: lane k of K runs the stages on its chunk and stops
+            index, count = (int(x) for x in env.split(":")[:2])
+            if not _await_go(output):
+                return None  # the command takes the sequential pipeline
+            base = plan(output, args, count, None)
+            if base is None or index >= base.count:
+                msg = "stage-pipeline lane started for a command the lanes cannot run"
+                raise RuntimeError(msg)
+            STATE = lane_of(base, index)
+            try:
+                return execute(args)
+            finally:
+                STATE = None
+        count = int(os.environ.get("FOLDJET_LANES", "2"))
+        base = plan(output, args, count, None)
+        sync = STANDBY.get("sync")
+        if sync:
+            Path(sync, "go" if base is not None else "no").touch()
+        if base is None:
+            return execute(args)
+        return _coordinate(execute, args, output, base)
+
+    def _coordinate(inner: Any, args: Any, output: Path, base: Lane) -> None:  # noqa: ANN401
+        global STATE  # noqa: PLW0603
+
+        children: list[subprocess.Popen] = list(STANDBY.get("children", []))
+        if not children:  # not started at the command's first line (an `execute` command): start them now
+            children = _spawn(output, base.steps, base.count)
+        try:
+            STATE = lane_of(base, 0)
+            mine = copy.copy(args)
+            mine.steps = list(base.steps)
+            try:
+                inner(mine)
+            finally:
+                STATE = None
+            codes = [child.wait() for child in children]
+            if any(codes):
+                msg = f"stage-pipeline lanes ended with exit codes {codes}"
+                raise RuntimeError(msg)
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+            core.finish_analysis_watch(WATCH.pop("watch", None))
+        if args.steps is None or "analysis" in args.steps:
+            last = copy.copy(args)
+            last.steps = ["analysis"]
+            inner(last)
+
+    omegaconf.OmegaConf.load = loaded
+    boltz_mod._schedule_position = position  # noqa: SLF001
+    boltz_mod.Boltz.predict_step = step
+    boltz_mod.Boltz.setup = boltz_setup
+    predicted.Predict.run = predict_run
+    generated.FromGeneratedDataset.__init__ = gen_dataset
+    generated.FromGeneratedDataModule.init_dataset = init_dataset
+    yaml_data.PredictionDataset.__len__ = length
+    cli.execute_command = execute_command
+    try:
+        yield
+    finally:
+        omegaconf.OmegaConf.load = load
+        boltz_mod._schedule_position = schedule  # noqa: SLF001
+        boltz_mod.Boltz.predict_step = predict_step
+        boltz_mod.Boltz.setup = setup
+        predicted.Predict.run = run
+        generated.FromGeneratedDataset.__init__ = gen_init
+        generated.FromGeneratedDataModule.init_dataset = init
+        yaml_data.PredictionDataset.__len__ = yaml_len
+        cli.execute_command = execute
