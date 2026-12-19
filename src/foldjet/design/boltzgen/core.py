@@ -3113,7 +3113,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
             self.model.sample = sampler  # per-lane: the lane's own parking call
             # the decoding order's ``torch.randn`` (upstream draws it in ``predict_step`` from the device's stream) is the design's own
             if torch.cuda.is_available():
-                torch.cuda.manual_seed(seeding.derive(_run_seed(), "inverse_folding", "order", where[id(item)]))
+                seeding.seed_cuda(seeding.derive(_run_seed(), "inverse_folding", "order", where[id(item)]))
             return predict_step(self, item, batch_idx, dataloader_idx)
 
         # ``self.model.sample`` is one attribute; lanes run one at a time up to their

@@ -418,6 +418,13 @@ def numpy_generator(seed: int) -> Any:  # noqa: ANN401
     return np.random.default_rng(int(seed))
 
 
+def seed_cuda(seed: int) -> None:
+    """Seed the current CUDA device's default generator (the stream a bare ``torch.randn(device="cuda")`` draws from)."""
+    import torch  # noqa: PLC0415
+
+    torch.cuda.manual_seed(seed)  # noqa: S311
+
+
 def cuda_rng_state(device: int | str | torch.device | None = None) -> torch.Tensor:
     """One CUDA device's generator state (seed and Philox offset), read without advancing it."""
     import torch  # noqa: PLC0415
