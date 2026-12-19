@@ -258,3 +258,26 @@ the same arm too (old r3 0.07235, old r5 0.07246; new r3 0.07276, new r5 0.07258
   (one `AccumulateGrad` add per parameter and micro-batch), `aten::mul` 192, `aten::add` 151, and the engine's `ieee_f32_*` trunk kernels (5 per micro-batch, eager). Those run launch-bound
   on one host thread; with no host wait left the GPU still idles between them. Reaching 95 % needs these eager stretches inside a graph (the whole micro-batch from the
   trunk to the loss per bucket, or at least the parameter-gradient accumulation and the loss), which this pass did not do.
+
+### BoltzGen Infer: stage pipeline (lanes), split design writers (2026-12-19, H100, `1g13prot`, `--diffusion_batch_size 10`, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi5-logs/`)
+
+`FOLDJET_LANES` (default 2) lane processes share the card; `FOLDJET_OFF=stagepipeline` is the sequential pipeline. Same-job alternating repeats (`bgi_ab4_94648`, node01, N=8, 4 repeats per arm, the 25-minute job limit allowed no more):
+
+| N=8 | upstream | sequential (this tree) | 2 lanes |
+|---|---|---|---|
+| wall | 88.7 / 86.3 / 83.4 / 81.7 s | 49.4 / 49.5 / 50.2 / 49.7 s | 47.2 / 50.5 / 49.2 / 46.8 s |
+| steady-window util | 43.9 / 44.6 / 43.1 / 40.8 % | 65.4 / 63.6 / 64.1 / 65.8 % | 76.7 / 74.0 / 76.3 / 79.3 % |
+| whole-command util | 29.9 / 30.6 / 29.5 / 28.0 % | 43.0 / 42.7 / 42.8 / 43.7 % | 49.8 / 46.8 / 47.8 / 50.3 % |
+| peak GPU memory | 7.2-8.3 GB | 13.8-14.0 GB | 22.6-22.8 GB |
+
+Larger runs (same arms; N=16 `bgi_ab4_94666`, N=32 `bgi_ab4_94667`, run at the same time on one node): N=16 upstream 134.1 / 122.4 s, steady 56.3 / 53.1 %; sequential 76.9 / 76.8 s, 69.9 / 68.0 %; 2 lanes 74.2 s, 83.7 %.
+N=32 (one repeat) upstream 189.4 s, 65.8 %; sequential 121.0 s, 78.3 %; 2 lanes 118.7 s, 90.2 % (whole 75.0 %, peak 28.8 GB).
+
+Identity (`diff` of every output file, PYTHONHASHSEED=0, metrics included): sequential against 2 lanes at N=4/8/12/20, against 3 lanes at N=8/12/20 and 1 lane at N=8: all files identical; only `ca_coords_sequences.pkl.gz` differs (gzip header time stamp).
+Without PYTHONHASHSEED the liability columns of `aggregate_metrics_analyze.csv` and `metrics_tmp/*.npz` differ between two sequential runs of the same command (upstream's analysis; not the lanes).
+
+Found and fixed on the way:
+* a design run's checkpoint switch (`Boltz.load_checkpoint_weights`) wrote new weights into the tied parameters but the engine's split copies and captured graphs kept the first checkpoint's: designs from the second checkpoint were not the second checkpoint's. The connection is now remade after the switch (`connector.on_first_use`); designs 10+ of a 2-batch run changed, and now equal a run with that checkpoint alone.
+* a writer hand-over that could not pickle wrote device tensors from its thread beside the loop (a design file was lost); it writes the host copies now.
+
+Residual idle stretches at N=8, 2 lanes (stack samples, `prof_94607`, seconds after the first step mark): sampler ends 9.6; design writers 9.6-10.5 (0.9 s); inverse_folding 10.5-13.0 (dataloader first group 0.65 s, decode, group writer 0.5 s); lane 0 refold model load/move 13.2-16.0 (3 s), lane 1 first-call set-up until about 16; so about 6 s with the card below 50 % between the sampler and the first folding kernel, plus the sampler's own 6-8 s start ramp. 98 % steady is not reached (76-79 % at N=8, 90 % at N=32).
