@@ -822,10 +822,27 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     state["syncfree"] = self.stack.enter_context(syncfree.syncfree_training())
                 if "loss" not in skip:
                     state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
-                if "graph" not in skip:
-                    state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
-                    state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module, state["owned"]))
-            if graph:
+            from foldjet.design.boltzgen import micrograph  # noqa: PLC0415
+
+            micro = graph and engine and fast and _enabled("micrograph") and micrograph.unsupported(module) is None
+            if engine and fast and "graph" not in skip and not micro:
+                state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
+                state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module, state["owned"]))
+            if micro:
+                # the whole micro-batch (forward, loss, backward, gradient accumulation) is one graph per shape: no stack graphs inside it
+                state["micro"] = self.stack.enter_context(
+                    micrograph.graph_microbatch(
+                        module,
+                        state["owned"],
+                        accumulate=int(getattr(trainer, "accumulate_grad_batches", 1) or 1),
+                        shared_pool=_enabled("micro_sharedpool"),
+                        ignore=micrograph.ignored(module),
+                        prewarm_atoms=() if not BUCKET_ATOMS or not _enabled("micro_prewarm") else tuple(range(1536, 4097, BUCKET_ATOMS)),
+                        # the loss connection reads its first ``CHECKED_CALLS`` calls back on the host: no capture before they are made
+                        ready=lambda: sum((state.get("loss") or {"n": 1 << 30}).values()) >= boltzgen.core.CHECKED_CALLS,
+                    )
+                )
+            elif graph:
                 state["graph"] = self.stack.enter_context(graph_structure(module, state["owned"]))
 
         def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
@@ -1222,6 +1239,7 @@ def train(  # noqa: PLR0913
             "off": runner.off,
         },
         moved=state.get("moved"),
+        micro=None if state.get("micro") is None else state["micro"].stats(),
         recycle_graphs={
             k: {"captures": v.captures, "replays": v.replays, "eager": v.fallbacks, "off": v.off}
             for k, v in (state.get("recycle_graphs") or {}).items()

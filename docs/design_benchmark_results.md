@@ -281,3 +281,28 @@ Found and fixed on the way:
 * a writer hand-over that could not pickle wrote device tensors from its thread beside the loop (a design file was lost); it writes the host copies now.
 
 Residual idle stretches at N=8, 2 lanes (stack samples, `prof_94607`, seconds after the first step mark): sampler ends 9.6; design writers 9.6-10.5 (0.9 s); inverse_folding 10.5-13.0 (dataloader first group 0.65 s, decode, group writer 0.5 s); lane 0 refold model load/move 13.2-16.0 (3 s), lane 1 first-call set-up until about 16; so about 6 s with the card below 50 % between the sampler and the first folding kernel, plus the sampler's own 6-8 s start ramp. 98 % steady is not reached (76-79 % at N=8, 90 % at N=32).
+## BoltzGen training: the whole micro-batch as one CUDA graph (`w-bgt3`)
+
+`foldjet.design.boltzgen.micrograph`: `Boltz.training_step` (embedder, MSA, trunk, heads, diffusion, losses) **and its backward** are captured as one CUDA graph per
+`(recycling_steps, sampling_steps, batch shapes)`; parameter gradients accumulate inside the graph into the `OwnedGrads` buffers (`param.grad`), the loss is divided by
+`accumulate_grad_batches` inside it, the optimiser / clipping / EMA / logging stay outside, losses are cloned only at logging steps. All shapes of the run
+(4 recycling draws x 6 atom buckets 1536..4096 x the 2 `fake_atom_mask` dtypes the loader produces = 48 graphs, 29 s once) are captured at the start (`micro_prewarm`), so no capture lands in the steady window.
+Opt-out: `FOLDJET_OFF=micrograph` (earlier per-stack graphs), `FOLDJET_OFF=micro_sharedpool` (private pool per graph), `FOLDJET_OFF=micro_prewarm`.
+
+Randomness audit of the micro-batch path: every draw is a `torch.cuda` default-generator draw (dropout `rand_like`, `randn` noise, sigma, random rotation / translation, the engine's
+Philox dropout scales), which a graph captured through `torch.cuda.graph` advances at every replay; the only host draws (`recycling_steps` / `sampling_steps`, numpy seeded by `global_step`)
+are made outside and name the graph; the masker is deterministic; the featuriser's randomness is in the loader workers and arrives as input tensors.
+`accequiv_micro.py`: two replays without reseeding give different losses; under seed 55 graph 6.371910 = graph again 6.371910 = eager 6.371910 (seed 56 eager: 6.279044).
+
+Same-job interleaved, 30 optimiser steps x 16 micro-batches (475 timed), H100, CUDA graph, TF32, `jobs 94671 / 94646 / 94647` (OLD = `FOLDJET_OFF=micrograph`, 2 warm runs each after dropping cold + 2nd;
+upstream `94672` / `94603`, fp32, 3 runs, separate job):
+
+| Arm | ms/mb (median of run medians) | x upstream | steady util, whole run incl. start-up | post-prewarm window util (nvidia-smi 100 ms) | tail 50 % util | kernel union busy (nsys `--cuda-graph-trace=graph`, 32 mb, 2 optimiser steps) | peak mem |
+|---|---|---|---|---|---|---|---|
+| upstream fp32 | 433 (431-436) | 1.00 | 91.2 | - | 92.4 | - | 30.0 GiB |
+| per-stack graphs (`FOLDJET_OFF=micrograph`) | 164 (162-168) | 2.6 | 90.0 | - | 91.0 | - | 17.7-19.1 GiB |
+| **whole micro-batch graph** | **144 (143.5-145.1)** | **3.0** | 79.8 (the 29 s prewarm and start-up are inside) | **99.0-99.4** | 99.5 | **99.3 %** | 22.2-22.3 GiB |
+
+Correctness (`jobs 94561 / 94575 / 94579`, `accequiv_micro.py`, 3 micro-batches, recycles 2, same seeds): graph vs eager accumulated gradients global rel_rms 4.5e-9 - 1.1e-8, worst per-parameter rel_rms
+7e-7 (the eager-vs-eager noise floor is 6e-9 / 7.7e-7), 1031 gradients in both arms (0 missing, 0 extra), 0 non-finite, after an in-place weight update the graph still matches eager (7.7e-9). `nanhunt_micro.py`
+(`94645`): 8 runs x 80 micro-batches, 0 micro-batches with a non-finite gradient, 0 `Grad is None`. 30-step loss means (480 micro-batches): new 0.3848 / 0.3854 / 0.3855, per-stack 0.3852 / 0.3853.

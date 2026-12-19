@@ -43,14 +43,16 @@ def main(path: str, t0: float, t1: float) -> None:
         lo, hi = busy[0], busy[-1]
         win = [u for stamp, u in rows if lo <= int(stamp - t0) <= hi]
         steady, span = sum(win) / len(win), hi - lo + 1
+        half = [u for stamp, u in rows if lo + 0.5 * span <= stamp - t0 <= hi + 1]
+        tail50 = sum(half) / len(half)
         cut = 0.1 * span
         core = [u for stamp, u in rows if lo + cut <= stamp - t0 <= hi + 1 - cut]
         steady10 = sum(core) / len(core) if core else float("nan")
         idle10 = 100.0 * sum(u < 50 for u in core) / len(core) if core else float("nan")
     else:
-        steady, span, steady10, idle10 = 0.0, 0, float("nan"), float("nan")
+        steady, span, steady10, idle10, tail50 = 0.0, 0, float("nan"), float("nan"), float("nan")
     print(
-        f"whole={whole:.1f} steady={steady:.1f} steady_s={span} steady10={steady10:.1f} idle10={idle10:.1f}"
+        f"whole={whole:.1f} steady={steady:.1f} steady_s={span} steady10={steady10:.1f} idle10={idle10:.1f} tail50={tail50:.1f}"
         f" wall={t1 - t0:.1f} n={len(rows)}"
     )
 

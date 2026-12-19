@@ -60,7 +60,7 @@ Each variable below sets the config field next to it (`foldjet.config.ENV_OVERRI
 | `FOLDJET_DESIGN_TIMINGS` | `design.hallucination.timings` |
 | `FOLDJET_NVTX` | `design.hallucination.nvtx` |
 
-`FOLDJET_OFF=a,b` (`runtime.off`) switches off the named measurement-switch optimisations (`sampler`, `overlap`, `writers`, `ifbatch`, `earlyanalysis`, `residentmodels`, `batchednoise`, `itemrng`, `readahead`, `ifgraph`, `stream`, `undrawn`, `streams`, `hostfree`, `aegraph`, `outdirs`, `te`, `early_cuda`, `stagepipeline`, `lanemodel`). `FOLDJET_ON=diffusion` (`design.boltzgen.opt_in`) connects BoltzGen's opt-in parts. `FOLDJET_BOLTZGEN_SINGLE=bf16` opts BoltzGen's pair and single tracks out of fp32. `FOLDJET_NATIVE_IO=0` leaves upstream's own gemmi/biotite.
+`FOLDJET_OFF=a,b` (`runtime.off`) switches off the named measurement-switch optimisations (`sampler`, `overlap`, `writers`, `ifbatch`, `earlyanalysis`, `residentmodels`, `batchednoise`, `itemrng`, `readahead`, `ifgraph`, `stream`, `undrawn`, `streams`, `hostfree`, `aegraph`, `outdirs`, `te`, `early_cuda`, `stagepipeline`, `lanemodel`; for BoltzGen training `micrograph` (the whole micro-batch, forward + loss + backward + gradient accumulation, as one CUDA graph per shape; off = the earlier per-stack graphs), `micro_sharedpool` (off = one private memory pool per micro-batch graph) and `micro_prewarm` (off = capture each shape when first seen)). `FOLDJET_ON=diffusion` (`design.boltzgen.opt_in`) connects BoltzGen's opt-in parts. `FOLDJET_BOLTZGEN_SINGLE=bf16` opts BoltzGen's pair and single tracks out of fp32. `FOLDJET_NATIVE_IO=0` leaves upstream's own gemmi/biotite.
 
 ## `config.toml` Schema
 
