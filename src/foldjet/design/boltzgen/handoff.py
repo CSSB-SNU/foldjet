@@ -33,22 +33,27 @@ import multiprocessing
 import os
 import pickle
 import shutil
+import gc
+import threading
 import time
 import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import torch
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 #: Feature daemons per command (forked, host only).
-PROCS = 3
+PROCS = 5
 #: Directory poll interval of a daemon (s).
 POLL = 0.02
 #: A lookup that finds a daemon part-way through a design waits for it at most this long (s) before computing the design itself.
 WAIT = 8.0
+#: A lookup of a served dataset whose design has no blob yet (a daemon is queued behind others) waits this long (s) for it.
+LAG = 1.5
 #: Steps whose datasets are served, in pipeline order; each reads the directory named by its own config.
 STAGES = ("inverse_folding", "folding", "design_folding")
 
@@ -139,11 +144,14 @@ def lookup(dataset: Any, metadata_path: Path, generated_path: Path, native_path:
     key = digest(dataset)
     path = _blob(root, key, stem)
     busy = path.with_suffix(".busy")
-    deadline = time.monotonic() + WAIT
-    while not path.exists() and busy.exists() and time.monotonic() < deadline:
+    served = (root / key / "_config.txt").exists()  # a dataset the daemons watch for; the analysis step's datasets are not
+    if not served:
+        return None
+    start = time.monotonic()
+    while not path.exists() and time.monotonic() - start < (WAIT if busy.exists() else LAG):
         time.sleep(0.005)
     if not path.exists():
-        _miss(stem, f"no blob in {key}: {sorted(p.name for p in root.iterdir())} asking {_parts(dataset)!r}"[:1500])
+        _miss(stem, "no blob yet")
         return None
     try:
         with open(path, "rb") as handle:
@@ -339,40 +347,88 @@ def prebuild_inverse_folding(output: Path) -> None:
         ).eval()
 
 
+#: Set when the inverse-folding model (and its decode graph) is ready / when the refold model is in the cache; ``mpnn_new`` and the refold step wait for them.
+IF_READY = threading.Event()
+FOLD_READY = threading.Event()
+#: ``lanes._prebuild`` as it was (a lane's wait loop calls the waiting stand-in while this module's thread builds the model).
+_REAL_PREBUILD: list[Any] = []
+#: The token count the design step featurised (the inverse-folding backbone has the same residues): the length bucket to warm.
+TOKENS: list[int] = []
+
+
+def publish_tokens(tokens: int) -> None:
+    """The command's process, at the design step's first item: tell the build threads (its own and the lanes') the length."""
+    if TOKENS or ROOT[0] is None:
+        return
+    TOKENS.append(tokens)
+    ROOT[0].mkdir(parents=True, exist_ok=True)
+    tmp = ROOT[0] / ".tokens.tmp"
+    tmp.write_text(str(tokens))
+    os.replace(tmp, ROOT[0] / "tokens")
+
+
+def _wait_tokens(timeout: float = 30.0) -> int | None:
+    """The published token count, once the command's process has featurised its first design item."""
+    if TOKENS:
+        return TOKENS[0]
+    root = ROOT[0]
+    deadline = time.monotonic() + timeout
+    while root is not None and time.monotonic() < deadline:
+        try:
+            value = int((root / "tokens").read_text())
+        except (OSError, ValueError):
+            time.sleep(0.02)
+            continue
+        TOKENS.append(value)
+        return value
+    return None
+
+
 def _build_ahead(output: Path, steps: list[str], coordinator: bool) -> None:
-    """The thread body: the inverse-folding model, and (the command's process only: a lane builds its own while it waits) the refold model."""
+    """The thread body: the inverse-folding model, then (the command's process only: a lane builds its own while it
+    waits) the refold model. Each has its own event: a step waits for the one it needs, not for the whole thread."""
     from types import SimpleNamespace  # noqa: PLC0415
 
     from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
 
     from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
     try:
         if "inverse_folding" in steps:
-            prebuild_inverse_folding(output)
-        if coordinator and "folding" in steps:
+            try:
+                prebuild_inverse_folding(output)
+            except Exception as error:  # noqa: BLE001 -- the first real group captures it itself
+                print(f"[handoff] inverse-folding pre-build failed: {error!r}", flush=True)
+        IF_READY.set()
+        if "folding" in steps:
             deadline = time.monotonic() + 60.0
             while predicted._ACTIVE_MODEL_CACHE is None and time.monotonic() < deadline:  # noqa: SLF001 -- upstream makes it when ``execute`` starts
                 time.sleep(0.01)
-            lanes._prebuild(SimpleNamespace(output=str(output), steps=tuple(steps), index=0))  # noqa: SLF001
+            _REAL_PREBUILD[0](SimpleNamespace(output=str(output), steps=tuple(steps), index=0))
     except Exception as error:  # noqa: BLE001 -- the steps build their own
         print(f"[handoff] model pre-build failed: {error!r}", flush=True)
+    finally:
+        IF_READY.set()
+        FOLD_READY.set()
 
 
 def start_build(output: Path, steps: list[str], *, coordinator: bool) -> None:
-    import threading  # noqa: PLC0415
-
     thread = threading.Thread(target=_build_ahead, args=(output, steps, coordinator), name="foldjet-handoff-build", daemon=True)
     BUILD.append(thread)
     thread.start()
 
 
-def join_build() -> None:
-    import threading  # noqa: PLC0415
+def wait_if_ready(timeout: float = 60.0) -> None:
+    """The inverse-folding step: take the model built ahead, once it is built (no wait when no thread was started)."""
+    if BUILD and threading.current_thread() not in BUILD:
+        IF_READY.wait(timeout)
 
-    for thread in BUILD:
-        if thread is not threading.current_thread():
-            thread.join()
+
+def wait_fold_ready(timeout: float = 60.0) -> None:
+    """A refold step: wait for the model the thread is building (no wait when no thread was started)."""
+    if BUILD and threading.current_thread() not in BUILD:
+        FOLD_READY.wait(timeout)
 
 
 # ------------------------------------------------------------------------------------------------------------ patches
@@ -402,6 +458,7 @@ def patches() -> Iterator[None]:
     from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
     from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
     from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+    from boltzgen.model.models import boltz as boltz_mod  # noqa: PLC0415
     from boltzgen.task.predict import predict_solublempnn as released_mpnn  # noqa: PLC0415
 
     from foldjet.design.boltzgen import lanes  # noqa: PLC0415
@@ -409,22 +466,70 @@ def patches() -> Iterator[None]:
     inner = generated.FromGeneratedDataset.getitem_from_paths
     execute = cli.execute_command
     mpnn_init = released_mpnn.SolubleMPNN.__init__
+    real_prebuild = lanes._prebuild  # noqa: SLF001
+
+    def prebuild_waiting(lane: Any) -> None:  # noqa: ANN401
+        if BUILD:
+            wait_fold_ready()  # the build thread makes (and warms) the refold model; a second build would only compete with it
+            return
+        real_prebuild(lane)
+
+    boltz_step = boltz_mod.Boltz.predict_step
     predict_run = predicted.Predict.run
     ahead = not switched_off("handoffbuild")
     features = not switched_off("handofffeat")
 
     def mpnn_new(self: Any, checkpoint: Any, sampling_temperature: Any = 0.1, restriction: Any = None, tie: Any = True) -> None:  # noqa: ANN401
-        join_build()
+        wait_if_ready()
         ready = IF_PREBUILT.pop(_if_key(checkpoint, sampling_temperature, restriction, tie), None)
         if ready is None:
             mpnn_init(self, checkpoint, sampling_temperature, restriction, tie)
         else:  # the module built ahead takes this one's place (same parameters, no second build)
             self.__dict__.update(ready.__dict__)
 
+    def step(self: Any, batch: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if not TOKENS and lanes.KIND[0] == "design" and not lanes.is_lane_process() and "token_pad_mask" in batch:
+            publish_tokens(int(batch["token_pad_mask"].shape[1]))  # the inverse-folding backbone has the same residues
+        return boltz_step(self, batch, *args, **kwargs)
+
     def run(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if type(getattr(self, "data", None)).__name__ == "FromGeneratedDataModule":  # a refold step: its model may be in the making
-            join_build()
+            wait_fold_ready()
         return predict_run(self, *args, **kwargs)
+
+    class _Cuda:
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+            return getattr(torch.cuda, name)
+
+        @staticmethod
+        def empty_cache() -> None:
+            return None
+
+    class _Torch:
+        cuda = _Cuda()
+
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+            return getattr(torch, name)
+
+    class _Gc:
+        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+            return getattr(gc, name)
+
+        @staticmethod
+        def collect(*args: Any, **kwargs: Any) -> int:  # noqa: ARG004
+            return 0
+
+    cli_gc, cli_torch = cli.gc, cli.torch
+    release = predicted.release_unused_cached_models
+    quiet = not switched_off("handoffgc")
+
+    def release_quiet(retain_keys: set) -> None:
+        cache = predicted._ACTIVE_MODEL_CACHE  # noqa: SLF001
+        if cache is None:
+            return
+        cache["retain_keys"] = set(retain_keys)
+        for key in [k for k in cache["models"] if k not in retain_keys]:
+            del cache["models"][key]
 
     def getitem_from_paths(self: Any, metadata_path: Any, generated_path: Any, native_path: Any) -> Any:  # noqa: ANN401
         hit = lookup(self, metadata_path, generated_path, native_path)
@@ -455,6 +560,12 @@ def patches() -> Iterator[None]:
     generated.FromGeneratedDataset.getitem_from_paths = getitem_from_paths
     cli.execute_command = execute_command
     released_mpnn.SolubleMPNN.__init__ = mpnn_new
+    _REAL_PREBUILD[:] = [real_prebuild]
+    lanes._prebuild = prebuild_waiting  # noqa: SLF001
+    boltz_mod.Boltz.predict_step = step
+    if quiet:
+        cli.gc, cli.torch = _Gc(), _Torch()  # the loop between two steps: gc.collect() + empty_cache() are 0.3-0.5 s each with the card idle
+        predicted.release_unused_cached_models = release_quiet
     predicted.Predict.run = run
     try:
         yield
@@ -462,6 +573,10 @@ def patches() -> Iterator[None]:
         generated.FromGeneratedDataset.getitem_from_paths = inner
         cli.execute_command = execute
         released_mpnn.SolubleMPNN.__init__ = mpnn_init
+        lanes._prebuild = real_prebuild  # noqa: SLF001
+        boltz_mod.Boltz.predict_step = boltz_step
+        cli.gc, cli.torch = cli_gc, cli_torch
+        predicted.release_unused_cached_models = release
         predicted.Predict.run = predict_run
 
 

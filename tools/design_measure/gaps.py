@@ -25,7 +25,7 @@ marks = []
 for line in open(sys.argv[3], errors="replace"):
     h, _, x = line.partition(" ")
     if "Pipeline step" in x or "completed successfully" in x:
-        marks.append((float(h), x.strip()[:60]))
+        marks.append((float(h), x.strip()[:60])) if h.replace(".","").isdigit() else None
 t0 = marks[0][0]
 prev, run = None, None
 for line in open(sys.argv[2]):

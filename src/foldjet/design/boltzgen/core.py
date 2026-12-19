@@ -2865,6 +2865,7 @@ class _DecodeGraphs:
         key = (B, L, float(st["temperature"]), id(model))
         entry = self.graphs.get(key)
         if entry is None:
+            print(f"[IF] decode graph capture B={B} L={L}", flush=True)
             entry = self.graphs[key] = self._capture(model, st)
         static, graph, counter = entry
         for name, value in st.items():

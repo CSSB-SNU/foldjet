@@ -76,6 +76,7 @@ def _unseeded_rng_is_the_driver_s():
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(core._RUN, "seed", 123)  # noqa: SLF001
     monkeypatch.setattr(handoff, "ROOT", [tmp_path / "blobs"])
+    monkeypatch.setattr(handoff, "LAG", 0.01)
     (tmp_path / "blobs").mkdir()
     return tmp_path
 
@@ -86,6 +87,14 @@ def _design(directory: Path, stem: str, text: str = "data_x\n") -> tuple[Path, P
     cif.write_text(text)
     np.savez_compressed(npz, design_mask=np.ones(3))
     return cif, npz
+
+
+def _ahead(ds: _Dataset, root: Path, stem: str, number: int) -> None:
+    """What a daemon leaves: the blob and the marker that the dataset is one the daemons watch."""
+    folder = root / "blobs" / handoff.digest(ds)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "_config.txt").write_text("test")
+    handoff._featurise(ds, root / "d", stem, number, folder, 123)  # noqa: SLF001
 
 
 def _under_scope(number: int):
@@ -112,7 +121,7 @@ def test_only_complete_designs_are_ready(tmp_path: Path) -> None:
 def test_a_daemon_blob_is_served_bit_for_bit_and_as_a_fresh_copy(root: Path) -> None:
     ds = _Dataset()
     cif, npz = _design(root / "d", "a_5")
-    handoff._featurise(ds, root / "d", "a_5", 5, root / "blobs" / handoff.digest(ds), 123)  # noqa: SLF001
+    _ahead(ds, root, "a_5", 5)
     assert ds.calls == 1
     with _under_scope(5):
         direct = _Dataset().getitem_from_paths(npz, cif, None)
@@ -131,7 +140,7 @@ def test_a_daemon_blob_is_served_bit_for_bit_and_as_a_fresh_copy(root: Path) -> 
 def test_a_blob_is_refused_unless_every_input_is_the_same(root: Path, monkeypatch: pytest.MonkeyPatch, why: str) -> None:
     ds = _Dataset()
     cif, npz = _design(root / "d", "a_5")
-    handoff._featurise(ds, root / "d", "a_5", 5, root / "blobs" / handoff.digest(ds), 123)  # noqa: SLF001
+    _ahead(ds, root, "a_5", 5)
     asking = ds
     number = 5
     if why == "rewritten":
