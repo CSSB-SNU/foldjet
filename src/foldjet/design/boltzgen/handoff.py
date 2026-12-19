@@ -132,6 +132,61 @@ def _run_seed() -> int:
     return core._run_seed()  # noqa: SLF001
 
 
+#: Blobs a waiting lane read ahead (:func:`preload`): ``(dataset digest, stem) -> the unpickled blob``; a lookup takes each once.
+_LOADED: dict[tuple[str, str], tuple] = {}
+_LOADED_LOCK = threading.Lock()
+#: Poll interval of a lane's read-ahead thread (s).
+PRELOAD_POLL = 0.003
+
+
+def preload(dataset: Any, first: int, last: int, timeout: float = 900.0) -> None:  # noqa: ANN401
+    """A lane that waits for designs ``first..last-1`` of a served step: read their blobs on a side thread as the daemons publish them.
+
+    The step's loader then takes each from memory instead of unpickling it, one after the other, on the way to the step's first
+    batch (10 x 15 ms, traces). The thread only reads files and unpickles; nothing is drawn.
+    """
+    from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+
+    root = ROOT[0]
+    if root is None or last <= first:
+        return
+    key = digest(dataset)
+    folder = root / key
+    if not (folder / "_config.txt").exists():
+        return
+    want = set(range(first, last))
+
+    def run() -> None:
+        deadline = time.monotonic() + timeout
+        while want and time.monotonic() < deadline:
+            try:
+                names = [e.name for e in os.scandir(folder) if e.name.endswith(".pkl")]
+            except OSError:
+                return
+            for name in names:
+                stem = name[:-4]
+                number = lanes.design_index(stem)
+                if number not in want:
+                    continue
+                try:
+                    with open(folder / name, "rb") as handle:
+                        value = pickle.load(handle)  # noqa: S301 -- our own daemon's file
+                except (OSError, EOFError, pickle.UnpicklingError):
+                    continue
+                with _LOADED_LOCK:
+                    _LOADED[(key, stem)] = value
+                want.discard(number)
+            if want:
+                time.sleep(PRELOAD_POLL)
+
+    threading.Thread(target=run, name="foldjet-preload", daemon=True).start()
+
+
+def _preloaded(key: str, stem: str) -> tuple | None:
+    with _LOADED_LOCK:
+        return _LOADED.pop((key, stem), None)
+
+
 # ------------------------------------------------------------------------------------------------------------ lookup
 
 
@@ -147,18 +202,22 @@ def lookup(dataset: Any, metadata_path: Path, generated_path: Path, native_path:
     served = (root / key / "_config.txt").exists()  # a dataset the daemons watch for; the analysis step's datasets are not
     if not served:
         return None
-    start = time.monotonic()
-    while not path.exists() and time.monotonic() - start < (WAIT if busy.exists() else LAG):
-        time.sleep(0.005)
-    if not path.exists():
-        _miss(stem, "no blob yet")
-        return None
-    try:
-        with open(path, "rb") as handle:
-            saved_scope, saved_sig, saved_seed, features = pickle.load(handle)  # noqa: S301 -- our own daemon's file
-    except (OSError, EOFError, pickle.UnpicklingError):
-        _miss(stem, "unreadable")
-        return None
+    ahead = _preloaded(key, stem)
+    if ahead is not None:
+        saved_scope, saved_sig, saved_seed, features = ahead
+    else:
+        start = time.monotonic()
+        while not path.exists() and time.monotonic() - start < (WAIT if busy.exists() else LAG):
+            time.sleep(0.005)
+        if not path.exists():
+            _miss(stem, "no blob yet")
+            return None
+        try:
+            with open(path, "rb") as handle:
+                saved_scope, saved_sig, saved_seed, features = pickle.load(handle)  # noqa: S301 -- our own daemon's file
+        except (OSError, EOFError, pickle.UnpicklingError):
+            _miss(stem, "unreadable")
+            return None
     if saved_sig != _signature(Path(generated_path), Path(metadata_path)):
         _miss(stem, "files changed")
         return None
@@ -492,6 +551,37 @@ def _cached_refold_model(output: Path) -> Any:  # noqa: ANN401
 WARMED: set[str] = set()
 
 
+#: Device memory a refold step's first forward adds to its process's cache, per token pair (bytes): 3.4-3.7 GB at 320 tokens
+#: (``memory_reserved`` before and after the first step of each lane, traces).
+REFOLD_BYTES_PER_PAIR = 36_000
+#: Device memory left free when the cache is grown ahead (bytes).
+RESERVE_MARGIN = 8 << 30
+
+
+def reserve_ahead(tokens: int) -> None:
+    """Grow this process's device memory cache to what its first refold step will hold, while the lane waits.
+
+    The caching allocator (expandable segments, FoldJet's default) maps new physical memory the first time a step needs it,
+    on the step's thread, with the card idle: the first refold forward of a lane sat in its first large allocation for
+    ~0.3 s (stack samples) after the lane's own trunk captures. One block of the expected size, made and freed here, leaves
+    that memory mapped in the cache, and the step's tensors are cut from it. Nothing is computed; values are unaffected.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if tokens <= 0 or not torch.cuda.is_available() or switched_off("reserveahead"):
+        return
+    want = REFOLD_BYTES_PER_PAIR * tokens * tokens
+    try:
+        free, _total = torch.cuda.mem_get_info()
+        size = min(want, free - RESERVE_MARGIN)
+        if size <= 0:
+            return
+        block = torch.empty(size, dtype=torch.uint8, device="cuda")
+        del block
+    except RuntimeError as error:  # out of memory: the step grows the cache itself, as before
+        print(f"[handoff] cache not grown ahead: {error!r}", flush=True)
+
+
 def lane_warmup(lane: Any, inverse_fold: bool) -> None:  # noqa: ANN401, FBT001
     """A lane waiting for its designs (main thread, the card idle): what its next steps would do first, done now.
 
@@ -539,6 +629,7 @@ def lane_warmup(lane: Any, inverse_fold: bool) -> None:  # noqa: ANN401, FBT001
     finally:
         torch.set_float32_matmul_precision(before)
     print(f"[handoff] lane {lane.index}: refold trunk graphs {[k[0][0][1] for k in done]} captured in {time.monotonic() - start:.2f} s", flush=True)
+    reserve_ahead(max(lengths))
 
 
 def _build_ahead(output: Path, steps: list[str], coordinator: bool, if_elsewhere: bool = False) -> None:
@@ -585,6 +676,47 @@ def wait_fold_ready(timeout: float = 60.0) -> None:
     """A refold step: wait for the model the thread is building (no wait when no thread was started)."""
     if BUILD and threading.current_thread() not in BUILD:
         FOLD_READY.wait(timeout)
+
+
+# ------------------------------------------------------------------------------------------------------------ collate
+
+#: The keys upstream ``data_from_generated.collate`` keeps as lists; it stacks every other one.
+_LISTED = frozenset({
+    "metadata", "str_gen", "id", "path", "native_metadata", "native_str_gen", "native_id", "native_path", "exception",
+    "native_exception", "skip", "native_skip", "structure_bonds", "native_structure_bonds", "extra_mols", "native_extra_mols",
+    "structure", "tokenized", "data_sample_idx", "source_context",
+})
+
+
+def _row_major(shape: torch.Size) -> tuple[int, ...]:
+    strides, step = [], 1
+    for size in reversed(shape):
+        strides.append(step)
+        step *= max(size, 1)
+    return tuple(reversed(strides))
+
+
+def single_collate(collate: Any) -> Any:  # noqa: ANN401
+    """``collate`` with a one-item batch as views: ``torch.stack([v])`` copies every tensor of the item (0.1 s an item, the
+    pull thread's stack samples at N=32: 16 items before the first inverse-folding group moves), ``v.unsqueeze(0)`` is the
+    same values, shape, dtype and (contiguous) layout without the copy. Anything else is the upstream collate's."""
+
+    def run(data: list) -> Any:  # noqa: ANN401
+        if len(data) != 1 or data[0].get("exception"):
+            return collate(data)
+        out = {}
+        for key, value in data[0].items():
+            if key in _LISTED:
+                out[key] = [value]
+            elif isinstance(value, torch.Tensor):
+                view = value.unsqueeze(0)
+                # the strides torch.stack gives (row-major, an empty dimension counted as 1), else the stack itself
+                out[key] = view if view.stride() == _row_major(view.shape) else torch.stack([value])
+            else:
+                return collate(data)
+        return out
+
+    return run
 
 
 # ------------------------------------------------------------------------------------------------------------ patches
@@ -684,6 +816,7 @@ def patches() -> Iterator[None]:
     cli_gc, cli_torch = cli.gc, cli.torch
     release = predicted.release_unused_cached_models
     quiet = not switched_off("handoffgc")
+    views = not switched_off("viewcollate")
 
     def release_quiet(retain_keys: set) -> None:
         cache = predicted._ACTIVE_MODEL_CACHE  # noqa: SLF001
@@ -702,7 +835,10 @@ def patches() -> Iterator[None]:
             # captures, and a pinned allocation during a capture is refused (cudaErrorStreamCaptureUnsupported, N=20 lanes=3)
             self.cfg.num_workers = 0
             self.cfg.pin_memory = False
-        return inner_loader(self)
+        loader = inner_loader(self)
+        if views:
+            loader.collate_fn = single_collate(loader.collate_fn)
+        return loader
 
     def getitem_from_paths(self: Any, metadata_path: Any, generated_path: Any, native_path: Any) -> Any:  # noqa: ANN401
         hit = lookup(self, metadata_path, generated_path, native_path)
@@ -746,11 +882,15 @@ def patches() -> Iterator[None]:
         predicted.release_unused_cached_models = release_quiet
     predicted.Predict.run = run
     lanes.WAIT_HOOKS.append(lane_warmup)
+    lanes.DEFER_HOOKS.append(preload)
     core.SAMPLER_HOOKS.append(publish_pending)
     try:
         yield
     finally:
         lanes.WAIT_HOOKS.remove(lane_warmup)
+        lanes.DEFER_HOOKS.remove(preload)
+        with _LOADED_LOCK:
+            _LOADED.clear()
         core.SAMPLER_HOOKS.remove(publish_pending)
         PENDING.clear()
         WARMED.clear()

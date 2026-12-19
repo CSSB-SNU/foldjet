@@ -157,6 +157,35 @@ Upstream, before (design `450ce3e`) and after (`w-bgi8`) in the same job, 7 repe
   about 2 s between the sampler's last kernel and the refolds' first (each link is host work on the dependency chain of a one-batch run); the sampler start
   (design trunk capture, first steps) about 0.6 s; the refold eager first call about 0.3 s; the run's tail 0.3 s.
 
+### BoltzGen Infer: host twins, one-pickle hand-over, preloaded blobs, view collate (2026-12-19, H100, `w-bgi9`; logs `$HOME/fj-w-bgi8-logs/`)
+
+Before = design `854ffd7` (the section above), after = `w-bgi9`; upstream, before and after alternate in the same job (N=8: 5 runs each), window rule of `window.py`.
+
+| N | arm | steady (window.py) | whole | wall | peak GPU memory | job |
+|---|---|---|---|---|---|---|
+| 8 | upstream | 45.6 % (41.5-48.0) | 32.6 % | 82.0 s (77.1-87.4) | 7.2-8.6 GiB | `bgi9_ab_95149` |
+| 8 | before | 89.9 % (88.6-91.1) | 50.9 % | 46.9 s (45.9-49.6) | 23.4 GiB | `bgi9_ab_95149` |
+| 8 | after | **92.7 %** (91.5-93.2) | 52.6 % | **45.1 s** (44.3-45.8) | 23.5 GiB | `bgi9_ab_95149` |
+| 32 | upstream | 66.3 % | 55.5 % | 185.2 s | 9.5 GiB | `bgi9_n32_95175` (1 run) |
+| 32 | before | 91.7 / 92.8 % | 75.1 / 76.4 % | 120.0 / 118.0 s | 28.1 GiB | `bgi9_n32_95175` (2 runs) |
+| 32 | after | **95.8 / 96.0 %** | 78.1 / 78.4 % | **115.5 / 114.4 s** | 28.5 GiB | `bgi9_n32_95175` (2 runs) |
+
+* nsys (after, N=8, complete trace `n32_95175/after8.sqlite`): kernel/memcpy union 91.7 % over the 23.7 s window (smi 93.1 % in that run).
+* What changed: the deferred inverse-folding / refold datasets also start when the configs set `num_targets` above the lane's count (it never did before);
+  a deferred dataset's blobs are unpickled by a thread as the daemons make them (`handoff.preload`); a design batch handed to the writers is pickled once and each
+  writer gets a hard link (was once per writer); tensors a step only read go back to the writers as their host copies, with no device-to-host copy (`core.with_host_twins`,
+  checked by the version counter; `FOLDJET_OFF=hosttwins`); the served loaders collate a one-item batch as views (`handoff.single_collate`: `torch.stack([v])` copied every
+  tensor of every item, 0.1 s an item, on the N=32 inverse-folding path 16 items before the first group moved; same values, shape, dtype and strides; `viewcollate`);
+  the first refold step's memory is mapped while the lane waits (`reserve_ahead`).
+* Identity: byte-identical to design `854ffd7` with `FOLDJET_OFF=stagehandoff` at N = 4/8/12/20 x lanes 1/2/3, 12 of 12 cells, 0 differing files (`bgi9_id_95150`,
+  `bgi9_id_95168`); per-design files of a 10- and a 20-design run equal for all 10 shared designs (`names_95136`, names mapped `_k` <-> `_0k`).
+* Tried, measured, not kept (N=8, same-job A/B, 4 runs each): a lane yielding its second trunk capture to its designs (92.2 vs 93.1 %), the step end not waiting for its
+  writers (90.8 vs 92.1 %), the token counts published at the design item's start (92.0 vs 92.9 %, wall 44.1 vs 45.6 s), a featuriser augmentation with the same bits on
+  float32 scalars (10-20 % faster featurise per design, 92.2 vs 92.4 %).
+* Still idle at N=8 (~1.6 s of the 23-24 s window): the sampler-end -> inverse folding -> refold chain (design writers, inverse-folding featurise 0.1-0.13 s a design,
+  the inverse-folding step 0.3-0.4 s host-bound, its writers, refold featurise 0.08-0.11 s a design), and run to run whether the inverse-folding lane's warm-ups
+  (decode graph 0.85 s + trunk graphs 2.0 s, started when the sampler starts, ~3 s before it ends) finish before the designs land (91.5-93.2 %).
+
 ## RFD4 Infer and AE Train: startup and logging (2026-12-19, H100 node01, `tools/design_measure/`; logs `$HOME/fj-w-rfd-logs/`)
 
 Before = `design` 4deacd7 (engine `dddfb259d`, i.e. with the nvcc host-compiler cache merged); after = branch `w-rfd`. Same job, same node, arms alternating,

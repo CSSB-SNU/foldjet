@@ -248,3 +248,52 @@ def test_the_daemons_dataset_has_the_digest_of_the_one_each_step_builds() -> Non
         assert handoff.digest(real) == handoff.digest(template), (step, handoff._plain(real.featurizer), handoff._plain(template.featurizer))  # noqa: SLF001
         for name in handoff._ATTRS:  # noqa: SLF001
             assert handoff._plain(getattr(real, name, None)) == handoff._plain(getattr(template, name, None)), (step, name)  # noqa: SLF001
+
+
+def _same_layout(a: object, b: object) -> bool:
+    if isinstance(a, torch.Tensor):
+        return _same(a, b) and a.stride() == b.stride() and a.is_contiguous() == b.is_contiguous()
+    if isinstance(a, dict):
+        return isinstance(b, dict) and list(a) == list(b) and all(_same_layout(a[k], b[k]) for k in a)
+    return _same(a, b)
+
+
+def test_a_one_item_batch_collates_to_the_upstream_batch() -> None:
+    generated = pytest.importorskip("boltzgen.task.predict.data_from_generated")
+    item = {
+        "token_pad_mask": torch.ones(7, dtype=torch.bool),
+        "coords": torch.randn(3, 5, 3),
+        "res_type": torch.randint(0, 20, (7, 33)),
+        "scalar": torch.tensor(4.5, dtype=torch.float64),
+        "empty": torch.zeros(0, 2, dtype=torch.int32),
+        "one_row": torch.randn(5, 1).t(),
+        "id": "x_0",
+        "path": Path("x_0.cif"),
+        "structure": object(),
+        "data_sample_idx": 0,
+    }
+    fast = handoff.single_collate(generated.collate)
+    assert _same_layout(generated.collate([dict(item)]), fast([dict(item)]))
+    # a non-contiguous tensor, two items, an exception record: the upstream collate itself
+    odd = dict(item, coords=torch.randn(3, 3, 5).transpose(1, 2))
+    assert _same_layout(generated.collate([dict(odd)]), fast([dict(odd)]))
+    assert _same_layout(generated.collate([dict(item), dict(item)]), fast([dict(item), dict(item)]))
+    failed = {"exception": True, "id": "x_1", "path": Path("x_1.cif")}
+    assert _same(generated.collate([failed]), fast([failed]))
+
+
+@pytest.mark.skipif(not os.environ.get("FOLDJET_HANDOFF_FIXTURE"), reason="needs a finished BoltzGen run directory")
+def test_real_items_collate_to_the_upstream_batch() -> None:
+    generated = pytest.importorskip("boltzgen.task.predict.data_from_generated")
+    run = Path(os.environ["FOLDJET_HANDOFF_FIXTURE"])
+    fast = handoff.single_collate(generated.collate)
+    checked = 0
+    for _step, directory, dataset in handoff._templates(run, list(handoff.STAGES)):  # noqa: SLF001
+        for stem in handoff._ready(directory)[:2]:  # noqa: SLF001
+            cif, npz = directory / f"{stem}.cif", directory / f"{stem}.npz"
+            with _under_scope(int(stem.rpartition("_")[2])):
+                item = dataset.getitem_from_paths(npz, cif, None)
+            assert _same_layout(generated.collate([item]), fast([item]))
+            checked += 1
+    assert checked >= 3
+

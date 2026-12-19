@@ -27,6 +27,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,9 @@ def if_in_idle_lane() -> bool:
 
 #: Called once by a lane that waits for its designs (``hook(lane, inverse_fold)``): work for the idle host and card meanwhile.
 WAIT_HOOKS: list[Any] = []
+#: Called with ``(dataset, first, last)`` when a lane step's dataset is deferred (:func:`_defer`): the hand-off reads the share's
+#: features ahead.
+DEFER_HOOKS: list[Any] = []
 
 
 # ----------------------------------------------------------------------------------------------------------- patches
@@ -298,7 +302,7 @@ def _prebuild(lane: Lane) -> None:
         ensure(model)
 
 
-def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, inverse_fold: bool = False) -> None:
+def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, inverse_fold: bool = False, work: bool = True) -> None:
     """Block until every design of the lane's range has its structure and its archive in ``directory``.
 
     A lane runs the stages after ``design`` on a range of designs another lane may still be making; the files are
@@ -315,8 +319,8 @@ def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, in
     parent = os.getppid()
     start = time.monotonic()
     announced = False
-    prebuilt = False
-    hooked = not want
+    prebuilt = not work
+    hooked = not want or not work
     while True:
         have: dict[str, set[int]] = {".cif": set(), ".npz": set()}
         for path in directory.iterdir() if directory.is_dir() else ():
@@ -345,7 +349,128 @@ def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, in
             continue
         if time.monotonic() - start > timeout or (lane.index and os.getppid() != parent):
             return  # nothing more is coming: the step takes what exists, as the sequential pipeline would
-        time.sleep(0.05)
+        time.sleep(0.05 if work else 0.005)  # a deferred dataset's first read waits here: the step is set up, poll closely
+
+
+#: The canonical molecules a deferred dataset's second ``init_dataset`` reuses (that thread only): its first one loaded them.
+_CANONICALS = threading.local()
+
+
+class _Deferred:
+    """A lane step's dataset whose designs are still being made: its length is known, its items are not.
+
+    Upstream builds a step's dataset in the data module's constructor (``init_dataset`` lists the design directory), and
+    the step's model, trainer, loader, writer processes and graph warm-ups all come after it. A lane that waited there for
+    its designs did all of that on the way from the previous stage's last kernel to this stage's first (0.4-0.6 s a step,
+    stack samples). Here the step is set up at once: the length is the lane's share of the step (what the listing will
+    find), the configuration is the first listing's (made now, on whatever exists), and the first item read -- on the
+    loader's thread, once the step is waiting for its first batch -- waits for the designs and lists the directory again,
+    as upstream would have then (same ``init_dataset``, same lane filter). An index past what the listing found is read as
+    upstream reads a design it cannot load (an ``exception`` record, no files).
+    """
+
+    def __init__(self, module: Any, template: Any, count: int, design_dir: Path, build: Any) -> None:  # noqa: ANN401
+        self.__dict__.update(_module=module, _template=template, _count=count, design_dir=design_dir, _build=build,
+                             _real=None, _lock=threading.Lock())
+
+    def __len__(self) -> int:
+        return self._count
+
+    def materialised(self) -> Any:  # noqa: ANN401
+        with self._lock:
+            if self._real is None:
+                self.__dict__["_real"] = self._build()
+            return self._real
+
+    def __getitem__(self, idx: int) -> Any:  # noqa: ANN401
+        real = self.materialised()
+        if idx < len(real):
+            return real[idx]
+        return {"exception": True, "id": f"missing_{idx}", "path": self.design_dir / f"missing_{idx}.cif"}
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        real = self.__dict__.get("_real")
+        source = real if real is not None else self.__dict__["_template"]
+        return getattr(source, name)
+
+
+def _deferrable(module: Any, design_dir: Path, lane: Lane, inverse_fold: bool) -> bool:  # noqa: ANN401, FBT001
+    """Whether a lane step's dataset can be set up before its designs exist (:class:`_Deferred`)."""
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if switched_off("lanedefer") or switched_off("stagehandoff"):
+        return False
+    if getattr(module, "skip_existing", False) or getattr(module, "subset_target_ids", None) is not None:
+        return False
+    first, last = lane.range_for(inverse_fold=inverse_fold)
+    if last <= first:
+        return False
+    targets = getattr(module.cfg, "num_targets", None)
+    # a cap on the targets listed is no cap when it is at least the share's designs (a design has one target): the step's
+    # configs set it to 1e9; a real cap could drop designs from the listing, and the length is then unknown ahead
+    if int(getattr(module.cfg, "multiplicity", 1) or 1) != 1 or (targets is not None and int(targets) < last - first):
+        return False
+    return not _complete(design_dir, set(range(first, last)))
+
+
+def _complete(directory: Path, want: set[int]) -> bool:
+    have: dict[str, set[int]] = {".cif": set(), ".npz": set()}
+    for path in directory.iterdir() if directory.is_dir() else ():
+        number = design_index(path.stem)
+        if number is not None and path.suffix in have:
+            have[path.suffix].add(number)
+    return want <= have[".cif"] and want <= have[".npz"]
+
+
+def _defer(module: Any, design_dir: Path, lane: Lane, inverse_fold: bool, init: Any, args: tuple, kwargs: dict) -> Any:  # noqa: ANN401, FBT001, PLR0913
+    """Set ``module``'s dataset up as a :class:`_Deferred` (the lane's warm-ups run now, on this thread)."""
+    _lane_work(lane, inverse_fold)
+    design_dir.mkdir(parents=True, exist_ok=True)
+    fail = getattr(module, "fail_if_no_designs", False)
+    module.fail_if_no_designs = False
+    try:
+        result = init(module, design_dir, *args, **kwargs)
+    finally:
+        module.fail_if_no_designs = fail
+    template = module.predict_set
+    first, last = lane.range_for(inverse_fold=inverse_fold)
+    for hook in DEFER_HOOKS:
+        try:
+            hook(template, first, last)
+        except Exception as error:  # noqa: BLE001 -- a read-ahead: the loader reads the blobs itself
+            print(f"[lane {lane.index}] defer hook failed: {error!r}", flush=True)
+
+    def build() -> Any:  # noqa: ANN401
+        _wait_for_designs(design_dir, lane, inverse_fold=inverse_fold, work=False)
+        _CANONICALS.value = getattr(template, "canonicals", None)
+        try:
+            init(module, design_dir, *args, **kwargs)
+        finally:
+            _CANONICALS.value = None
+        real = module.predict_set
+        module.predict_set = deferred
+        return real
+
+    deferred = _Deferred(module, template, last - first, design_dir, build)
+    module.predict_set = deferred
+    return result
+
+
+def _lane_work(lane: Lane, inverse_fold: bool) -> None:  # noqa: FBT001
+    """What a lane does while its designs are being made: build the refold model, then the wait hooks (once each)."""
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if lane.index and not getattr(lane, "_prebuilt", False) and not switched_off("lanemodel"):
+        object.__setattr__(lane, "_prebuilt", True)
+        try:
+            _prebuild(lane)
+        except Exception as error:  # noqa: BLE001 -- the folding step builds its model itself
+            print(f"[lane {lane.index}] model pre-build failed: {error!r}", flush=True)
+    for hook in WAIT_HOOKS:
+        try:
+            hook(lane, inverse_fold)
+        except Exception as error:  # noqa: BLE001 -- a warm-up: the step does the work itself
+            print(f"[lane {lane.index}] wait hook failed: {error!r}", flush=True)
 
 
 def positions(items: list[Any], base: int) -> list[int]:
@@ -407,9 +532,20 @@ def patches() -> contextlib.AbstractContextManager:
         gen_init(self, *args, **kwargs)
 
     def init_dataset(self: Any, design_dir: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if STATE is not None:
-            _wait_for_designs(Path(design_dir), STATE, inverse_fold=bool(getattr(self.cfg, "inverse_fold", False)))
+        lane = STATE
+        if lane is None:
+            return init(self, design_dir, *args, **kwargs)
+        inverse_fold = bool(getattr(self.cfg, "inverse_fold", False))
+        if _deferrable(self, Path(design_dir), lane, inverse_fold):
+            return _defer(self, Path(design_dir), lane, inverse_fold, init, args, kwargs)
+        _wait_for_designs(Path(design_dir), lane, inverse_fold=inverse_fold)
         return init(self, design_dir, *args, **kwargs)
+
+    inner_canonicals = generated.load_canonicals
+
+    def load_canonicals(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        given = getattr(_CANONICALS, "value", None)
+        return given if given is not None else inner_canonicals(*args, **kwargs)
 
     def position(module: Any, batch_idx: int) -> int:  # noqa: ANN401
         lane = STATE
@@ -441,11 +577,13 @@ def patches() -> contextlib.AbstractContextManager:
         if lane is not None:
             name = type(getattr(self, "data", None)).__name__
             lane.kind = "design" if name == "FromYamlDataModule" else "generated"
-            paths = getattr(getattr(getattr(self, "data", None), "predict_set", None), "generated_paths", None)
-            if lane.index == 0 and lane.kind == "generated" and paths and "watch" not in WATCH:
+            dataset = getattr(getattr(self, "data", None), "predict_set", None)
+            paths = getattr(dataset, "generated_paths", None)
+            design_dir = dataset.design_dir if isinstance(dataset, _Deferred) else (Path(paths[0]).parent if paths else None)
+            if lane.index == 0 and lane.kind == "generated" and design_dir is not None and "watch" not in WATCH:
                 # the refold directory exists from the first inverse-folded design on: the analysis children (forked
                 # here, as in the sequential pipeline) take each design as any lane refolds it
-                started = core.start_analysis_watch(Path(self.output).parent, design_dir=Path(paths[0]).parent)
+                started = core.start_analysis_watch(Path(self.output).parent, design_dir=design_dir)
                 if started is not None:
                     WATCH["watch"] = started
         try:
@@ -535,6 +673,7 @@ def patches() -> contextlib.AbstractContextManager:
     predicted.Predict.run = predict_run
     generated.FromGeneratedDataset.__init__ = gen_dataset
     generated.FromGeneratedDataModule.init_dataset = init_dataset
+    generated.load_canonicals = load_canonicals
     yaml_data.PredictionDataset.__len__ = length
     cli.execute_command = execute_command
     try:
@@ -547,5 +686,6 @@ def patches() -> contextlib.AbstractContextManager:
         predicted.Predict.run = run
         generated.FromGeneratedDataset.__init__ = gen_init
         generated.FromGeneratedDataModule.init_dataset = init
+        generated.load_canonicals = inner_canonicals
         yaml_data.PredictionDataset.__len__ = yaml_len
         cli.execute_command = execute

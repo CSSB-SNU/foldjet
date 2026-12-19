@@ -2118,7 +2118,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             device = torch.device("cuda", torch.cuda.current_device())
 
             def move_yaml(batch: dict) -> dict:
-                moved = inner_yaml_transfer(self, batch, device, 0)
+                moved = moved_with_twins(inner_yaml_transfer, self, batch, device, 0)
                 moved["_fj_on_device"] = True
                 return moved
 
@@ -2128,7 +2128,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     def transfer_yaml(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
             return batch
-        return inner_yaml_transfer(self, batch, device, dataloader_idx)
+        return moved_with_twins(inner_yaml_transfer, self, batch, device, dataloader_idx)
 
     # The later steps (inverse folding, the two refolds) read the designs back through
     # ``FromGeneratedDataModule``, whose loader is the same ``spawn`` (4.9 s a step, the
@@ -2154,7 +2154,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             device = torch.device("cuda", torch.cuda.current_device())
 
             def move_gen(batch: dict) -> dict:
-                moved = inner_gen_transfer(self, batch, device, 0)
+                moved = moved_with_twins(inner_gen_transfer, self, batch, device, 0)
                 moved["_fj_on_device"] = True
                 return moved
 
@@ -2164,7 +2164,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     def transfer_generated(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
             return batch
-        return inner_gen_transfer(self, batch, device, dataloader_idx)
+        return moved_with_twins(inner_gen_transfer, self, batch, device, dataloader_idx)
 
     upstream.FromYamlDataModule.predict_dataloader = predict_dataloader
     upstream.FromYamlDataModule.transfer_batch_to_device = transfer_yaml
@@ -2324,6 +2324,77 @@ def _memoised_slotnames() -> None:
     copyreg._slotnames = slotnames  # type: ignore[assignment]
 
 
+#: Host twins of the device tensors a step's batch was moved from: ``id(device) -> (host, device, version at the move)``.
+#: The writers take a batch's tensors back to the host after the step; a tensor the step did not write (the same object, its
+#: version counter where the move left it) is the host tensor it was copied from, byte for byte, so that one is handed over
+#: and no device-to-host copy is made (the inverse-folding step's ten items: ~1000 copies and pinned allocations, 0.17 s).
+_TWINS: dict[int, tuple[torch.Tensor, torch.Tensor, int]] = {}
+_TWINS_LOCK: list[Any] = []
+#: Tensors remembered at most (the oldest go first): a few steps' batches.
+TWINS_CAP = 20000
+
+
+def _twins_lock() -> Any:  # noqa: ANN401
+    if not _TWINS_LOCK:
+        import threading  # noqa: PLC0415
+
+        _TWINS_LOCK.append(threading.Lock())
+    return _TWINS_LOCK[0]
+
+
+def moved_with_twins(move: Any, module: Any, batch: Any, *args: Any) -> Any:  # noqa: ANN401
+    """``move(module, batch, *args)`` (upstream's ``transfer_batch_to_device``, which replaces the dict's values in place), the host
+    tensors it moved remembered as the twins of the device tensors it made."""
+    if not isinstance(batch, dict) or switched_off_twins():
+        return move(module, batch, *args)
+    host = dict(batch)
+    # outside inference mode (the loop pulls a batch inside it): an inference tensor keeps no version counter, and the
+    # counter is how a tensor the step wrote is told from one it only read. Values, dtypes and layouts are the move's own.
+    with torch.inference_mode(False):
+        moved = move(module, batch, *args)
+    if isinstance(moved, dict):
+        pairs = []
+        for key, value in moved.items():
+            before = host.get(key)
+            if (
+                isinstance(value, torch.Tensor) and value.is_cuda and not value.is_inference()
+                and isinstance(before, torch.Tensor) and not before.is_cuda and before is not value
+                and before.dtype == value.dtype and before.shape == value.shape
+            ):
+                pairs.append((id(value), (before, value, value._version)))
+        if pairs:
+            with _twins_lock():
+                _TWINS.update(pairs)
+                excess = len(_TWINS) - TWINS_CAP
+                if excess > 0:
+                    for key in list(_TWINS)[:excess]:
+                        del _TWINS[key]
+    return moved
+
+
+def switched_off_twins() -> bool:
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    return switched_off("hosttwins")
+
+
+def with_host_twins(value: Any) -> Any:  # noqa: ANN401
+    """``value`` with each device tensor the step left untouched replaced by its host twin (on the step's thread, at the
+    hand-over: the version counters are read where the step's writes were issued)."""
+    if not _TWINS:
+        return value
+    if isinstance(value, torch.Tensor):
+        twin = _TWINS.get(id(value))
+        if twin is not None and twin[1] is value and value._version == twin[2]:
+            return twin[0]
+        return value
+    if isinstance(value, dict):
+        return {k: with_host_twins(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(with_host_twins(v) for v in value)
+    return value
+
+
 def _host_copy_async(value: Any) -> Any:
     """Queue non-blocking D2H copies on the current CUDA stream (pageable RAM, capture-safe)."""
     if isinstance(value, torch.Tensor):
@@ -2408,6 +2479,23 @@ def _subset_writer(write: Any) -> Any:  # noqa: ANN401
     return patched
 
 
+def _dump_arguments(path: str, arguments: Any) -> None:  # noqa: ANN401
+    with open(path, "wb") as handle:
+        pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+_DUMP_POOL: list[Any] = []
+
+
+def _dump_pool() -> Any:  # noqa: ANN401
+    """Threads that pickle a hand-over's separate chunks side by side (made once)."""
+    if not _DUMP_POOL:
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+        _DUMP_POOL.append(ThreadPoolExecutor(max_workers=4, thread_name_prefix="foldjet-writer-dump"))
+    return _DUMP_POOL[0]
+
+
 def _serve_writes(
     connection: Any, write: Any, writer: Any, trainer: Any, inherited: Any = ()
 ) -> None:
@@ -2422,10 +2510,13 @@ def _serve_writes(
         if not payload:
             break
         try:
-            path = payload.decode()  # a file in /dev/shm the parent wrote for this one batch
+            name, shared, samples = payload.partition(b"\0")  # a file in /dev/shm the parent wrote for this one batch
+            path = name.decode()
             with open(path, "rb") as handle:
                 arguments = pickle.load(handle)  # noqa: S301 -- our own parent's file
-            os.unlink(path)
+            os.unlink(path)  # a split batch's file is one hard link a writer: its data goes with the last link
+            if shared:
+                arguments["_subset"] = [int(k) for k in samples.decode().split(",") if k]
             if "_batch_group" in arguments:
                 for item_args in arguments["_batch_group"]:
                     write(writer, trainer, None, **item_args)
@@ -2586,6 +2677,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
             if torch.cuda.is_available():
                 ev = torch.cuda.Event()
                 ev.record()
+            prediction, batch = with_host_twins(prediction), with_host_twins(batch)  # what the step left alone: its host copy
             in_flight.acquire()
 
             def hand_over() -> None:
@@ -2657,12 +2749,27 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                     payloads: list[bytes] = []
                     paths_written: list[str] = []
                     try:
-                        for arguments in chunks:
+                        if "_subset" in chunks[0]:
+                            # one design batch split over the writers: its arguments are pickled once (were: once a
+                            # writer, ten times the batch), and each writer gets a hard link of the one file (its own to
+                            # unlink) and its samples (the payload after a NUL)
                             path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
                             paths_written.append(path)
-                            with open(path, "wb") as handle:
-                                pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
-                            payloads.append(path.encode())
+                            _dump_arguments(path, {k: v for k, v in chunks[0].items() if k != "_subset"})
+                            for k, arguments in enumerate(chunks):
+                                link = path if k == 0 else f"{path}.{k}"
+                                if k:
+                                    os.link(path, link)
+                                    paths_written.append(link)
+                                payloads.append(link.encode() + b"\0" + ",".join(map(str, arguments["_subset"])).encode())
+                        else:
+                            paths = [f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}" for _ in chunks]
+                            paths_written.extend(paths)
+                            if len(chunks) > 1:  # separate chunks: pickled side by side (their large writes release the GIL)
+                                list(_dump_pool().map(_dump_arguments, paths, chunks))
+                            else:
+                                _dump_arguments(paths[0], chunks[0])
+                            payloads.extend(path.encode() for path in paths)
                     except Exception:  # noqa: BLE001 -- not picklable: write it inline, as upstream
                         for path in paths_written:
                             with contextlib.suppress(OSError):
@@ -3186,10 +3293,11 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
             device = torch.device("cuda", torch.cuda.current_device())
 
             def move_group(g: dict[str, Any]) -> dict[str, Any]:
-                return {
-                    "_group": [inner_transfer(None, b, device) for b in g["_group"]],
+                moved = {
+                    "_group": [moved_with_twins(inner_transfer, None, b, device) for b in g["_group"]],
                     "_on_device": True,
                 }
+                return moved
 
             yield from _dl.SideStreamPrefetch(
                 self._groups(), move_group, device=device, maxsize=FOLDJET_IF_PREFETCH
@@ -3218,8 +3326,8 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
         if isinstance(batch, dict) and "_group" in batch:
             if batch.get("_on_device"):  # the loader's prefetch thread has done it
                 return batch
-            return {"_group": [inner_transfer(self, b, device, dataloader_idx) for b in batch["_group"]]}
-        return inner_transfer(self, batch, device, dataloader_idx)
+            return {"_group": [moved_with_twins(inner_transfer, self, b, device, dataloader_idx) for b in batch["_group"]]}
+        return moved_with_twins(inner_transfer, self, batch, device, dataloader_idx)
 
     def grouped_step(self, batch, batch_idx=0, dataloader_idx=0):  # noqa: ANN001, ANN202
         if not (isinstance(batch, dict) and "_group" in batch):
