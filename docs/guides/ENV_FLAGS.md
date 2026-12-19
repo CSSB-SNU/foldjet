@@ -41,6 +41,7 @@ Each variable below sets the config field next to it (`foldjet.config.ENV_OVERRI
 | `FOLDJET_IF_WORKERS` | `design.boltzgen.if_workers` |
 | `FOLDJET_IF_PREFETCH` | `design.boltzgen.if_prefetch` |
 | `FOLDJET_ANALYSIS_PROCS` | `design.boltzgen.analysis_procs` |
+| `FOLDJET_LANES` | `design.boltzgen.lanes` |
 | `BGMAXGRAPHS` | `design.boltzgen.max_graphs` |
 | `BGMAXEVICT` | `design.boltzgen.max_evict` |
 | `BGBUCKET` | `design.boltzgen.bucket_atoms` |
@@ -59,7 +60,7 @@ Each variable below sets the config field next to it (`foldjet.config.ENV_OVERRI
 | `FOLDJET_DESIGN_TIMINGS` | `design.hallucination.timings` |
 | `FOLDJET_NVTX` | `design.hallucination.nvtx` |
 
-`FOLDJET_OFF=a,b` (`runtime.off`) switches off the named measurement-switch optimisations (`sampler`, `overlap`, `writers`, `ifbatch`, `earlyanalysis`, `residentmodels`, `batchednoise`, `itemrng`, `readahead`, `ifgraph`, `stream`, `undrawn`, `streams`, `hostfree`, `aegraph`, `outdirs`, `te`, `early_cuda`). `FOLDJET_ON=diffusion` (`design.boltzgen.opt_in`) connects BoltzGen's opt-in parts. `FOLDJET_BOLTZGEN_SINGLE=bf16` opts BoltzGen's pair and single tracks out of fp32. `FOLDJET_NATIVE_IO=0` leaves upstream's own gemmi/biotite.
+`FOLDJET_OFF=a,b` (`runtime.off`) switches off the named measurement-switch optimisations (`sampler`, `overlap`, `writers`, `ifbatch`, `earlyanalysis`, `residentmodels`, `batchednoise`, `itemrng`, `readahead`, `ifgraph`, `stream`, `undrawn`, `streams`, `hostfree`, `aegraph`, `outdirs`, `te`, `early_cuda`, `stagepipeline`, `lanemodel`). `FOLDJET_ON=diffusion` (`design.boltzgen.opt_in`) connects BoltzGen's opt-in parts. `FOLDJET_BOLTZGEN_SINGLE=bf16` opts BoltzGen's pair and single tracks out of fp32. `FOLDJET_NATIVE_IO=0` leaves upstream's own gemmi/biotite.
 
 ## `config.toml` Schema
 

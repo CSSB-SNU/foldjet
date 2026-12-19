@@ -591,6 +591,11 @@ def connected(
         check_masks()
 
 
+#: The running :func:`on_first_use` contexts' "connect this model now" functions (a model built ahead of its first call,
+#: the stage-pipeline lanes' refold model, is connected before its design files exist).
+ENSURE: list[Callable[[Any], None]] = []
+
+
 @contextlib.contextmanager
 def on_first_use(cls: type, enter: Connecting) -> Iterator[list[dict[str, int]]]:
     """Connect every model a run builds, as it is first used.
@@ -601,19 +606,51 @@ def on_first_use(cls: type, enter: Connecting) -> Iterator[list[dict[str, int]]]
     end. Yields the list the moves are appended to, one entry per model.
     """
     inner = cls.forward
+    load_weights = getattr(cls, "load_checkpoint_weights", None)
     moves: list[dict[str, int]] = []
-    seen: set[int] = set()
+    seen: dict[int, tuple[contextlib.ExitStack, int]] = {}
     held = contextlib.ExitStack()
 
+    def connect_model(model) -> None:  # noqa: ANN001
+        old = seen.get(id(model))
+        if old is not None:
+            old[0].close()  # the old connection off first, then the new one over the weights now in the model
+        own = contextlib.ExitStack()
+        held.enter_context(own)
+        moved = own.enter_context(enter(model))
+        if old is not None:
+            seen[id(model)] = (own, old[1])
+            moves[old[1]] = moved
+        else:
+            seen[id(model)] = (own, len(moves))
+            moves.append(moved)
+
+    def ensure(model) -> None:  # noqa: ANN001
+        if id(model) not in seen:
+            connect_model(model)
+
     def forward(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        if id(self) not in seen:
-            seen.add(id(self))
-            moves.append(held.enter_context(enter(self)))
+        ensure(self)
         return inner(self, *args, **kwargs)
 
+    def load_checkpoint_weights(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        # a checkpoint switch (a design run's second checkpoint) writes new weights into the parameters the connection
+        # tied, but the engine's split copies (packed projections) and the graphs captured over them keep the old ones:
+        # a connected model must be connected again over the new weights
+        out = load_weights(self, *args, **kwargs)
+        if id(self) in seen:
+            connect_model(self)
+        return out
+
     cls.forward = forward
+    if load_weights is not None:
+        cls.load_checkpoint_weights = load_checkpoint_weights
+    ENSURE.append(ensure)
     try:
         with held:
             yield moves
     finally:
+        ENSURE.remove(ensure)
         cls.forward = inner
+        if load_weights is not None:
+            cls.load_checkpoint_weights = load_weights

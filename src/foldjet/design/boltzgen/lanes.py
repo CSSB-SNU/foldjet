@@ -14,9 +14,8 @@ is on the host another one is on the device; the last stage, ``analysis``, runs 
   is mapped back to the original item (the step-scale / checkpoint schedule position, the featuriser's random scope, the file
   numbers) and the sampler's noise rows keep their global sample index, so design ``i`` is a function of ``(--seed, i)``
   only. The later stages take the files whose design index falls in the lane's range.
-* ``FOLDJET_OFF=stagepipeline`` leaves upstream's sequential pipeline; ``FOLDJET_LANES`` (default 2) and ``FOLDJET_LANE_CHUNK``
-  (default: half of ``diffusion_samples``) size it. A command the lanes cannot express (several inputs, a step other than the
-  five, devices != 1, a resumed run) takes the sequential path.
+* ``FOLDJET_OFF=stagepipeline`` leaves upstream's sequential pipeline; ``FOLDJET_LANES`` (default 2) sets the lane count. A command the
+  lanes cannot express (several inputs, a step other than the five, devices != 1, a resumed run) takes the sequential path.
 """
 
 from __future__ import annotations
@@ -31,9 +30,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from foldjet.config import get_config
+
 #: The stages a lane runs, in upstream's order; ``analysis`` runs once at the end.
 LANE_STEPS = ("design", "inverse_folding", "folding", "design_folding")
-ENV = "FOLDJET_LANE"
+ENV = "FJ_LANE"
 
 
 @dataclasses.dataclass
@@ -60,6 +61,8 @@ class Lane:
 
 
 STATE: Lane | None = None
+#: what the running Predict step reads ("design": the yaml, "generated": design files), lane or not
+KIND: list[str] = [""]
 #: the coordinator's analysis children (``core.start_analysis_watch``), once forked
 WATCH: dict[str, Any] = {}
 
@@ -110,13 +113,18 @@ def plan(output: Path, args: Any, count: int, chunk: int | None) -> Lane | None:
     return Lane(0, count, samples, 1, items, 0, 0, steps, output=str(output))
 
 
+
+
 def lane_of(base: Lane, index: int) -> Lane:
     """Lane ``index`` of ``base.count``: whole design items when there are as many as lanes, else lane 0 designs them all."""
     if base.items >= base.count:
         lo, hi = base.items * index // base.count, base.items * (index + 1) // base.count
         return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=lo * base.chunk, last=hi * base.chunk)
     designs = base.items * base.chunk
-    first, last = designs * index // base.count, designs * (index + 1) // base.count
+    weights = [1.0] * base.count
+    total = sum(weights)
+    cut = [round(designs * sum(weights[:k]) / total) for k in range(base.count + 1)]
+    first, last = cut[index], cut[index + 1]
     lo, hi = (0, base.items) if index == 0 else (0, 0)
     return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=first, last=last)
 
@@ -144,7 +152,7 @@ def item_map(dataset: Any, idx: int) -> tuple[int, int]:  # noqa: ANN401
 
 #: the lane interpreters started at the command's first line (:func:`spawn_standby`) and the directory they listen in
 STANDBY: dict[str, Any] = {}
-SYNC = "FOLDJET_LANE_SYNC"
+SYNC = "FJ_LANE_SYNC"
 _CHILD = (
     "import json, sys\n"
     "from foldjet.design import generation\n"
@@ -181,7 +189,7 @@ def spawn_standby() -> None:
     from foldjet.design.generation import driver  # noqa: PLC0415
 
     argv = list(driver.CALL.get("argv", ()))
-    count = int(os.environ.get("FOLDJET_LANES", "2"))
+    count = int(get_config().design.boltzgen.lanes)
     if os.environ.get(ENV) or count < 2 or not argv or argv[0] != "run" or driver.switched_off("stagepipeline"):
         return
     output = None
@@ -254,6 +262,10 @@ def _prebuild(lane: Lane) -> None:
     model.eval()
     model.to("cuda")
     cache["models"][key] = model
+    from foldjet.design import connector  # noqa: PLC0415
+
+    for ensure in connector.ENSURE:  # the engine stacks go on now too (the first forward would do it while the card waits)
+        ensure(model)
 
 
 def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0) -> None:
@@ -317,6 +329,7 @@ def patches() -> contextlib.AbstractContextManager:
     from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
 
     from foldjet.design.boltzgen import core  # noqa: PLC0415
+    from foldjet.utils import seed as seeding  # noqa: PLC0415
 
     load = omegaconf.OmegaConf.load
     schedule = boltz_mod._schedule_position  # noqa: SLF001
@@ -372,10 +385,18 @@ def patches() -> contextlib.AbstractContextManager:
                 number = design_index(batch["id"][0]) if "id" in batch else None
                 if number is not None:
                     core._sampler_position["call"] = number  # noqa: SLF001
+        if KIND[0] == "design":
+            # the design sampler draws from the process-wide streams (the masker, the graphs' Philox offset): item i drew
+            # after items 0..i-1 of its process, so a lane that starts at item i saw another design. One seed per item
+            # makes design i a function of (--seed, i); the streams are put back after it.
+            position = boltz_mod._schedule_position(self, batch_idx)  # noqa: SLF001
+            with seeding.seed_context(seeding.derive(core._run_seed(), "design item", position)):  # noqa: SLF001
+                return predict_step(self, batch, batch_idx, dataloader_idx)
         return predict_step(self, batch, batch_idx, dataloader_idx)
 
     def predict_run(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         lane = STATE
+        KIND[0] = "design" if type(getattr(self, "data", None)).__name__ == "FromYamlDataModule" else "generated"
         if lane is not None:
             name = type(getattr(self, "data", None)).__name__
             lane.kind = "design" if name == "FromYamlDataModule" else "generated"
@@ -422,7 +443,7 @@ def patches() -> contextlib.AbstractContextManager:
                 return execute(args)
             finally:
                 STATE = None
-        count = int(os.environ.get("FOLDJET_LANES", "2"))
+        count = int(get_config().design.boltzgen.lanes)
         base = plan(output, args, count, None)
         sync = STANDBY.get("sync")
         if sync:
@@ -441,10 +462,17 @@ def patches() -> contextlib.AbstractContextManager:
             STATE = lane_of(base, 0)
             mine = copy.copy(args)
             mine.steps = list(base.steps)
+            designs_only = STATE.first == STATE.last  # no designs of its own after the design step: the other lanes take them all
+            if designs_only:
+                mine.steps = [s for s in base.steps if s == "design"]
             try:
                 inner(mine)
             finally:
                 STATE = None
+            if designs_only and "watch" not in WATCH:
+                started = core.start_analysis_watch(output)
+                if started is not None:
+                    WATCH["watch"] = started
             codes = [child.wait() for child in children]
             if any(codes):
                 msg = f"stage-pipeline lanes ended with exit codes {codes}"

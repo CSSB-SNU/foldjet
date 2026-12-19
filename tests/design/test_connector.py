@@ -577,3 +577,60 @@ def test_every_model_a_run_builds_is_connected_at_its_first_call():
         assert moves == [{"trunk": BLOCKS}, {"trunk": BLOCKS}]
         assert entered == [one, two]
     assert Runner.forward is inner
+
+
+def test_a_checkpoint_switch_connects_the_model_again_over_the_new_weights():
+    class Runner(torch.nn.Module):
+        def forward(self, value: object) -> str:
+            return f"ran:{value}"
+
+        def load_checkpoint_weights(self, path: str) -> str:
+            return f"loaded:{path}"
+
+    log: list[str] = []
+
+    @contextlib.contextmanager
+    def enter(model: torch.nn.Module) -> Iterator[dict[str, int]]:
+        log.append("on")
+        try:
+            yield {"trunk": BLOCKS}
+        finally:
+            log.append("off")
+
+    forward, load = Runner.forward, Runner.load_checkpoint_weights
+    one, two = Runner(), Runner()
+    with connector.on_first_use(Runner, enter) as moves:
+        # a model switched before its first call is connected by that call, once
+        assert two.load_checkpoint_weights("b") == "loaded:b"
+        assert log == []
+        assert two("x") == "ran:x"
+        assert log == ["on"]
+        assert one("a") == "ran:a"
+        assert one.load_checkpoint_weights("b") == "loaded:b"
+        assert log == ["on", "on", "off", "on"]  # the old connection off before the new one goes on
+        assert one("c") == "ran:c"
+        assert len(moves) == 2  # still one entry per model
+    assert log[-2:] == ["off", "off"]
+    assert Runner.forward is forward
+    assert Runner.load_checkpoint_weights is load
+
+
+def test_a_model_built_ahead_is_connected_by_ensure():
+    class Runner(torch.nn.Module):
+        def forward(self, value: object) -> str:
+            return f"ran:{value}"
+
+    entered: list[torch.nn.Module] = []
+
+    @contextlib.contextmanager
+    def enter(model: torch.nn.Module) -> Iterator[dict[str, int]]:
+        entered.append(model)
+        yield {"trunk": BLOCKS}
+
+    model = Runner()
+    with connector.on_first_use(Runner, enter):
+        for ensure in connector.ENSURE:
+            ensure(model)
+        assert model("a") == "ran:a"
+        assert entered == [model]  # the first call finds it connected
+    assert not connector.ENSURE

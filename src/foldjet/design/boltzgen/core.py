@@ -2304,6 +2304,17 @@ def _wrap_arrays(value: Any) -> Any:
     return value
 
 
+def _unwrap_arrays(value: Any) -> Any:
+    """The inverse of :func:`_wrap_arrays`: ``_Array`` back to the host tensor it holds."""
+    if isinstance(value, _Array):
+        return torch.from_numpy(value.array)
+    if isinstance(value, dict):
+        return {k: _unwrap_arrays(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_unwrap_arrays(v) for v in value)
+    return value
+
+
 def _host_copy(value: Any) -> Any:
     """``value`` with every tensor in it moved to the host (dicts, lists, tuples walked); NumPy-backed where it can be."""
     if isinstance(value, torch.Tensor):
@@ -2314,6 +2325,44 @@ def _host_copy(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return type(value)(_host_copy(v) for v in value)
     return value
+
+
+#: The loop over a batch's samples in upstream's ``DesignWriter.write_on_batch_end``: the one line a design batch is split on.
+_WRITE_LOOP = "for n in range(n_samples):"
+
+
+def _subset_writer(write: Any) -> Any:  # noqa: ANN401
+    """``write`` (upstream's ``DesignWriter.write_on_batch_end``) recompiled from its own source to write only the samples
+    in ``write.subset_box[0]`` (all when ``None``); ``write`` itself when its source is not the one this knows.
+
+    A design step is one batch of ``diffusion_samples`` designs and the writer builds a structure and three files per
+    design in pure Python (0.9-1.1 s a batch of ten), so one writer process left the step waiting 1-1.5 s for its files
+    after the last sampler step. The file names depend on the sample's index in the batch, not on the loop, so each
+    writer process takes the samples ``k, k+P, ...`` of the same batch and the files are the ones one process writes.
+    """
+    import inspect  # noqa: PLC0415
+    import textwrap  # noqa: PLC0415
+
+    from boltzgen.task.predict import writer as released  # noqa: PLC0415
+
+    try:
+        text = textwrap.dedent(inspect.getsource(write))
+    except (OSError, TypeError):
+        return write
+    if text.count(_WRITE_LOOP) != 1:
+        return write
+    box: list[Any] = [None]
+
+    def samples(count: int) -> Any:  # noqa: ANN401
+        subset = box[0]
+        return range(count) if subset is None else [i for i in subset if i < count]
+
+    scope = dict(released.__dict__)
+    scope["_foldjet_samples"] = samples
+    exec(compile(text.replace(_WRITE_LOOP, "for n in _foldjet_samples(n_samples):"), released.__file__, "exec"), scope)  # noqa: S102 -- upstream's own source, one loop bound swapped
+    patched = scope[write.__name__]
+    patched.subset_box = box
+    return patched
 
 
 def _serve_writes(
@@ -2338,6 +2387,9 @@ def _serve_writes(
                 for item_args in arguments["_batch_group"]:
                     write(writer, trainer, None, **item_args)
             else:
+                box = getattr(write, "subset_box", None)
+                if box is not None:
+                    box[0] = arguments.pop("_subset", None)
                 write(writer, trainer, None, **arguments)
             connection.send_bytes(b"ok")
         except BaseException:  # noqa: BLE001 -- reported to the parent, which raises
@@ -2458,6 +2510,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
 
     def patch(cls: type) -> None:
         write = cls.write_on_batch_end
+        worker_write = _subset_writer(write)
         epoch_end = cls.on_predict_epoch_end
 
         def write_on_batch_end(  # noqa: ANN202, PLR0913
@@ -2545,6 +2598,11 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                                 "sample_id": sample_id,
                             }
                         ]
+                        coords = pred_h.get("coords")
+                        count = int((coords.array if isinstance(coords, _Array) else coords).shape[0]) if coords is not None else 0
+                        if hasattr(worker_write, "subset_box") and processes > 1 and count > 1:  # one design batch: the writers split its samples
+                            parts = min(processes, count)
+                            chunks = [{**chunks[0], "_subset": list(range(k, count, parts))} for k in range(parts)]
                     # on the hand-over thread: the host copy is already made, what is left is the
                     # file in /dev/shm (its large writes release the GIL) and the pipe
                     payloads: list[bytes] = []
@@ -2560,23 +2618,15 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                         for path in paths_written:
                             with contextlib.suppress(OSError):
                                 os.unlink(path)
-                        if is_group:
-                            for one_pred, one_batch in zip(prediction["_group"], batch["_group"], strict=True):
-                                write(
-                                    self, trainer, pl_module, prediction=one_pred,
-                                    batch_indices=batch_indices, batch=one_batch, batch_idx=batch_idx,
-                                    dataloader_idx=dataloader_idx, sample_id=sample_id,
-                                )
-                        else:
-                            write(
-                                self, trainer, pl_module, prediction=prediction,
-                                batch_indices=batch_indices, batch=batch, batch_idx=batch_idx,
-                                dataloader_idx=dataloader_idx, sample_id=sample_id,
-                            )
+                        # the host copies made above, not the device tensors: this thread runs beside the loop, and a writer
+                        # that reads device tensors here races the loop's graph captures (a design file was lost that way)
+                        for arguments in chunks[:1] if "_subset" in chunks[0] else chunks:  # split chunks hold one batch
+                            for one in _unwrap_arrays(arguments.get("_batch_group", [arguments])):
+                                write(self, trainer, None, **{k: v for k, v in one.items() if k != "_subset"})
                         return
                     owner = owners.get(id(self))
                     if owner is None:
-                        owner = owners[id(self)] = _WriterProcesses(write, self, trainer, processes)
+                        owner = owners[id(self)] = _WriterProcesses(worker_write, self, trainer, processes)
                     for payload in payloads:
                         owner.submit(payload)
                 finally:
@@ -2593,10 +2643,27 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                 owner.close()
             epoch_end(self, *args, **kwargs)
 
+        start = getattr(cls, "on_predict_start", None)
+
+        def on_predict_start(self, trainer=None, *args: Any, **kwargs: Any) -> None:  # noqa: ANN001
+            # the design step's writers are forked here, while the sampler is still to run: forking a CUDA process takes
+            # a moment, and at the first batch it would be the step's last
+            if (
+                processes > 1
+                and not getattr(self, "inverse_fold", False)
+                and hasattr(worker_write, "subset_box")
+                and id(self) not in owners
+            ):
+                owners[id(self)] = _WriterProcesses(worker_write, self, trainer, processes)
+            if start is not None:
+                start(self, trainer, *args, **kwargs)
+
         patched.append((cls, "write_on_batch_end", write))
         patched.append((cls, "on_predict_epoch_end", epoch_end))
+        patched.append((cls, "on_predict_start", start))
         cls.write_on_batch_end = write_on_batch_end
         cls.on_predict_epoch_end = on_predict_epoch_end
+        cls.on_predict_start = on_predict_start
 
     patch(released.DesignWriter)
     try:
@@ -3087,7 +3154,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
         if active["on"] and getattr(loader, "num_workers", 0) and IF_WORKERS > loader.num_workers:
             # the step config's one worker featurises a design in ~0.1 s, which is the
             # whole step once the decode and the writes are off the critical path
-            loader.num_workers = min(IF_WORKERS, max(1, len(loader.dataset) // 4))
+            loader.num_workers = min(IF_WORKERS, max(1, len(loader.dataset)))  # one design a worker: a group is only ready when all of its designs are
             loader.prefetch_factor = PREFETCH
         return Grouped(loader) if active["on"] else loader
 
@@ -3763,7 +3830,10 @@ def resident_models() -> Iterator[None]:
             return
         strategy._optimizers_to_device(self.optimizers, torch.device("cpu"))  # noqa: SLF001
         self.precision_plugin.teardown()
-        self.accelerator.teardown()
+        # the accelerator's own teardown is the cuBLAS workspaces and ``torch.cuda.empty_cache()``: a ``cudaFree`` of every cached
+        # block with the card waiting (0.4-0.5 s at the end of every step, measured); the next step reuses the cached blocks
+        if hasattr(torch._C, "_cuda_clearCublasWorkspaces"):
+            torch._C._cuda_clearCublasWorkspaces()  # noqa: SLF001
         self.checkpoint_io.teardown()
 
     single_device.SingleDeviceStrategy.model_to_device = model_to_device
