@@ -324,3 +324,14 @@ Aim: hide the host stretches between the design sampler and the first folding ke
 Neither moved the steady window beyond the run-to-run spread (77-81 %), and the warm-up made the wall 2 s longer: the sampler is graph-bound and saturates the card, so the warm-up's GPU work and host time stretch it one for one (design step 12.0 s against 10.6 s). Both were dropped; the patch is `$HOME/fj-w-bgi6-logs/prewarm_attempt.patch`.
 
 Why the gap does not close: with both models resident and warm the card still idles 3.6-4 s (smi bins 1, 2, 15, 56 % after the sampler's last 100 %) between the sampler's end and the first folding kernel. That is the dependency chain itself, no first-call set-up in it: design writers (0.9-1.2 s, files appear only when the batch has finished; a single batch up to 10 designs cannot be split under byte identity), the inverse-folding step (Lightning trainer, data module, first group's featurisation, decode, group writer: 2.4-2.7 s of the step wall) and the folding step's own trainer / data loader / first featurised design before its first kernel (about 1.8 s after the step's start print). At N=8 the window is 28-31 s, so each second of it is 3-3.5 points: 98 % needs at most 0.6 s of idle in the window, the chain alone is 3.6-4 s. There is no other GPU work to put into the gap at N<=10 (one design batch, then the stages that depend on it), so 98 % is not reachable at N=8 by hiding host stretches; with the chain shortened to its 1-2 s floor the ceiling is about 90 %. At N=32 the sampler's later batches overlap the chain: 90.2 % (one run, recorded above); the nsys cross-check and a new N=32 row were not run because no code change was kept.
+
+### BoltzGen Infer: lane count and a sampler-only lane 0, tried and not kept (2026-12-19, H100 node01, `1g13prot`, N=8 = 10 designs, same-job alternating repeats, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi7-logs/`, jobs 94718 / 94721)
+
+| N=8, 3 repeats | wall (s) | steady util, `util.py` (%) | whole (%) | peak GPU MiB |
+|---|---|---|---|---|
+| 2 lanes (default) | 47.7 / 46.0 / 49.2; 48.4 / 48.1 / 46.8 | 77.8 / 77.7 / 72.6; 76.3 / 76.9 / 78.5 | 48.0-51.0 | 22613-22813 |
+| 3 lanes | 51.1 / 51.2 / 50.7 | 74.7 / 74.2 / 75.3 | 48.3-49.0 | 23818 |
+| 4 lanes | 52.1 / 51.8 / 51.8 | 73.9 / 76.3 / 73.8 | 48.2-49.3 | 32500-32700 |
+| 3 lanes, lane 0 samples only | 51.4 / 50.1 / 49.8 | 73.8 / 80.1 / 80.6 | 47.7-49.0 | 24018 |
+
+More lanes only lengthen the wall (the sampler and the host stretches of the extra lanes contend); a sampler-only lane 0 is inside the spread. Nothing kept. The in-process hand-off of the design/IF/fold stages (no files, no per-stage Lightning trainer) was not built: the stages' inputs are featurised from the written cif/npz (coordinates rounded by the cif text), so a byte-identical bypass has to reproduce that parse and the loader/collate path.
