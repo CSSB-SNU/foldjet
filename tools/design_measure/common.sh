@@ -9,5 +9,6 @@ meas() {
   local rc=$?
   local t1=$(date +%s.%N)
   kill $sp 2>/dev/null; wait $sp 2>/dev/null
-  echo "MEAS $name rc=$rc t0=$t0 t1=$t1 $($PY $UTIL $MD/$name.smi.csv $t0 $t1)"
+  local win=$($PY $(dirname $UTIL)/window.py smi $MD/$name.smi.csv $t0 $t1 | sed 's/steady=/wsteady=/;s/whole=/wwhole=/')
+  echo "MEAS $name rc=$rc t0=$t0 t1=$t1 $($PY $UTIL $MD/$name.smi.csv $t0 $t1) $win"
 }

@@ -269,6 +269,69 @@ def _log_epoch_sums(model) -> None:  # noqa: ANN001
     state.update(sum=None, n=0)
 
 
+_STATISTICS = ("max", "min", "mean", "median", "std")
+
+
+def _log_statistics(  # noqa: PLR0913
+    model,  # noqa: ANN001
+    *,
+    bs: int,
+    v: torch.Tensor,
+    log_prefix: str,
+    mask: torch.Tensor,
+    do_hist: bool = True,
+    histogram_every_n: int = 3000,
+    stats_to_log: Sequence[str] = _STATISTICS,
+) -> None:
+    """Upstream's ``log_tensor_statistics`` for a training step, without a host wait.
+
+    Upstream selects the supervised entries with ``v[mask]``, which needs the number of
+    selected entries on the host: the card drained its queue of graphs, and the next
+    batch of eager launches (about 25 logged values, 13 ms) ran with the card idle,
+    every 50th step. Here the statistics are masked reductions on the card, logged as
+    card tensors (Lightning reads them one logging interval late, see
+    ``deferred_lightning_logging``); ``median`` is the lower median, as ``torch.median``,
+    ``std`` the unbiased one. A step that also logs a histogram is upstream's.
+    """
+    histogram = do_hist and histogram_every_n and model.global_step % histogram_every_n == 0
+    if histogram or mask.dtype != torch.bool:
+        model.log_tensor_statistics(
+            bs=bs, v=v, log_prefix=log_prefix, mask=mask, do_hist=do_hist, histogram_every_n=histogram_every_n, stats_to_log=list(stats_to_log)
+        )
+        return
+    if model.global_step % 50:
+        return
+    with torch.no_grad():
+        values = v.detach().float()
+        keep = mask[..., None].expand_as(values).reshape(-1)
+        flat = values.reshape(-1)
+        count = keep.sum()
+        total = torch.where(keep, flat, torch.zeros((), device=flat.device)).sum()
+        mean = total / count
+        statistics = {
+            "max": torch.where(keep, flat, torch.full((), -torch.inf, device=flat.device)).max(),
+            "min": torch.where(keep, flat, torch.full((), torch.inf, device=flat.device)).min(),
+            "mean": mean,
+        }
+        if "median" in stats_to_log:
+            ordered = torch.where(keep, flat, torch.full((), torch.inf, device=flat.device)).sort().values
+            statistics["median"] = ordered.gather(0, ((count - 1) // 2).reshape(1)).reshape(())
+        if "std" in stats_to_log:
+            spread = torch.where(keep, (flat - mean) ** 2, torch.zeros((), device=flat.device)).sum()
+            statistics["std"] = torch.where(count > 1, (spread / (count - 1).clamp(min=1)).sqrt(), torch.zeros_like(spread))
+    for key in stats_to_log:
+        model.log(
+            f"{log_prefix}/{key}",
+            statistics[key],
+            on_step=True,
+            on_epoch=True,
+            prog_bar=False,
+            logger=True,
+            batch_size=bs,
+            sync_dist=False,
+        )
+
+
 def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Tensor, group_keys: list[str]) -> None:  # noqa: ANN001
     """Upstream's logging of one training step, from what the step left behind.
 
@@ -282,7 +345,7 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
     sampled = has_logger and (model.global_step % 50 == 0)
     if sampled:
         for name, value in (("mean", mean), ("scale", torch.exp(log_scale)), ("z", read["z"])):
-            model.log_tensor_statistics(
+            _log_statistics(model, 
                 bs=examples,
                 v=value,
                 log_prefix=f"train_stats_latent_{name}_LS",
@@ -296,14 +359,14 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
     per_component = None
     if sampled:
         per_component = model._per_component_kl(mean=mean, log_scale=log_scale, mask=mask)
-        model.log_tensor_statistics(
+        _log_statistics(model, 
             bs=examples,
             v=per_component,
             log_prefix="train_kl_latent",
             mask=mask,
             histogram_every_n=every,
         )
-        model.log_tensor_statistics(
+        _log_statistics(model, 
             bs=examples,
             v=(per_component > 0.1) * 1.0,
             log_prefix="train_kl_latent_active_thresh_0p1",

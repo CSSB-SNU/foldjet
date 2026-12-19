@@ -175,6 +175,50 @@ below a few hundred ms, i.e. a resident process; per command it is not reachable
   12.3 s -> 11.3 s median (4 warm runs each, same job), whole util 39.4 -> 43.2 %.
 * **RFD4 AE Train**: 3-4 s of the startup are `transformers` loaded by torchmetrics; the measurement harness of this pass failed (rc=1, test dataset path), so no number.
 
+## RFD4 steady-window util, one definition (2026-12-19, H100 node02, `tools/design_measure/window.py`; logs `$HOME/fj-w-rfd98-logs/`)
+
+**The window** (`window.py smi|nsys`, the same rule for both sources): `nvidia-smi` 100 ms samples of the whole card (all processes), or the 100 ms busy share of the kernel / copy / memset / graph-launch union of an
+`nsys --cuda-graph-trace=graph` run. A *busy run* is >= 5 consecutive samples (0.5 s) that are each >= 90 % busy; the window runs from the first sample of the first busy run to the last sample of the last busy run.
+Before it: imports, model build, warm-up, graph capture, the first partial 100 ms; after it: teardown. **Nothing inside is cut** (the old `steady10` dropped 10 % at each end; the old `steady` used 1 s bins >= 50 %, whose two
+partial edge bins were the "92-94 %" of the previous round). `min1s` is the worst 1 s bin inside the window. Whole = process start to end.
+
+Same job and node, arms alternating, 7 runs per arm, cold and 2nd dropped, median of 5 (min-max); run as the console script (`generation.leave` applies); nsys numbers are one profiled run; the nsys column is one profiled run per row, and its union also counts the ~1.4 us gaps between graph nodes and eager kernels that `nvidia-smi` does not resolve.
+
+| Row | Config | Before | After | x upstream | Steady util, window (min 1 s bin) | nsys kernel-union, window | Whole util | Log |
+|---|---|---|---|---|---|---|---|---|
+| RFD4 Infer | `binder.yaml`, N=8, seed 0 | 8.8 s (8.6-8.9) | 8.6 s (8.4-8.7); code unchanged, two arms of the same code | 5.93x (upstream 51.0 s) | **99.4 %** (99.35-99.43), 4.6 s window (99.2) | 97.7 % | 54.9 % | `r98_ab_94627`, `base_94611` |
+| RFD4 Infer | N=32 | 22.4 s (22.2-23.1) | 22.6 s (22.4-23.1); code unchanged | not measured upstream | **99.7 %** (99.55-99.82), 18.7 s window (99.2) | 97.6 % | 82.2 % | same |
+| RFD4 AE Train | 320 steps, batch 4, test dataset | 20.5 s (20.3-20.7), 98.91 % (98.85-99.26), min 1 s bin 97.2 | 20.4 s (20.3-22.4), **99.95 %** (99.69-100.0), 7.4 s window, min 1 s bin 99.6 | 4.04x (upstream 82.5 s, `rfd_aup_93965.log`) | **99.95 %** | 98.3 % -> 98.5 % | 36.9 -> 37.3 % | `r98_ab_94658`, `nsae_94664` |
+
+Re-stated with the one definition, the rows the previous round listed as 94.0 % (Infer, 1 s bins) and 97.9 % (AE, steady10) are 99.4 % and 98.9 % on the unchanged code: the shortfall was the partial edge bins and
+the definition, not idle card inside the run.
+
+**Every gap inside the window (nsys, unchanged code, `window.py nsys --gaps`):**
+
+* Infer N=8, 4.5 s window, kernel-union 97.7 %: 82 ms (1.8 %) are 57 000 gaps below 5 us between the eager per-sub-step kernels (about 45 small kernels, 170 us, after each 2.9 ms graph launch: noise draws, time
+  fills, the sampler's update arithmetic) and the graph nodes; 4.7 + 5.0 + 1.4 ms are 5-300 us gaps; 11 ms are the 8 design boundaries (1.0-1.3 ms each: the two result copies to the host, then the host work of the next
+  design before its first launch). The sub-5 us class is launch latency of kernels that are already back to back; it cannot be filled, only fused (not done). `nvidia-smi` counts none of it. N=32: the same classes, 98 % in every 1 s bin, the two last bins are the end.
+* AE: a step is `[1.4 us fill, graph 11.57 ms, graph 11.08 ms]` back to back with 4 us between the graphs, idle 55 us per step (0.24 %). Before: every 50th step an 8-13 ms burst of about 25 host-bound logging launches ran with the
+  card idle (upstream's `log_tensor_statistics` selects `v[mask]`, a host wait that drains the queue of graphs), 24.8 ms per run in 4 gaps >= 5 ms and 109 gaps of 100-300 us (26 ms).
+
+**What changed (AE only):** `ae_train._log_statistics`: the sampled statistics (`train_stats_latent_{mean,scale,z}_LS`, `train_kl_latent`, `..._active_thresh_0p1`) are masked reductions on the card, logged as card tensors that
+`deferred_lightning_logging` reads one interval late; `median` is the lower median as `torch.median`, `std` unbiased; a step with a histogram (`global_step % 5000 == 0`, step 0) and the per-restype statistics stay upstream's. Gaps
+100-300 us: 109 -> 13; >= 5 ms: 4 -> 2 (the remaining ones below); kernel-union in the window 98.29 -> 98.46 %, `nvidia-smi` window 98.91 -> 99.95 % (the 5 warm runs of the two arms do not overlap: 98.85-99.26 vs 99.69-100.0).
+Equality: the first logged `train/loss_step` rows (3 of 3 shown by `epochloss.sh`) are equal in old and new, 34-line `metrics.csv` equal in layout; the sampled statistics at steps 9-79 (`train_kl_latent/{max,min,median,std,mean}`,
+`train_stats_latent_*`): max, min, median, std equal to every printed digit, means of 0/1 indicators differ in the 7th digit (0.2987912893 vs 0.2987912595, a different fp32 summation order). Accuracy against fp64
+(`tests/design/test_rfd4_ae_train.py`, 3 x 17 x 5 values, 70 % masked in): rms and max relative error <= 1e-6 for mean/std, max/min/median exact. The later `train/loss_epoch` differs in the 3rd digit between two runs of
+the same arm too (old r3 0.07235, old r5 0.07246; new r3 0.07276, new r5 0.07258): the nondeterminism the previous round recorded, not new.
+
+**What still keeps a row below 98 %:**
+
+* `nvidia-smi` window: nothing; all three rows are >= 98 % (Infer 99.4 / 99.7, AE 99.95).
+* nsys kernel-union: Infer 97.6-97.7 % (below 98): the 1.8 % of sub-5 us launch gaps between the eager glue kernels and graph nodes (needs kernel fusion of the sampler step, not done), plus 0.5 % of design-boundary
+  and 5-300 us gaps. AE 98.5 %.
+* AE, two host stalls of 11.7 and 13.2 ms per run (at t = 4.36 s of the window, and 3.6 + 4.3 ms at t = 1.12 s, about the first logging step, where the group logs allocate their pinned host buffer: a guess, not tested): not 50-step
+  periodic, source of the t = 4.36 s one not isolated (an allocator or pinned-memory synchronisation is the candidate; a drain of a 4-step queue needs a synchronous call).
+* Whole-command util is unchanged (Infer 55 / 82 %, AE 37 %): imports, model build and capture are outside the window by design and need a resident process.
+
+
 ## BoltzGen Train: non-finite gradients, the old 126 ms, and what keeps util below 95 % (2026-12-19, H100, logs `$HOME/fj-w-bgt-logs/`)
 
 * **Non-finite gradients were a CUDA-graph bug, not the sync-free code.** A per-micro-batch check of every parameter's `.grad` (`nanhunt.py`, `nh1_93808`) found 1-3 non-finite
