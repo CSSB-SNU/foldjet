@@ -1077,6 +1077,9 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
     metavar="KEY=VALUE",
     help="rfd4: a further rfd4-generate override; repeatable.",
 )
+@click.option("--apn-dir", type=click.Path(exists=True, file_okay=False, path_type=Path), help="apnovo: your checkout of google-deepmind/alphaprotein-novo (or $APN_DIR).")
+@click.option("--apn-python", type=click.Path(dir_okay=False, path_type=Path), help="apnovo: the interpreter of the environment with alphaprotein_novo, jax and alphafold3 (or $APN_PYTHON).")
+@click.option("--accept-apn-terms", is_flag=True, help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied.")
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
@@ -1093,6 +1096,9 @@ def generate_command(
     network: bool | None,
     compile_: bool,
     overrides: tuple[str, ...],
+    apn_dir: Path | None,
+    apn_python: Path | None,
+    accept_apn_terms: bool,
     arguments: tuple[str, ...],
 ) -> int:
     """Design by diffusion with MODEL: pxdesign, boltzgen or rfd4 (the default).
@@ -1113,6 +1119,9 @@ def generate_command(
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
+
+    if model == "apnovo":
+        return _apnovo_generate(spec_file, out, apn_dir, apn_python, accept_apn_terms, arguments)
 
     from foldjet.design import generation
 
@@ -1740,3 +1749,22 @@ def _hallucinate_designs(
     if report.get("bad") or report.get("designs") != len(rows):
         return generation.leave(1)
     return generation.leave(0)
+
+
+def _apnovo_generate(
+    manifest: Path | None,
+    out: Path | None,
+    apn_dir: Path | None,
+    apn_python: Path | None,
+    accepted: bool,
+    arguments: tuple[str, ...],
+) -> int:
+    """``generate apnovo --spec MANIFEST --out DIR --accept-apn-terms``: upstream's pipeline, connected (no torch, no JAX here)."""
+    from foldjet.design import apnovo
+
+    if manifest is None or out is None:
+        raise click.UsageError("apnovo needs --spec (upstream's JSON manifest) and --out")
+    try:
+        return apnovo.run(manifest=manifest, out=out, accepted=accepted, apn_dir=apn_dir, apn_python=apn_python, arguments=arguments)
+    except apnovo.ApnovoError as error:
+        raise click.ClickException(str(error)) from error

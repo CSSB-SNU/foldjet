@@ -2639,6 +2639,36 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
+## Generate enzymes (AlphaProtein Novo, connect-only)
+
+AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, preprint bioRxiv
+10.64898/2026.10.01.756017) co-generates backbone and sequence for de novo enzymes from a catalytic motif and ligand context.
+It is the "AlphaProtein-novo (Codesign / LigandMPNN)" row of the RFD4-Proteina benchmark. Its code is Apache-2.0; its
+generator parameters are under the AP Novo Generator Model Parameters Terms of Use.
+
+**What FoldJet does and does not do.** The generator is JAX/Flax on the `alphafold3` package, and its folding stage is
+AlphaFold 3. FoldJet follows its AlphaFold 3 path: *connect only*. No AP Novo or AlphaFold 3 code, weights or data are inside
+FoldJet, nothing is downloaded or redistributed by it, nothing imports `jax`, `alphafold3` or `torch` (`foldjet.design.apnovo`),
+and there is no engine port, so there is no speed-up claim and no accuracy gate on this backend. You install upstream yourself
+(its README: Python 3.12 + JAX + alphafold3, optional LigandMPNN environment) and download the weights yourself.
+
+    foldjet design generate apnovo --spec manifest.json --out OUT \
+        --apn-dir ~/alphaprotein-novo --apn-python ~/apn-env/bin/python --accept-apn-terms \
+        [-- <run_pipeline.py's own flags, e.g. --af3_model_dir=... --noresume>]
+
+`--spec` is upstream's own JSON manifest (the `resequence.enabled` setting selects the Codesign or the LigandMPNN arm;
+generation seeds are the manifest's `seeds` / `seed_start`, so `--seed` does not apply). Upstream's `run_pipeline.py` runs
+unchanged in its own environment.
+
+**Terms.** Every run prints a summary of the weights' terms (non-commercial use by non-commercial organizations only; the
+parameters must not be published or shared; Output must not be used to train design/structure/sequence models; AlphaFold 3's
+own terms apply to folding) and then refuses to start unless `--accept-apn-terms` is on that command line. No environment
+variable, file or remembered answer accepts for you.
+
+**Status.** Connect, terms gate and command line are tested (`tests/design/test_apnovo_connect.py`). Not measured: an end-to-end
+run or a timing, because that needs the user's AP Novo + AlphaFold 3 installation and accepted weights; a native PyTorch port of
+the generator (about 3.5 k lines of Flax plus a 547 MB JAX-format checkpoint) is not done.
+
 ## Looked at and not connected
 
 Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are

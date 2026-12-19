@@ -49,7 +49,7 @@ __all__ = ["ALIASES", "CAPABILITIES", "design_v2", "main"]
 
 #: capability -> models. The first entry of each is the default of the old command.
 CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "generate": ("pxdesign", "boltzgen", "rfd4"),
+    "generate": ("pxdesign", "boltzgen", "rfd4", "apnovo"),
     "hallucinate": ("bindcraft", "boltzdesign1", "ef2inv"),
     "sequence": ("proteinmpnn", "ligandmpnn"),
 }
