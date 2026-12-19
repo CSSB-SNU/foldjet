@@ -306,3 +306,21 @@ upstream `94672` / `94603`, fp32, 3 runs, separate job):
 Correctness (`jobs 94561 / 94575 / 94579`, `accequiv_micro.py`, 3 micro-batches, recycles 2, same seeds): graph vs eager accumulated gradients global rel_rms 4.5e-9 - 1.1e-8, worst per-parameter rel_rms
 7e-7 (the eager-vs-eager noise floor is 6e-9 / 7.7e-7), 1031 gradients in both arms (0 missing, 0 extra), 0 non-finite, after an in-place weight update the graph still matches eager (7.7e-9). `nanhunt_micro.py`
 (`94645`): 8 runs x 80 micro-batches, 0 micro-batches with a non-finite gradient, 0 `Grad is None`. 30-step loss means (480 micro-batches): new 0.3848 / 0.3854 / 0.3855, per-stack 0.3852 / 0.3853.
+
+### BoltzGen Infer: pre-warmed stage workers, tried and not kept (2026-12-19, H100, `1g13prot`, N=8 = 10 designs, same-job alternating repeats, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi6-logs/`)
+
+Aim: hide the host stretches between the design sampler and the first folding kernel behind GPU work. Two changes were built on top of the 2-lane default and measured against it in the same job (`FOLDJET_OFF=lanewarm` / default arm), 3 repeats each:
+
+* the waiting lane runs a first-call set-up of its prebuilt refold model on a stand-in input (the run's own design item 0, featurised by the design step's featuriser; 283 tokens, 5.4 s of host time, `predict_step` under the lane's seed context);
+* the inverse-folding model (`SolubleMPNN.__init__`, 1.5-2 s of host work) built ahead (waiting lane: in its wait loop, coordinator: in a thread while the sampler runs) and taken over by the step.
+
+| N=8, 3 repeats | wall (s) | steady window util (%) | whole (%) | peak GPU MiB |
+|---|---|---|---|---|
+| default (2 lanes, `c2300a1`) | 46.9 / 46.1 / 46.4 (job `94705`) | 77.4 / 80.0 / 79.6 | 50.4 / 51.0 / 51.1 | 22613-22819 |
+| + refold warm-up + IF pre-build | 49.9 / 48.4 / 48.4 | 78.1 / 78.3 / 78.6 | 50.1 / 51.2 / 51.9 | 20563-22027 |
+| default (job `94709`) | 46.2 / 46.7 / 47.1 | 78.3 / 77.2 / 77.6 | 51.1 / 50.2 / 50.2 | 22609-22613 |
+| IF pre-build only (`FOLDJET_OFF=lanewarm`) | 47.2 / 47.3 / 47.1 | 81.3 / 78.8 / 77.6 | 50.6 / 50.1 / 49.4 | 22613-22739 |
+
+Neither moved the steady window beyond the run-to-run spread (77-81 %), and the warm-up made the wall 2 s longer: the sampler is graph-bound and saturates the card, so the warm-up's GPU work and host time stretch it one for one (design step 12.0 s against 10.6 s). Both were dropped; the patch is `$HOME/fj-w-bgi6-logs/prewarm_attempt.patch`.
+
+Why the gap does not close: with both models resident and warm the card still idles 3.6-4 s (smi bins 1, 2, 15, 56 % after the sampler's last 100 %) between the sampler's end and the first folding kernel. That is the dependency chain itself, no first-call set-up in it: design writers (0.9-1.2 s, files appear only when the batch has finished; a single batch up to 10 designs cannot be split under byte identity), the inverse-folding step (Lightning trainer, data module, first group's featurisation, decode, group writer: 2.4-2.7 s of the step wall) and the folding step's own trainer / data loader / first featurised design before its first kernel (about 1.8 s after the step's start print). At N=8 the window is 28-31 s, so each second of it is 3-3.5 points: 98 % needs at most 0.6 s of idle in the window, the chain alone is 3.6-4 s. There is no other GPU work to put into the gap at N<=10 (one design batch, then the stages that depend on it), so 98 % is not reachable at N=8 by hiding host stretches; with the chain shortened to its 1-2 s floor the ceiling is about 90 %. At N=32 the sampler's later batches overlap the chain: 90.2 % (one run, recorded above); the nsys cross-check and a new N=32 row were not run because no code change was kept.
