@@ -131,6 +131,32 @@ packed weights and captured graphs are dropped by `_invalidate_inference_caches`
 68 %, an estimate, not measured) for splitting the pipeline over two processes with a hand-off; it was not built. 95 % needs the eager confidence pairformer on a CUDA graph, the design step's front
 (checkpoint read, init, first-call set-up) and the writer tails gone, none of which is a startup-overlap problem.
 
+## BoltzGen Infer: the waiting lane works while the sampler runs (2026-12-19, H100, `tools/design_measure/window.py`; logs `$HOME/fj-w-bgi8-logs/`)
+
+Row: BoltzGen Infer, 1g13prot, `--num_designs N --diffusion_batch_size 10 --steps design inverse_folding folding design_folding analysis`, CUDA graph, nvidia-smi 100 ms.
+Upstream, before (design `450ce3e`) and after (`w-bgi8`) in the same job, 7 repeats each, cold + second dropped (5 warm: mean, range).
+
+| N | arm | steady (window.py) | whole | wall | peak GPU memory | job |
+|---|---|---|---|---|---|---|
+| 8 | upstream | 43.6 % (40.8-47.0) | 30.8 % | 81.7 s (78.7-84.3) | 7.1-8.6 GiB | `bgi8_ab_95101` |
+| 8 | before | 79.5 % (78.7-80.2) | 50.7 % | 46.8 s (46.3-47.0) | 22.1 GiB | `bgi8_ab_95101` |
+| 8 | after | **91.3 %** (90.6-92.4) | 52.1 % | **45.7 s** (45.0-47.3) | 23.2 GiB | `bgi8_ab_95101` |
+| 32 | upstream | 66.0 % | 53.7 % | 186.8 s | 9.5 GiB | `bgi8_n32_95102` (1 run) |
+| 32 | before | 90.4 / 90.8 % | 76.1 / 76.7 % | 117.8 / 116.7 s | 28.1 GiB | `bgi8_n32_95102` (2 runs) |
+| 32 | after | 93.2 / 92.5 % | 77.1 / 76.6 % | 117.6 / 118.5 s | 28.0 GiB | `bgi8_n32_95102` (2 runs) |
+
+* nsys cross-check (after, N=8, `--cuda-graph-trace=graph`): kernel/memcpy union 89.1 % over the same 25.1 s window rule (smi 90.5 % in that run). Idle in
+  the window 2.7 s: 21 gaps >= 5 ms = 1.16 s (stage boundaries, sampler start), 0.3-5 ms gaps 0.77 s, < 0.3 ms launch gaps 0.82 s (eager parts of the refold
+  and sampler start: template features, input embedding, first Triton loads).
+* What changed: at N <= 10 lane 1 inverse-folds every design while lane 0 samples (`FOLDJET_OFF=handoffif`); a lane waiting for its designs captures the
+  inverse-folding decode graph and both refold trunk graphs meanwhile, from the moment the design sampler starts (`handoffwarm`); 10 writer and 10 feature
+  processes (one design each), the featuriser's numba compile made ahead, served steps' loaders without worker processes.
+* Identity: byte-identical to `FOLDJET_OFF=stagehandoff` (PYTHONHASHSEED=0, metrics excluded, `ca_coords_sequences.pkl.gz` by content) at N = 4/8/12/20 x
+  lanes 1/2/3 (`bgi8_id2_95099`, `bgi8_id2_95100`). Per-design files equal across lanes and across N with the same design count (`bgi8_id2_95095/95096`).
+* Still idle at N=8 (stack-sampled profile `prof_95093`, about 3 s in a 25 s window): design files -> features -> inverse folding -> its files -> refold features,
+  about 2 s between the sampler's last kernel and the refolds' first (each link is host work on the dependency chain of a one-batch run); the sampler start
+  (design trunk capture, first steps) about 0.6 s; the refold eager first call about 0.3 s; the run's tail 0.3 s.
+
 ## RFD4 Infer and AE Train: startup and logging (2026-12-19, H100 node01, `tools/design_measure/`; logs `$HOME/fj-w-rfd-logs/`)
 
 Before = `design` 4deacd7 (engine `dddfb259d`, i.e. with the nvcc host-compiler cache merged); after = branch `w-rfd`. Same job, same node, arms alternating,
