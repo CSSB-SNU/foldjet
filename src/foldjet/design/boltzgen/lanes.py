@@ -54,10 +54,18 @@ class Lane:
     kind: str = ""  # "design" or "generated": what the running Predict step reads
     full_len: bool = False
     output: str = ""  # the run's output directory
+    #: the designs this lane inverse-folds (``None``: its own range, :attr:`design_range`)
+    if_range: tuple[int, int] | None = None
 
     @property
     def design_range(self) -> tuple[int, int]:
         return self.first, self.last
+
+    def range_for(self, *, inverse_fold: bool) -> tuple[int, int]:
+        """The designs this lane takes in a step: the inverse-folding step's own range, else :attr:`design_range`."""
+        if inverse_fold and self.if_range is not None:
+            return self.if_range
+        return self.design_range
 
 
 STATE: Lane | None = None
@@ -131,7 +139,24 @@ def lane_of(base: Lane, index: int) -> Lane:
     cut = [round(designs * sum(weights[:k]) / total) for k in range(base.count + 1)]
     first, last = cut[index], cut[index + 1]
     lo, hi = (0, base.items) if index == 0 else (0, 0)
-    return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=first, last=last)
+    if_range = None
+    if if_in_idle_lane():
+        # lane 0 is on the design sampler while lane 1 waits with its inverse-folding model built and its decode graph captured:
+        # lane 1 takes every design's inverse folding (the decode is one graph of IF_GROUP rows either way), lane 0 goes straight
+        # on to its refolds. A design's sequence is a function of its own number (the decode's draws are), not of the lane.
+        if_range = (0, designs) if index == 1 else (0, 0)
+    return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=first, last=last, if_range=if_range)
+
+
+def if_in_idle_lane() -> bool:
+    """Whether lane 1 inverse-folds every design when lane 0 designs them all (``FOLDJET_OFF=handoffif`` / ``stagehandoff``: no)."""
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    return not (switched_off("stagehandoff") or switched_off("handoffif"))
+
+
+#: Called once by a lane that waits for its designs (``hook(lane, inverse_fold)``): work for the idle host and card meanwhile.
+WAIT_HOOKS: list[Any] = []
 
 
 # ----------------------------------------------------------------------------------------------------------- patches
@@ -273,7 +298,7 @@ def _prebuild(lane: Lane) -> None:
         ensure(model)
 
 
-def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0) -> None:
+def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, inverse_fold: bool = False) -> None:
     """Block until every design of the lane's range has its structure and its archive in ``directory``.
 
     A lane runs the stages after ``design`` on a range of designs another lane may still be making; the files are
@@ -283,12 +308,15 @@ def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0) -> No
 
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
-    first, last = lane.design_range
+    first, last = lane.range_for(inverse_fold=inverse_fold)
+    if last <= first:  # no share in this step: still the directory upstream lists must hold designs (its own ones will do)
+        first, last = lane.design_range
     want = set(range(first, last))
     parent = os.getppid()
     start = time.monotonic()
     announced = False
     prebuilt = False
+    hooked = not want
     while True:
         have: dict[str, set[int]] = {".cif": set(), ".npz": set()}
         for path in directory.iterdir() if directory.is_dir() else ():
@@ -306,6 +334,14 @@ def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0) -> No
                 _prebuild(lane)
             except Exception as error:  # noqa: BLE001 -- the folding step builds its model itself
                 print(f"[lane {lane.index}] model pre-build failed: {error!r}", flush=True)
+            continue
+        if not hooked:
+            hooked = True
+            for hook in WAIT_HOOKS:
+                try:
+                    hook(lane, inverse_fold)
+                except Exception as error:  # noqa: BLE001 -- a warm-up: the step does the work itself
+                    print(f"[lane {lane.index}] wait hook failed: {error!r}", flush=True)
             continue
         if time.monotonic() - start > timeout or (lane.index and os.getppid() != parent):
             return  # nothing more is coming: the step takes what exists, as the sequential pipeline would
@@ -362,7 +398,7 @@ def patches() -> contextlib.AbstractContextManager:
     def gen_dataset(self: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         lane = STATE
         if lane is not None:
-            lo, hi = lane.design_range
+            lo, hi = lane.range_for(inverse_fold=bool(kwargs.get("inverse_fold", False)))
             kept = [lo <= (design_index(Path(p).stem) or 0) < hi for p in kwargs["generated_paths"]]
             for name in ("generated_paths", "metadata_paths", "native_paths"):  # parallel lists
                 values = kwargs.get(name)
@@ -372,7 +408,7 @@ def patches() -> contextlib.AbstractContextManager:
 
     def init_dataset(self: Any, design_dir: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if STATE is not None:
-            _wait_for_designs(Path(design_dir), STATE)
+            _wait_for_designs(Path(design_dir), STATE, inverse_fold=bool(getattr(self.cfg, "inverse_fold", False)))
         return init(self, design_dir, *args, **kwargs)
 
     def position(module: Any, batch_idx: int) -> int:  # noqa: ANN401

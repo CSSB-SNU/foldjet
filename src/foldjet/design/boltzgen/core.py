@@ -432,6 +432,44 @@ class _Graphed:
         return entry
 
 
+def precapture_trunk(model: torch.nn.Module, lengths: Sequence[int]) -> list[tuple]:
+    """Capture the connected trunk's graph of each token count in ``lengths`` before the step that will need it.
+
+    A graph is keyed by the shapes of the stack's padded call (:func:`_prepare`), and a replay reads its static inputs, which
+    every call refills: what was in them at the capture is never read again. So a stand-in of the same shapes -- ``n`` valid
+    tokens padded to the bucket exactly as a real call of ``n`` tokens is -- captures the graph the step's first call would
+    capture itself (the same warm-ups, :meth:`_Graphed._capture`), only earlier, while the card has nothing else to do. The
+    stand-in draws from a private generator (never the process's streams). Returns the keys captured.
+    """
+    from foldjet.utils import seed as seeding  # noqa: PLC0415
+
+    module = getattr(model, "pairformer_module", None)
+    if module is None:
+        return []
+    forward = getattr(getattr(module, "_orig_mod", module), "forward", None)
+    runner, stack = getattr(forward, "engine_runner", None), getattr(forward, "engine_stack", None)
+    if not isinstance(runner, _Graphed) or runner.off or stack is None or stack.training:
+        return []
+    first = next(iter(module.layers))
+    d_pair, d_single = _shape(first)["d_pair"], int(first.pre_norm_s.weight.shape[0])
+    device = next(stack.parameters()).device
+    generator = seeding.make_generator(0)
+    done = []
+    with torch.no_grad():
+        for n in lengths:
+            z = torch.randn((1, n, n, d_pair), generator=generator).to(device)
+            s = torch.randn((1, n, d_single), generator=generator).to(device)
+            ready = _prepare(stack, z, torch.ones((1, n), dtype=torch.bool, device=device), s)
+            args = (ready.pair, ready.mask, ready.single)
+            key = runner._key(args)  # noqa: SLF001
+            if key in runner.graphs or len(runner.graphs) >= MAX_GRAPHS:
+                continue
+            if runner._capture(args, key) is not None:  # noqa: SLF001
+                runner.hits[key] = CAPTURE_AFTER
+                done.append(key)
+    return done
+
+
 def _runner(stack: torch.nn.Module, *, graphs: bool):  # noqa: ANN202
     """The stack, or on a kernel backend with ``graphs`` a :class:`_Graphed` of it."""
     if graphs and stack.backend != "pytorch":
@@ -2245,6 +2283,11 @@ WRITER_PROCS = get_config().design.boltzgen.writers
 #: Batches a writer may be behind by, per process, before the loop waits for it.
 WRITER_BACKLOG = 2
 
+#: Writer processes a writer instance forks when :data:`WRITER_PROCS` is more than one. At ``N <= 10`` a step is one batch
+#: of ten designs whose files the next stage waits for: three processes wrote them in 0.3 s (three or four designs each,
+#: ~0.07 s a design), one process a design in ~0.07 s. Idle processes cost nothing but a fork (~30 ms, before the batch).
+BURST_WRITERS = 10
+
 
 class _Array:
     """A host tensor on its way to a writer process: pickled as a NumPy array, not as a torch storage."""
@@ -2507,6 +2550,12 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
 
     owners: dict[int, _WriterProcesses] = {}
     patched: list[tuple[type, str, Any]] = []
+    burst = max(processes, BURST_WRITERS) if processes > 1 else processes
+
+    def width(writer: Any) -> int:  # noqa: ANN401
+        """How many writer processes ``writer``'s batches are split over."""
+        owner = owners.get(id(writer))
+        return len(owner.pipes) if owner is not None else burst
 
     def patch(cls: type) -> None:
         write = cls.write_on_batch_end
@@ -2572,7 +2621,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                             })
                         if not items:
                             return
-                        n_chunks = min(processes, len(items))
+                        n_chunks = min(width(self), len(items))
                         chunks: list[dict[str, Any]] = [
                             {"_batch_group": items[k::n_chunks]} for k in range(n_chunks)
                         ]
@@ -2601,7 +2650,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                         coords = pred_h.get("coords")
                         count = int((coords.array if isinstance(coords, _Array) else coords).shape[0]) if coords is not None else 0
                         if hasattr(worker_write, "subset_box") and processes > 1 and count > 1:  # one design batch: the writers split its samples
-                            parts = min(processes, count)
+                            parts = min(width(self), count)
                             chunks = [{**chunks[0], "_subset": list(range(k, count, parts))} for k in range(parts)]
                     # on the hand-over thread: the host copy is already made, what is left is the
                     # file in /dev/shm (its large writes release the GIL) and the pipe
@@ -2626,7 +2675,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                         return
                     owner = owners.get(id(self))
                     if owner is None:
-                        owner = owners[id(self)] = _WriterProcesses(worker_write, self, trainer, processes)
+                        owner = owners[id(self)] = _WriterProcesses(worker_write, self, trainer, burst)
                     for payload in payloads:
                         owner.submit(payload)
                 finally:
@@ -2646,15 +2695,15 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
         start = getattr(cls, "on_predict_start", None)
 
         def on_predict_start(self, trainer=None, *args: Any, **kwargs: Any) -> None:  # noqa: ANN001
-            # the design step's writers are forked here, while the sampler is still to run: forking a CUDA process takes
-            # a moment, and at the first batch it would be the step's last
-            if (
-                processes > 1
-                and not getattr(self, "inverse_fold", False)
-                and hasattr(worker_write, "subset_box")
-                and id(self) not in owners
-            ):
-                owners[id(self)] = _WriterProcesses(worker_write, self, trainer, processes)
+            # the step's writers are forked here, before its first batch (the design step's sampler, the inverse-folding
+            # step's loader are still to come): forking a CUDA process takes a moment (~30 ms a child), and at the first
+            # batch it would be on the way from the batch's last kernel to its files. On this thread: a fork from another
+            # one can meet a lock mid-change (``filelock`` refuses it); a refused fork leaves it to the first batch, as before
+            if processes > 1 and hasattr(worker_write, "subset_box") and id(self) not in owners:
+                try:
+                    owners[id(self)] = _WriterProcesses(worker_write, self, trainer, burst)
+                except RuntimeError as error:
+                    print(f"[writers] forked at the first batch instead: {error}", flush=True)
             if start is not None:
                 start(self, trainer, *args, **kwargs)
 
@@ -2734,8 +2783,8 @@ def _decode(model: Any, f: dict[str, Any]) -> torch.Tensor:
     return st["S"]
 
 
-def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Run SolubleMPNN / ProteinMPNN encoding on ``foldjet_engine.modules.mpnn.ProteinMPNN`` when compatible."""
+def engine_mpnn(model: Any) -> Any:  # noqa: ANN401
+    """The engine's ``ProteinMPNN`` encoder over ``model``'s weights, built once and kept on the model (``False``: not compatible)."""
     cached = model.__dict__.get("_foldjet_engine_mpnn")
     if cached is None:
         cached = False
@@ -2761,6 +2810,12 @@ def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, to
             except Exception:  # noqa: BLE001
                 cached = False
         model.__dict__["_foldjet_engine_mpnn"] = cached
+    return cached
+
+
+def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Run SolubleMPNN / ProteinMPNN encoding on ``foldjet_engine.modules.mpnn.ProteinMPNN`` when compatible."""
+    cached = engine_mpnn(model)
     if cached:
         dev_type = f["X"].device.type
         out_dtype = f["X"].dtype
@@ -3463,6 +3518,10 @@ _NOISE_SWAPS = (
 #: call within it. Both are functions of the run, never of how many designs it asks for.
 _sampler_position = {"step": -1, "call": 0}
 
+#: Called (no arguments) when a sampler call starts drawing, i.e. its graph replays are about to fill the card: work another
+#: lane process holds back so as not to compete with the design step's own start goes on the card from here.
+SAMPLER_HOOKS: list[Any] = []
+
 
 class _SamplerNoise:
     """One sampler call's noise: row ``j`` of sample ``call * multiplicity + j`` has its own generator.
@@ -3480,6 +3539,8 @@ class _SamplerNoise:
         position["call"] += 1
         self.shape, self.multiplicity, self.device = shape, multiplicity, device
         self.rows = [seeding.sample_generator(seed, first + j, device) for j in range(shape[0])]
+        for hook in SAMPLER_HOOKS:
+            hook()
 
     def initial(self) -> torch.Tensor:
         return torch.stack([torch.randn(self.shape[1:], generator=g, device=self.device) for g in self.rows])
