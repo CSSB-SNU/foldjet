@@ -698,7 +698,10 @@ def patches() -> Iterator[None]:
         # does in less time than worker processes take to fork and hand tensors over (0.3-0.5 s a step, stack samples)
         root, dataset = ROOT[0], getattr(self, "predict_set", None)
         if root is not None and dataset is not None and (root / digest(dataset) / "_config.txt").exists():
+            # and unpinned: without workers the loader pins in the thread that pulls it, beside the main thread's graph
+            # captures, and a pinned allocation during a capture is refused (cudaErrorStreamCaptureUnsupported, N=20 lanes=3)
             self.cfg.num_workers = 0
+            self.cfg.pin_memory = False
         return inner_loader(self)
 
     def getitem_from_paths(self: Any, metadata_path: Any, generated_path: Any, native_path: Any) -> Any:  # noqa: ANN401
