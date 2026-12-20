@@ -64,6 +64,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BINDCRAFT",
+    "BINDCRAFT2",
     "BOLTZDESIGN1",
     "EF2INV",
     "MODELS",
@@ -156,6 +157,9 @@ class Stage:
     kind: str = "gradient"
     tries: int = 1
     clear_best: bool = False
+    #: BindCraft2 continues every gradient stage from the parameters of the stage's
+    #: lowest-loss step (the ones that step was computed from), not from the last step's.
+    resume_best: bool = False
     temp_ramp: str = "quadratic"
 
     def values(self, i: int) -> StepValues:
@@ -282,6 +286,41 @@ class HallucinationSpec:
     stage_gate: float | None = 0.65
     #: ``stage name -> the failure this release counts`` when that gate is missed.
     gate_failures: Mapping[str, str] = field(default_factory=dict)
+    #: ``stage name -> (min binder pLDDT, min ipTM)`` a stage's best step must reach
+    #: (BindCraft2's ``min_plddt_<stage>`` / ``min_iptm_<stage>``; ``None`` = no check).
+    #: Read with unrounded values and ``>=``, as upstream's filters do. When set it
+    #: replaces :attr:`stage_gate` / :attr:`gate_failures`.
+    stage_checks: Mapping[str, tuple[float | None, float | None]] = field(
+        default_factory=dict
+    )
+    #: How the point-mutation stage draws its position: ``"plddt"`` is ColabDesign's
+    #: ``max(1 - pLDDT, 0)``, ``"interface_iptm"`` BindCraft2's ``(1 - pLDDT)`` times a
+    #: per-residue interface weight built from the per-residue ipTM.
+    mutation_weighting: str = "plddt"
+    #: Whether the linear (logits) path hands the predictor ``0`` in an omitted column
+    #: (BindCraft2, whose omitted logit is pinned at -10000 and read back as 0) rather
+    #: than the raw parameter (ColabDesign's bias is added after the fact).
+    linear_omit_zero: bool = False
+    #: Which columns the intramolecular ``pae`` term averages over: ``"all"`` (every
+    #: column, ColabDesign's) or ``"binder"`` (binder-binder only, BindCraft2's
+    #: ``binder_pae``).
+    pae_columns: str = "all"
+    #: Which target columns ``i_pae`` averages over: ``"hotspot"`` (ColabDesign: the
+    #: hotspot residues when there are any) or ``"target"`` (BindCraft2: the whole target).
+    i_pae_columns: str = "hotspot"
+    #: ColabDesign adds the contact loss's ``1e-8`` inside the per-bin sum (so 64e-8 in
+    #: all); BindCraft2 adds it once outside it. And the two-level mean's denominator
+    #: carries ``1e-8`` (ColabDesign) or ``1e-4`` (BindCraft2).
+    binary_eps_inside: bool = True
+    contact_eps: float = 1e-8
+    #: Whether the AF2 trunk runs with dropout during a gradient stage that asks for it
+    #: (:attr:`Stage.dropout`). BindCraft's verified trajectory ran with it off;
+    #: BindCraft2 turns it on in ``screen``, ``refine`` and ``anneal`` (``design_dropout``).
+    stage_dropout: bool = False
+    #: Whether the MSA profile block of the predictor input is the straight-through
+    #: one-hot of the softmax (BindCraft2's ``sequence_profile``) rather than the same
+    #: sequence as the cluster block.
+    profile_hard: bool = False
 
     # ---- the losses -------------------------------------------------------------
     #: ``term -> weight``. A term is computed if and only if it has an entry here,
@@ -462,8 +501,77 @@ EF2INV = replace(
     rg="distogram",
 )
 
+#: BindCraft2 (Pacesa lab, 2026), the base value's successor: the same AlphaFold2-Multimer
+#: network and the same ColabDesign parameterisation, driven by a different protocol --
+#: ``trajectory.py``'s four gradient stages (``screen`` / ``refine`` / ``anneal`` /
+#: ``harden``, each continued from its lowest-loss step) and a 15-prediction point-mutation
+#: polish -- and a different loss library (``loss.py``): the intramolecular ``pae`` is
+#: binder-binder only, the compactness weight is 0.5, and the target template is masked to
+#: intra-chain pairs. Every field not named here is BindCraft's own value, read off the
+#: ``settings/core/default.json`` of BindCraft2 1.0.4 and checked against its source.
+_BINDCRAFT2_STAGES = (
+    Stage("screen", 50, soft=0.0, end_soft=0.9, clear_best=True, resume_best=True),
+    Stage("refine", 25, soft=0.9, end_soft=1.0, clear_best=True, resume_best=True),
+    Stage(
+        "anneal", 45, soft=1.0, temp=1.0, end_temp=1e-2, clear_best=True, resume_best=True
+    ),
+    Stage(
+        "harden",
+        5,
+        soft=1.0,
+        hard=1.0,
+        temp=1e-2,
+        dropout=False,
+        clear_best=True,
+        resume_best=True,
+    ),
+    Stage("mutate", 15, kind="semigreedy", tries=1, dropout=False),
+)
+BINDCRAFT2 = replace(
+    BINDCRAFT,
+    model="bindcraft2",
+    weights=MappingProxyType(
+        {
+            "plddt": 0.1,
+            "pae": 0.4,
+            "i_pae": 0.1,
+            "con": 1.0,
+            "i_con": 1.0,
+            "helix": -0.3,
+            "rg": 0.5,
+            "i_ptm": 0.05,
+        }
+    ),
+    stages=_BINDCRAFT2_STAGES,
+    stage_gate=None,
+    gate_failures=MappingProxyType({}),
+    stage_checks=MappingProxyType(
+        {
+            "screen": (0.6, None),
+            "refine": (0.6, None),
+            "anneal": (0.65, 0.5),
+            "harden": (0.65, 0.5),
+            "mutate": (0.6, 0.5),
+            "final": (0.7, 0.7),
+        }
+    ),
+    mutation_weighting="interface_iptm",
+    linear_omit_zero=True,
+    pae_columns="binder",
+    i_pae_columns="target",
+    binary_eps_inside=False,
+    contact_eps=1e-4,
+    stage_dropout=True,
+    profile_hard=True,
+    predictor_gradient=MappingProxyType(
+        {"stop_rot_gradient": False, "mask_template_interchain": True}
+    ),
+)
+
 #: Every hallucination program, by name.
-SPECS = {spec.model: spec for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV)}
+SPECS = {
+    spec.model: spec for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV, BINDCRAFT2)
+}
 
 #: The names :func:`spec_for` takes, for a CLI's ``--help``.
 MODELS = tuple(SPECS)

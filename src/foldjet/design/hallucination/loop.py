@@ -108,6 +108,9 @@ BINDER_INDEX_GAP = 50
 #: What ``_mutate`` subtracts from the current amino acid so it is never redrawn.
 MUTATE_EXCLUDE = 1e8
 
+#: A sequence-bias entry at or below this is an omitted amino acid (the bias is -1e6).
+_OMIT_THRESHOLD = -1e5
+
 #: The pLDDT a stage must reach to go on, where a release gates at all.
 STAGE_PLDDT_GATE = 0.65
 
@@ -186,6 +189,7 @@ def soft_sequence(
     temp: float | Tensor = 1.0,
     soft: float | Tensor = 0.0,
     hard: float | Tensor = 0.0,
+    linear_omit: bool = False,
 ) -> dict[str, Tensor]:
     """Compute ColabDesign's ``soft_seq``: logits -> soft -> hard -> pseudo.
 
@@ -205,7 +209,12 @@ def soft_sequence(
     soft_seq = F.softmax(logits / temp, dim=-1)
     onehot = F.one_hot(soft_seq.argmax(-1), logits.shape[-1]).to(logits.dtype)
     hard_seq = (onehot - soft_seq).detach() + soft_seq
-    pseudo = soft * soft_seq + (1 - soft) * params
+    linear = params
+    if linear_omit and bias is not None:
+        # BindCraft2 pins an omitted logit at -10000 and reads it back as 0 on the linear
+        # path; here the omission is the bias, so the raw parameter is masked instead
+        linear = torch.where(bias <= _OMIT_THRESHOLD, torch.zeros_like(params), params)
+    pseudo = soft * soft_seq + (1 - soft) * linear
     pseudo = hard * hard_seq + (1 - hard) * pseudo
     return {
         "input": params,
@@ -394,12 +403,14 @@ class Hallucination:
             seq_mask=seq_mask,
         )
 
+        #: Whether the trunk runs with dropout (set per stage by :meth:`run_stage`).
+        self.dropout = False
         self.step_index = 0
         #: :attr:`bias` on the host, for :meth:`mutate`'s numpy draw; built on demand.
         self._bias_host: np.ndarray | None = None
         #: One captured step per parameter shape, empty unless :meth:`capture` ran;
         #: see :mod:`foldjet.design.hallucination.graph`.
-        self.graphs: dict[tuple[int, ...], Any] = {}
+        self.graphs: dict[tuple[tuple[int, ...], bool], Any] = {}
         self.log: list[StepRecord] = []
         self.best: dict[str, Any] = {}
         self._pending: list[Any] = []
@@ -463,7 +474,12 @@ class Hallucination:
         return list(range(count))
 
     def forward(
-        self, binder_seq: Tensor, *, models: Sequence[int], select: bool = True
+        self,
+        binder_seq: Tensor,
+        *,
+        models: Sequence[int],
+        select: bool = True,
+        hard: Tensor | None = None,
     ) -> Predicted:
         """Fold the complex for one continuous binder sequence.
 
@@ -474,11 +490,26 @@ class Hallucination:
         """
         if select and self.select_models is not None:
             self.select_models(list(models))
+        extra: dict[str, Any] = {}
+        if self.spec.profile_hard and hard is not None:
+            extra["hard_sequence"] = self.full_sequence(hard)
+        if self.dropout:
+            extra["dropout"] = True
         return self.model(
             self.feats,
             soft_sequence=self.full_sequence(binder_seq),
             num_recycles=self.num_recycles,
+            **extra,
         )
+
+    def grad_scope(self) -> Any:
+        """Hold the predictor's dropout across forward and backward (see ``dropout_scope``)."""
+        import contextlib  # noqa: PLC0415
+
+        scope = getattr(self.model, "dropout_scope", None)
+        if self.dropout and scope is not None:
+            return scope(True)
+        return contextlib.nullcontext()
 
     def losses(
         self, output: Predicted, seq: Mapping[str, Tensor], temp: float | Tensor
@@ -574,6 +605,7 @@ class Hallucination:
             "atom_mask": _detached(output, "atom_mask", keep=params is not None),
             "params": (self.params if params is None else params).detach().clone(),
             "step": self.step_index,
+            "iptm": _own(getattr(output, "iptm", None)),
         }
         self.last = aux
         if not self.best or row.loss < self.best["loss"]:
@@ -626,6 +658,7 @@ class Hallucination:
             "atom_mask": _detached(output, "atom_mask", keep=True),
             "params": (self.params if params is None else params).detach().clone(),
             "step": torch.tensor(self.step_index, device=loss.device),
+            "iptm": _own(getattr(output, "iptm", None)),
         }
         self.last = aux
         best = self.best
@@ -670,13 +703,42 @@ class Hallucination:
         """Forget the best-so-far, as BindCraft does between stages."""
         self.best = {}
 
-    def best_plddt(self) -> float:
-        """Return the binder pLDDT of the best step, rounded as BindCraft rounds it."""
+    def best_plddt(self, *, rounded: bool = True) -> float:
+        """Return the binder pLDDT of the best step, rounded as BindCraft rounds it.
+
+        ``rounded=False`` is the value BindCraft2's filters compare."""
         self.flush()
         best = self.best or self.last
         if not best or best.get("plddt") is None:
             return 0.0
-        return round(float(best["plddt"][-self.binder_len :].mean()), 2)
+        value = float(best["plddt"][-self.binder_len :].mean())
+        return round(value, 2) if rounded else value
+
+    def best_iptm(self) -> float | None:
+        """The ipTM of the best step, or ``None`` when the predictor has no such head."""
+        self.flush()
+        best = self.best or self.last
+        if not best or best.get("iptm") is None:
+            return None
+        return float(best["iptm"])
+
+    def check_stage(self, name: str) -> list[str]:
+        """The checks BindCraft2's ``min_plddt_<name>`` / ``min_iptm_<name>`` fail.
+
+        Read on the best step, unrounded and with ``>=``, as upstream's
+        ``evaluate_design_filters`` does; a stage with no entry has none."""
+        want = self.spec.stage_checks.get(name)
+        if want is None:
+            return []
+        failed: list[str] = []
+        floor, iptm_floor = want
+        if floor is not None and self.best_plddt(rounded=False) < floor:
+            failed.append("pLDDT")
+        if iptm_floor is not None:
+            iptm = self.best_iptm()
+            if iptm is not None and iptm < iptm_floor:
+                failed.append("i_pTM")
+        return failed
 
     def sequence(self, params: Tensor, values: StepValues) -> dict[str, Tensor]:
         """Draw this step's sequence out of ``params`` (:func:`soft_sequence`).
@@ -693,6 +755,7 @@ class Hallucination:
             temp=values.temp,
             soft=values.soft,
             hard=values.hard,
+            linear_omit=self.spec.linear_omit_zero,
         )
 
     def gradient_step(
@@ -708,16 +771,17 @@ class Hallucination:
         If this shape has a captured step (:meth:`capture`), the step is that graph's
         replay -- the same seven lines, issued once.
         """
-        captured = self.graphs.get(tuple(self.params.shape))
+        captured = self.graphs.get((tuple(self.params.shape), bool(self.dropout)))
         if captured is not None:
             return captured.step(stage, values, defer=defer)
         params = self.params.detach().requires_grad_(requires_grad=True)
         seq = self.sequence(params, values)
         models = self.model_numbers()
-        output = self.forward(seq["pseudo"], models=models)
-        losses = self.losses(output, seq, values.temp)
-        total = weighted_total(losses, self.spec.weights)
-        (grad,) = torch.autograd.grad(total, params)
+        with self.grad_scope():
+            output = self.forward(seq["pseudo"], models=models, hard=seq["hard"])
+            losses = self.losses(output, seq, values.temp)
+            total = weighted_total(losses, self.spec.weights)
+            (grad,) = torch.autograd.grad(total, params)
         row = self.record(
             stage, values, output, losses=losses, total=total, models=models
         )
@@ -743,7 +807,7 @@ class Hallucination:
         from foldjet.design.hallucination.graph import capture_step  # noqa: PLC0415
 
         captured = capture_step(self, stage, values, **kwargs)
-        self.graphs[tuple(self.params.shape)] = captured
+        self.graphs[(tuple(self.params.shape), bool(self.dropout))] = captured
         return captured
 
     # -- the stages ---------------------------------------------------------------
@@ -751,12 +815,37 @@ class Hallucination:
         """Run one stage of the schedule to its end."""
         if stage.clear_best:
             self.clear_best()
+        self.dropout = bool(self.spec.stage_dropout and stage.dropout)
         if stage.kind == "semigreedy":
-            self.run_semigreedy(stage)
+            if self.spec.mutation_weighting == "interface_iptm":
+                self.run_mutation(stage)
+            else:
+                self.run_semigreedy(stage)
             return
         for i in range(stage.iters):
             self.gradient_step(stage, stage.values(i), defer=True)
         self.flush()
+        if stage.resume_best:
+            self.resume_from_best()
+
+    def resume_from_best(self) -> None:
+        """Continue from the parameters of the stage's lowest-loss step.
+
+        BindCraft2 returns the states of its best round, not its last, from every
+        gradient stage, so the next stage starts there. The copy is in place: a captured
+        step owns the buffer the loop's parameters live in.
+        """
+        self.flush()
+        if self.best:
+            self._set_params(self.best["params"])
+
+    def _set_params(self, value: Tensor) -> None:
+        """Write ``value`` into the parameters, in place so a capture still sees them."""
+        with torch.no_grad():
+            if value.shape == self.params.shape:
+                self.params.copy_(value)
+            else:
+                self.params = value.clone()
 
     def predict(self, index: Tensor, *, models: Sequence[int]) -> dict[str, Any]:
         """Fold one discrete sequence the way ColabDesign's ``predict`` does.
@@ -781,7 +870,7 @@ class Hallucination:
                 soft=0.0,
                 hard=1.0,
             )
-            output = self.forward(seq["pseudo"], models=models)
+            output = self.forward(seq["pseudo"], models=models, hard=seq["hard"])
             losses = self.losses(output, seq, 1.0)
             total = weighted_total(losses, self.spec.weights)
         return {
@@ -794,7 +883,11 @@ class Hallucination:
         }
 
     def mutate(
-        self, index: np.ndarray, plddt: np.ndarray, mutation_rate: int = 1
+        self,
+        index: np.ndarray,
+        plddt: np.ndarray,
+        mutation_rate: int = 1,
+        weight: np.ndarray | None = None,
     ) -> np.ndarray:
         """Draw one point mutation, ColabDesign's ``_mutate``.
 
@@ -810,6 +903,8 @@ class Hallucination:
         """
         out = np.array(index)
         i_prob = np.maximum(1 - plddt, 0)
+        if weight is not None:
+            i_prob = i_prob * weight
         i_prob[np.isnan(i_prob)] = 0
         if self._bias_host is None:
             self._bias_host = self.bias.detach().cpu().numpy()
@@ -847,7 +942,7 @@ class Hallucination:
             best_i = min(range(len(totals)), key=totals.__getitem__)
             state = tries[best_i]
             index = state["index"].to(self.params.device)
-            self.params = state["params"]
+            self._set_params(state["params"])
             self.record(
                 stage,
                 values,
@@ -858,6 +953,68 @@ class Hallucination:
             )
             plddt = self.binder_plddt(state["output"]).cpu().numpy()
             self.step_index += 1
+
+    def run_mutation(self, stage: Stage) -> None:
+        """BindCraft2's point-mutation polish: ``stage.iters`` predictions and one more.
+
+        The first prediction is the sequence the gradient stages ended on; each later one
+        is one point mutation of the best sequence so far, drawn with probability
+        ``(1 - pLDDT) * w`` where ``pLDDT`` and the interface weight ``w`` are read off
+        the **latest** prediction (accepted or not), as upstream's
+        ``SemigreedySequenceSampler`` keeps them. A candidate replaces the best when its
+        loss is strictly lower. Every prediction draws its own parameter set and runs
+        without dropout. Then the best sequence is folded once more -- upstream's
+        ``gate_predictions`` -- and that structure is the trajectory's: the next gate
+        (``mutate``, then ``final``) reads it.
+        """
+        from foldjet.design.hallucination import bindcraft2 as bc2  # noqa: PLC0415
+
+        values = stage.values(0)
+        best: dict[str, Any] | None = None
+        best_total = float("inf")
+        best_index = self.current_index()
+        plddt = weight = None
+        for step in range(stage.iters):
+            models = self.model_numbers()
+            candidate = best_index
+            if step:
+                candidate = torch.as_tensor(
+                    self.mutate(best_index.cpu().numpy(), plddt, weight=weight),
+                    device=self.params.device,
+                )
+            state = self.predict(candidate, models=models)
+            total = float(state["total"])
+            self.record(
+                stage,
+                values,
+                state["output"],
+                losses=state["losses"],
+                total=state["total"],
+                models=models,
+                params=state["params"],
+            )
+            self.step_index += 1
+            plddt = self.binder_plddt(state["output"]).float().cpu().numpy()
+            weight = bc2.interface_weights(
+                state["output"], self.layout.target_len, self.binder_len
+            )
+            if total < best_total:
+                best, best_total, best_index = state, total, candidate
+        models = self.model_numbers()
+        final = self.predict(best["index"], models=models)
+        self.record(
+            stage,
+            values,
+            final["output"],
+            losses=final["losses"],
+            total=final["total"],
+            models=models,
+            params=final["params"],
+        )
+        self.step_index += 1
+        # the structure the gates read is this last fold, not the lowest-loss candidate's
+        self.best = self.last
+        self._set_params(final["params"])
 
     def current_index(self) -> Tensor:
         """Return the current sequence as indices, ``aux["seq"]["logits"].argmax``."""
@@ -889,11 +1046,22 @@ class Hallucination:
         for stage in stages:
             with phase(f"stage:{stage.name}"):
                 self.run_stage(stage)
+            checks = self.spec.stage_checks
             with phase("stage.gate_read"):
-                plddt = self.best_plddt()
+                plddt = self.best_plddt(rounded=not checks)
             stage_plddt[stage.name] = plddt
             if on_stage is not None:
                 on_stage(stage.name, plddt)
+            if checks:
+                failed = self.check_stage(stage.name)
+                if stage.kind == "semigreedy":
+                    failed += [
+                        n for n in self.check_stage("final") if n not in failed
+                    ]
+                if failed:
+                    failures.append(f"{stage.name}:{'+'.join(failed)}")
+                    break
+                continue
             failure = self.spec.gate_failures.get(stage.name)
             if gate is not None and failure is not None and plddt <= gate:
                 failures.append(failure)
@@ -922,6 +1090,11 @@ class Hallucination:
             failures=list(failures),
             stage_plddt=dict(stage_plddt),
         )
+
+
+def _own(value: Tensor | None) -> Tensor | None:
+    """A detached copy of ``value``: a captured step's outputs are overwritten by the next replay."""
+    return None if value is None else value.detach().clone()
 
 
 def _read_scalars(values: Sequence[Tensor]) -> list[float]:

@@ -191,6 +191,16 @@ class AF2Multimer(nn.Module):
         for block in self.af.extra_msa_stack.blocks:
             block.ckpt = blocks_per_ckpt is not None
 
+    def dropout_scope(self, enabled: bool = True) -> contextlib.AbstractContextManager[None]:
+        """Keep dropout on (or off) across a forward *and* its backward.
+
+        With activation checkpointing the backward recomputes the blocks after
+        :meth:`forward` has returned, so ``forward(dropout=True)`` alone would let the
+        recomputation run in eval mode -- a different graph, which the checkpoint
+        refuses. Wrap the whole forward + ``autograd.grad`` in this.
+        """
+        return _dropout_mode(self.af, enabled=enabled)
+
     def forward(
         self,
         feats: Mapping[str, torch.Tensor],

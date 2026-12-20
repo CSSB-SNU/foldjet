@@ -25,6 +25,7 @@ from typing import Any
 _LEGACY_ALIASES: dict[str, str] = {
     "_prefetch": "foldjet.design.prefetch",
     "bindcraft": "foldjet.design.hallucination.bindcraft",
+    "bindcraft2": "foldjet.design.hallucination.bindcraft2",
     "boltzdesign": "foldjet.design.hallucination.boltzdesign",
     "ef2inv": "foldjet.design.hallucination.ef2inv",
     "ef2inv_static": "foldjet.design.hallucination.ef2inv_static",

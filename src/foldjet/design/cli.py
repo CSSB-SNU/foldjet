@@ -98,6 +98,7 @@ _DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
     "boltzgen": False,
     "rfd4": False,
     "bindcraft": False,
+    "bindcraft2": False,
     "boltzdesign1": False,
     "ef2inv": False,
 }
@@ -1388,7 +1389,13 @@ def binder_command(
 @click.option(
     "--settings",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="BindCraft settings_advanced JSON; its weights and schedule replace the row's",
+    help="bindcraft: settings_advanced JSON; bindcraft2: a campaign JSON. Its weights and "
+    "schedule replace the row's",
+)
+@click.option(
+    "--hotspots",
+    help="bindcraft2: target residues the binder should contact, by the structure's own "
+    "numbering (54,56,66-70).",
 )
 @click.option(
     "--binder-length",
@@ -1463,6 +1470,7 @@ def hallucinate_command(
     deterministic: bool | None,
     model: str,
     settings: Path | None,
+    hotspots: str | None,
     binder_length: int,
     seed: int,
     as_json: bool,
@@ -1479,8 +1487,8 @@ def hallucinate_command(
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
-    MODEL is bindcraft (the default), boltzdesign1 or ef2inv. The three are one
-    procedure over three rows of data (``foldjet.design.hallucination.spec``), and this
+    MODEL is bindcraft (the default), bindcraft2, boltzdesign1 or ef2inv. They are one
+    procedure over rows of data (``foldjet.design.hallucination.spec``), and this
     prints the procedure the chosen row describes: every stage with the options that
     ramp over it, the loss terms and their weights, and the sequence parameterisation.
 
@@ -1513,6 +1521,7 @@ def hallucinate_command(
             ccd=ccd,
             out=out,
             settings=settings,
+            hotspots=hotspots,
             binder_length=binder_length,
             seed=seed,
             num_designs=num_designs,
@@ -1520,6 +1529,7 @@ def hallucinate_command(
             recycles=recycles,
         )
     from foldjet.design.hallucination import bindcraft as bc
+    from foldjet.design.hallucination import bindcraft2 as bc2
     from foldjet.design.hallucination import spec as hspec
 
     try:
@@ -1529,12 +1539,16 @@ def hallucinate_command(
 
     stages = list(row.stages)
     if settings is not None:
-        if model != "bindcraft":
+        if model not in {"bindcraft", "bindcraft2"}:
             message = f"--settings is BindCraft's own format; {model} has no such file"
             raise click.UsageError(message)
         loaded = json.loads(settings.read_text())
-        row = bc.spec_from_settings(loaded)
-        stages = bc.four_stage_schedule(loaded, binder_length)
+        if model == "bindcraft2":
+            row = bc2.spec_from_settings(loaded)
+            stages = bc2.schedule_from_settings(loaded)
+        else:
+            row = bc.spec_from_settings(loaded)
+            stages = bc.four_stage_schedule(loaded, binder_length)
 
     procedure = {
         "model": row.model,
@@ -1625,6 +1639,7 @@ def _hallucinate_designs(
     ccd: Path | None,
     out: Path | None,
     settings: Path | None,
+    hotspots: str | None = None,
     binder_length: int,
     seed: int,
     deterministic: bool,
@@ -1643,8 +1658,8 @@ def _hallucinate_designs(
     if out is None:
         message = "--target needs --out (the directory the designs are written to)"
         raise click.UsageError(message)
-    if model == "bindcraft" and not weights:
-        message = "bindcraft needs --weights params_model_N_multimer_v3.npz"
+    if model in {"bindcraft", "bindcraft2"} and not weights:
+        message = f"{model} needs --weights params_model_N_multimer_v3.npz"
         raise click.UsageError(message)
     if model == "ef2inv" and (not weights or ccd is None):
         message = "ef2inv needs --weights (an ESMFold2 directory, repeatable) and --ccd (ccd.pkl)"
@@ -1678,7 +1693,13 @@ def _hallucinate_designs(
     device = torch.device("cuda")
     warm = _warm_cuda(device)
     try:
-        if model == "bindcraft":
+        if model == "bindcraft2":
+            setup = targets.bindcraft2_setup(
+                target=target, chain=chain, binder_length=binder_length,
+                params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
+                hotspots=hotspots,
+            )
+        elif model == "bindcraft":
             setup = targets.bindcraft_setup(
                 target=target, chain=chain, binder_length=binder_length,
                 params=list(weights), settings=settings, seed=seed, device=device, graph=graph,

@@ -152,20 +152,39 @@ class CapturedStep:
         self.parts: Any = {}
         self.graph: torch.cuda.CUDAGraph | None = None
         device = loop.params.device
-        self.params = loop.params.detach().clone().requires_grad_(requires_grad=True)
-        #: The parameters the replay's loss was computed from: the update is in place,
-        #: so the row would otherwise be filed against the next step's sequence.
-        self.snapshot = loop.params.detach().clone()
-        self.values = {
-            name: torch.full(
-                (), float(getattr(values, name)), device=device, dtype=loop.params.dtype
-            )
-            for name in RAMPED
-        }
+        #: A loop holds one capture per (shape, dropout); the second one shares the first's
+        #: parameter buffer, snapshot and ramped values, because the stages that run on
+        #: either graph update the same parameters.
+        sibling = next(
+            (c for c in loop.graphs.values() if c.params.shape == loop.params.shape),
+            None,
+        )
+        self.dropout = bool(loop.dropout)
+        if sibling is not None:
+            self.params = sibling.params
+            self.snapshot = sibling.snapshot
+            self.values = sibling.values
+        else:
+            self.params = loop.params.detach().clone().requires_grad_(requires_grad=True)
+            #: The parameters the replay's loss was computed from: the update is in place,
+            #: so the row would otherwise be filed against the next step's sequence.
+            self.snapshot = loop.params.detach().clone()
+            self.values = {
+                name: torch.full(
+                    (),
+                    float(getattr(values, name)),
+                    device=device,
+                    dtype=loop.params.dtype,
+                )
+                for name in RAMPED
+            }
         # the loop's own update, record and mutate all read `params`; from here on
         # they read the buffer the graph writes
         loop.params = self.params
+        if stream is None and sibling is not None:
+            stream = sibling.side
         side = stream if stream is not None else torch.cuda.Stream(device=device)
+        self.side = side
         side.wait_stream(torch.cuda.current_stream(device))
         # the warm-up steps and the captured one are real steps and they update the
         # parameters in place; none of them is a step of the trajectory, so the
@@ -176,7 +195,9 @@ class CapturedStep:
                 loop.select_models(loop.model_numbers())
             with torch.cuda.stream(side):
                 _mark("capture.start")
-                if connect is not None:
+                if sibling is not None:
+                    self.parts = sibling.parts
+                elif connect is not None:
                     # the connector's sliced views are created on this stream, so the
                     # backward's SliceBackward0 remembers it and not stream 0
                     self.parts = self.stack.enter_context(connect())
@@ -224,10 +245,16 @@ class CapturedStep:
         models = loop.model_numbers()
         # a swapping run selects its parameter set on the host, before the capture and before
         # each replay: the copy must not be captured, or every replay would load the capture's
-        output = loop.forward(seq["pseudo"], models=models, select=not loop.swap_models)
-        losses = loop.losses(output, seq, self.values["temp"])
-        total = weighted_total(losses, loop.spec.weights)
-        (grad,) = torch.autograd.grad(total, params)
+        with loop.grad_scope():
+            output = loop.forward(
+                seq["pseudo"],
+                models=models,
+                select=not loop.swap_models,
+                hard=seq["hard"],
+            )
+            losses = loop.losses(output, seq, self.values["temp"])
+            total = weighted_total(losses, loop.spec.weights)
+            (grad,) = torch.autograd.grad(total, params)
         normalise = norm_seq_grad if loop.spec.normalise_gradient else (lambda g: g)
         update = normalise(grad)
         if loop.extra_gradients is not None:

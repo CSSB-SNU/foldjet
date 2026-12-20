@@ -43,6 +43,7 @@ from foldjet.design.hallucination.losses import (
 )
 from foldjet.design.hallucination.spec import (
     BINDCRAFT,
+    BINDCRAFT2,
     BOLTZDESIGN1,
     EF2INV,
     MODELS,
@@ -56,6 +57,7 @@ from foldjet.design.hallucination.spec import (
 
 __all__ = [
     "BINDCRAFT",
+    "BINDCRAFT2",
     "BOLTZDESIGN1",
     "EF2INV",
     "MODELS",

@@ -247,10 +247,22 @@ def run_designs(
     """
     seeding.seed_all(seeding.derive(seed, "process"))
     if graph and count > 0:
-        first = stages[0]
+        # one graph per (shape, dropout): BindCraft2's harden stage runs the trunk without
+        # the dropout its first three stages use, and that is a different program
+        variants: dict[bool, Any] = {}
+        for stage in stages:
+            if stage.kind == "gradient":
+                variants.setdefault(
+                    bool(loop.spec.stage_dropout and stage.dropout), stage
+                )
+        if not variants:
+            variants[False] = stages[0]
         with phase("design.capture"):
             kwargs = {} if warmup is None else {"warmup": warmup}
-            loop.capture(first, first.values(0), connect=connect, **kwargs)
+            for dropout, first in variants.items():
+                loop.dropout = dropout
+                loop.capture(first, first.values(0), connect=connect, **kwargs)
+            loop.dropout = False
     rows: list[dict[str, Any]] = []
     for index in range(count):
         started = time.perf_counter()

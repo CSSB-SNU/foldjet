@@ -774,7 +774,7 @@ def test_a_whole_step_captures_and_replays_the_descent_it_captured():
 
     captured = graphed.capture(stage, stage.values(0))
     try:
-        assert tuple(graphed.params.shape) in graphed.graphs
+        assert (tuple(graphed.params.shape), False) in graphed.graphs
         for i in range(3):
             eager.gradient_step(stage, stage.values(i))
             graphed.gradient_step(stage, stage.values(i))
@@ -838,7 +838,7 @@ def test_the_captured_step_is_kept_by_shape_and_the_step_uses_it():
             rows.append((stage.name, values.soft))
             return "replayed"
 
-    loop.graphs[tuple(loop.params.shape)] = _Captured()
+    loop.graphs[(tuple(loop.params.shape), False)] = _Captured()
     assert loop.gradient_step(stage, stage.values(0)) == "replayed"
     assert rows == [(stage.name, stage.values(0).soft)]
     loop.graphs.clear()
