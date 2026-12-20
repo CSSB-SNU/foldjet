@@ -47,3 +47,31 @@ def write_pdb(path: str | Path, positions: np.ndarray, atom_mask: np.ndarray, aa
 
 def sequence(aatype: np.ndarray, sequence_mask: np.ndarray) -> str:
     return "".join(AA_ONE[int(a)] for a, m in zip(aatype, sequence_mask, strict=True) if m)
+
+
+def write_complex(
+    path: str | Path, *, positions: np.ndarray, atom_mask: np.ndarray, aatype: np.ndarray, residue_index: np.ndarray, chain_index: np.ndarray, is_ligand: np.ndarray,
+    ligand_atom: list[str | None], ligand_name: dict[int, str],
+) -> None:
+    """The whole design: protein chains (``chain_index`` 1 -> A, 2 -> B, ...) as ``ATOM`` rows, fixed ligands as ``HETATM`` rows (one row per heavy atom, residue name from ``ligand_name`` per chain)."""
+    from foldjet.design.apnovo.ligand import INCLUDED_ELEMENTS, NUM_PROTEIN_TYPES  # noqa: PLC0415
+
+    lines, serial = [], 1
+    for i in range(len(aatype)):
+        chain = chr(ord("A") + (int(chain_index[i]) - 1) % 26)
+        if is_ligand[i]:
+            if not atom_mask[i, 0]:
+                continue
+            x, y, z = positions[i, 0]
+            element = INCLUDED_ELEMENTS[int(aatype[i]) - NUM_PROTEIN_TYPES] if aatype[i] >= NUM_PROTEIN_TYPES else "X"
+            name = ligand_atom[i] or element
+            lines.append(f"HETATM{serial:5d} {name:<4s} {ligand_name.get(int(chain_index[i]), 'LIG'):>3s} {chain}{max(int(residue_index[i]), 1):4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {element.upper():>2s}")
+            serial += 1
+            continue
+        res = AA_THREE[int(aatype[i])]
+        for a in np.flatnonzero(atom_mask[i]):
+            x, y, z = positions[i, a]
+            atom = ATOM37[a]
+            lines.append(f"ATOM  {serial:5d} {atom:<4s} {res} {chain}{int(residue_index[i]):4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {atom[0]:>2s}")
+            serial += 1
+    Path(path).write_text("\n".join([*lines, "END", ""]))

@@ -2653,21 +2653,35 @@ backbone and sequence for de novo enzymes from a catalytic motif. It is the "Alp
   encoder and decoder in both directions (1800 tensors, bit-equal).
 * `foldjet.design.apnovo.sampler` / `runner`: the 1000-step joint EDM + masked-discrete sampler, one captured CUDA graph (`foldjet.models.execution.capture_graph`) replayed per step,
   design bucket 64. Random numbers are not JAX's: design `i` draws from generators seeded by `derive(seed, "sample", i)`.
-* `foldjet.design.apnovo.features` / `postprocess`: manifest, `motif_str`, `motif_atoms`, the motif structure (FoldJet's native reader), upstream's centring + rotation, and
+* `foldjet.design.apnovo.features` / `ligand` / `mmcif` / `postprocess`: manifest, `motif_str`, the input structure (FoldJet's own mmCIF reader), ligand tokens, upstream's centring + rotation, and
   `parse_super_all_atom_prot`; designs are written as PDB + a JSON with the sequence.
 
 ```
-foldjet design generate apnovo --spec manifest.json --weights DIR_WITH_generator.bin.zst --out OUT --seed 0 --accept-apn-terms [-- --batch 8 --steps 1000]
+foldjet design generate apnovo --spec manifest.json --weights DIR_WITH_generator.bin.zst --out OUT --seed 0 --accept-apn-terms [-- --batch 8 --steps 1000 --ccd components.cif.gz]
 ```
 
 **Weights and terms.** FoldJet never ships, downloads or copies the weights; `--weights` is the user's own copy from Google. Every run prints the terms (non-commercial use by
 non-commercial organizations only; no sharing of the parameters; Output must not train design/structure/sequence models; AlphaFold 3 parameters have their own terms) and refuses to
 start without `--accept-apn-terms` on that command line; no environment variable or file accepts for the user. `zstandard` is the one extra import (checkpoint reading).
 
-**Ported / not ported.** Ported: indexed protein motifs with full-residue or tip-atom (`motif_atoms`) conditioning, linker ranges, `|` placements, `seq_length`, de novo diffusion.
-Not yet ported (each raises `NotPorted`, nothing is guessed): fixed ligand chains in `motif_str` (per-atom ligand rows need the CCD charges / hybridisations), unindexed motifs and their
-matching, `reseq_residues`, partial diffusion, internal residue numbering; and the downstream stages: LigandMPNN resequencing is FoldJet's own `design sample ligandmpnn` on the written
-PDBs, folding/evaluation is FoldJet's own AlphaFold 3 architecture (`foldjet predict`, the user's AlphaFold 3 weights), the enzyme-specific metric suites are not ported.
+**Ported.** Everything the manifest format offers: indexed protein motifs with full-residue or tip-atom (`motif_atoms`) conditioning, linker ranges, `|` placements, `seq_length`,
+several chains in `motif_str` including fixed ligand chains (one token per heavy atom of the component: atom order, element token, formal charge, RDKit hybridisation), the unindexed motif rows
+(upstream always passes the fixed residues of the designable chain, then the fixed ligand atoms, as unindexed rows as well; `unindexed_motif_residues` overrides which residues),
+`reseq_residues`, partial diffusion (`partial_diffusion_input_file`, `partial_diffusion_num_steps`; Kabsch alignment onto the motif atoms, the structure's own atom mask and residue types,
+all atoms kept), `is_author_naming` true / false (author numbering mapped onto the label numbering the model uses), per-design `seeds`. The input structure is read by FoldJet's own mmCIF
+reader (`foldjet.design.apnovo.mmcif`); a ligand's chemical component comes from `--ccd components.cif[.gz]` (the wwPDB file), else FoldJet's CCD database, else the SMILES of the input file's
+own `_chem_comp` table (components the wwPDB does not know; atoms named `C1, C2, ... O1` as the featuriser upstream names them); RDKit (already a FoldJet dependency) gives the hybridisation.
+Not ported: the downstream stages. LigandMPNN resequencing is FoldJet's own `design sample ligandmpnn` on the written PDBs, folding/evaluation is FoldJet's own AlphaFold 3 architecture
+(`foldjet predict`, the user's AlphaFold 3 weights), the enzyme-specific metric suites are not ported. Designs are written as one PDB (protein chains `ATOM`, fixed ligands `HETATM`) plus a JSON.
+
+**Featuriser check.** The native featuriser was compared tensor by tensor with upstream's own (`MotifSpec.parsed(seed).to_diffusion_input` + `preprocess_diffusion_input`) in a private,
+offline reference environment: the AlphaFold 3 *code* built from source (CC-BY-NC-SA 4.0, reference use only, by the user, under its own terms; no AlphaFold 3 model parameters and no AP Novo
+parameters are involved; nothing of it is imported or copied into FoldJet), driven by `tools/design_measure/apnovo_reference/oracle_features.py`; the native side is
+`tools/design_measure/apnovo_features_parity.py`. Both get the same sampled linkers and the same rotation. The seven example manifests of the upstream repository (kemp eliminase with a
+ligand and with `unindexed_motif_residues`, DEHP esterase de novo with `reseq_residues` / `motif_atoms` and a SMILES-only ligand, DEHP partial diffusion, nitrene transferase, serine esterase,
+carbene transferase with three chains and a ligand RDKit cannot sanitise), 14 designs: the linker sampler reproduces upstream's sampled `motif_str` for every design; aatype, atom masks, chain
+and residue indices, ligand mask, charges, hybridisations, fixed atom / sequence masks, the unindexed rows (positions, mask, aatype, aatype mask, residue id, chain id), the super-all-atom mask
+and the crop-conditioning aatype are exactly equal (266 of 266 compared index / mask tensors); coordinates agree to 3.8e-6 (as featurised) and 7.6e-6 (centred and rotated) at most.
 
 **Inference path.** `model.prepare()` (what `foldjet design generate apnovo` runs) turns the parameters into inference weights without touching them: the LayerNorm affine folded into the
 adaLN GEMMs, q/k/v/gate of an attention as one GEMM, the conditioning modulation of all 32 blocks as one batched GEMM per step, and the motif rows' keys/values of all 32 blocks in one
@@ -2696,16 +2710,16 @@ to end including build, compile and graph capture, 7 repetitions, the first two 
 
 | case | FoldJet warm / design | upstream warm, same L | warm speedup | FoldJet command wall (designs) | steady-window util | whole-command util |
 |---|---|---|---|---|---|---|
-| B = 1, L = 128 | 3.347 s | 3.565 s | 1.07x | 12.3 s (12.1-12.5) (1) | 100 % | 26-28 % |
-| B = 1, L = 512 | 4.661 s | 5.776 s | 1.24x | 13.9 s (13.7-14.2) (1) | 100 % | 32-34 % |
-| B = 8, L = 128 | 0.666 s | 3.565 s | 5.4x | 14.7 s (14.5-15.8) (8) | 100 % | 33-38 % |
-| B = 16, L = 128 | 0.480 s | 3.565 s | 7.4x | 16.7 s (16.1-16.8) (16) | 100 % | 46 % |
-| B = 8, L = 512 | 2.11 s | 5.776 s | 2.7x | 26.5 s (26.1-29.5) (8) | 100 % | 58-66 % |
+| B = 1, L = 128 | 3.301 s | 3.565 s | 1.08x | 12.2 s (11.7-13.8) (1) | 100 % | 24-29 % |
+| B = 1, L = 512 | 4.613 s | 5.776 s | 1.25x | 13.3 s (13.2-13.5) (1) | 100 % | 34-36 % |
+| B = 8, L = 128 | 0.660 s | 3.565 s | 5.4x | 14.1 s (13.7-14.3) (8) | 100 % | 38 % |
+| B = 16, L = 128 | 0.472 s | 3.565 s | 7.6x | 16.0 s (15.9-16.9) (16) | 100 % | 45-49 % |
+| B = 8, L = 512 | 2.119 s | 5.776 s | 2.7x | 25.6 s (25.2-26.2) (8) | 100 % | 66-68 % |
 
 Steady util is the steady window of `tools/design_measure/window.py` (>= 99.9 % in every row; its first column reads 83-100 % at B = 1 only because that window is 3-5 s long);
 whole-command util is low where the command is short, for the build, `torch.compile` and graph capture are most of it. Against upstream's command (jit 73-90 s plus the run), FoldJet's
-command wall is 6x to 7x shorter at B = 1 and more with batching. Where the 1.05x margin is thin (B = 1, L = 128: 1.07x) the step is bound by about 500 small kernels per step
-(no more fusion done: an SDPA-with-bias kernel that takes the head-major layout straight from the GEMM would remove the four layout/cast kernels per block).
+command wall is 6x to 7x shorter at B = 1 and more with batching. Where the margin is thin (B = 1, L = 128: 1.08x) the step is bound by about 500 small kernels per step; the attention operands are produced head-major in one fused layout + cast kernel
+(moved from 1.07x), an SDPA-with-bias kernel that takes the layout straight from the GEMM would remove that kernel as well (not done).
 
 **Checking with the real weights** (FoldJet ships none; do this in a private environment, the parameter terms forbid sharing them). The JAX side is code only:
 

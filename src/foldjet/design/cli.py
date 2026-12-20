@@ -1748,19 +1748,19 @@ def _hallucinate_designs(
 
 
 def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...]) -> int:
-    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-apn-terms`` [-- --batch N --steps N]: AlphaProtein Novo natively (terms shown, flag required)."""
+    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-apn-terms`` [-- --batch N --steps N --ccd components.cif.gz]: AlphaProtein Novo natively (terms shown, flag required)."""
     from foldjet.design.apnovo import features, generate, terms  # noqa: PLC0415
 
     if manifest is None or weights is None or out is None:
         message = "apnovo needs --spec (the manifest), --weights (the directory holding your generator.bin.zst) and --out"
         raise click.UsageError(message)
-    options = {"--batch": 8, "--steps": None}
+    options = {"--batch": 8, "--steps": None, "--ccd": None}
     it = iter(arguments)
     for key in it:
         if key not in options:
-            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N)")
-        options[key] = int(next(it))
+            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz])")
+        options[key] = next(it) if key == "--ccd" else int(next(it))
     try:
-        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"])
+        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None)
     except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
         raise click.ClickException(str(error)) from error
