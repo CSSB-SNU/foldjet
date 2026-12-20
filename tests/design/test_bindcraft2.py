@@ -5,6 +5,7 @@ Nothing here folds anything; the AF2 network is not needed.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 from types import SimpleNamespace
 
@@ -15,6 +16,14 @@ from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import losses as bl
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination.spec import BINDCRAFT, BINDCRAFT2, SPECS
+
+#: ``foldjet.design.af2`` imports openfold's config, which imports ``ml_collections``:
+#: a dependency of the AlphaFold environment, not of FoldJet. The tests below that
+#: reach into the AF2 package skip where it is absent, rather than failing the file.
+needs_af2 = pytest.mark.skipif(
+    importlib.util.find_spec("ml_collections") is None,
+    reason="foldjet.design.af2 needs ml_collections (the AlphaFold environment)",
+)
 
 
 def test_row_registered_and_v1_untouched():
@@ -50,6 +59,7 @@ def test_soft_sequence_linear_omit_zero():
     assert torch.all(out["pseudo"][:, 1] == 0)
 
 
+@needs_af2
 def test_per_residue_iptm_range_and_masking():
     torch.manual_seed(0)
     logits = torch.randn(12, 12, 64)
@@ -61,6 +71,7 @@ def test_per_residue_iptm_range_and_masking():
     assert torch.all(one_chain == 0)
 
 
+@needs_af2
 def test_interface_weights_normalised():
     torch.manual_seed(1)
     n, t = 20, 12
@@ -77,6 +88,7 @@ def test_interface_weights_normalised():
     assert (w >= 0).all() and math.isfinite(float(w.sum()))
 
 
+@needs_af2
 def test_padded_length():
     from foldjet.design.af2.features import padded_length
 
@@ -86,6 +98,18 @@ def test_padded_length():
     assert padded_length(215, 1) == 215
 
 
+def test_activation_checkpointing_is_decided_on_the_padded_length():
+    """A length bucket runs (and allocates) at the padded length, so the threshold sees it."""
+    from foldjet.design.hallucination.targets import checkpoint_blocks
+
+    assert checkpoint_blocks(175) is None  # binder 60, unpadded
+    assert checkpoint_blocks(192) is None  # binder 60, bucket 64
+    assert checkpoint_blocks(215) is None  # binder 100, unpadded
+    assert checkpoint_blocks(256) == 1  # binder 100, bucket 64: 38 GiB of pools without it
+    assert checkpoint_blocks(320) == 1
+
+
+@needs_af2
 def test_pad_features_masks_the_padding_and_keeps_the_real_rows():
     from foldjet.design.af2.features import binder_features, pad_features
 

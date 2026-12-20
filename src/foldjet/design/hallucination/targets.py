@@ -46,14 +46,31 @@ def _mark(name: str) -> None:
     MARKS[name] = time.time()
 
 
-#: Complexes up to this many residues run without activation checkpointing (one lane).
-_NO_CHECKPOINT_RESIDUES = 320
+#: Complexes whose *padded* length is at most this run without activation
+#: checkpointing (one lane, 80 GB). An un-checkpointed backward lives in the captured
+#: step's private graph pool, and that pool grows with the padded length, not the real
+#: one: 192 padded tokens fit beside everything else on an H100 80 GB and 215 fit, 256
+#: do not (38.3 GiB of pools, `torch.OutOfMemoryError`, measured 2026-12-20 on the
+#: PD-L1 campaign with 3 and with 5 parameter sets). 224 is the largest multiple of 32
+#: inside what was measured to fit; above it the backward is recomputed instead (about
+#: 11 % of a step) and the run fits at every length the eager path handles.
+_NO_CHECKPOINT_RESIDUES = 224
+
+
+def checkpoint_blocks(padded: int) -> int | None:
+    """The :meth:`AF2Multimer.set_activation_checkpointing` argument for ``padded`` rows.
+
+    ``padded`` is the length the model will really run at (the complex rounded up to the
+    length bucket), not the number of real residues.
+    """
+    return 1 if padded > _NO_CHECKPOINT_RESIDUES else None
 
 __all__ = [
     "Setup",
     "bindcraft2_setup",
     "bindcraft_setup",
     "boltzdesign1_setup",
+    "checkpoint_blocks",
     "ef2inv_setup",
     "read_chain",
 ]
@@ -226,15 +243,26 @@ def bindcraft_setup(
         select_models=select if many else None,
         swap_models=many,
     )
-    # activation checkpointing recomputes the trunk in the backward (about 11 % of a step); a
-    # complex up to ~320 residues fits one lane's whole backward in memory, so it is off there
+    # activation checkpointing recomputes the trunk in the backward (about 11 % of a
+    # step); a short enough complex fits one lane's whole backward in memory, so it is
+    # off there. The size that decides is the PADDED one: a length bucket makes the
+    # captured step run -- and allocate -- at the padded length.
     import os  # noqa: PLC0415
 
-    keep = len(chain_data["aatype"]) + binder_length > _NO_CHECKPOINT_RESIDUES
-    if os.environ.get("FJ_CKPT"):
-        keep = True
-    model.set_activation_checkpointing(1 if keep else None)
-    model.length_bucket = int(length_bucket)  # pad the complex to a multiple of this (0 = exact)
+    from foldjet.design.af2.features import padded_length  # noqa: PLC0415
+
+    model.length_bucket = int(length_bucket)  # pad to a multiple of this (0 = exact)
+    padded = padded_length(
+        len(chain_data["aatype"]) + binder_length, model.length_bucket
+    )
+    blocks = checkpoint_blocks(padded)
+    if os.environ.get("FJ_CKPT"):  # force it on, to compare the two paths
+        blocks = 1
+    model.set_activation_checkpointing(blocks)
+    notes.append(
+        f"{padded} padded residues: activation checkpointing "
+        f"{'on' if blocks else 'off'} (threshold {_NO_CHECKPOINT_RESIDUES})"
+    )
 
     judge = (
         bc2.verdict

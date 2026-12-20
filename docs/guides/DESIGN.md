@@ -2695,11 +2695,22 @@ runs at the exact length and any other multiple is still selectable. What it cos
 5 parameter sets, 2 designs, 5 warm repeats; `docs/design_benchmark_results.md` has the rows and the job numbers):
 
 * binder 60 (175 tokens, padded to 192): 119.9 s against 117.3 s unpadded -- 2.2 % for 9.7 % more tokens -- with the
-  steady utilisation unchanged (88.2 % against 87.7 %);
-* binder 100 (215 tokens, padded to 256): the padded run does **not fit** on an 80 GB H100 (38.3 GiB of capture pools,
-  `torch.OutOfMemoryError`, with three parameter sets as with five), while the unpadded run of the same setting is
-  128.8 s at 88.9 % steady. A campaign of binders longer than ~200 tokens therefore has to be run with
-  `--length-bucket 0` until the capture pools are smaller;
+  steady utilisation unchanged (88.2 % against 87.7 %); neither arm checkpoints, so this pair is the padding alone;
+* binder 100 (215 tokens, padded to 256): 145.6 s against 126.0 s unpadded, steady 90.4 % against 88.2 %. The padded
+  arm crosses the activation-checkpointing threshold and recomputes the trunk in its backward; the unpadded one does
+  not, so the 15.6 % is the padding *and* the recomputation together;
+* binder 200 (315 tokens, padded to 320): 130.0 / 131.9 s for one design, steady 90.7 / 94.1 % -- the longest length
+  tried, and it runs;
+* **the threshold has to see the padding.** `_NO_CHECKPOINT_RESIDUES` (`hallucination/targets.py`) used to be 320 and
+  was compared with the *unpadded* length. One lane's un-checkpointed backward lives in the captured step's private
+  graph pool, and that pool grows with the padded length: 192 and 215 fit on an 80 GB H100, 256 does not (38.3 GiB of
+  pools, `torch.OutOfMemoryError`, with three parameter sets as with five). The constant is now 224 and is compared
+  with the padded length, so a bucket never pushes a run over the edge -- and a 256-to-320-residue complex, which the
+  old rule also ran un-checkpointed and could not fit, now works unpadded too. The setup prints its decision
+  (`note: 256 padded residues: activation checkpointing on (threshold 224)`);
+* the private pools are **not** shared between the captured steps: a gradient step with dropout, one without and the
+  point-mutation `CapturedPredict` are all live at once and replay interleaved, and a shared pool across live graphs is
+  what corrupted gradients in the structure-module captures before (one pool per shape was the fix there);
 * the padding does not move the prediction. At binder 70 (185 -> 192) the padded run's CA coordinates sit 3.3 A from the
   unpadded run's at one logits seed -- but at that same seed nudging the *unpadded* logits by 1e-4 moves them 0.7 A and
   by 1e-3 moves them 2.3 A, with pLDDT and ipTM equal to within 0.002 in every case, and at other seeds padded and

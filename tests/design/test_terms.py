@@ -33,7 +33,7 @@ def test_an_open_licence_only_prints(tmp_path):
 
 
 def test_the_alphafold_parameters_print_their_non_commercial_terms(tmp_path):
-    """BindCraft / BindCraft2 load AlphaFold-Multimer weights; their licence is printed, not gated."""
+    """BindCraft and BindCraft2 load them; the licence is printed, not gated."""
     stream = io.StringIO()
     terms.require("af2", accepted=True, weights=tmp_path, stream=stream)
     text = stream.getvalue()
