@@ -2694,13 +2694,13 @@ records these models wrote before, `tests/design/test_apnovo.py`, `tests/design/
 runs at the exact length and any other multiple is still selectable. What it costs and what it does not (H100, PD-L1,
 5 parameter sets, 2 designs, 5 warm repeats; `docs/design_benchmark_results.md` has the rows and the job numbers):
 
-* binder 60 (175 tokens, padded to 192): 119.9 s against 117.3 s unpadded -- 2.2 % for 9.7 % more tokens -- with the
-  steady utilisation unchanged (88.2 % against 87.7 %); neither arm checkpoints, so this pair is the padding alone;
-* binder 100 (215 tokens, padded to 256): 145.6 s against 126.0 s unpadded, steady 90.4 % against 88.2 %. The padded
-  arm crosses the activation-checkpointing threshold and recomputes the trunk in its backward; the unpadded one does
-  not, so the 15.6 % is the padding *and* the recomputation together;
-* binder 200 (315 tokens, padded to 320): 130.0 / 131.9 s for one design, steady 90.7 / 94.1 % -- the longest length
-  tried, and it runs;
+* binder 60 (175 tokens, padded to 192): 103.3 s against 99.0 s unpadded -- 4.3 % for 9.7 % more tokens -- at the same
+  steady utilisation (99.3 % against 99.2 %); neither arm checkpoints, so this pair is the padding alone;
+* binder 100 (215 tokens, padded to 256): 124.5 s against 107.9 s unpadded, steady 99.5 % both. The padded arm crosses
+  the activation-checkpointing threshold and recomputes the trunk in its backward; the unpadded one does not, so the
+  15.4 % is the padding *and* the recomputation together;
+* binder 200 (315 tokens, padded to 320): 130.0 / 131.9 s for one design -- the longest length tried, and it runs
+  (measured before the `w-bc2k` kernel pass, so its wall is the older path's);
 * **the threshold has to see the padding.** `_NO_CHECKPOINT_RESIDUES` (`hallucination/targets.py`) used to be 320 and
   was compared with the *unpadded* length. One lane's un-checkpointed backward lives in the captured step's private
   graph pool, and that pool grows with the padded length: 192 and 215 fit on an 80 GB H100, 256 does not (38.3 GiB of
@@ -2717,6 +2717,17 @@ runs at the exact length and any other multiple is still selectable. What it cos
   nudged alike stay at 0.2 A. The spread is the prediction's own sensitivity at that sequence and length, not the
   padding's: padding is one more perturbation of the last digits, and the confidences the design loss is built from do
   not move (`$HOME/fj-bc2-flip.py`).
+
+**The validation stage is where the card goes idle.** With `--mpnn-weights` and `--validation-weights` the design loop
+holds **98.9-99.2 %** steady utilisation, and then the stage that redesigns the binder and refolds it on the held-out
+parameter sets runs 23-25 s at **25-27 %** -- not one of its 1-second bins reaches 50 %, so it does not even enter the
+command's steady window. The per-part split (`FOLDJET_DESIGN_TIMINGS=1` now reports `validate.*`) says it is the refolds
+and nothing else: of 24.9 s, `validate.refold` 24.7 s, `validate.redesign` 0.19 s, `validate.filters` 0.017 s,
+`validate.write` 0.002 s. The reason is that **the validation fold is eager**: it is one forward per held-out set per
+candidate (two with `Unbound_Binder_pLDDT`), at a shape the design step's capture does not serve, and nothing captures
+it. Capturing it -- one graph per (bound, unbound) shape, replayed per set and candidate -- is the open item; the
+ProteinMPNN redesign is not worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
+anyway (the MPNN family's kernels are Triton-only and are measured on 5090 / A5000).
 
 ## Generate enzymes (AlphaProtein Novo)
 

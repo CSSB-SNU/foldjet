@@ -346,6 +346,7 @@ def run_designs(
             if validate is not None and not trajectory.failures:
                 with phase("design.validate"):
                     validate(i, trajectory, owner, children[i])
+            t_validate = time.perf_counter()
             with phase("design.payload"):
                 row = _payload(
                     owner,
@@ -365,7 +366,11 @@ def run_designs(
                     ("restart", (t_restart - started) / len(wave)),
                     ("run", (t_run - t_restart) / len(wave)),
                     ("judge", t_judge - t_a),
-                    ("payload", t_payload - t_judge),
+                    # the validation stage is a whole second pass over a design
+                    # (redesign, refolds, filters), so it is its own row and not
+                    # part of writing the payload out
+                    ("validate", t_validate - t_judge),
+                    ("payload", t_payload - t_validate),
                     ("submit", t_end - t_payload),
                 ):
                     timings[key] = timings.get(key, 0.0) + value

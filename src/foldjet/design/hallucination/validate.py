@@ -35,12 +35,15 @@ from __future__ import annotations
 
 import csv
 import math
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+
+from foldjet.design.hallucination._nvtx import phase
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -506,7 +509,18 @@ class Validator:
         self.omit = omit
         self.unbound = any(f.name == "Unbound_Binder_pLDDT" for f in self.filters)
         self.rows: list[dict[str, Any]] = []
+        #: seconds spent in each part of the stage, summed over the designs validated:
+        #: ``redesign`` (ProteinMPNN), ``refold`` (the held-out AlphaFold passes),
+        #: ``filters`` (the metrics and the ranking) and ``write``. Nothing here is
+        #: captured as a CUDA graph, so this is where a campaign's idle time is.
+        self.seconds: dict[str, float] = {}
         self._target = ""
+
+    def _took(self, key: str, since: float) -> float:
+        """Add the time since ``since`` to ``key`` and return the new mark."""
+        now = time.perf_counter()
+        self.seconds[key] = self.seconds.get(key, 0.0) + (now - since)
+        return now
 
     def _judge(self, sequence: str, target_sequence: str) -> tuple[list[str], Prediction, int]:
         """Refold on each held-out set until a confidence check fails or none could pass; the ensemble.
@@ -520,21 +534,30 @@ class Validator:
         recycles = int(self.settings.get("validation_recycles", 3))
         ran: list[Prediction] = []
         for index in range(self.models):
-            folded = self.fold(target_sequence + sequence, False, index, recycles)
-            if self.unbound:
-                folded.binder_plddt_alone = self.fold(sequence, True, index, recycles).plddt
+            mark = time.perf_counter()
+            with phase("validate.refold"):
+                folded = self.fold(target_sequence + sequence, False, index, recycles)
+                if self.unbound:
+                    folded.binder_plddt_alone = self.fold(
+                        sequence, True, index, recycles
+                    ).plddt
+            mark = self._took("refold", mark)
             folded.target_len = len(target_sequence)
             ran.append(folded)
-            failed, _ = evaluate_filters(confidence, folded)
-            if failed:
-                return failed, ensemble(ran), len(ran)
-            if len(ran) < self.models and any(
-                evaluate_filters(
-                    [f for f in self.filters if f.higher == higher],
-                    ensemble(ran, count=self.models, higher=higher),
-                )[0]
-                for higher in (True, False)
-            ):
+            with phase("validate.filters"):
+                failed, _ = evaluate_filters(confidence, folded)
+                if failed:
+                    self._took("filters", mark)
+                    return failed, ensemble(ran), len(ran)
+                enough = len(ran) < self.models and any(
+                    evaluate_filters(
+                        [f for f in self.filters if f.higher == higher],
+                        ensemble(ran, count=self.models, higher=higher),
+                    )[0]
+                    for higher in (True, False)
+                )
+            self._took("filters", mark)
+            if enough:
                 break
         return [], ensemble(ran), len(ran)
 
@@ -560,18 +583,24 @@ class Validator:
             if settings.get("redesign_interface", False)
             else held_residues(positions, atom_mask, len(target_sequence))
         )
-        sequences = redesign(
-            self.mpnn, positions, atom_mask, target_sequence, binder_sequence, residue_index,
-            candidates=count, seed=seed, held=held, omit=self.omit,
-        )
+        mark = time.perf_counter()
+        with phase("validate.redesign"):
+            sequences = redesign(
+                self.mpnn, positions, atom_mask, target_sequence, binder_sequence, residue_index,
+                candidates=count, seed=seed, held=held, omit=self.omit,
+            )
+        mark = self._took("redesign", mark)
         accepted: list[Candidate] = []
         total = 0
         for number, sequence in enumerate(sequences, start=1):
             total = number
             failed, prediction, ran = self._judge(sequence, target_sequence)
-            more, values = evaluate_filters(self.filters, prediction)
-            failed = failed + [f for f in more if f not in failed]
-            values["i_pDAE"] = METRICS["i_pDAE"][0](prediction) or 0.0
+            mark = time.perf_counter()
+            with phase("validate.filters"):
+                more, values = evaluate_filters(self.filters, prediction)
+                failed = failed + [f for f in more if f not in failed]
+                values["i_pDAE"] = METRICS["i_pDAE"][0](prediction) or 0.0
+            mark = self._took("filters", mark)
             candidate = Candidate(number, sequence, failed, values, ran, prediction)
             self.rows.append({"design": f"{name}_candidate{number}", "sequence": sequence,
                               "outcome": "rejected" if failed else "passed",
@@ -581,7 +610,10 @@ class Validator:
                 if len(accepted) >= enough:
                     break
         kept = sorted(accepted, key=lambda c: -c.metrics.get("i_pDAE", -math.inf))[:keep]
-        self._write(name, kept, total)
+        mark = time.perf_counter()
+        with phase("validate.write"):
+            self._write(name, kept, total)
+        self._took("write", mark)
         return kept
 
     def _write(self, name: str, kept: Sequence[Candidate], total: int) -> None:

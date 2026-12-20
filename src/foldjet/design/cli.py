@@ -2115,6 +2115,10 @@ def _hallucinate_designs(
     report = writer.close()
     marks["closed"] = time.time()
     if get_config().design.hallucination.timings:
+        if validate_stage is not None:
+            timings.update(
+                {f"validate.{key}": value for key, value in validator.seconds.items()}
+            )
         click.echo(f"timings (s, summed over designs): {json.dumps(timings)}", err=True)
         from foldjet.design.hallucination import graph as graph_marks
 
