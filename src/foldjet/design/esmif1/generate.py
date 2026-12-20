@@ -10,6 +10,9 @@ right, each token drawn from ``softmax(logits / temperature)``, the positions gi
   generator) is not reproduced;
 * a complex samples the target chain only; the original also runs the decoder over the remaining chains' padding tokens and throws the
   result away (the target chain comes first, so nothing it computes there reaches the target);
+* a call is one enqueued unit: the encoder and the cross-attention cache are a second CUDA graph (``_Run.prologue``), the inputs go up and the
+  tokens come down through pinned ``non_blocking`` copies, and :meth:`Sampler.submit` returns before the card is done (``Pending.result`` builds the
+  designs): :meth:`Sampler.sample_stream` enqueues call ``k + 1`` before the designs of call ``k`` are built, so the card never waits for the host;
 * every encoder length is rounded up to the design bucket (64 rows): the padding is NaN rows, which the original's batch collation also
   uses, and is masked out of every key.
 
@@ -23,13 +26,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from foldjet.design.esmif1.core import Backbone, bucket_length, pack
 from foldjet.design.graphs import capture_step
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
     from foldjet_engine.modules.esm_if1 import ESMIF1
 
 from foldjet_engine.modules.esm_if1.alphabet import AMINO_ACIDS, CATH, INDEX, PAD, TOKENS, decode, encode
@@ -61,7 +65,23 @@ def half_linears(model: ESMIF1) -> ESMIF1:
 
 
 def _autocast(precision: str):
-    return torch.autocast("cuda", dtype=torch.bfloat16, enabled=precision == "bf16")
+    # cache_enabled=False: a cast made inside a graph capture would live in the graph's pool (the weights that matter are bf16 already)
+    return torch.autocast("cuda", dtype=torch.bfloat16, enabled=precision == "bf16", cache_enabled=False)
+
+
+def _upload(destination: torch.Tensor, host: torch.Tensor) -> None:
+    """Copy host to device without a stream synchronisation.
+
+    The source is pinned and the copy ``non_blocking``: a pageable ``copy_`` waits for the stream, which would serialise a call behind the replays of
+    the one before it.
+    """
+    if destination.is_cuda:
+        destination.copy_(host.pin_memory(), non_blocking=True)
+    else:
+        destination.copy_(host)
+
+
+_LETTERS = np.array([ord(t) if len(t) == 1 else 0 for t in TOKENS], dtype=np.uint8)
 
 
 def _round(length: int, multiple: int = BUCKET) -> int:
@@ -89,18 +109,31 @@ class _Run:
         self.fixed = torch.full((batch, cache), -1, dtype=torch.long, device=device)
         self.bias = torch.zeros(c.vocabulary, dtype=torch.float32, device=device)
         self.inverse_temperature = torch.ones((), dtype=torch.float32, device=device)
-        self.argmax = False
-        self.graph: torch.cuda.CUDAGraph | None = None
+        # the encoder's inputs (the prologue graph reads them) and the two graphs of a call: prologue = encoder + cross-attention cache, step = one position
+        self.coords = torch.zeros(batch, encoder, 3, 3, dtype=torch.float32, device=device)
+        self.confidence = torch.zeros(batch, encoder, dtype=torch.float32, device=device)
+        self.padding = torch.ones(batch, encoder, dtype=torch.bool, device=device)
+        self.graphs: list[torch.cuda.CUDAGraph] = []  # the step, one graph per BUCKET block of the cache (a step reads only the block it is in)
+        self.limit: int | None = None
+        self.prologue_graph: torch.cuda.CUDAGraph | None = None
+
+    def prologue(self) -> None:
+        """Write the encoder, cross-attention keys / values and mask into the step's static buffers and put the step's state back to the start."""
+        with _autocast(self.precision):
+            encoded = self.model.encoder(self.coords, self.padding, self.confidence)
+            k, v = self.model.decoder.cross_cache(encoded)
+        self.cross_k.copy_(k)
+        self.cross_v.copy_(v)
+        self.cross_mask.copy_((~self.padding)[:, None, None, :])
+        self.reset()
 
     def body(self) -> None:
         batch, rows = self.batch, self.rows
         with _autocast(self.precision):
-            logits = self.model.decoder.step(self.token, self.position, self.self_k, self.self_v, self.cross_k, self.cross_v, self.cross_mask)
+            logits = self.model.decoder.step(self.token, self.position, self.self_k, self.self_v, self.cross_k, self.cross_v, self.cross_mask, self.limit)
         logits = logits.float() + self.bias
         log_p = torch.log_softmax(logits, dim=-1)
-        scaled = logits * self.inverse_temperature
-        if not self.argmax:
-            scaled = scaled + self.noise.index_select(1, self.position.view(1)).reshape(batch, rows, -1)
+        scaled = logits * self.inverse_temperature + self.noise.index_select(1, self.position.view(1)).reshape(batch, rows, -1)  # argmax: zero noise
         chosen = scaled.argmax(-1)
         fixed = self.fixed.index_select(1, self.position.view(1))
         chosen = torch.where(fixed >= 0, fixed, chosen)
@@ -115,8 +148,14 @@ class _Run:
         self.position.zero_()
 
     def capture(self) -> None:
-        # one eager step on a side stream: cuBLAS / SDPA selection and workspaces are made outside the capture
-        self.graph, _ = capture_step(self.body, warmup=1, reset=self.reset)
+        # one eager call on a side stream: cuBLAS / SDPA selection and workspaces are made outside the capture (the inputs are loaded)
+        self.prologue_graph, _ = capture_step(self.prologue, warmup=1, reset=self.reset)
+        pool = torch.cuda.graph_pool_handle()
+        for block in range(self.cache // BUCKET):
+            self.limit = (block + 1) * BUCKET
+            graph, _ = capture_step(self.body, warmup=1, reset=self.reset, pool=pool)
+            self.graphs.append(graph)
+        self.limit = None
 
 
 class Sampler:
@@ -143,6 +182,78 @@ class Sampler:
             return self.model.encoder(coords, padding, confidence), padding
 
     @torch.inference_mode()
+    def submit(
+        self,
+        backbones: list[Backbone],
+        *,
+        num: int = 1,
+        temperature: float = 1.0,
+        seed: int = 0,
+        argmax: bool = False,
+        fixed: list[str | None] | None = None,
+        omit: str = "",
+        first: int = 0,
+    ) -> Pending:
+        """Enqueue a call (encoder, every decoding step, the read-back) and return at once.
+
+        :meth:`Pending.result` waits for it and builds the designs. Calls run in submission order on the card, so the host work of one (noise, uploads, building the designs of the one before)
+        happens while the card still replays the one before: submit call ``k + 1`` before asking for the result of call ``k``.
+        """
+        if temperature <= 0:
+            message = "temperature must be positive"
+            raise ValueError(message)
+        batch = len(backbones)
+        steps = max(b.target_length for b in backbones)
+        cache = _round(steps + 1)
+        fixed_host = torch.full((batch, cache), -1, dtype=torch.long)
+        for b, spec in enumerate(fixed or []):
+            if spec is None:
+                continue
+            if len(spec) != backbones[b].target_length:
+                message = f"fixed[{b}] has {len(spec)} positions, the target chain {backbones[b].target_length}"
+                raise ValueError(message)
+            fixed_host[b, : len(spec)] = torch.tensor([-1 if c == "-" else INDEX[c] for c in spec], dtype=torch.long)
+        bias_host = torch.zeros(self.model.config.vocabulary)
+        for letter in omit:
+            bias_host[INDEX[letter]] = float("-inf")
+        coords, confidence, padding = pack(backbones, "cpu")
+        run = self.run_for(batch, num, cache, coords.shape[1])
+        _upload(run.coords, coords)
+        _upload(run.confidence, confidence)
+        _upload(run.padding, padding)
+        _upload(run.fixed, fixed_host)
+        _upload(run.bias, bias_host)
+        run.inverse_temperature.fill_(1.0 / temperature)
+        if self.use_graph and run.prologue_graph is None:
+            run.capture()  # the first call of a shape: warm-up + capture of both graphs (the inputs above are what the warm-up runs on)
+        if self.use_graph:
+            run.prologue_graph.replay()
+        else:
+            run.prologue()
+        if argmax:
+            run.noise.zero_()
+        else:
+            indices = [first + j for _ in range(batch) for j in range(num)]  # sample index: ``first`` is the index of the call's first sample
+            for row, index in enumerate(indices):  # one private CUDA generator per sample: drawn on the card, no host read between calls
+                run.noise[row].uniform_(generator=seeding.sample_generator(seed, index, self.device, "draw"))
+            run.noise.clamp_(1e-12, 1 - 1e-7).log_().neg_().log_().neg_()
+        if self.use_graph:
+            for step in range(steps):
+                run.graphs[step // BUCKET].replay()
+        else:
+            for _ in range(steps):
+                run.body()
+        rows = batch * num
+        pinned = self.device.type == "cuda"
+        tokens = torch.empty(rows, steps, dtype=torch.long, pin_memory=pinned)
+        nll = torch.empty(rows, steps, dtype=torch.float32, pin_memory=pinned)
+        tokens.copy_(run.out_tokens[:, :steps], non_blocking=True)
+        nll.copy_(run.out_nll[:, :steps], non_blocking=True)
+        done = torch.cuda.Event() if pinned else None
+        if done is not None:
+            done.record()
+        return Pending(backbones, num, tokens, nll, done)
+
     def sample(
         self,
         backbones: list[Backbone],
@@ -153,61 +264,60 @@ class Sampler:
         argmax: bool = False,
         fixed: list[str | None] | None = None,
         omit: str = "",
+        first: int = 0,
     ) -> list[list[Design]]:
-        """``num`` sequences for each backbone. ``fixed[b]`` is a string of the target's length, ``-`` where the position is sampled and an
-        amino acid where it is kept (the original's ``partial_seq``). ``omit`` lists residue letters (or any alphabet token) never drawn."""
-        if temperature <= 0:
-            message = "temperature must be positive"
-            raise ValueError(message)
-        batch = len(backbones)
-        steps = max(b.target_length for b in backbones)
-        cache = _round(steps + 1)
-        encoder_out, padding = self.encode(backbones)
-        run = self.run_for(batch, num, cache, encoder_out.shape[1])
-        with _autocast(self.precision):
-            k, v = self.model.decoder.cross_cache(encoder_out)
-        run.cross_k.copy_(k)
-        run.cross_v.copy_(v)
-        run.cross_mask.copy_((~padding)[:, None, None, :])
-        run.argmax = argmax
-        run.inverse_temperature.fill_(1.0 / temperature)
-        run.bias.zero_()
-        for letter in omit:
-            run.bias[INDEX[letter]] = float("-inf")
-        run.fixed.fill_(-1)
-        for b, spec in enumerate(fixed or []):
-            if spec is None:
-                continue
-            if len(spec) != backbones[b].target_length:
-                message = f"fixed[{b}] has {len(spec)} positions, the target chain {backbones[b].target_length}"
-                raise ValueError(message)
-            tokens = torch.tensor([-1 if c == "-" else INDEX[c] for c in spec], dtype=torch.long)
-            run.fixed[b, : len(spec)] = tokens.to(self.device)
-        if not argmax:
-            indices = [j for _ in range(batch) for j in range(num)]
-            for row, index in enumerate(indices):  # one private CUDA generator per sample: drawn on the card, no host work between calls
-                run.noise[row].uniform_(generator=seeding.sample_generator(seed, index, self.device, "draw"))
-            run.noise.clamp_(1e-12, 1 - 1e-7).log_().neg_().log_().neg_()
-        run.reset()
-        if self.use_graph:
-            if run.graph is None:
-                run.capture()
-            for _ in range(steps):
-                run.graph.replay()
-        else:
-            for _ in range(steps):
-                run.body()
-        tokens = run.out_tokens[:, :steps].cpu().numpy().reshape(batch, num, steps)
-        nll = run.out_nll[:, :steps].cpu().numpy().reshape(batch, num, steps)
+        """Sample ``num`` sequences for each backbone.
+
+        ``fixed[b]`` is a string of the target's length, ``-`` where the position is sampled and an
+        amino acid where it is kept (the original's ``partial_seq``). ``omit`` lists residue letters (or any alphabet token) never drawn.
+        """
+        return self.submit(backbones, num=num, temperature=temperature, seed=seed, argmax=argmax, fixed=fixed, omit=omit, first=first).result()
+
+    def sample_stream(self, calls: Iterable[dict]) -> Iterator[list[list[Design]]]:
+        """Yield the results of ``calls`` (each the keyword arguments of :meth:`sample`, ``backbones`` included), in order.
+
+        Call ``k + 1`` is already enqueued while the designs of call ``k`` are built: the card does not wait for the host between calls.
+        """
+        pending: Pending | None = None
+        for call in calls:
+            following = self.submit(**call)
+            if pending is not None:
+                yield pending.result()
+            pending = following
+        if pending is not None:
+            yield pending.result()
+
+
+class Pending:
+    """A submitted call: the read-back is in flight; :meth:`result` waits for it and builds the designs (once)."""
+
+    def __init__(self, backbones: list[Backbone], num: int, tokens: torch.Tensor, nll: torch.Tensor, done: torch.cuda.Event | None) -> None:
+        self.backbones, self.num, self._tokens, self._nll, self._done = backbones, num, tokens, nll, done
+        self._results: list[list[Design]] | None = None
+
+    def result(self) -> list[list[Design]]:
+        if self._results is None:
+            if self._done is not None:
+                self._done.synchronize()
+            self._results = self._designs()
+            self._tokens = self._nll = None  # type: ignore[assignment]
+        return self._results
+
+    def _designs(self) -> list[list[Design]]:
+        num = self.num
+        tokens = self._tokens.numpy().reshape(len(self.backbones), num, -1)
+        nll = self._nll.numpy().reshape(len(self.backbones), num, -1)
+        letters = _LETTERS[tokens]
         results = []
-        for b, backbone in enumerate(backbones):
+        for b, backbone in enumerate(self.backbones):
             n = backbone.target_length
+            same = (tokens[b, :, :n] == np.array(encode(backbone.sequence))).sum(axis=1)
+            plain = bool(letters[b, :, :n].all())  # every token a one-letter residue: the sequences are read straight off the lookup table
             designs = []
             for r in range(num):
-                sequence = decode(tokens[b, r, :n])
+                sequence = letters[b, r, :n].tobytes().decode("ascii") if plain else decode(tokens[b, r, :n])
                 token_nll = nll[b, r, :n].astype(np.float32)
-                same = int((tokens[b, r, :n] == np.array(encode(backbone.sequence))).sum())
-                designs.append(Design(sequence, float(token_nll.mean()), same / n, token_nll))
+                designs.append(Design(sequence, float(token_nll.mean()), int(same[r]) / n, token_nll))
             results.append(designs)
         return results
 

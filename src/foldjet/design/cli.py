@@ -697,8 +697,23 @@ def _esmif1_options(function):  # noqa: ANN001, ANN202
                 type=click.Path(exists=True, dir_okay=False, path_type=Path),
                 help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its licence notice is shown on load).",
             ),
-            click.option("--chain", required=True, help="The chain to design / score; the other chains of the file are context."),
-            click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample."),
+            click.option(
+                "--chain",
+                "chains",
+                required=True,
+                multiple=True,
+                help="The chain to design / score; the other chains of the file are context. Repeat it to design several chains of the file in one run "
+                "(sampling only; the batches of all chains are pipelined on the card).",
+            ),
+            click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample (per chain)."),
+            click.option(
+                "--batch",
+                default=256,
+                show_default=True,
+                type=click.IntRange(min=1),
+                help="Samples of one chain per decoding batch: --num above it runs as several batches, each enqueued behind the one before "
+                "(a sample is a function of the seed and its index, whatever the batching).",
+            ),
             click.option("--temperature", default=1.0, show_default=True, type=click.FloatRange(min=0, min_open=True)),
             click.option(
                 "--sequence",
@@ -716,7 +731,18 @@ def _esmif1_options(function):  # noqa: ANN001, ANN202
 
 
 def _esmif1(
-    *, mode: str, structure: Path, checkpoint: Path, chain: str, num: int, temperature: float, sequences: tuple[str, ...], seed: int, precision: str, device: str
+    *,
+    mode: str,
+    structure: Path,
+    checkpoint: Path,
+    chains: tuple[str, ...],
+    num: int,
+    batch: int,
+    temperature: float,
+    sequences: tuple[str, ...],
+    seed: int,
+    precision: str,
+    device: str,
 ) -> int:
     """``mode``: ``sample``, ``score`` or ``auto`` (the old ``design esmif1``: score when --sequence is given)."""
     if mode == "score" and not sequences:
@@ -726,26 +752,53 @@ def _esmif1(
         message = "sample esmif1 designs sequences and takes no --sequence; to score given ones use: foldjet design score esmif1"
         raise click.UsageError(message)
     scoring = mode == "score" or (mode == "auto" and bool(sequences))
+    if scoring and len(chains) != 1:
+        message = "scoring takes exactly one --chain"
+        raise click.UsageError(message)
+
+    import threading
+
+    def _warm_file() -> None:  # the checkpoint is read into the page cache while torch / CUDA start up (the load then maps warm pages)
+        with checkpoint.open("rb") as handle:
+            buffer = bytearray(16 << 20)
+            while handle.readinto(buffer):
+                pass
+
+    threading.Thread(target=_warm_file, daemon=True).start()
 
     from foldjet.design import esmif1
 
     try:
         model = esmif1.load_model(checkpoint, device=device)
-        backbone = esmif1.backbone_of(esmif1.read_chains(structure), chain, structure.stem)
+        every = esmif1.read_chains(structure)
+        backbones = [esmif1.backbone_of(every, chain, structure.stem) for chain in chains]
         if scoring:
             rows = [
-                {"sequence": s, "ll_fullseq": r.ll_fullseq, "ll_withcoord": r.ll_withcoord}
-                for s, r in zip(sequences, esmif1.score(model, backbone, list(sequences), precision=precision), strict=True)
+                [
+                    {"sequence": s, "ll_fullseq": r.ll_fullseq, "ll_withcoord": r.ll_withcoord}
+                    for s, r in zip(sequences, esmif1.score(model, backbones[0], list(sequences), precision=precision), strict=True)
+                ]
             ]
         else:
             sampler = esmif1.Sampler(model, precision=precision)
-            designs = sampler.sample([backbone], num=num, temperature=temperature, seed=seed)[0]
-            rows = [
-                {"sequence": d.sequence, "negative_log_likelihood": d.negative_log_likelihood, "sequence_recovery": d.recovery} for d in designs
+            # every batch of every chain is one call, enqueued behind the one before while its designs are built; sample index = position in the chain's run
+            calls = [
+                {"backbones": [backbone], "num": min(batch, num - first), "first": first, "temperature": temperature, "seed": seed}
+                for backbone in backbones
+                for first in range(0, num, batch)
             ]
+            results = iter(sampler.sample_stream(calls))
+            rows = []
+            for _ in backbones:
+                designs = [d for _ in range(0, num, batch) for d in next(results)[0]]
+                rows.append(
+                    [{"sequence": d.sequence, "negative_log_likelihood": d.negative_log_likelihood, "sequence_recovery": d.recovery} for d in designs]
+                )
     except (ImportError, OSError, ValueError, RuntimeError, KeyError) as error:
         raise click.ClickException(str(error)) from error
-    click.echo(json.dumps({"model": "esm_if1_gvp4_t16_142M_UR50", "chain": chain, "residues": backbone.target_length, "results": rows}, indent=2))
+    chain_rows = [{"chain": c, "residues": b.target_length, "results": r} for c, b, r in zip(chains, backbones, rows, strict=True)]
+    document = {"model": "esm_if1_gvp4_t16_142M_UR50", **chain_rows[0]} if len(chains) == 1 else {"model": "esm_if1_gvp4_t16_142M_UR50", "chains": chain_rows}
+    click.echo(json.dumps(document, indent=2))
     return 0
 
 

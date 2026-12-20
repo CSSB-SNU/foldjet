@@ -61,12 +61,16 @@ def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", q
     if not quiet:  # MIT weights: the notice is printed, nothing has to be accepted (foldjet.design.terms)
         terms.require("esmif1", accepted=True, weights=Path(checkpoint).parent, once=True)
     torch.serialization.add_safe_globals([argparse.Namespace])
-    data = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
+    try:  # memory-mapped: the tensors are read straight out of the file by the copy to the card (no second host copy of 1.7 GB)
+        data = torch.load(str(checkpoint), map_location="cpu", weights_only=True, mmap=True)
+    except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
+        data = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
     config = ESMIF1Config.from_args(data["args"])
     state = {_rename(k): v for k, v in data["model"].items() if "version" not in k and not k.endswith("._float_tensor")}
-    model = ESMIF1(config)
+    with torch.device(device):  # built on the card: no random initialisation of 142M parameters on the host just to overwrite it
+        model = ESMIF1(config)
     model.load_state_dict(state, strict=True)
-    return model.to(device).eval().requires_grad_(False)
+    return model.eval().requires_grad_(False)
 
 
 @dataclass(frozen=True)
