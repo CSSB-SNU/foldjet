@@ -26,6 +26,20 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **BoltzDesign1** | Infer | PDL1 (`pdl1.yaml`), binder 100, 155 steps (30/75/45/5), 3 recycles, native Boltz-2 weights (`foldjet weights` cache `boltz2.miniworld.pt`) | 642 s wall for 1 design, n=1: the run crashed in the semi-greedy step after the 155 epochs (upstream Boltz-1 `boltzdesign.py`, `--run_ligandmpnn/--run_alphafold/--run_rosetta False`) | 112.1-113.5 s per design (design loop, 2 designs), 246.6 s command wall for 2, n=1 | not measured (n=1 each, different model: Boltz-1 vs Boltz-2) | 100.0 % (225 s) (n=1) | 91.9 % (n=1) | rc 0, 2 designs written; upstream util: steady 99.6 / whole 92.5; the 7-repeat job (FoldJet) and 3 x 2-repeat jobs (upstream) sat in the queue for 60 min with a start estimate of 8 h and were cancelled |
 | **ef2inv** | Infer | 5o45 chain A, binder 60, 150 steps, native `esmfold2-fast` (converted, 64-bin head), 1 replicate, eager | not measured | 78.8-88.7 s per design (2 designs), 178.5 s command wall for 2, n=1 | not measured | not measured (eager step; the smoke window never reaches 50 %) | 36.7 % (n=1) | rc 0, 2 designs written, no NaN loss; upstream = ESM cookbook `binder_design.py` on ESMFold2-Experimental-Fast (128-bin head), a different checkpoint from the registry's ESMFold2-Fast, so there is no like-for-like baseline; whole-step CUDA graph not wired (host-side features + ESM-C pair) |
 | **BindCraft** | Infer | PDL1 5o45 chain A, binder 100, N=2, seed 0 | not measured (no JAX BindCraft baseline run) | 50.8 s (49.4-51.4), n=5 | not measured | 99.3 % (39 s) (98.9-100.0) | 78.5 % (77.6-79.4) | |
+| **BindCraft2** | Infer | PDL1 `hPDL1.pdb` chain A, hotspots 54,56,66,115, binder 60 (175 tokens), 5 AlphaFold-Multimer parameter sets, N=2, seed 0, `--length-bucket 0` (exact length) | not measured in this pass (no JAX `bindcraft design` arm was run at this binder length; the `w-bc2` branch's own pair at binder 100 was 195.4 s upstream vs 125.9 s FoldJet, logs `~/fj-w-bc2-logs/bc2_b_{new,up}_9615*.log`) | 99.0 s (98.1-102.3), n=5 | not measured | **99.2 %** (73-75 s) (98.9-99.6) | 75.5 % (73.0-77.8) | job 96460, merged tree `35c8d36` (the AF2FlatBank and packed Rot3Array/Vec3Array of `w-bc2k` included). Before that merge the same arm was 117.3 s at 87.7 % steady (job 96333) |
+| **BindCraft2** | Infer | same, `--length-bucket 64` (175 -> 192 tokens, the default) | same | 103.3 s (100.9-105.8), n=5 | **0.96x** vs the unpadded run (4.3 % slower for 9.7 % more tokens) | **99.3 %** (76-79 s) (99.1-99.6) | 77.0 % (74.1-77.7) | job 96461; both arms run without activation checkpointing (192 and 175 are both under the 224 threshold), so this pair is the cost of the padding alone. The padding is masked, but the designs' losses and sequences are the run's own, not the unpadded run's (a different reduction order is a different number). Before the merge: 119.9 s at 88.2 % (job 96332) |
+| **BindCraft2** | Infer | same target, binder 100 (215 tokens), `--length-bucket 0` | not measured here (see the row above) | 107.9 s (106.3-109.4), n=5 | - | **99.5 %** (84-85 s) (99.2-99.7) | 79.1 % (78.8-80.5) | job 96462; 215 padded residues -> activation checkpointing off. Before the merge: 126.0 s at 88.2 % (job 96353) |
+| **BindCraft2** | Infer | same, binder 100, `--length-bucket 64` (215 -> 256 tokens) | same | 124.5 s (123.1-125.4), n=5 | **0.87x** vs the unpadded run | **99.5 %** (100-104 s) (99.0-99.8) | 82.9 % (82.0-83.7) | job 96463; 256 padded residues cross the 224 threshold, so this arm recomputes the trunk in the backward (activation checkpointing on) and fits in 80 GB. The 15.4 % of extra wall buys 19 % more tokens per step. Before the threshold was made to look at the *padded* size this setting ended in `torch.OutOfMemoryError` (38.3 GiB of capture pools; jobs 96297, 96318); before the merge it was 145.6 s at 90.4 % (job 96378) |
+| **BindCraft2** | Infer | same, binder 200 (315 -> 320 tokens), `--length-bucket 64`, N=1 | not measured | 121.3 s (120.3-135.3), n=5 | - | **99.5 %** (96-101 s) (95.9-99.6; `window.py` 99.90-99.93) | 80.9 % (73.2-81.5) | job 96573, merged tree; the longest length tried. Under the old rule (threshold 320 on the *unpadded* length) 315 residues ran without checkpointing and could not fit. Before the merge: 130.0 / 131.9 s (job 96379) |
+| **BindCraft2** | Infer + validation | same target, binder 60, `--length-bucket 64`, 3 design parameter sets + 2 held-out for the validation stage (`--mpnn-weights` BindCraft2's `v_48_020`, `--validation-weights` models 4 and 5), `validation_recycles` 3, **N=1** | not measured | 73.9 s (71.9-76.3), n=5: design loop 38.9 s, validation stage **4.60 s** (4.45-4.62) | - | whole command **98.8 %** (43-44 s) (97.4-99.5; `window.py` 99.31-99.64); **the validation stage's own window 97.4 %** (96.1-99.0, `steady10` 99.5-99.8) | 61.1 % (58.7-62.2) | job 96622. The refolds are CUDA graphs now (`targets.ValidationFold`): one per shape, replayed per held-out set and candidate, the set drawn by the same flat-bank copy as the design step's. Per-part: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `validate.filters` 0.021 s, `validate.write` 0.002 s. The two captures (6.5-8.1 s, `validate.fold.capture`) are taken at setup beside the weight loading, so they are outside the window. Eagerly the same stage was 24.9 s at 24.9-27.4 % (jobs 96533, 96541) |
+| **BindCraft2** | Infer + validation | same, **N=2** | not measured | 117.5 s (115.3-118.6), n=5: validation stage 8.87 s for the two designs (4.32-4.45 s each) | - | whole command **99.2 %** (85-88 s) (98.9-99.4; `window.py` 99.19-99.66); **the second design's validation window 98.7 %** (93.6-99.6) | 75.5 % (74.1-76.4) | job 96623; the captures are shared by both designs, so the per-design stage cost is the replay cost alone |
+| **AlphaProtein Novo** | Infer | `foldjet design generate apnovo`, random-initialised parameters (no real weights), 1000 steps, K = 8, B = 1, L = 128 / 512 | upstream JAX warm per design (jit scan, bf16, as-shipped padding to L = 512 / K = 128): L = 128 3.565 s, L = 512 5.776 s (7 warm runs, spread < 0.1 %); first call (jit + run) 73-90 s | command wall 12.2 s (11.7-13.8) at L = 128 and 13.3 s (13.2-13.5) at L = 512, n=5 each; warm 3.301 s / 4.613 s per design (head-major attention operands) | **1.08x / 1.25x** warm per design (6-7x on the command incl. upstream's jit) | 100 % (3-5 s) | 24-29 % / 34-36 % | jobs 96139, 96154; util of the FoldJet arm (`window.py`); upstream util not measured (a private JAX env, timed for the run time only); parameters random: speed does not depend on values |
+| **AlphaProtein Novo** | Infer | same, batched designs: B = 8 / 16 at L = 128, B = 8 at L = 512 | same upstream rows | command wall 14.1 s (13.7-14.3) / 16.0 s (15.9-16.9) / 25.6 s (25.2-26.2), n=5 each; warm per design 0.660 / 0.472 / 2.119 s | **5.4x / 7.6x / 2.7x** warm per design | 100 % (5-17 s) | 38 / 45-49 / 66-68 % | jobs 96139, 96154; the padding of upstream is 512 whatever the design length, FoldJet pads to a multiple of 64 |
+| **ESM3-open** | Infer (sequence from structure) | 1utn chain A (223 res), N=32, 20 steps, release defaults, batch 16 | 6.01 s (5.92-6.03), n=5, `batch_generate` 16, in-process generate | 2.59 s (2.58-2.62), n=5, in-process incl. graph capture | **2.32x** | 99.8 % (2.2 s) (98.6-99.9) | 21.9 % (21.0-24.5) | whole-command wall 11.8 s vs 12.3 s (1.04x: ~6 s weight load + imports are in both); details in the ESM3 section |
+| **ESM3-open** | Infer (sequence from structure) | same, batch 1 (sequential `generate`) | 21.90 s (21.10-22.21), n=5 | 5.14 s (5.14-5.15), n=5 | **4.26x** | 99.3 % (5.0 s) (99.0-99.5) | 37.1 % (36.8-37.6) | whole-command wall 13.8 s vs 29.1 s (2.1x) |
+| **ESM3-open** | Infer (structure from sequence) | same chain's sequence, N=32, 20 steps, batch 16, + structure decoder | 6.16 s (6.06-6.50), n=5 | 2.45 s (2.43-2.61), n=5 | **2.51x** | 99.9 % (1.6 s) (99.8-100.0) | 21.0 % (18.2-22.3) | whole-command wall 11.5 s vs 13.8 s (1.20x) |
+| **ESM3-open** | Infer (structure from sequence) | same, batch 1 | 21.35 s (21.13-22.33), n=5 | 5.02 s (5.01-5.03), n=5 | **4.25x** | 99.2 % (4.4 s) (99.2-99.4) | 34.8 % (34.5-35.1) | whole-command wall 13.8 s vs 28.6 s (2.1x) |
+| **ESM3-open** | Train | | not measured | not measured | not measured | not measured | not measured | no training code in the open release; none written |
 | **ProteinMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | MPNN runs on RTX 5090 / A5000 only; no such run in this pass, old numbers had no log |
 | **LigandMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | same |
 
@@ -64,8 +78,87 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | PXDesign Train, 78 real shards | `$HOME/fj-w-weights-logs/fjw_pxt_93548.log` | `pxt_93548/`, shards `pxshards/` (build log `fjw_pxb_93532.log`) |
 | Weight-format checks (PXDesign / BoltzGen checkpoints) | `fjw_keys_93541.log`, `fjw_keys2_93551.log`, `fjw_shapes_93578.log` | |
 | FOLDJET_* env switches on H100 | `fjf2_i2_93461.log` | |
+| BindCraft2 `--length-bucket` 0 vs 64, merged tree `35c8d36` (2026-12-21, branch `int-newmodels`) | binder 60: `$HOME/fj-int-bench/bc2k_b0_L60_96460.log`, `bc2k_b64_L60_96461.log`; binder 100: `bc2k_b0_L100_96462.log`, `bc2k_b64_L100_96463.log` | `$HOME/fj-int-bench/bench_b*_*/` |
+| BindCraft2 validation stage with the refolds captured, and binder 200 on the merged tree (2026-12-21) | `$HOME/fj-int-bench/bc2p_val_n1_96622.log`, `bc2p_val_n2_96623.log`, `bc2g_b64_L200_96573.log`; the per-stage windows `bc2p_valutil_96661.log`; the eager stage it replaces `bc2k_val_L60_96533.log`, `bc2k_val2_L60_96541.log` (windows `bc2k_valutil_96537.log`, `bc2k_valutil2_96550.log`), and the first captured version, before the captures were moved to setup, `bc2g_val_n1_96571.log`, `bc2g_val_n2_96572.log` (windows `bc2g_valutil_96614.log`) | `$HOME/fj-int-bench/val_b64_*/` |
+| The same four arms before the `w-bc2k` merge, and binder 200 (2026-12-20) | `bc2_b0_L60_96333.log`, `bc2_b64_L60_96332.log`, `bc2n_b0_L100_96353.log`, `bc2n_b64_L100b_96378.log`, `bc2n_b64_L200_96379.log`; the out-of-memory runs before the checkpointing threshold was fixed: `bc2_b64_96297.log`, `bc2_b64_w3_96318.log` | `$HOME/fj-int-bench/bench_b*_*/` |
+| BindCraft2: is the padded run's coordinate move the padding's? | `$HOME/fj-int-bench/bc2_flip_96316.log` (`$HOME/fj-bc2-flip.py`) | |
 
 Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`); job scripts `*.sbatch` next to the logs.
+
+## ESM3-open Infer (2026-12-20, H100 node02, branch `w-esm3`; logs `$HOME/esm3-work/logs/esm3_bench_{95783,95812,95836,95837}.log`, per-run logs `$HOME/esm3-work/bench_*`)
+
+Three arms per mode, 7 repeats each, cold and 2nd dropped, n=5 warm: upstream sequential `generate` (batch 1), upstream
+`batch_generate` (batch 16), FoldJet (batch 16 and batch 1, same designs/steps/release-default sampler). Every repeat is a new
+process. "In-process" is the time of the generate call itself (upstream `generate` print; FoldJet `esm3: ... in X s`, which
+includes its graph capture), "wall" is the whole command (process start to end, 6 s of it weight load in both). Steady util =
+`tools/design_measure/window.py` `wsteady` (window of >= 5 consecutive >= 90 % samples, its length in brackets); the upstream
+steady numbers are the older `util.py` 1 s-bin metric, because no window of 5 consecutive 90 % samples exists in its runs.
+
+| mode, N=32 | arm | in-process (s) | wall (s) | steady util (%) | whole util (%) |
+|---|---|---:|---:|---:|---:|
+| sequence from structure | upstream `generate` | 21.90 (21.10-22.21) | 29.1 (27.8-30.5) | 48.1 (46.8-49.5) | 33.5 (32.2-35.5) |
+| | upstream `batch_generate` 16 | 6.01 (5.92-6.03) | 12.3 (12.1-12.5) | 55.3 (53.8-57.0) | 25.7 (25.1-26.3) |
+| | FoldJet batch 1 | 5.14 (5.14-5.15) | 13.8 (13.8-13.9) | 99.3 (99.0-99.5), 5.0 s | 37.1 (36.8-37.6) |
+| | FoldJet batch 16 | 2.59 (2.58-2.62) | 11.8 (10.9-12.3) | 99.8 (98.6-99.9), 2.2 s | 21.9 (21.0-24.5) |
+| structure from sequence | upstream `generate` | 21.35 (21.13-22.33) | 28.6 (28.0-30.1) | 50.0 (0-50.5) | 33.0 (32.0-34.3) |
+| | upstream `batch_generate` 16 | 6.16 (6.06-6.50) | 13.8 (13.2-16.0) | 49.4 (45.5-52.9) | 22.0 (18.3-22.3) |
+| | FoldJet batch 1 | 5.02 (5.01-5.03) | 13.8 (13.8-13.9) | 99.2 (99.2-99.4), 4.4 s | 34.8 (34.5-35.1) |
+| | FoldJet batch 16 | 2.45 (2.43-2.61) | 11.5 (10.7-12.8) | 99.9 (99.8-100.0), 1.6 s | 21.0 (18.2-22.3) |
+
+Equal-batch speedups (in-process): 16 vs 16 **2.32x** (sequence) / **2.51x** (structure); 1 vs 1 **4.26x** / **4.25x**. Wall: the
+~6 s weight load plus imports are common to both sides, so the whole-command ratio is 1.04x / 1.20x at batch 16 and 2.1x / 2.1x
+at batch 1; with N=32 the steady windows are only 1.6-5 s long and whole util is low because load and imports are 50 % of the
+command. A longer run (larger N) would raise whole util; not measured. Caveats: the in-process FoldJet time includes the
+graph capture (cold in every process); the upstream steady figure is not the window metric; upstream runs bf16 with its own
+sampler and RNG, so the designs are not the same samples (the check of the logits and of greedy decoding is in DESIGN.md).
+
+Defect found while measuring (fixed before the rows above): the first FoldJet version took 16.3 s for the same sequence run
+(batch 16) because `torch.cdist`'s direct kernel was 87 % of the step (88 ms per call, 4 calls per step); three coordinate-wise
+differences give the same direct distances.
+
+### More modes and larger N (same method; logs `$HOME/esm3-work/logs/esm3_bench_{95964,95995,95996,96005,...}.log`)
+
+Same designs/steps as above (1utn chain A, N=32, 20 steps for the prompt modes; `free` = length 150, sequence then structure; `func` = function
+annotation of the chain's sequence, 8 steps, plus the function decoder). n=5 warm medians. FoldJet steady = `wsteady`; upstream steady = `util.py`.
+
+| mode, N=32 | arm | in-process (s) | wall (s) | steady util (%) | whole util (%) |
+|---|---|---:|---:|---:|---:|
+| free generation | upstream `generate` | 38.33 (36.40-39.79) | 45.2 | 49.3 | 39.2 |
+| | upstream `batch_generate` 16 | 7.52 (7.47-8.19) | 14.6 | 54.3 | 27.7 |
+| | FoldJet batch 1 | 8.85 (8.65-9.12) | 17.6 | 98.4, 8.2 s | 47.2 |
+| | FoldJet batch 16 | 3.34 (3.32-3.64) | 12.2 | 98.1, 2.8 s | 25.5 |
+| SS8 prompt | upstream `generate` | 18.57 | 24.9 | 50.5 | 34.8 |
+| | upstream `batch_generate` 16 | 3.87 | 10.2 | 47.6 | 19.0 |
+| | FoldJet batch 1 | 4.43 | 9.7 | 99.2 | 43.2 |
+| | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.8 |
+| SASA prompt | upstream `generate` | 18.41 | 24.7 | 51.4 | 35.6 |
+| | upstream `batch_generate` 16 | 3.90 | 10.0 | 48.1 | 19.6 |
+| | FoldJet batch 1 | 4.44 | 9.8 | 99.25 | 42.6 |
+| | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.5 |
+| function annotation | upstream `generate` | 19.90 | 25.9 (25.8-26.6) | 51.1 (50.5-51.6) | 36.8 (35.8-37.2) |
+| | upstream `batch_generate` 16 | 6.12 | 12.2 (12.1-12.3) | 48.1 (46.7-50.5) | 24.3 (23.8-24.6) |
+| | FoldJet batch 1 | 6.30 (6.07-7.37) | 11.9 | 90.8 (79.8-95.7); wsteady **99.0** (81.9-99.4), 5.2 s | 46.7 |
+| | FoldJet batch 16 | 3.56 (3.56-3.80) | 9.3 | 92.1 (85.4-95.7); wsteady **99.2** (98.3-99.8), 2.8 s | 33.5 |
+
+N=128 (batch 16, in-process, n=5 median): sequence FoldJet 9.58 s vs upstream 19.55 s (**2.04x**), steady 99.7 % (9.4 s window) vs 61.7 %,
+whole 52.3 % vs 45.0 %, wall 18.5 vs 26.5 s; structure FoldJet 8.52 s vs 20.22 s (**2.37x**), steady 99.4 % (8.0 s) vs 56.3 %, whole 47.0 % vs
+39.9 %, wall 17.8 vs 28.8 s. Larger N raises whole util as expected (21 -> 47-52 %), but whole stays below 98 % because ~9 s of the command is
+process start, weight load and the CUDA-graph capture.
+
+Function annotation (job 96031, after the fix below; the earlier 4.01 s / 80.6 % and 6.43 s / 88.1 % rows are replaced): speedup at
+equal batch 1.72x (16 vs 16) and 3.16x (1 vs 1), wsteady 99.2 % / 99.0 %. What was idle: (1) the decoder was copied to the card and
+warmed after generation (0.3-1.5 s of idle at the hand-over); it is now read, copied (bf16 as stored, widened on the card; the unused TF-IDF
+head, a third of the checkpoint, is neither built nor copied), and run once on a full chunk from a thread on a side stream right after the
+first graph capture, under a lock that keeps later captures away from it, so it is ready before the last step; (2) the decode no longer
+waits on the host per chunk: the thresholded masks of 8192 rows are collected on the card and read with one `nonzero` per head. The
+logits head stays fp32 (the release runs it in bf16; no accuracy trade was needed). The merge of the hits into runs and the label
+lookup remain on the host after the last kernel (outside the steady window).
+
+Multi-chain complex (`--structure complex_1utn_AB.pdb --chain A,B --generate sequence`, 447 rows with the break, N=32, job 96032, FoldJet only,
+no upstream arm): batch 16 6.55 s (6.55-7.41) in-process, wall 16.0 s, wsteady 99.7 % (6.0 s window), whole 40.1 %; batch 1 8.70 s (8.39-8.71),
+wall 17.8 s, wsteady 99.6 % (8.4 s), whole 48.1 %. Chain-B placement (structure track) is not solved: for this synthetic complex (chain A plus a
+copy shifted 40 A) the greedy structure decode matches the release on chain A (CA RMSD 0.54 A) but not on the full complex (4.56 A, FoldJet pTM
+0.52); the encoder tokens and the break token are identical, the greedy sequence is 96.6 % identical. Not investigated further.
 
 ## Where the GPU idles (2026-12-18, H100, `tools/design_measure/stepsutil.py`; logs `$HOME/fj-w-util-logs/`)
 
@@ -390,3 +483,25 @@ Why the gap does not close: with both models resident and warm the card still id
 | 3 lanes, lane 0 samples only | 51.4 / 50.1 / 49.8 | 73.8 / 80.1 / 80.6 | 47.7-49.0 | 24018 |
 
 More lanes only lengthen the wall (the sampler and the host stretches of the extra lanes contend); a sampler-only lane 0 is inside the spread. Nothing kept. The in-process hand-off of the design/IF/fold stages (no files, no per-stage Lightning trainer) was not built: the stages' inputs are featurised from the written cif/npz (coordinates rounded by the cif text), so a byte-identical bypass has to reproduce that parse and the loader/collate path.
+
+## ESM-IF1 sampling (2026-12-20, H100, 4UV3 chain A = 248 residues, T = 1, reference script outside the repository (upstream needs biotite for its structure loader); logs `$HOME/esmif1-logs/bench-*.out`)
+
+Upstream `GVPTransformerModel.sample`, one sequence per call (fp32, incremental decoding, no CUDA graph; it cannot batch draws), against the
+port (`Sampler.sample`, encoder + noise + graph replays + read-back in the timed call, CUDA-graph step). Cold and 2nd repeat dropped, median of
+the rest (spread = min-max); steady = `window.py` over the repeats, whole = the whole command incl. imports, weight load and graph capture.
+
+| N sequences | arm | time (s) | spread (s) | repeats kept | speed-up | steady util (%) | whole (%) |
+|---|---|---|---|---|---|---|---|
+| 4 | upstream | 3.563 | 3.553-3.579 | 4 | 1 | 0 (no busy window) | 24.6 |
+| 4 | port fp32 | 0.318 | 0.317-0.318 | 6 | 11.2x | 98.4 | 38.8 |
+| 4 | port bf16 | 0.230 | 0.230-0.231 | 10 | 15.5x | 98.9 | 33.3 |
+| 64 | port fp32 | 0.627 | 0.626-0.627 | 10 | 91x (1) | 99.1 | 64.4 |
+| 64 | port bf16 | 0.263 | 0.262-0.263 | 18 | 217x (1) | 98.0 | 52.4 |
+| 256 | port fp32 | 1.200 | 1.199-1.200 | 10 | 190x (1) | 100.0 | 77.9 |
+| 256 | port bf16 | 0.352 | 0.352-0.352 | 18 | 648x (1) | **97.1** | 61.0 |
+
+(1) upstream measured at N = 4 only (0.891 s per sequence); N = 64 / 256 are 0.891 s x N, linear because upstream decodes one sequence per call.
+Steady util >= 98 % holds in 6 of 7 rows; bf16 at N = 256 (0.35 s per call) is 97.1 %: the host work between calls (255 per-sample generator
+launches, the encoder's launches) is a visible share of a 0.35 s call. Peak GPU memory 0.8-2.9 GB. Whole util is low because the command is
+7-20 s, mostly imports, the 1.7 GB checkpoint load and capture. Not measured: A100, 5090, B200; a fused / custom-kernel decoder (the step is
+~400 small kernels, launch-bound inside the graph); multi-backbone batches; the encoder inside a graph.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import json
 
 import numpy as np
@@ -13,6 +14,14 @@ from test_bindcraft import DEFAULT_4STAGE, make_loop
 from foldjet.design import bindcraft as bc
 from foldjet.utils import seed as seeding
 from foldjet.design.hallucination import designs
+
+#: ``foldjet.design.af2`` imports openfold's config, which imports ``ml_collections``:
+#: a dependency of the AlphaFold environment, not of FoldJet. The one test below that
+#: reaches into the AF2 package skips where it is absent, rather than failing the file.
+needs_af2 = pytest.mark.skipif(
+    importlib.util.find_spec("ml_collections") is None,
+    reason="foldjet.design.af2 needs ml_collections (the AlphaFold environment)",
+)
 
 SMALL = {
     **DEFAULT_4STAGE,
@@ -154,6 +163,7 @@ def test_ef2inv_names_what_it_needs_on_the_command_line():
     assert "--weights" in result.output and "--ccd" in result.output
 
 
+@needs_af2
 def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
     from foldjet.design.af2 import model as af2
     from foldjet.design.af2._openfold.model import primitives

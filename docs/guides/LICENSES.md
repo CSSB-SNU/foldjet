@@ -37,6 +37,14 @@ read its terms before using it. In particular:
   by non-commercial organisations only, no sharing of the parameters. Predictions made with them follow the
   [output terms of use](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) (for example, not for training
   similar structure predictors). `foldjet weights download af3` prints this notice; FoldJet accepts no terms on your behalf.
+- **ESM3-open (`esm3-sm-open-v1`)**: you download it yourself from [Hugging Face](https://huggingface.co/biohub/esm3-sm-open-v1);
+  FoldJet does not ship or redistribute it. Two licence histories were found. The repository was gated under the *Cambrian
+  Non-Commercial License Agreement* (non-commercial use by users at non-commercial organisations only; outputs not offered as a
+  service; "Built with ESM" attribution) in revisions up to at least January 2025; its current model card says MIT, the repository
+  is ungated and the upstream code repository is MIT. **You must check which applies to the copy you hold**; if it carries the
+  non-commercial terms, use it for non-commercial purposes at a non-commercial organisation only. The licensor's
+  [acceptable use policy](https://biohub.org/acceptable-use-policy/) applies either way. `foldjet design generate esm3` prints this notice
+  on every run and runs only with `--accept-terms`; FoldJet accepts no terms on your behalf.
 - **Protenix2**: not a public download; you import weights you are entitled to use.
 - **ESMFold2 / ESMFold2-Fast / ESM-C 6B, Chai-1, Boltz-2, OpenDDE, OpenFold3, RF3, IntelliFold2, Protenix1**: the terms on the
   release pages linked from WEIGHTS.md (Hugging Face model cards, GitHub repositories). Some are gated and need you to accept

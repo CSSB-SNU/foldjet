@@ -38,11 +38,16 @@ RANDOMSTATE_FILES = {
 }
 
 
+# Calls of the owner module's own helpers: routed, whatever they are called (``seeding.default_rng(seed)``
+# hands a release's own seed value to numpy through ``foldjet.utils.seed``, which is the point of the rule).
+ROUTED = re.compile(r"\bseeding\.\w+\(")
+
+
 def _hits(path: Path) -> list[str]:
     out = []
     rel = path.relative_to(SRC).as_posix()
     for number, line in enumerate(path.read_text().splitlines(), 1):
-        code = line.split("#", 1)[0]
+        code = ROUTED.sub("routed_(", line.split("#", 1)[0])
         if '"""' in code or not FORBIDDEN.search(code):
             continue
         if rel in RANDOMSTATE_FILES and not FORBIDDEN.search(LEGACY_RANDOMSTATE.sub("RS_(", code)):

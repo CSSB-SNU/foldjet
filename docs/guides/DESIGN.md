@@ -2639,6 +2639,324 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
+## What every design model shares
+
+One shape for all of them, so a reader of one model's code has read the others' (the models added in this round --
+AlphaProtein Novo, ESM3-open, ESM-IF1, BindCraft2 -- were all unified onto it):
+
+* **Command line.** The verb is the capability and the first word after it is the model:
+  `design generate pxdesign|boltzgen|rfd4|apnovo|esm3`, `design hallucinate bindcraft|bindcraft2|boltzdesign1|ef2inv`,
+  `design score|sample proteinmpnn-or-ligandmpnn-checkpoint|esmif1`. A model with its own option set is reached through the
+  verb and keeps its own `--help` (`foldjet design generate esm3 --help`). The older top-level spellings (`design esm3`,
+  `design esmif1`) still work and are hidden from `--help`.
+* **Weights terms.** One registry and one gate, `foldjet.design.terms`: the notice of each model's weights is printed on
+  every run that loads them, and a model whose weights restrict their use (AlphaProtein Novo; ESM3, whose two licence
+  histories are both shown) refuses to start without `--accept-terms` on that very command line. No environment variable,
+  file or remembered answer ever accepts, and no weights are shipped, downloaded or copied. ESM-IF1's weights are MIT:
+  the notice is printed, nothing has to be accepted. The AlphaFold-Multimer parameters BindCraft / BindCraft2 load are
+  CC BY-NC-SA 4.0 (non-commercial): their notice is printed once per process when a parameter file is read
+  (`foldjet.design.af2.model.load_params`); promoting it to a flag is one `accept_required=True` in the registry row.
+  The older flags (`--accept-apn-terms`, `--i-have-read-the-esm3-terms`) are aliases of `--accept-terms`.
+* **Structures.** Reading is `foldjet.design.structure.read_atoms` / `foldjet.structure.read_structure_file`, writing is
+  `foldjet.structure.write_pdb` / `pdb_bytes` / `write_cif` / `cif_bytes` over an `AtomTable` built by the one shared
+  helper `foldjet.structure.build_atom_table` (coordinates plus chain, residue, atom, element, B-factor, HETATM).
+  It lives in `foldjet.structure.table` and is numpy-only, so the hallucination writer process -- which is forked before
+  CUDA exists and must not import torch -- uses it too (`hallucination/designs.py`, also reached from
+  `hallucination/validate.py`). No model formats its own records; no biotite, gemmi or atomworks anywhere.
+* **CUDA graphs.** Every capture goes through `foldjet.design.graphs.capture_step` (warm-up on a side stream, then
+  `foldjet.models.execution.capture_graph`); no model touches `torch.cuda.CUDAGraph` itself. Its keyword arguments cover
+  what a loop with several graphs needs: `stream` (capture on the stream the model already owns), `prepare` / `warm`
+  (what must be created on that stream before the warm-ups, and a warm-up that is not `body`), `around` (the engine's
+  `mutable_weights` for a run that swaps parameter sets), `reset` and `pool`. BindCraft / BindCraft2's `CapturedStep`
+  and `CapturedPredict` go through it as the other models' single captures do.
+* **Seeds.** Only `foldjet.utils.seed`: `derive`, `sample_generator` (a `stream` may be several keys, e.g. ESM3's
+  `("esm3", track)`), `numpy_rng`, and `default_rng` where a release's own seed value has to be kept (AlphaProtein Novo's
+  linker resampling, which its featuriser parity is measured against).
+* **Package layout.** Per model: weights/checkpoint reading, features / io, the model glue to `foldjet_engine`, the
+  sampler or generator, the runner the CLI calls, and constants.
+
+**What the shared writers changed in the bytes** (the values are the same; checked record by record against the
+records these models wrote before, `tests/design/test_apnovo.py`, `tests/design/test_esm3.py`):
+
+* every line is padded to the 80 columns of the PDB format (the models' own writers stopped after the element column);
+* AlphaProtein Novo: an atom name of 1-3 characters with a one-character element now starts in column 14, as the format
+  says (` CA `), instead of column 13 (`CA  `). ESM3 already wrote it in column 14;
+* ESM3: no `TER` records (there was one between chains and one before `END`); chains are told apart by their chain id,
+  which is what every reader here uses;
+* ESM3 mmCIF: the two header lines `#` and `_entry.id <name>` are gone (the shared writer opens with `data_<name>`); the
+  `atom_site` loop and every row are byte-identical, B-factor = pLDDT x 100 included;
+* `HETATM` for a fixed ligand, the B-factor convention and the final `END` are unchanged;
+* BindCraft / BindCraft2 (`hallucination/designs.py`): the same two differences as AlphaProtein Novo -- the atom name
+  moves from column 13 to column 14 and the line is padded to 80 columns. All 60 records of the check case are otherwise
+  byte-identical, and the `.npz`, `summary.csv` and `summary.json` the same writer produces are untouched.
+
+**The BindCraft2 length bucket.** `--length-bucket` defaults to 64, the design bucket of every other model here; `0`
+runs at the exact length and any other multiple is still selectable. What it costs and what it does not (H100, PD-L1,
+5 parameter sets, 2 designs, 5 warm repeats; `docs/design_benchmark_results.md` has the rows and the job numbers):
+
+* binder 60 (175 tokens, padded to 192): 103.3 s against 99.0 s unpadded -- 4.3 % for 9.7 % more tokens -- at the same
+  steady utilisation (99.3 % against 99.2 %); neither arm checkpoints, so this pair is the padding alone;
+* binder 100 (215 tokens, padded to 256): 124.5 s against 107.9 s unpadded, steady 99.5 % both. The padded arm crosses
+  the activation-checkpointing threshold and recomputes the trunk in its backward; the unpadded one does not, so the
+  15.4 % is the padding *and* the recomputation together;
+* binder 200 (315 tokens, padded to 320): 130.0 / 131.9 s for one design -- the longest length tried, and it runs
+  (measured before the `w-bc2k` kernel pass, so its wall is the older path's);
+* **the threshold has to see the padding.** `_NO_CHECKPOINT_RESIDUES` (`hallucination/targets.py`) used to be 320 and
+  was compared with the *unpadded* length. One lane's un-checkpointed backward lives in the captured step's private
+  graph pool, and that pool grows with the padded length: 192 and 215 fit on an 80 GB H100, 256 does not (38.3 GiB of
+  pools, `torch.OutOfMemoryError`, with three parameter sets as with five). The constant is now 224 and is compared
+  with the padded length, so a bucket never pushes a run over the edge -- and a 256-to-320-residue complex, which the
+  old rule also ran un-checkpointed and could not fit, now works unpadded too. The setup prints its decision
+  (`note: 256 padded residues: activation checkpointing on (threshold 224)`);
+* the private pools are **not** shared between the captured steps: a gradient step with dropout, one without and the
+  point-mutation `CapturedPredict` are all live at once and replay interleaved, and a shared pool across live graphs is
+  what corrupted gradients in the structure-module captures before (one pool per shape was the fix there);
+* the padding does not move the prediction. At binder 70 (185 -> 192) the padded run's CA coordinates sit 3.3 A from the
+  unpadded run's at one logits seed -- but at that same seed nudging the *unpadded* logits by 1e-4 moves them 0.7 A and
+  by 1e-3 moves them 2.3 A, with pLDDT and ipTM equal to within 0.002 in every case, and at other seeds padded and
+  nudged alike stay at 0.2 A. The spread is the prediction's own sensitivity at that sequence and length, not the
+  padding's: padding is one more perturbation of the last digits, and the confidences the design loss is built from do
+  not move (`$HOME/fj-bc2-flip.py`).
+
+**The validation stage replays, like everything else.** With `--mpnn-weights` and `--validation-weights` the stage that
+redesigns the binder and refolds it on the held-out parameter sets used to be the one eager thing left in a campaign:
+one forward per held-out set per candidate (two with `Unbound_Binder_pLDDT`), launched from the host, at a shape the
+design step's capture does not serve. Measured, it was **24.9 s at 25-27 %** against the design loop's 99 %, and not
+one of its 1-second bins reached 50 %, so it did not even enter the command's steady window.
+
+`targets.ValidationFold` captures it: both shapes are fixed within a campaign (the complex is the design's own
+features, the binder's length does not change), so each is captured once and replayed, the candidate's one-hot sequence
+copied into a static buffer and the held-out set drawn by the same single flat-bank copy the design step uses
+(`AF2FlatBank`, under the engine's `mutable_weights`). Every replay's outputs are cloned, because the stage keeps one
+`Prediction` per set and compares them after the last one; pTM and i-pTM stay tensors inside the graph and are read as
+floats after the replay (reading them inside would be a device-to-host copy, which a capture refuses). A refused
+capture falls back to the eager fold for that shape, so the stage always runs.
+`tests/design/test_bindcraft2.py` pins the result: graphed and eager agree exactly -- every value the filters judge on,
+over two parameter sets, two sequences and both shapes -- and a replay's prediction is not the previous candidate's
+buffer.
+
+The captures themselves (6.5-8.1 s for the two shapes, mostly host work) are taken at **setup**, beside the weight
+loading and the design step's own capture, so the stage is replays only. What that leaves, on an H100 (PD-L1, binder
+60, bucket 64, 3 design sets + 2 held-out, 5 warm repeats):
+
+| | validation stage | its own window's util | whole command | whole command's steady |
+|---|---:|---:|---:|---:|
+| eager (before, 4 reps) | 24.9 s | 24.9-27.4 % | 83.8-92.8 s | 98.6-99.7 %, design loop only |
+| captured, N=1 | **4.60 s** | **97.4 %** (96.1-99.0) | **73.9 s** | **98.8 %** (97.4-99.5) |
+| captured, N=2 | **4.32 s** per design | **98.7 %** (93.6-99.6) | **117.5 s** | **99.2 %** (98.9-99.4) |
+
+Per part, of the 4.60 s: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `validate.filters` 0.021 s,
+`validate.write` 0.002 s (`FOLDJET_DESIGN_TIMINGS=1` reports all of them, and `validate.fold.capture` beside them). The
+ProteinMPNN redesign was never worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
+anyway (the MPNN family's kernels are Triton-only and are measured on 5090 / A5000).
+
+## Generate enzymes (AlphaProtein Novo)
+
+AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, Apache-2.0; preprint bioRxiv 10.64898/2026.10.01.756017) co-generates
+backbone and sequence for de novo enzymes from a catalytic motif. It is the "AlphaProtein-novo (Codesign / LigandMPNN)" row of the RFD4-Proteina benchmark.
+
+**What is in FoldJet.** The generator is native here, with no JAX, Flax, Haiku or `alphafold3` at run time and no subprocess:
+
+* `foldjet_engine.modules.apnovo`: the denoiser (conditioning embeddings, the 32-block transformer with self- and cross-attention over the unindexed motif, the output heads) in
+  PyTorch, parameter names = upstream's Flax scope paths. `B` designs of one padded shape are one batch; padding rows are inert. bf16 queries/keys/values and pair logits with fp32
+  softmax as upstream; the generic path (`forward` before `prepare()`) uses TF32 exactly where upstream runs at XLA's default precision and fp32 where it asks for `highest`; the shipped path is described under "Inference path".
+* `foldjet.design.apnovo.checkpoint`: reads `generator.bin.zst` (zstd stream of `(scope, name, dtype, shape, bytes)` records) with `numpy` + `zstandard`. Verified against upstream's own
+  encoder and decoder in both directions (1800 tensors, bit-equal).
+* `foldjet.design.apnovo.sampler` / `runner`: the 1000-step joint EDM + masked-discrete sampler, one captured CUDA graph (`foldjet.models.execution.capture_graph`) replayed per step,
+  design bucket 64. Random numbers are not JAX's: design `i` draws from generators seeded by `derive(seed, "sample", i)`.
+* `foldjet.design.apnovo.features` / `ligand` / `mmcif` / `postprocess`: manifest, `motif_str`, the input structure (FoldJet's own mmCIF reader), ligand tokens, upstream's centring + rotation, and
+  `parse_super_all_atom_prot`; designs are written as PDB + a JSON with the sequence.
+
+```
+foldjet design generate apnovo --spec manifest.json --weights DIR_WITH_generator.bin.zst --out OUT --seed 0 --accept-terms [-- --batch 8 --steps 1000 --ccd components.cif.gz]
+```
+
+**Weights and terms.** FoldJet never ships, downloads or copies the weights; `--weights` is the user's own copy from Google. Every run prints the terms (non-commercial use by
+non-commercial organizations only; no sharing of the parameters; Output must not train design/structure/sequence models; AlphaFold 3 parameters have their own terms) and refuses to
+start without `--accept-terms` on that command line; no environment variable or file accepts for the user. `zstandard` is the one extra import (checkpoint reading).
+
+**Ported.** Everything the manifest format offers: indexed protein motifs with full-residue or tip-atom (`motif_atoms`) conditioning, linker ranges, `|` placements, `seq_length`,
+several chains in `motif_str` including fixed ligand chains (one token per heavy atom of the component: atom order, element token, formal charge, RDKit hybridisation), the unindexed motif rows
+(upstream always passes the fixed residues of the designable chain, then the fixed ligand atoms, as unindexed rows as well; `unindexed_motif_residues` overrides which residues),
+`reseq_residues`, partial diffusion (`partial_diffusion_input_file`, `partial_diffusion_num_steps`; Kabsch alignment onto the motif atoms, the structure's own atom mask and residue types,
+all atoms kept), `is_author_naming` true / false (author numbering mapped onto the label numbering the model uses), per-design `seeds`. The input structure is read by FoldJet's own mmCIF
+reader (`foldjet.design.apnovo.mmcif`); a ligand's chemical component comes from `--ccd components.cif[.gz]` (the wwPDB file), else FoldJet's CCD database, else the SMILES of the input file's
+own `_chem_comp` table (components the wwPDB does not know; atoms named `C1, C2, ... O1` as the featuriser upstream names them); RDKit (already a FoldJet dependency) gives the hybridisation.
+Not ported: the downstream stages. LigandMPNN resequencing is FoldJet's own `design sample ligandmpnn` on the written PDBs, folding/evaluation is FoldJet's own AlphaFold 3 architecture
+(`foldjet predict`, the user's AlphaFold 3 weights), the enzyme-specific metric suites are not ported. Designs are written as one PDB (protein chains `ATOM`, fixed ligands `HETATM`) plus a JSON.
+
+**Featuriser check.** The native featuriser was compared tensor by tensor with upstream's own (`MotifSpec.parsed(seed).to_diffusion_input` + `preprocess_diffusion_input`) in a private,
+offline reference environment: the AlphaFold 3 *code* built from source (CC-BY-NC-SA 4.0, reference use only, by the user, under its own terms; no AlphaFold 3 model parameters and no AP Novo
+parameters are involved; nothing of it is imported or copied into FoldJet), driven by `tools/design_measure/apnovo_reference/oracle_features.py`; the native side is
+`tools/design_measure/apnovo_features_parity.py`. Both get the same sampled linkers and the same rotation. The seven example manifests of the upstream repository (kemp eliminase with a
+ligand and with `unindexed_motif_residues`, DEHP esterase de novo with `reseq_residues` / `motif_atoms` and a SMILES-only ligand, DEHP partial diffusion, nitrene transferase, serine esterase,
+carbene transferase with three chains and a ligand RDKit cannot sanitise), 14 designs: the linker sampler reproduces upstream's sampled `motif_str` for every design; aatype, atom masks, chain
+and residue indices, ligand mask, charges, hybridisations, fixed atom / sequence masks, the unindexed rows (positions, mask, aatype, aatype mask, residue id, chain id), the super-all-atom mask
+and the crop-conditioning aatype are exactly equal (266 of 266 compared index / mask tensors); coordinates agree to 3.8e-6 (as featurised) and 7.6e-6 (centred and rotated) at most.
+
+**Inference path.** `model.prepare()` (what `foldjet design generate apnovo` runs) turns the parameters into inference weights without touching them: the LayerNorm affine folded into the
+adaLN GEMMs, q/k/v/gate of an attention as one GEMM, the conditioning modulation of all 32 blocks as one batched GEMM per step, and the motif rows' keys/values of all 32 blocks in one
+batched pass (upstream hands the same `keys` to every block, so they do not depend on the activations). Attention is `scaled_dot_product_attention` (cuDNN / mem-efficient flash) over a bf16
+logit bias with the key mask folded in (a masked key takes the dtype minimum, as upstream's `where` does). The conditioning embeddings, the transformer body and the heads are three
+`torch.compile`d regions, and the TF32 switch is set around the body only (the conditioning embeddings and heads run in strict fp32, closer to fp64 than upstream's TF32 there). The whole
+step, sampler glue included, is one CUDA graph.
+
+**Accuracy** (random-initialised parameters, identical inputs and noise; rms / max against OUR fp64 network; `tools/design_measure/apnovo_parity.py`, `apnovo_sampler_parity.py`; the
+reference is upstream's JAX code run in a private environment, code only). Denoiser, re-run on the final model code (job 96023):
+
+| quantity | ours generic (TF32 default layers, bf16 attention) | ours prepared (shipped) | JAX fp32 | JAX shipped |
+|---|---|---|---|---|
+| denoiser coordinates (max abs 15.3) | 8.2e-4 / 5.9e-3 | 6.5e-4 / 4.1e-3 | 5.7e-4 / 4.1e-3 | 8.2e-4 / 6.4e-3 |
+| aatype logits (max abs 4.0) | 1.1e-3 / 4.4e-3 | 8.4e-4 / 4.1e-3 | 7.7e-4 / 3.1e-3 | 1.1e-3 / 4.4e-3 |
+| motif logits (max abs 3.1) | 1.5e-3 / 4.5e-3 | 9.3e-4 / 3.2e-3 | 8.7e-4 / 2.8e-3 | 1.3e-3 / 3.8e-3 |
+
+The shipped path sits between upstream's own fp32 and bf16 arms. One sampler step from the same state and noise, seven steps across the trajectory (t = 0..999), job 96027:
+coordinates rms 2.6e-4 to 1.5e-3 against fp64 for the prepared path (upstream's: 3e-4 to 9e-3), the discrete tokens identical in every case; schedule tables 2.5e-5 (timesteps), 1.3e-7 (alpha).
+Design `i` of a batch of 3 against the same design alone: max difference 2.5e-3 (bf16 rounding of attention, order of the GEMM tiles).
+
+**Speed** (H100 node, random-initialised parameters -- timing does not depend on the values; 1000 steps; K = 8 motif rows; `tools/design_measure/apnovo_bench.py`, `apnovo_profile.py`).
+*Warm* = in-process time of the sampling loop (CUDA graph replays; 3 repeats after the capture run, spread below 0.5 %), the like-for-like of upstream's warm per-design time (JAX jit
+scan, bf16, one design at a time, padded to L = 512 and K = 128 as shipped, 7 warm runs: L = 128 3.565 s, L = 512 5.776 s, spread under 0.1 %). *Command* = whole `python` process start
+to end including build, compile and graph capture, 7 repetitions, the first two dropped, median of the other five (range). Upstream's first call alone is 73-90 s (jit).
+
+| case | FoldJet warm / design | upstream warm, same L | warm speedup | FoldJet command wall (designs) | steady-window util | whole-command util |
+|---|---|---|---|---|---|---|
+| B = 1, L = 128 | 3.301 s | 3.565 s | 1.08x | 12.2 s (11.7-13.8) (1) | 100 % | 24-29 % |
+| B = 1, L = 512 | 4.613 s | 5.776 s | 1.25x | 13.3 s (13.2-13.5) (1) | 100 % | 34-36 % |
+| B = 8, L = 128 | 0.660 s | 3.565 s | 5.4x | 14.1 s (13.7-14.3) (8) | 100 % | 38 % |
+| B = 16, L = 128 | 0.472 s | 3.565 s | 7.6x | 16.0 s (15.9-16.9) (16) | 100 % | 45-49 % |
+| B = 8, L = 512 | 2.119 s | 5.776 s | 2.7x | 25.6 s (25.2-26.2) (8) | 100 % | 66-68 % |
+
+Steady util is the steady window of `tools/design_measure/window.py` (>= 99.9 % in every row; its first column reads 83-100 % at B = 1 only because that window is 3-5 s long);
+whole-command util is low where the command is short, for the build, `torch.compile` and graph capture are most of it. Against upstream's command (jit 73-90 s plus the run), FoldJet's
+command wall is 6x to 7x shorter at B = 1 and more with batching. Where the margin is thin (B = 1, L = 128: 1.08x) the step is bound by about 500 small kernels per step; the attention operands are produced head-major in one fused layout + cast kernel
+(moved from 1.07x), an SDPA-with-bias kernel that takes the layout straight from the GEMM would remove that kernel as well (not done).
+
+**Checking with the real weights** (FoldJet ships none; do this in a private environment, the parameter terms forbid sharing them). The JAX side is code only:
+
+1. a private venv with `jax`, `flax`, `tokamax`, `dm-haiku`, `chex`, `pydantic`, `dm-tree`, `zstandard` and a clone of `github.com/google-deepmind/alphaprotein-novo`;
+2. `APN_UPSTREAM=<clone> APN_WEIGHTS=<dir with generator.bin.zst> python tools/design_measure/apnovo_reference/gen_denoiser.py REFDIR` and `.../gen_sampler.py REFDIR` (writes the
+   parameters, inputs and upstream's outputs to `REFDIR`; without `APN_WEIGHTS` they are random-initialised, which is what the tables above used; `time_upstream.py REFDIR L K` times upstream);
+3. on a GPU node, with FoldJet's environment: `python tools/design_measure/apnovo_parity.py REFDIR` and `apnovo_sampler_parity.py REFDIR`, and compare with the tables above;
+4. the real run: `foldjet design generate apnovo --spec ... --weights <dir> --accept-terms`.
+
+**Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
+depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
+
+## Generate by masked decoding (ESM3-open, `foldjet.design.esm3`)
+
+```bash
+foldjet design generate esm3 --weights ~/esm3-weights --structure 1utn.pdb --chain A --generate sequence --num 32 \
+    --steps 20 --seed 0 --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --sequence MKT... --generate structure --num 8 --format both --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --structure cplx.pdb --chain A,B --generate sequence --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --length 150 --annotation 10-90=IPR000719 --generate sequence --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --sequence MKT... --generate function --out out/ --accept-terms
+```
+
+Open small ESM3 (`esm3-sm-open-v1`, 1.4 B parameters), written for FoldJet: the 48-block trunk (geometric attention in block 0
+only), the structure tokenizer (VQ-VAE encoder), the structure decoder (30 blocks, pLDDT / pTM / PAE heads), the function
+tokenizer and the function-token decoder. Parameter names and shapes equal the release's, all weight files load with
+`strict=True`. **No weights are shipped or redistributed**: download them yourself into a private directory (`--weights`, files
+`data/weights/esm3_sm_open_v1.pth`, `esm3_structure_encoder_v0.pth`, `esm3_structure_decoder_v0.pth`, `esm3_function_decoder_v0.pth`)
+and put the function tables next to them in `data/`: the four files of `esm/data` of the upstream code repository
+(`keyword_vocabulary_safety_filtered_58641.txt`, `keyword_idf_safety_filtered_58641.npy`, `interpro_29026_to_keywords_58641.csv`,
+`entry_list_safety_29026.list`) and, from the Hugging Face repository, `hyperplanes_8bit_58641.npz` and
+`uniref90_and_mgnify90_residue_annotations_gt_1k_proteins.csv`. They are plain text and `.npy` / `.npz`: nothing is pickled and
+no scikit-learn is involved (the release mimics `TfidfVectorizer` with numpy; so does FoldJet). Nothing in `src/`, `tools/` or
+`tests/` imports `esm`, `biotite`, `gemmi` or any other structure or sklearn library: structures are read and written by the
+repository's own readers.
+
+**Terms.** Every run prints the terms of the weights and refuses to go ahead unless `--accept-terms` is given.
+FoldJet accepts nothing for you. The licence history of the weights found while writing this: the Hugging Face repository
+`biohub/esm3-sm-open-v1` was gated under the *Cambrian Non-Commercial License Agreement* (non-commercial use, by users at
+non-commercial organisations only; outputs not offered as a service; "Built with ESM" attribution) in the revisions of
+January 2025 and earlier; the current model card states MIT and the repository is not gated; the upstream code repository is MIT.
+Which of them governs the copy you downloaded is for you to check (when in doubt: non-commercial use at a non-commercial
+organisation only), plus the licensor's acceptable use policy (no viral / select-agent proteins).
+
+**Modes**
+
+| mode | command | status |
+|---|---|---|
+| sequence from structure (inverse folding) | `--structure F --generate sequence` | checked, timed |
+| structure from sequence (folding) | `--sequence S --generate structure` | checked, timed |
+| free generation: sequence, then its structure | `--length N --generate sequence --generate structure` | runs, timed |
+| secondary-structure / SASA prompts | `--length N --secondary-structure GHITEBSC.. / --sasa 12.5,_,40 --generate sequence` | checked (logits), timed |
+| function of a sequence (InterPro ids and keywords) | `--sequence S --generate function` | checked (tokens, decoder), timed |
+| a sequence for a function; residue annotations | `--annotation START-END=LABEL` (InterPro id, keyword or residue annotation; repeatable) | checked (tokens, logits to 1e-6 in fp32) |
+| complexes | `--structure F --chain A,B` or `all`; `--sequence "AAA\|BBB"`; any track | checked (encoder, greedy decoding), timed (sequence, 99.6 % steady); chain-B placement of the structure track is open (CA RMSD vs release 0.54 A on chain A, 4.56 A on both chains) |
+| structure output | `--format pdb\|cif\|both` (pLDDT x 100 as B-factor, one chain id per chain) | tested (round trip through the native reader) |
+| iterating residue annotations | refused | the release refuses it as well (`Iterative sampling residue_annotations is not supported`); they can be prompted only |
+
+Reading follows the release's `ProteinChain.from_pdb`: amino-acid residues that are not HETATM, every one kept in file order, an
+unresolved N / CA / C as NaN (a residue without CA stays as a row of NaN, as there); the first chain unless `--chain` says
+otherwise. A complex is one stream with `|` between the chains (NaN coordinates, sequence token 31, structure token 4100); a
+chain break is not decoded (no residue), the release's quirk of re-sampling those positions is not reproduced. Without a
+sequence prompt a complex gets masks and breaks. Sampling is the release's masked decoding (steps, cosine/linear schedule,
+random/entropy order, annealed temperature, top-p, `condition_on_coordinates_only`), with Gumbel-max draws from per-sample
+generators `derive(seed, "sample", index, "esm3", track)`: sample `i` does not depend on the batch it ran in, and no release
+RNG stream is mimicked. The function track is decoded as the release does: per depth the argmax of the annealed distribution,
+`<none>` where the mean `<none>` probability over the 8 depths is above 5 %, no draw (only the order of unmasking is random,
+or by entropy).
+
+**Annotations.** A prompt annotation is a 1-based inclusive range with an InterPro id, a function keyword (the 58,641 of the
+vocabulary) or a residue annotation (1,474 labels). Function tokens: the sublinear TF-IDF vector of the keywords (an InterPro id
+contributes the keywords of its entry; several labels at a position take the element-wise maximum), hashed by 8 tables of 8
+hyperplanes into 8 tokens of 8 bits; no annotation prompted = the track is all pad (not `<none>` everywhere). Function decoding:
+the three-block decoder gives InterPro and keyword logits per position, thresholded at 0.1 / 0.5, merged with gap 3 and
+minimum length 5, InterPro ids written as `name (IPRxxxxxx)`. The release's own residue-annotation encoder returns all-pad
+for the labels it accepts (its tokenizer asks for a `interpro_site_residues` field the SDK path never supplies); FoldJet encodes
+what was meant (a bag of label ids, `<none>` elsewhere) and the embedding is checked against the release by feeding the same ids
+to both (below).
+
+**Engine path.** bf16 trunk with fp32 rotary, geometry and softmax; residual add with `alpha`; the key mask of the 64-token
+bucket (padding changes no logit); sequence-only prompts skip the geometric attention (it is exactly zero without frames);
+only the head of the decoded track runs; structure tokenizer and decoder are loaded only when a structure is read or decoded;
+all LayerNorms are the engine's (`cuda` backend: 200 trunk, 4 encoder, 124 decoder, no Triton, printed per module at load; the
+function decoder's too). One CUDA graph per (batch, bucket, track), captured with `capture_graph`, replayed for the rounds; the
+per-round counts are computed on the host and the only device-to-host copy is the final tokens. The function decoder runs only
+at positions that carry function tokens, all designs together, with one host read-back of the thresholded predictions per chunk.
+
+### Checked (H100, node02; release = the `esm` package at 3.5.1 run in fp32 from the same bf16 weights, TF32 off)
+
+- weights: trunk 539 keys / 1,401,735,748 parameters, encoder 34, decoder 319, strict load, nothing missing or unexpected.
+- tokenizers (sequence, SS8, SASA) and the valid-id sets of the four tracks equal the release.
+- encoder tokens of 1utn chain A (223 residues): identical to the release, 100 %; of a two-chain complex (chain A and a displaced
+  copy, 447 rows with the break): identical, 100 %.
+- logits, rms / max-abs against the release fp32 reference (sequence head, sequence-only prompt): release bf16 0.0338 / 0.101,
+  FoldJet bf16 0.0323 / 0.105; coordinates prompt: release 0.0470 / 0.249, FoldJet 0.0536 / 0.264; the structure, SS8 and SASA
+  heads lie in the same range (`esm3_check_95849.log`). FoldJet bf16 is as close to fp32 as the release's own bf16.
+- **function / residue prompts**: FoldJet's trunk in fp32 against the release's in fp32 (same weights), prompt of InterPro, keyword
+  and residue annotations, with and without coordinates: sequence logits rms 2e-6 (max 3e-5), structure 7e-6, function 3-7e-5
+  (max 2.5e-4), residue head 5e-6 (`esm3_check2_95990.log`). The bf16 runs of both sides differ from fp32 by the usual bf16
+  amount (release 0.05-0.07 on the sequence head, FoldJet 0.05-0.07).
+- function tokens: the 1,474 residue labels in the release's order, the InterPro ids and the keyword vocabulary are equal; function
+  tokens equal the release's for all five prompt sets tried (one InterPro id; an id and a keyword; overlapping keywords; five ids;
+  an id with residue annotations); residue label ids lie in the release's vocabulary.
+- **decoders**: the release's structure decoder and function decoder are stored and run in **bf16**; FoldJet's run in fp32. Against
+  FoldJet's own decoder in fp64 the structure decoder's `bb_pred` is off by rms 3.1e-6 A (max 1.3e-5) in FoldJet's fp32 and by
+  rms 0.0575 A (max 0.271) in the release; that is the whole of the 0.0575 A (pLDDT 5.9e-4, pTM 3.2e-4, PAE 0.026) that was found
+  between the two fp32 runs. The function decoder: FoldJet's annotation sets equal those of its fp64 decoder in all three cases, the
+  release's differs by one annotation in one case; logits rms 0.03-0.06 between the two (bf16 against fp32). The fp64 comparison
+  needed the LayerNorm fallback fixed: the engine's pytorch fallback did not cast the fp32-pinned affine to a fp64 input
+  (fixed in `foldjet_engine.modules.norm`, test in `tests/cpu/test_modules_cpu.py`).
+- greedy sequence from structure: 97.8 % identical residues to the release (bf16 near-ties); greedy structure from sequence:
+  CA RMSD FoldJet-release 0.202 A, FoldJet-experiment 0.563 A, release-experiment 0.576 A; pTM 0.9115 vs release 0.9083; greedy
+  structure tokens identical 88.4 % (monomer) and 83.7 % (complex).
+- function generation (entropy order, T = 1, 8 steps) for 1utn: tokens identical to the release at 98.2 % of the positions, the same
+  221 positions carry a function.
+- complexes: greedy sequence design of the two-chain stream 96.6 % identical (447 positions, the break kept); greedy structure of
+  the complex: chain A against the release 0.54 A CA RMSD (the second chain's placement relative to the first is not determined
+  by the model: pTM 0.52, both-chain RMSD 4.6 A), the break token kept.
+- graph against eager: tokens identical (0 differing positions) for sequence and structure; logits replay = eager, max abs
+  0.0; sample 0 independent of batch size (`esm3_gcheck_95850.log`).
+- a first version used `torch.cdist` for the direct distances of the geometric attention: 87 % of the step. Replaced by three
+  coordinate-wise differences (same direct formula, no cancellation): 20 steps for 16 designs 7.7 s -> 1.18 s.
+
+The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
+`biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
+
 ## Looked at and not connected
 
 Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are
@@ -3799,3 +4117,60 @@ It also puts the 10x norm in its place: the optimiser normalises a global scale 
 step (`_norm_seq_grad`), the direction is what survives, and the direction along a real
 trajectory agrees at 0.971. The section above shows the norm and the direction are one
 phenomenon -- bf16 error amplified through 52 pair blocks -- not a separate defect.
+
+## Sequence design (ESM-IF1)
+
+`foldjet design sample esmif1 STRUCTURE --checkpoint esm_if1_gvp4_t16_142M_UR50.pt --chain A [--num N --temperature T --seed S --precision bf16|fp32]`
+samples sequences for the backbone (N, CA, C) of one chain; `foldjet design score esmif1 ... --sequence ...` scores given sequences
+(`ll_fullseq`, `ll_withcoord` of the original's `score_sequence`). ESM-IF1 is sequence design on a fixed backbone, so it lives under the
+same two verbs as ProteinMPNN / LigandMPNN, with the model as the first word; `foldjet design esmif1 ...` is the older spelling and
+still works (it scores when `--sequence` is given). The other chains of the file are encoded as context, the target chain first and
+10 NaN rows between chains, as `esm.inverse_folding.multichain_util` does. Python: `foldjet.design.esmif1` (`load_model`, `read_chains`,
+`backbone_of`, `Sampler.sample`, `score`).
+
+**The model** is `foldjet_engine.modules.esm_if1` (GVP-GNN encoder with the graph in dense `[B, L, 30]` layout, 16+16 layer Transformer,
+the released parameter names, so the released state dict loads after the same renaming `esm.pretrained` does). Only the `pytorch` backend
+exists: GEMMs are cuBLAS (bf16 under autocast, the GVP stack kept fp32), attention is `scaled_dot_product_attention`; there is no custom
+kernel, no `requirements_*.csv` row and no registry entry for it. This is not the MPNN family (no Triton-only / 5090+A5000 rule: it is a
+142M Transformer, ProteinMPNN's 1.7M message-passing net is another thing), so the first card is the H100; other cards are not measured.
+
+**Weights** are Meta's (`facebookresearch/esm`, MIT licence; <https://dl.fbaipublicfiles.com/fair-esm/models/esm_if1_gvp4_t16_142M_UR50.pt>),
+not redistributed: the user downloads the file and gives its path. The notice (licence, source, citation: Hsu et al., ICML 2022) comes
+from the shared registry `foldjet.design.terms` and is printed on the first load; MIT weights need no `--accept-terms`. The file is read with `weights_only=True` (its argparse namespace is the only non-tensor allowed).
+
+**Sampling** is the original's autoregressive decode, batched: the encoder runs once per backbone, the `R` samples of a backbone are the
+queries of one cross-attention (no copy of the encoder keys), the decoding step runs on a preallocated key/value cache and is one CUDA graph
+(`foldjet.models.execution.capture_graph`) replayed per position; the draw is `argmax(logits / T + gumbel)` on the card, the Gumbel noise
+from one CUDA generator per sample (`foldjet.utils.seed.sample_generator`), so sample `i` is a function of `(seed, i)` and not of the batch.
+The original's RNG stream is not reproduced. A complex decodes the target chain only (the original also runs the decoder over the other
+chains' padding tokens and discards it). Encoder rows are rounded up to the design bucket (64) with NaN rows, masked out of every key.
+Differences of the structure reader (the project's native one, not biotite): a residue without a CA atom is not a residue.
+
+Not supported: tied positions / symmetry, ligand context (the model has none), training, batches of backbones through the CLI (the
+Python `Sampler.sample` takes a list).
+
+### Checked (H100, released weights, reference scripts outside the repository, upstream imported unmodified; logs `$HOME/esmif1-logs/`)
+
+Only the upstream reference process uses biotite 1.0.1 and torch_geometric 2.8.1 (upstream `esm.inverse_folding` imports both; the renamed `filter_backbone` is aliased in the reference script); no foldjet code imports them. The coordinate comparison against biotite was a one-time check in that private reference environment. Chain A of 4UV3
+(248 residues) alone, and with chain B as context (`4uv3_AB.pdb`, 496 residues).
+
+| teacher-forced log-probabilities `[L, 35]` vs upstream fp64 on CPU | alone: rms / max | with chain B: rms / max |
+|---|---|---|
+| upstream fp32 (CPU) | 3.6e-5 / 3.4e-4 | 5.4e-5 / 4.4e-4 |
+| this port, fp64 (equivalence of the port) | 2.4e-6 / 1.2e-5 | 2.8e-6 / 1.1e-5 |
+| this port, fp32 (H100, TF32 off) | 3.1e-5 / 2.5e-4 | 5.0e-5 / 4.3e-4 |
+| this port, bf16 (GVP stack fp32, all other Linears bf16) | 4.2e-2 / 0.26 | 3.8e-2 / 0.21 |
+
+The coordinates read by the project's reader equal biotite's (max |diff| 0, same NaN pattern, same native sequence). With the same logits the
+same sequence: argmax decode instead of the draw, fp32, graph and eager: 248 / 248 positions identical (alone and with chain B). bf16
+agrees at 86 % (alone, first difference at position 5) / 96 % (with B): an argmax cascade, not a per-step error.
+
+Sampled sequences, 4UV3 A, upstream 64 draws, port 512 draws (mean, sd; recovery = fraction of the native residues; NLL = mean `-log p`
+of the sequence, both sets scored by this port's `score`):
+
+| T | recovery upstream | recovery port | NLL upstream | NLL port |
+|---|---|---|---|---|
+| 0.1 | 0.392 (sd 0.010) | 0.391 (sd 0.012) | 0.810 (0.010) | 0.813 (0.011) |
+| 1.0 | 0.319 (sd 0.024) | 0.320 (sd 0.022) | 1.594 (0.080) | 1.592 (0.075) |
+
+The log-probability the sampler reports for its own draw equals the rescored one (max difference 5e-7). No non-amino-acid token was drawn.

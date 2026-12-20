@@ -26,6 +26,28 @@ from foldjet.design.af2._openfold.utils.tensor_utils import tensor_tree_map
 
 COMPONENTS = ['xx', 'xy', 'xz', 'yx', 'yy', 'yz', 'zx', 'zy', 'zz']
 
+
+def _stacked(rot: Rot3Array) -> torch.Tensor:
+    """The nine components as one ``[*, 3, 3]`` tensor (one kernel).
+
+    The packed form is kept on the instance, as :func:`.vector.pack` keeps a
+    vector's: a chain of compositions then stacks once, not once per step.
+    """
+    cached = getattr(rot, "_packed", None)
+    if cached is not None:
+        return cached
+    parts = torch.broadcast_tensors(*[getattr(rot, name) for name in COMPONENTS])
+    out = torch.stack(parts, dim=-1).unflatten(-1, (3, 3))
+    object.__setattr__(rot, "_packed", out)
+    return out
+
+
+def _unstack(array: torch.Tensor) -> Rot3Array:
+    """A ``[*, 3, 3]`` tensor back into the nine components (views, no kernel)."""
+    rot = Rot3Array(*torch.unbind(array.flatten(-2, -1), dim=-1))
+    object.__setattr__(rot, "_packed", array)
+    return rot
+
 @dataclasses.dataclass(frozen=True)
 class Rot3Array:
     """Rot3Array Matrix in 3 dimensional Space implemented as struct of arrays."""
@@ -60,11 +82,17 @@ class Rot3Array:
         )
     
     def __matmul__(self, other: Rot3Array) -> Rot3Array:
-        """Composes two Rot3Arrays."""
-        c0 = self.apply_to_point(vector.Vec3Array(other.xx, other.yx, other.zx))
-        c1 = self.apply_to_point(vector.Vec3Array(other.xy, other.yy, other.zy))
-        c2 = self.apply_to_point(vector.Vec3Array(other.xz, other.yz, other.zz))
-        return Rot3Array(c0.x, c1.x, c2.x, c0.y, c1.y, c2.y, c0.z, c1.z, c2.z)
+        """Composes two Rot3Arrays.
+
+        The nine products of a composition are one broadcast multiply and one
+        reduction over the contracted index, not nine multiplies and six adds on
+        nine separate tensors: the arithmetic is the same float32 arithmetic --
+        no matmul, so no TF32 and no autocast -- and a structure-module layer
+        issues a handful of kernels where it issued hundreds.
+        """
+        a = _stacked(self)[..., :, :, None]   # [*, 3(i), 3(k), 1]
+        b = _stacked(other)[..., None, :, :]  # [*, 1, 3(k), 3(j)]
+        return _unstack(torch.sum(a * b, dim=-2))
 
     def map_tensor_fn(self, fn) -> Rot3Array:
         field_names = utils.get_field_names(Rot3Array) 
@@ -77,19 +105,22 @@ class Rot3Array:
 
     def inverse(self) -> Rot3Array:
         """Returns inverse of Rot3Array."""
-        return Rot3Array(
+        rot = Rot3Array(
             self.xx, self.yx, self.zx,
             self.xy, self.yy, self.zy,
             self.xz, self.yz, self.zz
         )
+        cached = getattr(self, "_packed", None)
+        if cached is not None:
+            # a transpose is a view: the inverse inherits the packed form too
+            object.__setattr__(rot, "_packed", cached.transpose(-1, -2))
+        return rot
 
     def apply_to_point(self, point: vector.Vec3Array) -> vector.Vec3Array:
-        """Applies Rot3Array to point."""
-        return vector.Vec3Array(
-            self.xx * point.x + self.xy * point.y + self.xz * point.z,
-            self.yx * point.x + self.yy * point.y + self.yz * point.z,
-            self.zx * point.x + self.zy * point.y + self.zz * point.z
-        )
+        """Applies Rot3Array to point (see :meth:`__matmul__` on the form)."""
+        r = _stacked(self)                            # [*, 3, 3]
+        p = vector.pack(point)                        # [*, 3]
+        return vector.unpack(torch.sum(r * p[..., None, :], dim=-1))
 
     def apply_inverse_to_point(self, point: vector.Vec3Array) -> vector.Vec3Array:
         """Applies inverse Rot3Array to point."""
@@ -146,18 +177,13 @@ class Rot3Array:
         """Construct Rot3Array Matrix from array of shape. [..., 3, 3]."""
         rows = torch.unbind(array, dim=-2)
         rc = [torch.unbind(e, dim=-1) for e in rows]
-        return cls(*[e for row in rc for e in row])
+        rot = cls(*[e for row in rc for e in row])
+        object.__setattr__(rot, "_packed", array)
+        return rot
 
     def to_tensor(self) -> torch.Tensor:
         """Convert Rot3Array to array of shape [..., 3, 3]."""
-        return torch.stack(
-            [
-                torch.stack([self.xx, self.xy, self.xz], dim=-1),
-                torch.stack([self.yx, self.yy, self.yz], dim=-1),
-                torch.stack([self.zx, self.zy, self.zz], dim=-1)
-            ],
-            dim=-2
-        )
+        return _stacked(self)
 
     @classmethod
     def from_quaternion(cls,

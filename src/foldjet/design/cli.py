@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import rich_click as click
 
@@ -98,6 +99,7 @@ _DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
     "boltzgen": False,
     "rfd4": False,
     "bindcraft": False,
+    "bindcraft2": False,
     "boltzdesign1": False,
     "ef2inv": False,
 }
@@ -105,13 +107,66 @@ _DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
 
 @click.group("design")
 def design() -> None:
-    """Design, by capability, with the model as a parameter.
+    """Design, by capability, with the model as the first word after it.
 
-    ``score``/``sample``: sequence design (ProteinMPNN, LigandMPNN).
-    ``generate``: design by diffusion (pxdesign, boltzgen, rfd4).
-    ``hallucinate``: design by gradient descent on a sequence (BindCraft,
+    ``score``/``sample`` MODEL: sequence design on a fixed backbone (ProteinMPNN,
+    LigandMPNN, esmif1).
+    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, apnovo, esm3).
+    ``hallucinate`` MODEL: design by gradient descent on a sequence (BindCraft,
     BoltzDesign1, ef2inv).
+
+    Every model whose weights carry terms prints them on every run and takes
+    ``--accept-terms`` (foldjet.design.terms); the older per-model spellings of that flag
+    and of these command names keep working.
     """
+
+
+#: verb -> the models whose own command line that verb dispatches to (filled where the commands are defined,
+#: read when a command line runs).
+_GENERATE_MODELS: dict[str, click.Command] = {}
+_SAMPLE_MODELS: dict[str, click.Command] = {}
+_SCORE_MODELS: dict[str, click.Command] = {}
+
+
+def _dispatching(delegates: dict[str, click.Command]) -> type[click.Command]:
+    """Build a command class whose first word may name a model that has its own command line.
+
+    ``design generate esm3 --weights ...`` and ``design sample esmif1 --checkpoint ...`` are then the model's own command,
+    parsed by the model's own options, while the verb keeps the command line it had for the models it already ran
+    (``generate rfd4 --spec ...``). The one way a model with its own options joins a capability verb.
+    """
+    base: type[click.Command] = getattr(click, "RichCommand", click.Command)
+
+    class Dispatching(base):  # type: ignore[valid-type, misc]
+        @property
+        def delegate_models(self) -> tuple[str, ...]:
+            """The model words this command dispatches (read by ``cli_v2``, which must not eat them)."""
+            return tuple(delegates)
+
+        def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+            if args and args[0] in delegates:
+                ctx.meta["foldjet.design.delegate"] = (delegates[args[0]], args[1:])
+                ctx.params = {}
+                return []
+            return super().parse_args(ctx, args)
+
+        def invoke(self, ctx: click.Context) -> object:
+            target = ctx.meta.pop("foldjet.design.delegate", None)
+            if target is None:
+                return super().invoke(ctx)
+            command, rest = target
+            sub = command.make_context(f"{self.name} {command.name}", list(rest), parent=ctx)
+            with sub:
+                return command.invoke(sub)
+
+        def get_help(self, ctx: click.Context) -> str:
+            text = super().get_help(ctx)
+            if not delegates:
+                return text
+            own = ", ".join(f"{self.name} {name}" for name in sorted(delegates))
+            return f"{text}\nModels with their own command line (--help each): {own}\n"
+
+    return Dispatching
 
 
 def _many_options(function):  # noqa: ANN001, ANN202
@@ -238,7 +293,7 @@ def _backbones(
         raise click.ClickException(str(error)) from error
 
 
-@design.command("score")
+@design.command("score", cls=_dispatching(_SCORE_MODELS))
 @click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--checkpoint",
@@ -390,7 +445,7 @@ def score_command(
     return 0
 
 
-@design.command("sample")
+@design.command("sample", cls=_dispatching(_SAMPLE_MODELS))
 @click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--checkpoint",
@@ -629,6 +684,97 @@ def sample_command(
             residue_index=parsed.residue_index,
         )
     return 0
+
+
+def _esmif1_options(function):  # noqa: ANN001, ANN202
+    """Add the options of every ``esmif1`` spelling (``design sample esmif1``, ``design score esmif1``, ``design esmif1``)."""
+    for option in reversed(
+        (
+            click.argument("structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
+            click.option(
+                "--checkpoint",
+                required=True,
+                type=click.Path(exists=True, dir_okay=False, path_type=Path),
+                help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its licence notice is shown on load).",
+            ),
+            click.option("--chain", required=True, help="The chain to design / score; the other chains of the file are context."),
+            click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample."),
+            click.option("--temperature", default=1.0, show_default=True, type=click.FloatRange(min=0, min_open=True)),
+            click.option(
+                "--sequence",
+                "sequences",
+                multiple=True,
+                help="Score this sequence (one letter per residue of CHAIN); repeatable. Required by `score`, refused by `sample`.",
+            ),
+            click.option("--seed", default=0, show_default=True, type=int),
+            click.option("--precision", type=click.Choice(["bf16", "fp32"]), default="bf16", show_default=True),
+            click.option("--device", default="cuda", show_default=True),
+        )
+    ):
+        function = option(function)
+    return function
+
+
+def _esmif1(
+    *, mode: str, structure: Path, checkpoint: Path, chain: str, num: int, temperature: float, sequences: tuple[str, ...], seed: int, precision: str, device: str
+) -> int:
+    """``mode``: ``sample``, ``score`` or ``auto`` (the old ``design esmif1``: score when --sequence is given)."""
+    if mode == "score" and not sequences:
+        message = "score esmif1 needs at least one --sequence; to design new ones use: foldjet design sample esmif1"
+        raise click.UsageError(message)
+    if mode == "sample" and sequences:
+        message = "sample esmif1 designs sequences and takes no --sequence; to score given ones use: foldjet design score esmif1"
+        raise click.UsageError(message)
+    scoring = mode == "score" or (mode == "auto" and bool(sequences))
+
+    from foldjet.design import esmif1
+
+    try:
+        model = esmif1.load_model(checkpoint, device=device)
+        backbone = esmif1.backbone_of(esmif1.read_chains(structure), chain, structure.stem)
+        if scoring:
+            rows = [
+                {"sequence": s, "ll_fullseq": r.ll_fullseq, "ll_withcoord": r.ll_withcoord}
+                for s, r in zip(sequences, esmif1.score(model, backbone, list(sequences), precision=precision), strict=True)
+            ]
+        else:
+            sampler = esmif1.Sampler(model, precision=precision)
+            designs = sampler.sample([backbone], num=num, temperature=temperature, seed=seed)[0]
+            rows = [
+                {"sequence": d.sequence, "negative_log_likelihood": d.negative_log_likelihood, "sequence_recovery": d.recovery} for d in designs
+            ]
+    except (ImportError, OSError, ValueError, RuntimeError, KeyError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps({"model": "esm_if1_gvp4_t16_142M_UR50", "chain": chain, "residues": backbone.target_length, "results": rows}, indent=2))
+    return 0
+
+
+@click.command("esmif1", short_help="ESM-IF1 inverse folding: sequences for a chain's backbone.")
+@_esmif1_options
+def esmif1_sample_command(**options: Any) -> int:
+    """``design sample esmif1 STRUCTURE --checkpoint W --chain A [--num N]``: design sequences for a backbone.
+
+    Prints JSON: per sequence its negative log-likelihood and its recovery against the native one. Multi-chain files:
+    the other chains are encoded as context, as in the original's ``multichain_util``.
+    """
+    return _esmif1(mode="sample", **options)
+
+
+@click.command("esmif1", short_help="ESM-IF1 likelihoods of given sequences on a backbone.")
+@_esmif1_options
+def esmif1_score_command(**options: Any) -> int:
+    """``design score esmif1 STRUCTURE --checkpoint W --chain A --sequence S``: the likelihood of sequences on a backbone.
+
+    Prints JSON: per sequence ``ll_fullseq`` and ``ll_withcoord``, the original's two averages.
+    """
+    return _esmif1(mode="score", **options)
+
+
+@design.command("esmif1", hidden=True)
+@_esmif1_options
+def esmif1_command(**options: Any) -> int:
+    """Run the older spelling of ``design sample esmif1`` / ``design score esmif1`` (scores when --sequence is given)."""
+    return _esmif1(mode="auto", **options)
 
 
 @design.command("train")
@@ -996,6 +1142,7 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 @design.command(
     "generate",
+    cls=_dispatching(_GENERATE_MODELS),
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
 @click.argument("model", required=False, default="rfd4")
@@ -1077,6 +1224,14 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
     metavar="KEY=VALUE",
     help="rfd4: a further rfd4-generate override; repeatable.",
 )
+@click.option(
+    "--accept-terms",
+    "--accept-apn-terms",
+    "accept_terms",
+    is_flag=True,
+    help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied "
+    "(--accept-apn-terms is the older spelling of the same flag).",
+)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
@@ -1093,11 +1248,12 @@ def generate_command(
     network: bool | None,
     compile_: bool,
     overrides: tuple[str, ...],
+    accept_terms: bool,
     arguments: tuple[str, ...],
 ) -> int:
-    """Design by diffusion with MODEL: pxdesign, boltzgen or rfd4 (the default).
+    """Design by generation with MODEL: pxdesign, boltzgen, rfd4 (the default), apnovo or esm3.
 
-    All three sample coordinates with a diffusion module whose transformers FoldJet
+    pxdesign, boltzgen and rfd4 sample coordinates with a diffusion module whose transformers FoldJet
     puts on the engine; what differs is what a run conditions on and what comes out
     (foldjet.design.generation.spec). PXDesign and BoltzGen take their OWN command
     line, after a ``--``, which FoldJet neither reads nor rewrites:
@@ -1110,9 +1266,15 @@ def generate_command(
 
         foldjet design generate rfd4 --spec in.yaml --weights W --out out --num 8
 
+    apnovo (AlphaProtein Novo) runs here too, with --spec/--weights/--out and --accept-terms;
+    esm3 (masked decoding) has its own options: ``foldjet design generate esm3 --help``.
+
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
+
+    if model == "apnovo":
+        return _apnovo_generate(spec_file, weights, out, seed, accept_terms, arguments)
 
     from foldjet.design import generation
 
@@ -1206,6 +1368,140 @@ def generate_command(
     # the designs are written and the engine is reported: the seconds the interpreter
     # would spend freeing a model and a CUDA context are the user's, not the run's
     return generation.leave(0)
+
+
+@design.command("esm3", hidden=True, short_help="ESM3-open masked decoding (sequence, structure, SS8, SASA, function).")
+@click.option(
+    "--weights",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="The directory you downloaded biohub/esm3-sm-open-v1 into (data/weights/*.pth). FoldJet ships no weights.",
+)
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@click.option(
+    "--generate",
+    "generate_tracks",
+    multiple=True,
+    type=click.Choice(["sequence", "structure", "secondary_structure", "sasa", "function"]),
+    help="Track to decode, in order; repeatable. Default: sequence when --structure is given, else sequence then structure.",
+)
+@click.option("--structure", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A PDB / mmCIF backbone to condition on (first chain, or --chain).")
+@click.option("--chain", help="Chain(s) of --structure: A, A,B (a complex, in that order) or all. Default: the first chain.")
+@click.option("--sequence", help="Sequence prompt, `_` for a position to decode (e.g. MK____LL).")
+@click.option("--length", type=click.IntRange(min=1), help="Residues, when neither --structure nor --sequence says.")
+@click.option("--secondary-structure", "secondary_structure", help="Secondary-structure prompt, 8-class GHITEBSC, `_` free.")
+@click.option("--sasa", help="SASA prompt, comma-separated A^2 values, `_` free.")
+@click.option(
+    "--annotation",
+    "annotations",
+    multiple=True,
+    help="Function / residue annotation of the prompt, START-END=LABEL (1-based, inclusive): an InterPro id (12-60=IPR000719), "
+    "a function keyword (5-20=kinase) or a residue annotation (7=active site). Repeatable.",
+)
+@click.option("--format", "structure_format", default="pdb", show_default=True, type=click.Choice(["pdb", "cif", "both"]), help="Structure files to write.")
+@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Designs.")
+@click.option("--steps", default=20, show_default=True, type=click.IntRange(min=1), help="Decoding steps per track.")
+@click.option("--strategy", default="random", show_default=True, type=click.Choice(["random", "entropy"]))
+@click.option("--schedule", default="cosine", show_default=True, type=click.Choice(["cosine", "linear"]))
+@click.option("--temperature", default=1.0, show_default=True, type=float, help="0: greedy.")
+@click.option("--anneal/--no-anneal", default=True, show_default=True, help="Temperature annealing over the steps.")
+@click.option("--top-p", default=1.0, show_default=True, type=float)
+@click.option(
+    "--condition-on",
+    default="coordinates",
+    show_default=True,
+    type=click.Choice(["coordinates", "tokens"]),
+    help="coordinates: the geometric attention only (the release's default); tokens: the structure tokens as well.",
+)
+@click.option("--batch-size", default=16, show_default=True, type=click.IntRange(min=1))
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option("--graph/--no-graph", default=True, show_default=True, help="Replay the forward from a CUDA graph.")
+@click.option(
+    "--accept-terms",
+    "--i-have-read-the-esm3-terms",
+    "acknowledged",
+    is_flag=True,
+    help="Required in every command: you have read the terms of the weights that are printed first. FoldJet accepts nothing for you "
+    "(--i-have-read-the-esm3-terms is the older spelling of the same flag).",
+)
+def esm3_command(
+    *,
+    weights: Path,
+    out: Path,
+    generate_tracks: tuple[str, ...],
+    structure: Path | None,
+    chain: str | None,
+    sequence: str | None,
+    length: int | None,
+    secondary_structure: str | None,
+    sasa: str | None,
+    annotations: tuple[str, ...],
+    structure_format: str,
+    num: int,
+    steps: int,
+    strategy: str,
+    schedule: str,
+    temperature: float,
+    anneal: bool,
+    top_p: float,
+    condition_on: str,
+    batch_size: int,
+    seed: int,
+    graph: bool,
+    acknowledged: bool,
+) -> int:
+    """Generate sequence / structure / secondary-structure / SASA tracks with ESM3 (open small).
+
+    \b
+    Structure-conditioned sequence design:
+      foldjet design generate esm3 --weights W --structure bb.pdb --generate sequence --num 8 --out o
+    Sequence, then the structure of that sequence (the release's chain of thought):
+      foldjet design generate esm3 --weights W --length 120 --generate sequence --generate structure --out o
+    A complex, both chains of the file (a `|` marks the break), written as mmCIF:
+      foldjet design generate esm3 --weights W --structure cplx.pdb --chain A,B --generate sequence --format cif --out o
+    Function: a sequence for a described function, and the function of a sequence:
+      foldjet design generate esm3 --weights W --length 150 --annotation 10-90=IPR000719 --generate sequence --out o
+      foldjet design generate esm3 --weights W --sequence MKT... --generate function --out o
+
+    The terms of the weights are printed on every run and the command runs only with --accept-terms.
+    ``foldjet design esm3 ...`` is the older spelling of this command.
+    """
+    from foldjet.design.esm3 import run as esm3_run
+    from foldjet.design.esm3.functions import parse_annotation
+
+    tracks = generate_tracks or (("sequence",) if structure is not None else ("sequence", "structure"))
+    request = esm3_run.Request(
+        weights=weights,
+        out=out,
+        generate=tuple(tracks),
+        num=num,
+        structure=structure,
+        chain=chain,
+        sequence=sequence,
+        length=length,
+        secondary_structure=secondary_structure,
+        sasa=esm3_run.parse_sasa(sasa) if sasa else None,
+        annotations=[parse_annotation(a) for a in annotations],
+        format=structure_format,
+        config={
+            "steps": steps,
+            "strategy": strategy,
+            "schedule": schedule,
+            "temperature": temperature,
+            "temperature_annealing": anneal,
+            "top_p": top_p,
+            "condition_on_coordinates_only": condition_on == "coordinates",
+        },
+        seed=seed,
+        graph=graph,
+        batch_size=batch_size,
+        acknowledged=acknowledged,
+    )
+    try:
+        esm3_run.run(request)
+    except (PermissionError, ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    return 0
 
 
 @design.command("mpnn-prepare")
@@ -1388,7 +1684,40 @@ def binder_command(
 @click.option(
     "--settings",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="BindCraft settings_advanced JSON; its weights and schedule replace the row's",
+    help="bindcraft: settings_advanced JSON; bindcraft2: a campaign JSON. Its weights and "
+    "schedule replace the row's",
+)
+@click.option(
+    "--hotspots",
+    help="bindcraft2: target residues the binder should contact, by the structure's own "
+    "numbering (54,56,66-70).",
+)
+@click.option(
+    "--mpnn-weights",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="bindcraft2: one of BindCraft2's ProteinMPNN variants (weights_negative/v_48_020.npz). With --validation-weights it switches on the validation stage: redesign each passing design, refold the candidates, filter and rank (written to OUT/validation).",
+)
+@click.option(
+    "--validation-weights",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="bindcraft2: AlphaFold-Multimer parameter sets the design did not use (repeatable), for the validation refolds.",
+)
+@click.option(
+    "--length-bucket",
+    default=64,
+    show_default=True,
+    type=click.IntRange(0, 512),
+    help="bindcraft2: pad the complex (target + binder) to a multiple of this many residues, so one captured shape serves several binder lengths; padding is masked and results match the unpadded run (0 = run at the exact length).",
+)
+@click.option(
+    "--lanes",
+    default=1,
+    show_default=True,
+    type=click.IntRange(1, 8),
+    help="bindcraft2: designs run side by side on one card, each with its own model copy and "
+    "captured graphs; their replays fill each other's idle gaps. A run is reproducible for a "
+    "given lane count.",
 )
 @click.option(
     "--binder-length",
@@ -1463,6 +1792,11 @@ def hallucinate_command(
     deterministic: bool | None,
     model: str,
     settings: Path | None,
+    hotspots: str | None,
+    lanes: int,
+    length_bucket: int,
+    mpnn_weights: Path | None,
+    validation_weights: tuple[Path, ...],
     binder_length: int,
     seed: int,
     as_json: bool,
@@ -1479,8 +1813,8 @@ def hallucinate_command(
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
-    MODEL is bindcraft (the default), boltzdesign1 or ef2inv. The three are one
-    procedure over three rows of data (``foldjet.design.hallucination.spec``), and this
+    MODEL is bindcraft (the default), bindcraft2, boltzdesign1 or ef2inv. They are one
+    procedure over rows of data (``foldjet.design.hallucination.spec``), and this
     prints the procedure the chosen row describes: every stage with the options that
     ramp over it, the loss terms and their weights, and the sequence parameterisation.
 
@@ -1513,6 +1847,11 @@ def hallucinate_command(
             ccd=ccd,
             out=out,
             settings=settings,
+            hotspots=hotspots,
+            lanes=lanes,
+            length_bucket=length_bucket,
+            mpnn_weights=mpnn_weights,
+            validation_weights=validation_weights,
             binder_length=binder_length,
             seed=seed,
             num_designs=num_designs,
@@ -1520,6 +1859,7 @@ def hallucinate_command(
             recycles=recycles,
         )
     from foldjet.design.hallucination import bindcraft as bc
+    from foldjet.design.hallucination import bindcraft2 as bc2
     from foldjet.design.hallucination import spec as hspec
 
     try:
@@ -1529,12 +1869,16 @@ def hallucinate_command(
 
     stages = list(row.stages)
     if settings is not None:
-        if model != "bindcraft":
+        if model not in {"bindcraft", "bindcraft2"}:
             message = f"--settings is BindCraft's own format; {model} has no such file"
             raise click.UsageError(message)
         loaded = json.loads(settings.read_text())
-        row = bc.spec_from_settings(loaded)
-        stages = bc.four_stage_schedule(loaded, binder_length)
+        if model == "bindcraft2":
+            row = bc2.spec_from_settings(loaded)
+            stages = bc2.schedule_from_settings(loaded)
+        else:
+            row = bc.spec_from_settings(loaded)
+            stages = bc.four_stage_schedule(loaded, binder_length)
 
     procedure = {
         "model": row.model,
@@ -1625,6 +1969,11 @@ def _hallucinate_designs(
     ccd: Path | None,
     out: Path | None,
     settings: Path | None,
+    hotspots: str | None = None,
+    lanes: int = 1,
+    length_bucket: int = 64,
+    mpnn_weights: Path | None = None,
+    validation_weights: tuple[Path, ...] = (),
     binder_length: int,
     seed: int,
     deterministic: bool,
@@ -1643,8 +1992,14 @@ def _hallucinate_designs(
     if out is None:
         message = "--target needs --out (the directory the designs are written to)"
         raise click.UsageError(message)
-    if model == "bindcraft" and not weights:
-        message = "bindcraft needs --weights params_model_N_multimer_v3.npz"
+    if model in {"bindcraft", "bindcraft2"} and not weights:
+        message = f"{model} needs --weights params_model_N_multimer_v3.npz"
+        raise click.UsageError(message)
+    if bool(mpnn_weights) != bool(validation_weights):
+        message = "the validation stage needs both --mpnn-weights and --validation-weights"
+        raise click.UsageError(message)
+    if mpnn_weights and model != "bindcraft2":
+        message = "--mpnn-weights/--validation-weights are bindcraft2's validation stage"
         raise click.UsageError(message)
     if model == "ef2inv" and (not weights or ccd is None):
         message = "ef2inv needs --weights (an ESMFold2 directory, repeatable) and --ccd (ccd.pkl)"
@@ -1677,8 +2032,28 @@ def _hallucinate_designs(
 
     device = torch.device("cuda")
     warm = _warm_cuda(device)
+    if lanes > 1:
+        import os
+
+        os.environ["FJ_CKPT"] = "1"  # one backward per lane must fit next to the others
+    extra_setups: list = []
     try:
-        if model == "bindcraft":
+        if model == "bindcraft2":
+            setup = targets.bindcraft2_setup(
+                target=target, chain=chain, binder_length=binder_length,
+                params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
+                hotspots=hotspots,
+                length_bucket=length_bucket,
+            )
+            extra_setups = [
+                targets.bindcraft2_setup(
+                    target=target, chain=chain, binder_length=binder_length,
+                    params=list(weights), settings=settings, seed=seed, device=device,
+                    graph=graph, hotspots=hotspots, length_bucket=length_bucket,
+                )
+                for _ in range(lanes - 1)
+            ]
+        elif model == "bindcraft":
             setup = targets.bindcraft_setup(
                 target=target, chain=chain, binder_length=binder_length,
                 params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
@@ -1696,6 +2071,32 @@ def _hallucinate_designs(
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         writer.close()
         raise click.ClickException(str(error)) from error
+    validate_stage = None
+    if mpnn_weights:
+        try:
+            validator = targets.bindcraft2_validator(
+                setup, mpnn=mpnn_weights, validation=list(validation_weights), settings=settings,
+                out=out / "validation", device=device,
+            )
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            writer.close()
+            raise click.ClickException(str(error)) from error
+
+        def validate_stage(index: int, trajectory: Any, owner: Any, trajectory_seed: int) -> None:
+            validator.run(
+                f"design_{index:05d}", trajectory.positions, trajectory.atom_mask,
+                setup.target_sequence, trajectory.sequence, owner.feats["residue_index"],
+                seed=trajectory_seed,
+            )
+
+        # the refold graphs are captured here, beside the weight loading and the design
+        # step's own capture, so the stage itself is replays only
+        if isinstance(validator.fold, targets.ValidationFold):
+            validator.fold.prewarm(
+                recycles=int(validator.settings.get("validation_recycles", 3)),
+                unbound=validator.unbound,
+            )
+
     marks["setup"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()
@@ -1715,11 +2116,23 @@ def _hallucinate_designs(
         judge=setup.judge,
         target_sequence=setup.target_sequence,
         timings=timings,
+        lanes=[(s.loop, s.connect) for s in extra_setups],
+        validate=validate_stage,
     )
     marks["designs"] = time.time()
     report = writer.close()
     marks["closed"] = time.time()
     if get_config().design.hallucination.timings:
+        if validate_stage is not None:
+            timings.update(
+                {f"validate.{key}": value for key, value in validator.seconds.items()}
+            )
+            timings.update(
+                {
+                    f"validate.fold.{key}": value
+                    for key, value in getattr(validator.fold, "seconds", {}).items()
+                }
+            )
         click.echo(f"timings (s, summed over designs): {json.dumps(timings)}", err=True)
         from foldjet.design.hallucination import graph as graph_marks
 
@@ -1740,3 +2153,30 @@ def _hallucinate_designs(
     if report.get("bad") or report.get("designs") != len(rows):
         return generation.leave(1)
     return generation.leave(0)
+
+
+def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...]) -> int:
+    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz]: AlphaProtein Novo natively (terms shown, flag required)."""
+    from foldjet.design import terms  # noqa: PLC0415
+    from foldjet.design.apnovo import features, generate  # noqa: PLC0415
+
+    if manifest is None or weights is None or out is None:
+        message = "apnovo needs --spec (the manifest), --weights (the directory holding your generator.bin.zst) and --out"
+        raise click.UsageError(message)
+    options = {"--batch": 8, "--steps": None, "--ccd": None}
+    it = iter(arguments)
+    for key in it:
+        if key not in options:
+            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz])")
+        options[key] = next(it) if key == "--ccd" else int(next(it))
+    try:
+        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None)
+    except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+
+
+# The models whose own command line a capability verb dispatches to (`design generate esm3 ...`,
+# `design sample esmif1 ...`, `design score esmif1 ...`); their older top-level spellings stay, hidden.
+_GENERATE_MODELS["esm3"] = esm3_command
+_SAMPLE_MODELS["esmif1"] = esmif1_sample_command
+_SCORE_MODELS["esmif1"] = esmif1_score_command

@@ -28,11 +28,12 @@ import numpy as np
 import torch
 
 from foldjet.design.hallucination import bindcraft as bc
+from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from foldjet.design.hallucination.loop import Trajectory
     from foldjet.design.hallucination.spec import Stage
@@ -45,7 +46,35 @@ def _mark(name: str) -> None:
     MARKS[name] = time.time()
 
 
-__all__ = ["Setup", "bindcraft_setup", "boltzdesign1_setup", "ef2inv_setup", "read_chain"]
+#: Complexes whose *padded* length is at most this run without activation
+#: checkpointing (one lane, 80 GB). An un-checkpointed backward lives in the captured
+#: step's private graph pool, and that pool grows with the padded length, not the real
+#: one: 192 padded tokens fit beside everything else on an H100 80 GB and 215 fit, 256
+#: do not (38.3 GiB of pools, `torch.OutOfMemoryError`, measured 2026-12-20 on the
+#: PD-L1 campaign with 3 and with 5 parameter sets). 224 is the largest multiple of 32
+#: inside what was measured to fit; above it the backward is recomputed instead (about
+#: 11 % of a step) and the run fits at every length the eager path handles.
+_NO_CHECKPOINT_RESIDUES = 224
+
+
+def checkpoint_blocks(padded: int) -> int | None:
+    """The :meth:`AF2Multimer.set_activation_checkpointing` argument for ``padded`` rows.
+
+    ``padded`` is the length the model will really run at (the complex rounded up to the
+    length bucket), not the number of real residues.
+    """
+    return 1 if padded > _NO_CHECKPOINT_RESIDUES else None
+
+__all__ = [
+    "Setup",
+    "ValidationFold",
+    "bindcraft2_setup",
+    "bindcraft_setup",
+    "boltzdesign1_setup",
+    "checkpoint_blocks",
+    "ef2inv_setup",
+    "read_chain",
+]
 
 
 @dataclass
@@ -127,6 +156,9 @@ def bindcraft_setup(
     seed: int,
     device: torch.device,
     graph: bool,
+    version: int = 1,
+    hotspots: str | None = None,
+    length_bucket: int = 0,
 ) -> Setup:
     """BindCraft over AlphaFold-Multimer on the engine, one or more parameter sets.
 
@@ -134,11 +166,19 @@ def bindcraft_setup(
     model is built once, the sets are held on the device and copied into its live
     storage, so a captured step replays under whichever was drawn.
     """
-    from foldjet.design.af2 import AF2Multimer, binder_features  # noqa: PLC0415
+    from foldjet.design.af2 import (  # noqa: PLC0415
+        AF2FlatBank,
+        AF2Multimer,
+        binder_features,
+    )
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
 
     notes: list[str] = []
-    if settings is not None:
+    if version == 2:
+        loaded = bc2.load_settings(settings)
+        spec = bc2.spec_from_settings(loaded)
+        stages = bc2.schedule_from_settings(loaded)
+    elif settings is not None:
         loaded = json.loads(settings.read_text())
         spec = bc.spec_from_settings(loaded)
         stages = bc.four_stage_schedule(loaded, binder_length)
@@ -156,21 +196,35 @@ def bindcraft_setup(
 
     chain_data = read_chain(target, chain)
     _mark("bc.target_read")
-    model = AF2Multimer.from_released_params(params[0], _model_name(params[0])).to(device)
+    # BindCraft2 hands the template embedder intra-chain pairs only (its features carry
+    # ``mask_template_interchain = True``); BindCraft runs ColabDesign's unrestricted one
+    options = {
+        "mask_template_interchain": bool(
+            spec.predictor_gradient.get("mask_template_interchain", False)
+        ),
+        "stop_rot_gradient": bool(spec.predictor_gradient.get("stop_rot_gradient", False)),
+    }
+    model = AF2Multimer.from_released_params(
+        params[0], _model_name(params[0]), **options
+    ).to(device)
     sets = [model.af.state_dict()]
     sets = [{k: v.detach().clone() for k, v in sets[0].items()}]
     for extra in params[1:]:
         other = AF2Multimer.from_released_params(extra, _model_name(extra))
         sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
         del other
+    # One contiguous buffer per set, the module's parameters views into one more: the
+    # draw of a parameter set is then a single copy rather than a thousand of them
+    # (:class:`~foldjet.design.af2.model.AF2FlatBank`). It is built here, before
+    # ``connect`` takes its row views of the fused projections.
+    bank = (
+        AF2FlatBank(model, sets, [_model_name(p) for p in params]) if many else None
+    )
+    del sets
     _mark("bc.params_loaded")
-    live = {"index": 0}
 
     def select(models: list[int]) -> None:
-        index = models[0]
-        if index != live["index"]:
-            model.load_params(sets[index], model_name=_model_name(params[index]))
-            live["index"] = index
+        bank.activate(models[0])  # type: ignore[union-attr]
 
     feats = binder_features(
         target_aatype=torch.as_tensor(chain_data["aatype"]),
@@ -181,12 +235,16 @@ def bindcraft_setup(
         device=device,
     )
     _mark("bc.features")
+    hotspot = _hotspot_mask(hotspots, chain_data["residue_index"], device)
+    if hotspot is not None:
+        notes.append(f"hotspot: {int(hotspot.numel())} target residue(s)")
     loop = Hallucination(
         model,
         feats,
         spec=spec,
         target_aatype=torch.as_tensor(chain_data["aatype"], device=device),
         binder_len=binder_length,
+        hotspot=hotspot,
         residue_index=feats["residue_index"],
         seed=seed,
         device=device,
@@ -194,24 +252,76 @@ def bindcraft_setup(
         select_models=select if many else None,
         swap_models=many,
     )
-    model.set_activation_checkpointing(1)  # the backward's memory plan the engine path uses
+    # activation checkpointing recomputes the trunk in the backward (about 11 % of a
+    # step); a short enough complex fits one lane's whole backward in memory, so it is
+    # off there. The size that decides is the PADDED one: a length bucket makes the
+    # captured step run -- and allocate -- at the padded length.
+    import os  # noqa: PLC0415
 
+    from foldjet.design.af2.features import padded_length  # noqa: PLC0415
+
+    model.length_bucket = int(length_bucket)  # pad to a multiple of this (0 = exact)
+    padded = padded_length(
+        len(chain_data["aatype"]) + binder_length, model.length_bucket
+    )
+    blocks = checkpoint_blocks(padded)
+    if os.environ.get("FJ_CKPT"):  # force it on, to compare the two paths
+        blocks = 1
+    model.set_activation_checkpointing(blocks)
+    notes.append(
+        f"{padded} padded residues: activation checkpointing "
+        f"{'on' if blocks else 'off'} (threshold {_NO_CHECKPOINT_RESIDUES})"
+    )
+
+    judge = (
+        bc2.verdict
+        if version == 2
+        else (lambda t: bc.verdict(t, target_len=loop.target_len))
+    )
     if graph:
         def connect() -> Any:
             return af2_connect(model, backend="auto")
 
         return Setup(
-            loop, stages, connect,
-            lambda t: bc.verdict(t, target_len=loop.target_len),
-            str(chain_data["sequence"]), True, notes,
+            loop, stages, connect, judge, str(chain_data["sequence"]), True, notes,
         )
     ctx = af2_connect(model, backend="auto")
     ctx.__enter__()
     return Setup(
-        loop, stages, None,
-        lambda t: bc.verdict(t, target_len=loop.target_len),
-        str(chain_data["sequence"]), False, notes, keep=[ctx],
+        loop, stages, None, judge, str(chain_data["sequence"]), False, notes, keep=[ctx],
     )
+
+
+def bindcraft2_setup(**options: Any) -> Setup:
+    """BindCraft2 over AlphaFold-Multimer on the engine: :func:`bindcraft_setup` at version 2.
+
+    ``settings`` is a BindCraft2 campaign JSON (or ``None`` for its defaults), the
+    stages are the four gradient stages and the point-mutation polish of
+    :data:`~foldjet.design.hallucination.spec.BINDCRAFT2`, and ``hotspots`` names target
+    residues by the structure's own numbering (``54,56,66-70``).
+    """
+    return bindcraft_setup(version=2, **options)
+
+
+def _hotspot_mask(
+    hotspots: str | None, residue_index: Any, device: torch.device
+) -> torch.Tensor | None:
+    """The target positions named by ``54,56,66-70`` (the structure's numbering), or ``None``."""
+    if not hotspots:
+        return None
+    wanted: set[int] = set()
+    for part in hotspots.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        low, _, high = part.partition("-")
+        wanted.update(range(int(low), int(high or low) + 1))
+    index = torch.as_tensor(residue_index)
+    mask = torch.isin(index, torch.as_tensor(sorted(wanted), dtype=index.dtype))
+    if not bool(mask.any()):
+        message = f"hotspots {hotspots!r} match no residue of the target chain"
+        raise ValueError(message)
+    return torch.nonzero(mask).flatten().to(device)
 
 
 def _model_name(path: Path) -> str:
@@ -733,3 +843,262 @@ def _unwrap_checkpoints(model: torch.nn.Module) -> int:
             del module.__dict__["forward"]
             removed += 1
     return removed
+
+
+class ValidationFold:
+    """The held-out refolds as CUDA graphs: one per shape, replayed per set.
+
+    The validation stage folds every redesigned candidate on every held-out
+    parameter set (and, when ``Unbound_Binder_pLDDT`` is asked for, the binder by
+    itself as well). Eagerly that is the whole trunk launched from the host each
+    time, at a shape the design step's own capture does not serve: measured on an
+    H100 (hPDL1, binder 60, two held-out sets) **24.7 s of a 24.9 s stage at 25 %
+    utilisation**, against 99 % in the design loop.
+
+    Within one campaign both shapes are fixed -- the complex is the design's own
+    features and the binder's length does not change -- so each is captured once
+    and replayed. The only input that varies is the candidate's one-hot sequence,
+    which lives in a static buffer the caller copies into; the parameter set is
+    drawn by one flat-bank copy into the module's live storage *before* the replay,
+    exactly as the design step draws its own
+    (:class:`~foldjet.design.af2.model.AF2FlatBank`), and the capture is taken
+    under the engine's ``mutable_weights`` so a replay rebuilds its weight packs.
+
+    The outputs are the graph's own memory, so every replay's values are cloned
+    before they are handed over: the stage keeps one
+    :class:`~foldjet.design.hallucination.validate.Prediction` per set and compares
+    them after the last one. A capture that is refused falls back to the eager fold
+    for that shape, so the stage always runs.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        bank: Any,
+        *,
+        feats: Mapping[str, torch.Tensor],
+        target_onehot: torch.Tensor,
+        letters: str,
+        width: int,
+        device: torch.device,
+        graph: bool = True,
+        blank: Callable[[int], Mapping[str, torch.Tensor]] | None = None,
+    ) -> None:
+        """Hold what a refold needs; the graphs themselves are captured on first use."""
+        self.model = model
+        self.bank = bank
+        self.feats = feats
+        self.target_onehot = target_onehot
+        self.letters = letters
+        self.width = width
+        self.device = device
+        self.graph = graph and device.type == "cuda"
+        self.binder_len = int(feats["seq_mask"].shape[0]) - int(target_onehot.shape[0])
+        #: ``alone -> (graph, outputs, input buffer)``; ``None`` = refused capture.
+        self.captured: dict[bool, Any] = {}
+        #: seconds spent capturing (once per shape) and replaying, so a run can say
+        #: which of the two a validation stage's wall is
+        self.seconds: dict[str, float] = {}
+        self._build_blank = blank
+        self._blank: dict[int, Mapping[str, torch.Tensor]] = {}
+
+    def one_hot(self, sequence: str) -> torch.Tensor:
+        """Turn ``sequence`` into ``[L, width]`` one-hot rows in the spec's alphabet."""
+        index = torch.tensor(
+            [self.letters.index(a) for a in sequence], device=self.device
+        )
+        return torch.nn.functional.one_hot(index, self.width).float()
+
+    def blank(self, length: int) -> Mapping[str, torch.Tensor]:
+        """Build the all-blank features of one chain of ``length`` (once per length)."""
+        if length not in self._blank:
+            build = self._build_blank
+            if build is None:
+                from foldjet.design.af2 import blank_features  # noqa: PLC0415
+
+                def build(size: int) -> Mapping[str, torch.Tensor]:
+                    return blank_features([size], device=self.device)
+
+            self._blank[length] = build(length)
+        return self._blank[length]
+
+    def _forward(
+        self, binder: torch.Tensor, *, alone: bool, recycles: int
+    ) -> dict[str, Any]:
+        """One refold of ``binder``; the tensors are the model's own, not copies."""
+        with torch.no_grad():
+            if alone:
+                out = self.model(
+                    self.blank(int(binder.shape[0])),
+                    soft_sequence=binder,
+                    hard_sequence=binder,
+                    num_recycles=recycles,
+                )
+                pae = out.pae
+            else:
+                full = torch.cat([self.target_onehot, binder])
+                out = self.model(
+                    self.feats,
+                    soft_sequence=full,
+                    hard_sequence=full,
+                    num_recycles=recycles,
+                )
+                # upstream's metrics['pae'] is the symmetrised one
+                pae = (out.pae + out.pae.T) / 2
+        return {
+            "positions": out.positions,
+            "atom_mask": out.atom_mask.float(),
+            "plddt": out.plddt,
+            "pae": pae,
+            # pTM and i-pTM stay tensors here: reading them as Python floats is a
+            # device-to-host copy, which a capture refuses
+            "ptm": out.ptm,
+            "iptm": out.iptm,
+        }
+
+    def prewarm(self, *, recycles: int, unbound: bool) -> None:
+        """Capture the shapes the stage will replay, before the designs start.
+
+        A capture is warm-up plus the capture itself, and on an H100 the two refold
+        shapes cost about 6 s of mostly host work. Taken on the first candidate that
+        is 6 s of a validation stage that otherwise runs at the design loop's own
+        utilisation, and it lands inside the measured window; taken here it sits with
+        the weight loading and the design step's own capture, before the run proper.
+        ``unbound``: whether the stage will ask for the binder by itself (the
+        ``Unbound_Binder_pLDDT`` filter).
+        """
+        for alone in (False, True) if unbound else (False,):
+            if self.graph and alone not in self.captured:
+                self._capture(alone=alone, recycles=recycles)
+
+    def _capture(self, *, alone: bool, recycles: int) -> Any:
+        """Capture this shape, or remember that it was refused."""
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415
+
+        started = time.perf_counter()
+        buffer = torch.zeros(self.binder_len, self.width, device=self.device)
+        around = None
+        if len(getattr(self.bank, "banks", ())) > 1:
+            from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+
+            around = mutable_weights()
+        try:
+            graph, out = capture_step(
+                lambda: self._forward(buffer, alone=alone, recycles=recycles),
+                warmup=1,
+                around=around,
+            )
+        except Exception:  # noqa: BLE001 - any refusal leaves the eager fold in place
+            self.captured[alone] = None
+            self.seconds["capture"] = self.seconds.get("capture", 0.0) + (
+                time.perf_counter() - started
+            )
+            return None
+        self.captured[alone] = (graph, out, buffer)
+        self.seconds["capture"] = self.seconds.get("capture", 0.0) + (
+            time.perf_counter() - started
+        )
+        return self.captured[alone]
+
+    def __call__(
+        self,
+        sequence: str,
+        alone: bool,  # noqa: FBT001 - the stage's own call signature
+        index: int,
+        recycles: int,
+    ) -> Any:
+        """Fold ``sequence`` on held-out set ``index``, into its own tensors."""
+        from foldjet.design.hallucination import validate  # noqa: PLC0415
+
+        with phase("validate.swap"):
+            self.bank.activate(index)
+        binder = self.one_hot(
+            sequence if alone else sequence[self.target_onehot.shape[0] :]
+        )
+        held = self.captured.get(alone, False)
+        if held is False and self.graph:
+            with phase("validate.capture"):
+                held = self._capture(alone=alone, recycles=recycles)
+        if held:
+            graph, out, buffer = held
+            with phase("validate.replay"):
+                buffer.copy_(binder)
+                graph.replay()
+            values = {
+                key: (value.clone() if torch.is_tensor(value) else value)
+                for key, value in out.items()
+            }
+        else:
+            values = self._forward(binder, alone=alone, recycles=recycles)
+        return validate.Prediction(
+            values["positions"],
+            values["atom_mask"],
+            values["plddt"],
+            values["pae"],
+            float(values["ptm"]),
+            float(values["iptm"]),
+        )
+
+
+def bindcraft2_validator(
+    setup: Setup,
+    *,
+    mpnn: Path,
+    validation: list[Path],
+    settings: Path | None,
+    out: Path | None,
+    device: torch.device,
+    mpnn_backend: str | None = None,
+) -> Any:
+    """BindCraft2's validation stage for ``setup``'s target: ProteinMPNN redesign, held-out refolds, filters.
+
+    ``mpnn`` is one of BindCraft2's MPNN variants (``weights_negative/v_48_020.npz``),
+    ``validation`` the AlphaFold-Multimer parameter sets the design did not use. The
+    refolds run on a model of their own (the design's parameters live in the captured
+    step's storage and are not to be swapped), connected to the engine like the design's.
+    """
+    from foldjet.design.af2 import AF2FlatBank, AF2Multimer  # noqa: PLC0415
+    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
+    from foldjet.design.hallucination import validate  # noqa: PLC0415
+
+    loaded = bc2.load_settings(settings)
+    loop = setup.loop
+    backend = mpnn_backend or _mpnn_backend(device)
+    net = validate.load_mpnn(mpnn, backend=backend, device=device)
+    model = AF2Multimer.from_released_params(
+        validation[0], _model_name(validation[0]), mask_template_interchain=True, stop_rot_gradient=False
+    ).to(device)
+    sets = [{k: v.detach().clone() for k, v in model.af.state_dict().items()}]
+    for extra in validation[1:]:
+        other = AF2Multimer.from_released_params(extra, _model_name(extra))
+        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
+        del other
+    model.set_activation_checkpointing(None)
+    # the held-out sets live in one flat bank, so drawing one is a single copy into the
+    # module's live storage and a captured refold can replay under whichever was drawn;
+    # as in `bindcraft_setup`, the bank is built BEFORE `connect` takes its views
+    bank = AF2FlatBank(model, sets, [_model_name(p) for p in validation])
+    del sets
+    ctx = af2_connect(model, backend="auto")
+    ctx.__enter__()
+    setup.keep.append(ctx)
+    fold = ValidationFold(
+        model,
+        bank,
+        feats=loop.feats,
+        target_onehot=loop.target_onehot,
+        letters=loop.spec.alphabet,
+        width=loop.spec.width,
+        device=device,
+        graph=setup.graph_ok,
+    )
+
+    omit = "".join(a for a, w in (loaded.get("aa_bias") or {}).items() if float(w) <= 0)
+    return validate.Validator(net, fold, len(validation), loaded, out, omit="X" + omit)
+
+
+def _mpnn_backend(device: torch.device) -> str:
+    """The MPNN family's kernels are written for the 5090 (sm_120) and the A5000 (sm_86); anything else runs the reference."""
+    if device.type == "cuda" and torch.cuda.get_device_capability(device) in {(8, 6), (12, 0)}:
+        return "triton"
+    return "pytorch"

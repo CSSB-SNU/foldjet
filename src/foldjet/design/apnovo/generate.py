@@ -1,0 +1,77 @@
+# ruff: noqa: E501
+"""``foldjet design generate apnovo``: the manifest, the checkpoint, the batched sampler, the designs on disk."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from foldjet.design.apnovo import features, ligand, postprocess
+from foldjet.design.apnovo.checkpoint import read_checkpoint
+from foldjet.design.apnovo.runner import Run
+from foldjet.design.apnovo.sampler import SamplingConfig
+from foldjet.design import terms
+from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
+from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
+
+
+def load_model(weights: str | Path, *, device: torch.device, compile_: bool = True) -> APNovoDenoiser:
+    """The user's own ``generator.bin.zst`` (a directory holding it, or the file's directory) read without JAX/Flax."""
+    root = Path(weights)
+    flat = read_checkpoint(root if root.is_dir() else root.parent)
+    model = APNovoDenoiser(APNovoConfig(fourier_weight=FOURIER_WEIGHT, fourier_bias=FOURIER_BIAS)).to(device).eval()
+    unused = load_flax_params(model, flat)
+    if unused:
+        print(f"apnovo: {len(unused)} checkpoint tensors are not used by the denoiser (e.g. {unused[:3]})", file=sys.stderr)
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model.prepare(compile=compile_)
+
+
+def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, compile_: bool = True, ccd: Path | None = None) -> int:
+    """Design every job of the manifest, ``batch`` designs at a time (each batch is one padded shape, one captured graph).
+
+    ``ccd``: the wwPDB ``components.cif[.gz]`` for fixed ligands that are wwPDB components (a ligand the input file describes by SMILES needs nothing)."""
+    terms.require("apnovo", accepted=accepted, weights=weights)
+    jobs, _ = features.read_manifest(manifest)
+    device = torch.device("cuda")
+    model = load_model(weights, device=device, compile_=compile_)
+    out.mkdir(parents=True, exist_ok=True)
+    components = ligand.ComponentSource({}, components=ccd) if ccd else None
+    for job in jobs:
+        structure = features.read_structure(job.input_file, components)
+        partial = features.read_structure(job.partial_diffusion_input_file, components) if job.partial_diffusion_input_file else None
+        cfg = SamplingConfig(num_timesteps=steps or job.num_sampling_steps, num_partial_diffusion_steps=job.partial_diffusion_num_steps if partial is not None else None)
+        done = 0
+        while done < job.design_count:
+            idx = list(range(done, min(done + batch, job.design_count)))
+            seeds = [job.seed_for(i) for i in idx]
+            prepared = [features.prepare(job, i, structure, seed, partial) for i in idx]
+            static, init, init_aatype, _ = features.batch(prepared, device)
+            t0 = time.time()
+            res = Run(model, cfg, static).sample(seed, seeds, init, init_aatype)
+            coords, aatype = (x.float().cpu().numpy() if x.is_floating_point() else x.cpu().numpy() for x in (res.coords, res.aatype))
+            for j, i in enumerate(idx):
+                d, raw = prepared[j], prepared[j].raw
+                n = d.length
+                lig = raw.is_ligand.astype(bool)
+                p = postprocess.parse(coords[j, :n][~lig], d.atom_mask[~lig], aatype[j, :n][~lig], np.ones(int((~lig).sum())), raw.fixed_seq_mask[~lig], d.crop_aatype[~lig])
+                positions, atom_mask, residues = coords[j, :n].copy(), d.atom_mask.copy(), raw.aatype.copy()
+                positions[~lig], atom_mask[~lig], residues[~lig] = p["positions"], p["atom_mask"], p["aatype"]
+                atom_mask[lig] = raw.atom_mask[lig]
+                world = (positions @ d.rotation.T + d.center) * atom_mask[..., None]  # back to the input frame
+                names = {int(raw.chain_index[k]): structure.chain_residues(t.source[0])[0].name for k, t in enumerate(raw.tokens) if t.ligand_atom is not None}
+                name = f"{job.name}_{seeds[j]:04d}"
+                postprocess.write_complex(out / f"{name}.pdb", positions=world, atom_mask=atom_mask, aatype=residues, residue_index=raw.residue_index, chain_index=raw.chain_index,
+                                          is_ligand=raw.is_ligand, ligand_atom=raw.ligand_atom, ligand_name=names)
+                designed = ~lig & (raw.chain_index == 1)
+                (out / f"{name}.json").write_text(json.dumps({"job": job.name, "design": i, "seed": seed, "design_seed": seeds[j], "sequence": postprocess.sequence(residues[designed], np.ones(int(designed.sum()))),
+                                                              "length": int(designed.sum()), "ligand_atoms": int(lig.sum()), "motif": d.sampled_motif, "unsupported_atoms": int(p["unsupported"].sum())}))
+            print(f"apnovo: {job.name} designs {idx[0]}-{idx[-1]} in {time.time() - t0:.1f} s", file=sys.stderr)
+            done += len(idx)
+    return 0

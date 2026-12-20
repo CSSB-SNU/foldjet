@@ -21,6 +21,34 @@ import torch
 
 Float = Union[float, torch.Tensor]
 
+
+def pack(v: Vec3Array) -> torch.Tensor:
+    """The three components as one ``[*, 3]`` tensor.
+
+    The packed form is kept on the instance, so a chain of operations stacks
+    once rather than once per operation: :func:`unpack` hands the array it was
+    built from straight back.
+    """
+    cached = getattr(v, "_packed", None)
+    if cached is not None:
+        return cached
+    out = torch.stack(torch.broadcast_tensors(v.x, v.y, v.z), dim=-1)
+    object.__setattr__(v, "_packed", out)
+    return out
+
+
+def unpack(array: torch.Tensor) -> Vec3Array:
+    """A ``[*, 3]`` tensor as a :class:`Vec3Array` (components are views)."""
+    v = Vec3Array(*torch.unbind(array, dim=-1))
+    object.__setattr__(v, "_packed", array)
+    return v
+
+
+def _scalar(other: Float) -> Float:
+    """A per-element scalar, lined up with a packed ``[*, 3]`` tensor."""
+    return other[..., None] if torch.is_tensor(other) else other
+
+
 @dataclasses.dataclass(frozen=True)
 class Vec3Array:
     x: torch.Tensor = dataclasses.field(metadata={'dtype': torch.float32})
@@ -35,35 +63,19 @@ class Vec3Array:
             assert all([x == z for x, z in zip(self.x.shape, self.z.shape)])
 
     def __add__(self, other: Vec3Array) -> Vec3Array:
-        return Vec3Array(
-            self.x + other.x,
-            self.y + other.y,
-            self.z + other.z,
-        )
+        return unpack(pack(self) + pack(other))
 
     def __sub__(self, other: Vec3Array) -> Vec3Array:
-        return Vec3Array(
-            self.x - other.x,
-            self.y - other.y,
-            self.z - other.z,
-        )
+        return unpack(pack(self) - pack(other))
 
     def __mul__(self, other: Float) -> Vec3Array:
-        return Vec3Array(
-            self.x * other,
-            self.y * other,
-            self.z * other,
-        )
+        return unpack(pack(self) * _scalar(other))
 
     def __rmul__(self, other: Float) -> Vec3Array:
         return self * other
 
     def __truediv__(self, other: Float) -> Vec3Array:
-        return Vec3Array(
-            self.x / other,
-            self.y / other,
-            self.z / other,
-        )
+        return unpack(pack(self) / _scalar(other))
 
     def __neg__(self) -> Vec3Array:
         return self * -1 
@@ -77,6 +89,10 @@ class Vec3Array:
             self.y[index],
             self.z[index],
         )
+
+    def packed(self) -> torch.Tensor:
+        """This vector as one ``[*, 3]`` tensor; see :func:`pack`."""
+        return pack(self)
 
     def __iter__(self):
         return iter((self.x, self.y, self.z))
@@ -94,14 +110,11 @@ class Vec3Array:
         
     def cross(self, other: Vec3Array) -> Vec3Array:
         """Compute cross product between 'self' and 'other'."""
-        new_x = self.y * other.z - self.z * other.y
-        new_y = self.z * other.x - self.x * other.z
-        new_z = self.x * other.y - self.y * other.x
-        return Vec3Array(new_x, new_y, new_z)
+        return unpack(torch.linalg.cross(pack(self), pack(other), dim=-1))
 
     def dot(self, other: Vec3Array) -> Float:
         """Compute dot product between 'self' and 'other'."""
-        return self.x * other.x + self.y * other.y + self.z * other.z
+        return torch.sum(pack(self) * pack(other), dim=-1)
 
     def norm(self, epsilon: float = 1e-6) -> Float:
         """Compute Norm of Vec3Array, clipped to epsilon."""
@@ -156,11 +169,11 @@ class Vec3Array:
         )
 
     def to_tensor(self) -> torch.Tensor:
-        return torch.stack([self.x, self.y, self.z], dim=-1)
+        return pack(self)
 
     @classmethod
     def from_array(cls, tensor):
-        return cls(*torch.unbind(tensor, dim=-1))
+        return unpack(tensor)
 
     @classmethod
     def cat(cls, vecs: List[Vec3Array], dim: int) -> Vec3Array:

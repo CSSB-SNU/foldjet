@@ -256,17 +256,19 @@ def sample_generator(
     seed: int,
     index: int,
     device: str | torch.device = "cpu",
-    stream: str | None = None,
+    stream: str | Sequence[str] | None = None,
 ) -> torch.Generator:
     """A generator private to sample ``index``, for models that take a ``generator``.
 
-    ``stream`` names one of the sample's streams (``derive(seed, "sample", index, stream)``,
-    the one :func:`sample_noise` reads for the same name); ``None``: the sample's own seed.
-    A CUDA generator draws on the card with no host read, one launch per draw.
+    ``stream`` names one of the sample's streams (``derive(seed, "sample", index, *stream)``,
+    the one :func:`sample_noise` reads for the same name); a sequence names a nested stream
+    (ESM3: ``("esm3", track)``); ``None``: the sample's own seed. A CUDA generator draws on
+    the card with no host read, one launch per draw.
     """
     import torch  # noqa: PLC0415
 
-    child = sample_seed(seed, index) if stream is None else derive(seed, "sample", int(index), stream)
+    keys = () if stream is None else ((stream,) if isinstance(stream, str) else tuple(stream))
+    child = sample_seed(seed, index) if not keys else derive(seed, "sample", int(index), *keys)
     return torch.Generator(device=device).manual_seed(child)
 
 
@@ -329,6 +331,18 @@ def numpy_rng(seed: int, *keys: object) -> Any:  # noqa: ANN401
     import numpy as np  # noqa: PLC0415
 
     return np.random.default_rng(derive(seed, *keys))
+
+
+def default_rng(seed: int) -> Any:  # noqa: ANN401
+    """A ``numpy.random.Generator`` of ``seed`` ITSELF, not of a child of it.
+
+    For a draw whose value has to stay a release's own (AlphaProtein Novo resamples a design's linker lengths from
+    ``default_rng(the manifest's seed of that design)``, which is what its featuriser parity is measured against).
+    Everything that is free to choose its own stream uses :func:`numpy_rng` instead.
+    """
+    import numpy as np  # noqa: PLC0415
+
+    return np.random.default_rng(seed)
 
 
 def legacy_random_state(seed: int | None) -> Any:  # noqa: ANN401

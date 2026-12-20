@@ -7,6 +7,8 @@ from foldjet.structure import compat
 from foldjet.structure.cif import CIFBlock, CIFCategory, CIFFile
 from foldjet.structure.io import (
     CifBlock,
+    cif_bytes,
+    pdb_bytes,
     read_cif,
     read_cif_block,
     read_pdb,
@@ -14,7 +16,7 @@ from foldjet.structure.io import (
     write_cif,
     write_pdb,
 )
-from foldjet.structure.table import AtomTable
+from foldjet.structure.table import AtomTable, build_atom_table
 
 __all__ = [
     "AtomTable",
@@ -22,7 +24,10 @@ __all__ = [
     "CIFCategory",
     "CIFFile",
     "CifBlock",
+    "build_atom_table",
+    "cif_bytes",
     "compat",
+    "pdb_bytes",
     "read_cif",
     "read_cif_block",
     "read_pdb",
