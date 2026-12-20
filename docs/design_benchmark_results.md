@@ -535,6 +535,36 @@ Why the gap does not close: with both models resident and warm the card still id
 
 More lanes only lengthen the wall (the sampler and the host stretches of the extra lanes contend); a sampler-only lane 0 is inside the spread. Nothing kept. The in-process hand-off of the design/IF/fold stages (no files, no per-stage Lightning trainer) was not built: the stages' inputs are featurised from the written cif/npz (coordinates rounded by the cif text), so a byte-identical bypass has to reproduce that parse and the loader/collate path.
 
+### BoltzGen Infer: where the last 7 % at N=8 sit, and a deferred trunk capture, not kept (2026-12-21, H100 node02, `w-bgi13`; logs `$HOME/fj-w-bgi13-logs/`, jobs 96855 / 96856 / 96857 trace, 96842 CPU profile, 96861 A/B)
+
+Timeline of one N=8 run (`FOLDJET_TRACE` timestamps in the writer processes, the feature daemons, `Boltz.predict_step` and the lookups, joined with the 100 ms `nvidia-smi` log; the
+trace code is not committed). Seconds from the sampler's last step (job 96856, run 3); the window is 6.2 -> 27.1 s of the run:
+
+| span | idle (smi < 85 %) | what is on the chain |
+|---|---|---|
+| sampler end -> inverse-folding kernels | 0.4 s at 0-4 % | design writers 0.22 s (hand-over, pickle, `to_mmcif`), feature daemons 0.22 -> 0.52 s, inverse-folding lane collates, first decode at +0.8 s |
+| inverse-folding end -> first refold kernels | 0.9 s at 3-10 % | hand-over 0.11 s, 10 writers 0.04-0.19 s, refold features done 0.30-0.65 s after the hand-over, lane 1's step set-up (trainer, loader, model cache) until the first lookup at +0.5 s, then its first forward 0.47 s on the host (template features, input embedder, first Triton cache loads) before the first 100 % bin |
+| design_folding entry | 0.3 s | first call of the second token count |
+| rest of the window (8.4 -> 21.5 s and 22 -> 27 s) | 0 | both lanes' items alternate with the 0.17-0.19 s item gap of each lane never coinciding: 100 % in every bin |
+
+* **Hand-over of the inverse-folding output in memory (item 1):** the daemons' per-design featuriser call is 135 ms (folding) / 86 ms (design_folding), of which `parse_mmcif` is 16 / 15 ms
+  (`cpuprof_96842`, 10 designs of the reference run, cProfile; `process_atom_features` is 121 / 51 ms). Skipping the file round trip therefore removes at most ~15 ms a design from the
+  daemon, and the writer (0.04-0.19 s after its 0.11 s hand-over) is the only other part, on a chain that also holds the lane's step set-up; a Structure handed over in memory would also have
+  to reproduce the three-decimal rounding of the written mmCIF to keep the npz coordinates byte-identical. Not built: the bound is ~0.2 s of the 1.3 s transition, about 1 point.
+* **Pre-launching the non-trunk Triton kernels (item 2):** not built. The refold model's `_invalidate_inference_caches` (called by `Predict.run` / `train` / `_apply`) drops the captured graphs at each
+  step start, so only the Python / Triton-dispatch part of a stand-in forward would survive, and a stand-in forward needs a refold-shaped batch that no file provides before the designs exist
+  (the design step's batch has other keys and its first-forward side effects on `inference_counter` and the sampler noise ordinal would have to be undone).
+* **Graphing the eager glue of design_folding (item 3):** not built. The 3,959 gaps of 0.1-1 ms (0.96 s in the nsys union) are not visible to `nvidia-smi` (every 100 ms bin of the middle of the run reads 100 %),
+  so they cannot move the steady-window util the rows report.
+* **Tried, measured, not kept:** lane 0 captures only the first refold token count after its sampler and the second one between its first refold item and the next (where lane 1 keeps the card busy),
+  instead of both before its first refold (`FOLDJET_OFF=deferrest`). The capture works (0.43 s, graphs equal; run outside autocast: inside the step's autocast the capture raised
+  `BackendUnsupported` and switched the runner off for the rest of the process, 2 of 7 runs 85 %). Same-job alternating, 7 runs each, cold and 2nd dropped (n=5): steady 92.3 % (75.9-94.3) vs 92.0 % (81.4-93.8)
+  without it, wall 49.7 s (44.9-51.5) vs 44.6 s (44.4-48.5). No gain; the node showed 1-2 stalled runs per arm of ~10 s that the earlier rounds did not see (run 1 and 3 of the new arm, 6 of the old).
+* **What 98 % needs at N=8:** at most 0.45 s of idle in the 21 s window; the chain above holds 1.6 s that no step shortened by the rounds so far (and none here) closes, because each link is host work
+  on the dependency design -> inverse folding -> refold of ONE batch of ten designs. Overlapping the transition with GPU work needs the design batch split in two sampler calls (the first five designs
+  would go through inverse folding and refolding while the second five sample), which changes the bf16 roundings of the samples (`lanes.plan`: a batch of 5 draws other roundings than a batch of 10), so the files are no longer
+  byte-identical to the unsplit run. Not done without the owner's decision.
+
 ## ESM-IF1 sampling (2026-12-20, H100, 4UV3 chain A = 248 residues, T = 1, reference script outside the repository (upstream needs biotite for its structure loader); logs `$HOME/esmif1-logs/bench-*.out`)
 
 Upstream `GVPTransformerModel.sample`, one sequence per call (fp32, incremental decoding, no CUDA graph; it cannot batch draws), against the
