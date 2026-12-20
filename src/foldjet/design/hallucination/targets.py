@@ -140,6 +140,7 @@ def bindcraft_setup(
     graph: bool,
     version: int = 1,
     hotspots: str | None = None,
+    length_bucket: int = 0,
 ) -> Setup:
     """BindCraft over AlphaFold-Multimer on the engine, one or more parameter sets.
 
@@ -233,6 +234,7 @@ def bindcraft_setup(
     if os.environ.get("FJ_CKPT"):
         keep = True
     model.set_activation_checkpointing(1 if keep else None)
+    model.length_bucket = int(length_bucket)  # pad the complex to a multiple of this (0 = exact)
 
     judge = (
         bc2.verdict

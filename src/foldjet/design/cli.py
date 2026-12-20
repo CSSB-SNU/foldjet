@@ -1398,6 +1398,13 @@ def binder_command(
     "numbering (54,56,66-70).",
 )
 @click.option(
+    "--length-bucket",
+    default=0,
+    show_default=True,
+    type=click.IntRange(0, 512),
+    help="bindcraft2: pad the complex (target + binder) to a multiple of this many residues, so one captured shape serves several binder lengths; padding is masked and results match the unpadded run (0 = run at the exact length).",
+)
+@click.option(
     "--lanes",
     default=1,
     show_default=True,
@@ -1481,6 +1488,7 @@ def hallucinate_command(
     settings: Path | None,
     hotspots: str | None,
     lanes: int,
+    length_bucket: int,
     binder_length: int,
     seed: int,
     as_json: bool,
@@ -1533,6 +1541,7 @@ def hallucinate_command(
             settings=settings,
             hotspots=hotspots,
             lanes=lanes,
+            length_bucket=length_bucket,
             binder_length=binder_length,
             seed=seed,
             num_designs=num_designs,
@@ -1652,6 +1661,7 @@ def _hallucinate_designs(
     settings: Path | None,
     hotspots: str | None = None,
     lanes: int = 1,
+    length_bucket: int = 0,
     binder_length: int,
     seed: int,
     deterministic: bool,
@@ -1715,12 +1725,13 @@ def _hallucinate_designs(
                 target=target, chain=chain, binder_length=binder_length,
                 params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
                 hotspots=hotspots,
+                length_bucket=length_bucket,
             )
             extra_setups = [
                 targets.bindcraft2_setup(
                     target=target, chain=chain, binder_length=binder_length,
                     params=list(weights), settings=settings, seed=seed, device=device,
-                    graph=graph, hotspots=hotspots,
+                    graph=graph, hotspots=hotspots, length_bucket=length_bucket,
                 )
                 for _ in range(lanes - 1)
             ]

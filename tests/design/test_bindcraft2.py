@@ -75,3 +75,38 @@ def test_interface_weights_normalised():
     w = bc2.interface_weights(out, t, n - t)
     assert w.shape == (n - t,)
     assert (w >= 0).all() and math.isfinite(float(w.sum()))
+
+
+def test_padded_length():
+    from foldjet.design.af2.features import padded_length
+
+    assert padded_length(215, 64) == 256
+    assert padded_length(192, 64) == 192
+    assert padded_length(215, 0) == 215
+    assert padded_length(215, 1) == 215
+
+
+def test_pad_features_masks_the_padding_and_keeps_the_real_rows():
+    from foldjet.design.af2.features import binder_features, pad_features
+
+    target = 6
+    feats = binder_features(
+        target_aatype=torch.arange(target) % 20,
+        target_all_atom_positions=torch.randn(target, 37, 3),
+        target_all_atom_mask=torch.ones(target, 37),
+        binder_length=5,
+    )
+    total = target + 5
+    padded = pad_features(feats, 16)
+    for key, value in padded.items():
+        assert 16 in value.shape, key
+    assert padded["seq_mask"].tolist() == [1.0] * total + [0.0] * 5
+    assert padded["msa_mask"][0, total:].sum() == 0
+    assert padded["template_all_atom_mask"][:, total:].sum() == 0
+    assert padded["asym_id"][total:].tolist() == [feats["asym_id"][-1].item()] * 5
+    assert padded["residue_index"][total:].tolist() == [feats["residue_index"][-1].item() + k for k in range(1, 6)]
+    assert padded["atom37_atom_exists"][total:].sum() == 0
+    for key, value in feats.items():
+        axis = 1 if value.ndim > 1 and value.shape[1] == total and value.shape[0] != total else 0
+        assert torch.equal(padded[key].narrow(axis, 0, total), value), key
+    assert pad_features(feats, total)["seq_mask"].shape == feats["seq_mask"].shape

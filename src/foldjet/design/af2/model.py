@@ -20,6 +20,7 @@ from torch import nn
 from . import features as _features
 from ._openfold.model import primitives as _primitives
 from ._openfold.model.model import AlphaFold
+from ._openfold.utils.loss import compute_tm as _compute_tm
 from ._openfold.utils.import_weights import import_jax_weights_
 from .config import MODEL_NAMES, design_config
 
@@ -115,6 +116,9 @@ class AF2Multimer(nn.Module):
             )
         )
         self.af = AlphaFold(self.config)
+        #: pad the complex to a multiple of this many residues (0 = run at its own
+        #: length); see :func:`pad_features`
+        self.length_bucket = 0
         # read by the vendored structure module; see config.design_config
         self.af.structure_module.stop_rot_gradient = bool(
             self.config.globals.get("stop_rot_gradient", True)
@@ -257,6 +261,14 @@ class AF2Multimer(nn.Module):
             raise ValueError(msg)
 
         feats = dict(feats)
+        length = int(feats["seq_mask"].shape[-1])
+        padded = _features.padded_length(length, self.length_bucket)
+        if padded > length:
+            feats = _features.pad_features(feats, padded)
+            if soft_sequence is not None:
+                soft_sequence = _features.pad_rows(soft_sequence, padded)
+            if hard_sequence is not None:
+                hard_sequence = _features.pad_rows(hard_sequence, padded)
         if soft_sequence is not None:
             feats.update(_features.sequence_features(soft_sequence, hard_sequence))
             if update_aatype:
@@ -296,7 +308,35 @@ class AF2Multimer(nn.Module):
 
             outputs["asym_id"] = batch["asym_id"]
             outputs.update(self.af.aux_heads(outputs))
-        return _collect(outputs, batch)
+        result = _collect(outputs, batch)
+        if padded > length:
+            result = _unpad(result, length, batch["asym_id"][0], self.af.aux_heads.config.tm)
+        return result
+
+
+def _unpad(out: AF2Output, length: int, asym_id: torch.Tensor, tm: Mapping[str, Any]) -> AF2Output:
+    """Cut a padded prediction back to the complex's own residues.
+
+    The per-residue and per-pair fields are sliced; ``ptm`` and ``iptm`` are taken from
+    the sliced TM logits so that the padding is not one of the residues their ``d0`` and
+    their normalisation count.
+    """
+    keep = slice(0, length)
+    logits = out.aligned_error_logits[keep, keep]
+    ids = asym_id[keep]
+    kwargs = dict(tm)
+    return AF2Output(
+        positions=out.positions[keep],
+        atom_mask=out.atom_mask[keep],
+        plddt=out.plddt[keep],
+        pae=out.pae[keep, keep],
+        ptm=_compute_tm(logits, **kwargs).reshape(()),
+        iptm=_compute_tm(logits, asym_id=ids, interface=True, **kwargs).reshape(()),
+        distogram_logits=out.distogram_logits[keep, keep],
+        aligned_error_logits=logits,
+        single=out.single[keep],
+        pair=out.pair[keep, keep],
+    )
 
 
 class AF2ParamBank:
