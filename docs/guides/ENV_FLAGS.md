@@ -42,6 +42,7 @@ Each variable below sets the config field next to it (`foldjet.config.ENV_OVERRI
 | `FOLDJET_IF_PREFETCH` | `design.boltzgen.if_prefetch` |
 | `FOLDJET_ANALYSIS_PROCS` | `design.boltzgen.analysis_procs` |
 | `FOLDJET_LANES` | `design.boltzgen.lanes` |
+| `FOLDJET_SUBBATCHES` | `design.boltzgen.subbatches` |
 | `BGMAXGRAPHS` | `design.boltzgen.max_graphs` |
 | `BGMAXEVICT` | `design.boltzgen.max_evict` |
 | `BGBUCKET` | `design.boltzgen.bucket_atoms` |

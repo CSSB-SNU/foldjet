@@ -77,6 +77,7 @@ class BoltzGenConfig:
     if_prefetch: int = 2
     analysis_procs: int = 2
     lanes: int = 2
+    subbatches: int = 1
     max_graphs: int = 6
     max_evict: int = 4
     bucket_atoms: int = 512
@@ -330,6 +331,7 @@ ENV_OVERRIDES: dict[str, str] = {
     "FOLDJET_IF_PREFETCH": "design.boltzgen.if_prefetch",
     "FOLDJET_ANALYSIS_PROCS": "design.boltzgen.analysis_procs",
     "FOLDJET_LANES": "design.boltzgen.lanes",
+    "FOLDJET_SUBBATCHES": "design.boltzgen.subbatches",
     "BGMAXGRAPHS": "design.boltzgen.max_graphs",
     "BGMAXEVICT": "design.boltzgen.max_evict",
     "BGBUCKET": "design.boltzgen.bucket_atoms",
