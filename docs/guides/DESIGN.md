@@ -2639,35 +2639,46 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
-## Generate enzymes (AlphaProtein Novo, connect-only)
+## Generate enzymes (AlphaProtein Novo)
 
-AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, preprint bioRxiv
-10.64898/2026.10.01.756017) co-generates backbone and sequence for de novo enzymes from a catalytic motif and ligand context.
-It is the "AlphaProtein-novo (Codesign / LigandMPNN)" row of the RFD4-Proteina benchmark. Its code is Apache-2.0; its
-generator parameters are under the AP Novo Generator Model Parameters Terms of Use.
+AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, Apache-2.0; preprint bioRxiv 10.64898/2026.10.01.756017) co-generates
+backbone and sequence for de novo enzymes from a catalytic motif. It is the "AlphaProtein-novo (Codesign / LigandMPNN)" row of the RFD4-Proteina benchmark.
 
-**What FoldJet does and does not do.** The generator is JAX/Flax on the `alphafold3` package, and its folding stage is
-AlphaFold 3. FoldJet follows its AlphaFold 3 path: *connect only*. No AP Novo or AlphaFold 3 code, weights or data are inside
-FoldJet, nothing is downloaded or redistributed by it, nothing imports `jax`, `alphafold3` or `torch` (`foldjet.design.apnovo`),
-and there is no engine port, so there is no speed-up claim and no accuracy gate on this backend. You install upstream yourself
-(its README: Python 3.12 + JAX + alphafold3, optional LigandMPNN environment) and download the weights yourself.
+**What is in FoldJet.** The generator is native here, with no JAX, Flax, Haiku or `alphafold3` at run time and no subprocess:
 
-    foldjet design generate apnovo --spec manifest.json --out OUT \
-        --apn-dir ~/alphaprotein-novo --apn-python ~/apn-env/bin/python --accept-apn-terms \
-        [-- <run_pipeline.py's own flags, e.g. --af3_model_dir=... --noresume>]
+* `foldjet_engine.modules.apnovo`: the denoiser (conditioning embeddings, the 32-block transformer with self- and cross-attention over the unindexed motif, the output heads) in
+  PyTorch, parameter names = upstream's Flax scope paths. `B` designs of one padded shape are one batch; padding rows are inert. bf16 queries/keys/values and pair logits with fp32
+  softmax as upstream; TF32 exactly where upstream runs at XLA's default precision, fp32 where it asks for `highest`; the transformer blocks are `torch.compile`d.
+* `foldjet.design.apnovo.checkpoint`: reads `generator.bin.zst` (zstd stream of `(scope, name, dtype, shape, bytes)` records) with `numpy` + `zstandard`. Verified against upstream's own
+  encoder and decoder in both directions (1800 tensors, bit-equal).
+* `foldjet.design.apnovo.sampler` / `runner`: the 1000-step joint EDM + masked-discrete sampler, one captured CUDA graph (`foldjet.models.execution.capture_graph`) replayed per step,
+  design bucket 64. Random numbers are not JAX's: design `i` draws from generators seeded by `derive(seed, "sample", i)`.
+* `foldjet.design.apnovo.features` / `postprocess`: manifest, `motif_str`, `motif_atoms`, the motif structure (FoldJet's native reader), upstream's centring + rotation, and
+  `parse_super_all_atom_prot`; designs are written as PDB + a JSON with the sequence.
 
-`--spec` is upstream's own JSON manifest (the `resequence.enabled` setting selects the Codesign or the LigandMPNN arm;
-generation seeds are the manifest's `seeds` / `seed_start`, so `--seed` does not apply). Upstream's `run_pipeline.py` runs
-unchanged in its own environment.
+```
+foldjet design generate apnovo --spec manifest.json --weights DIR_WITH_generator.bin.zst --out OUT --seed 0 --accept-apn-terms [-- --batch 8 --steps 1000]
+```
 
-**Terms.** Every run prints a summary of the weights' terms (non-commercial use by non-commercial organizations only; the
-parameters must not be published or shared; Output must not be used to train design/structure/sequence models; AlphaFold 3's
-own terms apply to folding) and then refuses to start unless `--accept-apn-terms` is on that command line. No environment
-variable, file or remembered answer accepts for you.
+**Weights and terms.** FoldJet never ships, downloads or copies the weights; `--weights` is the user's own copy from Google. Every run prints the terms (non-commercial use by
+non-commercial organizations only; no sharing of the parameters; Output must not train design/structure/sequence models; AlphaFold 3 parameters have their own terms) and refuses to
+start without `--accept-apn-terms` on that command line; no environment variable or file accepts for the user. `zstandard` is the one extra import (checkpoint reading).
 
-**Status.** Connect, terms gate and command line are tested (`tests/design/test_apnovo_connect.py`). Not measured: an end-to-end
-run or a timing, because that needs the user's AP Novo + AlphaFold 3 installation and accepted weights; a native PyTorch port of
-the generator (about 3.5 k lines of Flax plus a 547 MB JAX-format checkpoint) is not done.
+**Ported / not ported.** Ported: indexed protein motifs with full-residue or tip-atom (`motif_atoms`) conditioning, linker ranges, `|` placements, `seq_length`, de novo diffusion.
+Not yet ported (each raises `NotPorted`, nothing is guessed): fixed ligand chains in `motif_str` (per-atom ligand rows need the CCD charges / hybridisations), unindexed motifs and their
+matching, `reseq_residues`, partial diffusion, internal residue numbering; and the downstream stages: LigandMPNN resequencing is FoldJet's own `design sample ligandmpnn` on the written
+PDBs, folding/evaluation is FoldJet's own AlphaFold 3 architecture (`foldjet predict`, the user's AlphaFold 3 weights), the enzyme-specific metric suites are not ported.
+
+**Accuracy** (random-initialised parameters, identical inputs and noise; rms / max against OUR fp64 network; `tools/design_measure/apnovo_parity.py`, `apnovo_sampler_parity.py`; the
+reference is upstream's JAX code run in a private environment, code only):
+
+| quantity | ours fp32 | ours (shipped: bf16 attention) | JAX fp32 | JAX shipped |
+|---|---|---|---|---|
+| denoiser coordinates (max abs 15.3) | 2.6e-5 / 1.5e-4 | 5.7e-4 / 4.3e-3 | 5.7e-4 / 4.1e-3 | 8.2e-4 / 6.4e-3 |
+| aatype logits (max abs 4.0) | 3.2e-5 / 1.1e-4 | 7.3e-4 / 3.1e-3 | 7.7e-4 / 3.1e-3 | 1.1e-3 / 4.4e-3 |
+
+Our shipped path is as close to fp64 as upstream's own fp32 path (both use TF32 on the default-precision layers). One sampler step from the same state and noise (seven steps
+across the trajectory, t = 0..999): coordinates rms 3e-4 to 2e-3 against fp64 (upstream's: 3e-4 to 9e-3), the discrete tokens identical in every case.
 
 ## Looked at and not connected
 

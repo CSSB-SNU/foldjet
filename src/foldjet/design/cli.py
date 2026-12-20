@@ -1077,8 +1077,6 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
     metavar="KEY=VALUE",
     help="rfd4: a further rfd4-generate override; repeatable.",
 )
-@click.option("--apn-dir", type=click.Path(exists=True, file_okay=False, path_type=Path), help="apnovo: your checkout of google-deepmind/alphaprotein-novo (or $APN_DIR).")
-@click.option("--apn-python", type=click.Path(dir_okay=False, path_type=Path), help="apnovo: the interpreter of the environment with alphaprotein_novo, jax and alphafold3 (or $APN_PYTHON).")
 @click.option("--accept-apn-terms", is_flag=True, help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied.")
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
@@ -1096,8 +1094,6 @@ def generate_command(
     network: bool | None,
     compile_: bool,
     overrides: tuple[str, ...],
-    apn_dir: Path | None,
-    apn_python: Path | None,
     accept_apn_terms: bool,
     arguments: tuple[str, ...],
 ) -> int:
@@ -1121,7 +1117,7 @@ def generate_command(
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     if model == "apnovo":
-        return _apnovo_generate(spec_file, out, apn_dir, apn_python, accept_apn_terms, arguments)
+        return _apnovo_generate(spec_file, weights, out, seed, accept_apn_terms, arguments)
 
     from foldjet.design import generation
 
@@ -1751,20 +1747,20 @@ def _hallucinate_designs(
     return generation.leave(0)
 
 
-def _apnovo_generate(
-    manifest: Path | None,
-    out: Path | None,
-    apn_dir: Path | None,
-    apn_python: Path | None,
-    accepted: bool,
-    arguments: tuple[str, ...],
-) -> int:
-    """``generate apnovo --spec MANIFEST --out DIR --accept-apn-terms``: upstream's pipeline, connected (no torch, no JAX here)."""
-    from foldjet.design import apnovo
+def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...]) -> int:
+    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-apn-terms`` [-- --batch N --steps N]: AlphaProtein Novo natively (terms shown, flag required)."""
+    from foldjet.design.apnovo import features, generate, terms  # noqa: PLC0415
 
-    if manifest is None or out is None:
-        raise click.UsageError("apnovo needs --spec (upstream's JSON manifest) and --out")
+    if manifest is None or weights is None or out is None:
+        message = "apnovo needs --spec (the manifest), --weights (the directory holding your generator.bin.zst) and --out"
+        raise click.UsageError(message)
+    options = {"--batch": 8, "--steps": None}
+    it = iter(arguments)
+    for key in it:
+        if key not in options:
+            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N)")
+        options[key] = int(next(it))
     try:
-        return apnovo.run(manifest=manifest, out=out, accepted=accepted, apn_dir=apn_dir, apn_python=apn_python, arguments=arguments)
-    except apnovo.ApnovoError as error:
+        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"])
+    except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
         raise click.ClickException(str(error)) from error

@@ -1,18 +1,12 @@
-"""AlphaProtein Novo (Google DeepMind), connected as an external backend.
+"""AlphaProtein Novo (Google DeepMind), natively in FoldJet.
 
-AP Novo is a JAX/Flax diffusion generator on top of the ``alphafold3`` package, with
-AlphaFold 3 for the folding stage. FoldJet copies none of it: no AP Novo or AlphaFold 3
-code, weights or data live in this package, and nothing here imports ``jax``,
-``alphafold3`` or ``torch``. ``foldjet design generate apnovo`` finds the user's own
-installation (an ``alphaprotein_novo`` checkout and the Python of its environment),
-shows the weights' terms, and runs upstream's ``run_pipeline.py`` unchanged.
+The denoiser is :mod:`foldjet_engine.modules.apnovo` (PyTorch, upstream Flax parameter names); this package reads the user's checkpoint without JAX / Flax /
+``alphafold3`` (:mod:`~foldjet.design.apnovo.checkpoint`), featurises a manifest with FoldJet's own parsers (:mod:`~foldjet.design.apnovo.features`), runs
+the joint structure + sequence sampler batched over designs as one CUDA graph per step (:mod:`~foldjet.design.apnovo.sampler`, :mod:`~foldjet.design.apnovo.runner`)
+and writes the designs (:mod:`~foldjet.design.apnovo.postprocess`). Nothing of upstream's code or weights is in FoldJet; the generator parameters are the user's own
+copy and the terms are shown on every run (:mod:`~foldjet.design.apnovo.terms`).
 """
 
-from foldjet.design.apnovo.run import (
-    TERMS_NOTICE,
-    ApnovoError,
-    build_command,
-    run,
-)
+from foldjet.design.apnovo.terms import TERMS_NOTICE, TermsNotAccepted, check_acknowledged
 
-__all__ = ["TERMS_NOTICE", "ApnovoError", "build_command", "run"]
+__all__ = ["TERMS_NOTICE", "TermsNotAccepted", "check_acknowledged"]
