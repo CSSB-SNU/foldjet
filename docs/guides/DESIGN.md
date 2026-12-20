@@ -2680,6 +2680,21 @@ reference is upstream's JAX code run in a private environment, code only):
 Our shipped path is as close to fp64 as upstream's own fp32 path (both use TF32 on the default-precision layers). One sampler step from the same state and noise (seven steps
 across the trajectory, t = 0..999): coordinates rms 3e-4 to 2e-3 against fp64 (upstream's: 3e-4 to 9e-3), the discrete tokens identical in every case.
 
+**Speed** (H100, random-initialised parameters -- timing does not depend on the values; 1000 steps, CUDA graph via `capture_graph`, `compile_blocks`, K = 8 unindexed rows;
+`tools/design_measure/apnovo_bench.py`). FoldJet numbers are whole-command wall (process start to end: build, compile, graph capture, sampling), 7 repetitions, the first two
+dropped, median of the other five. Upstream (JAX jit scan, bf16, K = 128 as shipped, one design at a time) is the warm per-design time of 7 runs; its first call adds 73-90 s of jit.
+
+| case | FoldJet wall / designs | per design | upstream warm, same L | per design vs upstream | steady-window util | whole-command util |
+|---|---|---|---|---|---|---|
+| B = 16, L = 128 | 27.5 s (27.4-27.6) / 16 | 1.72 s | 3.565 s | 2.07x | 100 % (99.99) | 71.5 % |
+| B = 8, L = 128 | 22.9 s (22.4-23.0) / 8 | 2.86 s | 3.565 s | 1.25x | 99.99-100 % | 62-66 % |
+| B = 1, L = 128 | 17.8 s (17.2-18.8) / 1 | 17.8 s | 3.565 s | 0.20x (slower; one design cannot amortise build + compile) | 100 % | 52-55 % |
+| B = 8, L = 512 | 58.8 s (58.7-59.2) / 8 | 7.35 s | 5.776 s | 0.79x (slower) | 99.97-99.99 % | 86.1-86.9 % |
+
+Upstream pads every design to L = 512, so against that, L = 128 designs are 2.0x (B = 8) and 3.4x (B = 16) faster per design; with its jit included a JAX process
+spends about 75 s before the first design. At L = 512 FoldJet is slower than the JAX scan, and a single design is dominated by compile + graph capture: the speed claim holds only
+for batched, bucket-64 sized designs. Not done: fused q/k/v GEMMs, SDPA with bias, hoisted adaLN conditioning across blocks.
+
 ## Looked at and not connected
 
 Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are
