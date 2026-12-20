@@ -102,7 +102,7 @@ GRAPH_FROM_ORDERS = 16
 
 
 def _graphed(device: torch.device, orders: int) -> bool:
-    """Is one capture worth it? Only on CUDA, and only for enough orders to replay it."""
+    """Is one capture worth it? Only on CUDA, and only for enough orders to replay."""
     return device.type == "cuda" and orders >= GRAPH_FROM_ORDERS
 
 
@@ -117,7 +117,9 @@ class _Orders:
     sequence: the loop becomes a device-side copy and a replay.
     """
 
-    def __init__(self, model: torch.nn.Module, encoded: object, patch: torch.Tensor) -> None:
+    def __init__(
+        self, model: torch.nn.Module, encoded: object, patch: torch.Tensor
+    ) -> None:
         self.model, self.encoded, self.patch = model, encoded, patch
         self.order: torch.Tensor | None = None
         self.tokens: torch.Tensor | None = None
@@ -132,7 +134,7 @@ class _Orders:
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
-            for _ in range(3):  # the kernels compile and their configs are looked up here
+            for _ in range(3):  # the kernels compile and their configs are read here
                 warm = log_probabilities(
                     self.model, self.encoded, self.tokens, self.order, self.patch
                 )
@@ -148,7 +150,7 @@ class _Orders:
         self.graph = graph
 
     def __call__(self, tokens: torch.Tensor, order: torch.Tensor) -> torch.Tensor:
-        """The sum of the teacher-forced passes of ``tokens`` over every row of ``order``."""
+        """Sum the teacher-forced passes of ``tokens`` over every row of ``order``."""
         if self.graph is None:
             self._capture(tokens, order)
         self.tokens.copy_(tokens)

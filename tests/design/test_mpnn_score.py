@@ -105,16 +105,15 @@ def test_score_graph_equals_eager(pdb):
     from foldjet.design.mpnn import core
 
     torch.manual_seed(0)
-    model = mpnn.ProteinMPNN(
-        mpnn.ProteinMPNNConfig(k_neighbors=48, neighbor_scale=30)
-    ).cuda().eval()
+    built = mpnn.ProteinMPNN(mpnn.ProteinMPNNConfig(k_neighbors=48, neighbor_scale=30))
+    model = built.cuda().eval()
     s = read_structure(pdb)
     orders = core.GRAPH_FROM_ORDERS
     assert core._graphed(torch.device("cuda"), orders)
     assert not core._graphed(torch.device("cuda"), orders - 1)
     graphed = mpnn.score(model, s, orders=orders, seed=1)[0]
     eager_switch = core._graphed
-    core._graphed = lambda device, n: False  # noqa: ARG005
+    core._graphed = lambda device, n: False
     try:
         eager = mpnn.score(model, s, orders=orders, seed=1)[0]
     finally:
