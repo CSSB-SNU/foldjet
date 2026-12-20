@@ -813,6 +813,15 @@ class Hallucination:
     # -- the stages ---------------------------------------------------------------
     def run_stage(self, stage: Stage) -> None:
         """Run one stage of the schedule to its end."""
+        for _ in self.run_stage_iter(stage):
+            pass
+
+    def run_stage_iter(self, stage: Stage) -> Iterator[None]:
+        """:meth:`run_stage` as a generator that yields after every gradient step.
+
+        A driver that holds several loops (:func:`foldjet.design.hallucination.designs.run_lockstep`)
+        advances them round-robin so the replays of different designs overlap on the card.
+        """
         if stage.clear_best:
             self.clear_best()
         self.dropout = bool(self.spec.stage_dropout and stage.dropout)
@@ -824,6 +833,7 @@ class Hallucination:
             return
         for i in range(stage.iters):
             self.gradient_step(stage, stage.values(i), defer=True)
+            yield
         self.flush()
         if stage.resume_best:
             self.resume_from_best()
@@ -858,6 +868,26 @@ class Hallucination:
         depends on it (the parameters are already one-hot), and the mutation step
         reads the trajectory's own bias, which is restored.
         """
+        captured = getattr(self, "predict_graph", None)
+        if captured is not None and not self.dropout:
+            return captured.run(index, models)
+        return self._predict_eager(index, models=models)
+
+    def capture_predict(self) -> Any:
+        """Capture :meth:`predict` at this shape once a gradient capture exists."""
+        from foldjet.design.hallucination.graph import CapturedPredict  # noqa: PLC0415
+
+        sibling = next(
+            c for c in self.graphs.values() if c.params.shape == self.params.shape
+        )
+        self.predict_graph = CapturedPredict(self, sibling)
+        return self.predict_graph
+
+    def _predict_eager(
+        self, index: Tensor, *, models: Sequence[int] | None = None, select: bool = True
+    ) -> dict[str, Any]:
+        if models is None:
+            models = self.model_numbers()
         params = F.one_hot(index.to(torch.long), self.spec.width).to(
             device=self.device, dtype=self.dtype
         )
@@ -870,7 +900,9 @@ class Hallucination:
                 soft=0.0,
                 hard=1.0,
             )
-            output = self.forward(seq["pseudo"], models=models, hard=seq["hard"])
+            output = self.forward(
+                seq["pseudo"], models=models, select=select, hard=seq["hard"]
+            )
             losses = self.losses(output, seq, 1.0)
             total = weighted_total(losses, self.spec.weights)
         return {
@@ -1029,6 +1061,21 @@ class Hallucination:
         gate: float | None = None,
         on_stage: Callable[[str, float], None] | None = None,
     ) -> Trajectory:
+        """The schedule to its end: :meth:`run_iter` drained."""
+        iterator = self.run_iter(stages, gate=gate, on_stage=on_stage)
+        while True:
+            try:
+                next(iterator)
+            except StopIteration as done:
+                return done.value
+
+    def run_iter(
+        self,
+        stages: Sequence[Stage] | None = None,
+        *,
+        gate: float | None = None,
+        on_stage: Callable[[str, float], None] | None = None,
+    ) -> Iterator[None]:
         """Run the schedule, stopping early when a stage misses the pLDDT gate.
 
         ``stages`` defaults to the spec's own schedule. BindCraft gates after the
@@ -1044,8 +1091,7 @@ class Hallucination:
         stage_plddt: dict[str, float] = {}
         failures: list[str] = []
         for stage in stages:
-            with phase(f"stage:{stage.name}"):
-                self.run_stage(stage)
+            yield from self.run_stage_iter(stage)
             checks = self.spec.stage_checks
             with phase("stage.gate_read"):
                 plddt = self.best_plddt(rounded=not checks)

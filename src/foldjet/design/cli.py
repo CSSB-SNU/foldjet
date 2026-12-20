@@ -1398,6 +1398,15 @@ def binder_command(
     "numbering (54,56,66-70).",
 )
 @click.option(
+    "--lanes",
+    default=1,
+    show_default=True,
+    type=click.IntRange(1, 8),
+    help="bindcraft2: designs run side by side on one card, each with its own model copy and "
+    "captured graphs; their replays fill each other's idle gaps. A run is reproducible for a "
+    "given lane count.",
+)
+@click.option(
     "--binder-length",
     default=100,
     show_default=True,
@@ -1471,6 +1480,7 @@ def hallucinate_command(
     model: str,
     settings: Path | None,
     hotspots: str | None,
+    lanes: int,
     binder_length: int,
     seed: int,
     as_json: bool,
@@ -1522,6 +1532,7 @@ def hallucinate_command(
             out=out,
             settings=settings,
             hotspots=hotspots,
+            lanes=lanes,
             binder_length=binder_length,
             seed=seed,
             num_designs=num_designs,
@@ -1640,6 +1651,7 @@ def _hallucinate_designs(
     out: Path | None,
     settings: Path | None,
     hotspots: str | None = None,
+    lanes: int = 1,
     binder_length: int,
     seed: int,
     deterministic: bool,
@@ -1692,6 +1704,11 @@ def _hallucinate_designs(
 
     device = torch.device("cuda")
     warm = _warm_cuda(device)
+    if lanes > 1:
+        import os
+
+        os.environ["FJ_CKPT"] = "1"  # one backward per lane must fit next to the others
+    extra_setups: list = []
     try:
         if model == "bindcraft2":
             setup = targets.bindcraft2_setup(
@@ -1699,6 +1716,14 @@ def _hallucinate_designs(
                 params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
                 hotspots=hotspots,
             )
+            extra_setups = [
+                targets.bindcraft2_setup(
+                    target=target, chain=chain, binder_length=binder_length,
+                    params=list(weights), settings=settings, seed=seed, device=device,
+                    graph=graph, hotspots=hotspots,
+                )
+                for _ in range(lanes - 1)
+            ]
         elif model == "bindcraft":
             setup = targets.bindcraft_setup(
                 target=target, chain=chain, binder_length=binder_length,
@@ -1736,6 +1761,7 @@ def _hallucinate_designs(
         judge=setup.judge,
         target_sequence=setup.target_sequence,
         timings=timings,
+        lanes=[(s.loop, s.connect) for s in extra_setups],
     )
     marks["designs"] = time.time()
     report = writer.close()

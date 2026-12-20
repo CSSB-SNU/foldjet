@@ -221,6 +221,39 @@ def _payload(
     return row
 
 
+def run_lockstep(
+    loops: Sequence[Hallucination], stages: Sequence[Stage]
+) -> list[Trajectory]:
+    """Run one trajectory on each loop, their steps interleaved on separate streams.
+
+    One captured step leaves the card idle between its small kernels; the replays of two
+    independent designs issued back to back on two streams fill each other's gaps. The
+    launch order is fixed (loop 0, loop 1, ... per step), so a run is reproducible for a
+    given number of lanes.
+    """
+    import torch  # noqa: PLC0415
+
+    device = loops[0].params.device
+    main = torch.cuda.current_stream(device)
+    streams = [torch.cuda.Stream(device=device) for _ in loops]
+    for stream in streams:
+        stream.wait_stream(main)
+    generators = [loop.run_iter(stages) for loop in loops]
+    results: list[Any] = [None] * len(loops)
+    alive = set(range(len(loops)))
+    while alive:
+        for k in sorted(alive):
+            with torch.cuda.stream(streams[k]):
+                try:
+                    next(generators[k])
+                except StopIteration as done:
+                    results[k] = done.value
+                    alive.discard(k)
+    for stream in streams:
+        main.wait_stream(stream)
+    return results
+
+
 def run_designs(
     loop: Hallucination,
     stages: Sequence[Stage],
@@ -235,6 +268,7 @@ def run_designs(
     target_sequence: str | None = None,
     on_design: Callable[[int, dict[str, Any]], None] | None = None,
     timings: dict[str, float] | None = None,
+    lanes: Sequence[tuple[Hallucination, Callable[[], Any] | None]] = (),
 ) -> list[dict[str, Any]]:
     """Run ``count`` designs back to back against ``loop``'s one target.
 
@@ -246,6 +280,7 @@ def run_designs(
     Returns the summary rows, in design order.
     """
     seeding.seed_all(seeding.derive(seed, "process"))
+    every = [(loop, connect), *lanes]
     if graph and count > 0:
         # one graph per (shape, dropout): BindCraft2's harden stage runs the trunk without
         # the dropout its first three stages use, and that is a different program
@@ -259,48 +294,63 @@ def run_designs(
             variants[False] = stages[0]
         with phase("design.capture"):
             kwargs = {} if warmup is None else {"warmup": warmup}
-            for dropout, first in variants.items():
-                loop.dropout = dropout
-                loop.capture(first, first.values(0), connect=connect, **kwargs)
-            loop.dropout = False
+            for each, each_connect in every:
+                for dropout, first in variants.items():
+                    each.dropout = dropout
+                    each.capture(first, first.values(0), connect=each_connect, **kwargs)
+                each.dropout = False
+                if each.spec.mutation_weighting and any(
+                    s.kind == "semigreedy" for s in stages
+                ):
+                    each.capture_predict()
     rows: list[dict[str, Any]] = []
-    for index in range(count):
+    width = len(every)
+    for first_index in range(0, count, width):
+        wave = list(range(first_index, min(first_index + width, count)))
         started = time.perf_counter()
-        child = seeding.derive(seed, "trajectory", index)
+        children = {i: seeding.derive(seed, "trajectory", i) for i in wave}
         with phase("design.restart"):
-            loop.restart(child)
+            for slot, i in enumerate(wave):
+                every[slot][0].restart(children[i])
         t_restart = time.perf_counter()
         with phase("design.run"):
-            trajectory = loop.run(stages)
+            if len(wave) == 1:
+                trajectories = [every[0][0].run(stages)]
+            else:
+                trajectories = run_lockstep([every[s][0] for s in range(len(wave))], stages)
         t_run = time.perf_counter()
-        if judge is not None:
-            with phase("design.judge"):
-                trajectory = judge(trajectory)
-        t_judge = time.perf_counter()
-        with phase("design.payload"):
-            row = _payload(
-                loop,
-                trajectory,
-                index=index,
-                seed=child,
-                seconds=time.perf_counter() - started,
-                stage_count=len({r.stage for r in trajectory.log}),
-                alphabet_complex=target_sequence,
-            )
-        t_payload = time.perf_counter()
-        with phase("design.submit"):
-            writer.submit(index, row)
-        if timings is not None:
-            t_end = time.perf_counter()
-            for key, value in (
-                ("restart", t_restart - started),
-                ("run", t_run - t_restart),
-                ("judge", t_judge - t_run),
-                ("payload", t_payload - t_judge),
-                ("submit", t_end - t_payload),
-            ):
-                timings[key] = timings.get(key, 0.0) + value
-        rows.append({key: row[key] for key in _FIELDS})
-        if on_design is not None:
-            on_design(index, rows[-1])
+        for slot, i in enumerate(wave):
+            owner = every[slot][0]
+            trajectory = trajectories[slot]
+            t_a = time.perf_counter()
+            if judge is not None:
+                with phase("design.judge"):
+                    trajectory = judge(trajectory)
+            t_judge = time.perf_counter()
+            with phase("design.payload"):
+                row = _payload(
+                    owner,
+                    trajectory,
+                    index=i,
+                    seed=children[i],
+                    seconds=time.perf_counter() - started,
+                    stage_count=len({r.stage for r in trajectory.log}),
+                    alphabet_complex=target_sequence,
+                )
+            t_payload = time.perf_counter()
+            with phase("design.submit"):
+                writer.submit(i, row)
+            if timings is not None:
+                t_end = time.perf_counter()
+                for key, value in (
+                    ("restart", (t_restart - started) / len(wave)),
+                    ("run", (t_run - t_restart) / len(wave)),
+                    ("judge", t_judge - t_a),
+                    ("payload", t_payload - t_judge),
+                    ("submit", t_end - t_payload),
+                ):
+                    timings[key] = timings.get(key, 0.0) + value
+            rows.append({key: row[key] for key in _FIELDS})
+            if on_design is not None:
+                on_design(i, rows[-1])
     return rows

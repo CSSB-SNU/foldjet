@@ -46,6 +46,9 @@ def _mark(name: str) -> None:
     MARKS[name] = time.time()
 
 
+#: Complexes up to this many residues run without activation checkpointing (one lane).
+_NO_CHECKPOINT_RESIDUES = 320
+
 __all__ = [
     "Setup",
     "bindcraft2_setup",
@@ -222,7 +225,14 @@ def bindcraft_setup(
         select_models=select if many else None,
         swap_models=many,
     )
-    model.set_activation_checkpointing(1)  # the backward's memory plan the engine path uses
+    # activation checkpointing recomputes the trunk in the backward (about 11 % of a step); a
+    # complex up to ~320 residues fits one lane's whole backward in memory, so it is off there
+    import os  # noqa: PLC0415
+
+    keep = len(chain_data["aatype"]) + binder_length > _NO_CHECKPOINT_RESIDUES
+    if os.environ.get("FJ_CKPT"):
+        keep = True
+    model.set_activation_checkpointing(1 if keep else None)
 
     judge = (
         bc2.verdict
