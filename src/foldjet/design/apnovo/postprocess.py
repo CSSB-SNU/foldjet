@@ -45,11 +45,11 @@ def write_complex(
 ) -> None:
     """The whole design: protein chains (``chain_index`` 1 -> A, 2 -> B, ...) as ``ATOM`` rows, fixed ligands as ``HETATM`` rows (one row per heavy atom, residue name from ``ligand_name`` per chain).
 
-    Written by FoldJet's own writer (:func:`foldjet.structure.write_pdb`, through :func:`foldjet.design.structure.build_atom_table`),
+    Written by FoldJet's own writer (:func:`foldjet.structure.write_pdb`, through :func:`foldjet.structure.build_atom_table`),
     the one the whole repository uses; see ``docs/guides/DESIGN.md`` for how its records differ from the ones this model wrote before.
     """
     from foldjet.design.apnovo.ligand import INCLUDED_ELEMENTS, NUM_PROTEIN_TYPES  # noqa: PLC0415
-    from foldjet.design.structure import build_atom_table  # noqa: PLC0415
+    from foldjet.structure import build_atom_table  # noqa: PLC0415
     from foldjet.structure import write_pdb  # noqa: PLC0415
 
     rows: list[tuple] = []

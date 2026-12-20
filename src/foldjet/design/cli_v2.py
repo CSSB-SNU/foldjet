@@ -10,7 +10,7 @@ command whose body is a hook its owner fills in.
 ::
 
     foldjet design generate    pxdesign | boltzgen | rfd4 | apnovo | esm3   (generated coordinates / tracks)
-    foldjet design hallucinate bindcraft | boltzdesign1 | ef2inv   (gradient through a predictor)
+    foldjet design hallucinate bindcraft | bindcraft2 | boltzdesign1 | ef2inv   (gradient through a predictor)
     foldjet design sequence score  | sample  [proteinmpnn | ligandmpnn | esmif1]
     foldjet design train       ...                              (as today)
 
@@ -183,7 +183,7 @@ def _leading_model(models: Sequence[str], base: type[click.Command] = click.Comm
 _HELP = """Design, by capability, with the model as a parameter.
 
     generate MODEL: diffusion over coordinates (pxdesign, boltzgen, rfd4).
-    hallucinate MODEL: gradient design through a predictor (bindcraft, boltzdesign1, ef2inv).
+    hallucinate MODEL: gradient design through a predictor (bindcraft, bindcraft2, boltzdesign1, ef2inv).
     sequence score|sample [MODEL]: sequence design (proteinmpnn, ligandmpnn).
 
     Every command takes --seed (default 0). The old command names still work.

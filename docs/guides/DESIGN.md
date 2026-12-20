@@ -2642,10 +2642,10 @@ classes at the released widths driven as the cookbook drives them, not `run.sh d
 ## What every design model shares
 
 One shape for all of them, so a reader of one model's code has read the others' (the models added in this round --
-AlphaProtein Novo, ESM3-open, ESM-IF1 -- were unified onto it; BindCraft2 follows):
+AlphaProtein Novo, ESM3-open, ESM-IF1, BindCraft2 -- were all unified onto it):
 
 * **Command line.** The verb is the capability and the first word after it is the model:
-  `design generate pxdesign|boltzgen|rfd4|apnovo|esm3`, `design hallucinate bindcraft|boltzdesign1|ef2inv`,
+  `design generate pxdesign|boltzgen|rfd4|apnovo|esm3`, `design hallucinate bindcraft|bindcraft2|boltzdesign1|ef2inv`,
   `design score|sample proteinmpnn-or-ligandmpnn-checkpoint|esmif1`. A model with its own option set is reached through the
   verb and keeps its own `--help` (`foldjet design generate esm3 --help`). The older top-level spellings (`design esm3`,
   `design esmif1`) still work and are hidden from `--help`.
@@ -2653,14 +2653,22 @@ AlphaProtein Novo, ESM3-open, ESM-IF1 -- were unified onto it; BindCraft2 follow
   every run that loads them, and a model whose weights restrict their use (AlphaProtein Novo; ESM3, whose two licence
   histories are both shown) refuses to start without `--accept-terms` on that very command line. No environment variable,
   file or remembered answer ever accepts, and no weights are shipped, downloaded or copied. ESM-IF1's weights are MIT:
-  the notice is printed, nothing has to be accepted. The older flags (`--accept-apn-terms`,
-  `--i-have-read-the-esm3-terms`) are aliases of `--accept-terms`.
+  the notice is printed, nothing has to be accepted. The AlphaFold-Multimer parameters BindCraft / BindCraft2 load are
+  CC BY-NC-SA 4.0 (non-commercial): their notice is printed once per process when a parameter file is read
+  (`foldjet.design.af2.model.load_params`); promoting it to a flag is one `accept_required=True` in the registry row.
+  The older flags (`--accept-apn-terms`, `--i-have-read-the-esm3-terms`) are aliases of `--accept-terms`.
 * **Structures.** Reading is `foldjet.design.structure.read_atoms` / `foldjet.structure.read_structure_file`, writing is
   `foldjet.structure.write_pdb` / `pdb_bytes` / `write_cif` / `cif_bytes` over an `AtomTable` built by the one shared
-  helper `foldjet.design.structure.build_atom_table` (coordinates plus chain, residue, atom, element, B-factor, HETATM).
-  No model formats its own records; no biotite, gemmi or atomworks anywhere.
+  helper `foldjet.structure.build_atom_table` (coordinates plus chain, residue, atom, element, B-factor, HETATM).
+  It lives in `foldjet.structure.table` and is numpy-only, so the hallucination writer process -- which is forked before
+  CUDA exists and must not import torch -- uses it too (`hallucination/designs.py`, also reached from
+  `hallucination/validate.py`). No model formats its own records; no biotite, gemmi or atomworks anywhere.
 * **CUDA graphs.** Every capture goes through `foldjet.design.graphs.capture_step` (warm-up on a side stream, then
-  `foldjet.models.execution.capture_graph`); no model touches `torch.cuda.CUDAGraph` itself.
+  `foldjet.models.execution.capture_graph`); no model touches `torch.cuda.CUDAGraph` itself. Its keyword arguments cover
+  what a loop with several graphs needs: `stream` (capture on the stream the model already owns), `prepare` / `warm`
+  (what must be created on that stream before the warm-ups, and a warm-up that is not `body`), `around` (the engine's
+  `mutable_weights` for a run that swaps parameter sets), `reset` and `pool`. BindCraft / BindCraft2's `CapturedStep`
+  and `CapturedPredict` go through it as the other models' single captures do.
 * **Seeds.** Only `foldjet.utils.seed`: `derive`, `sample_generator` (a `stream` may be several keys, e.g. ESM3's
   `("esm3", track)`), `numpy_rng`, and `default_rng` where a release's own seed value has to be kept (AlphaProtein Novo's
   linker resampling, which its featuriser parity is measured against).
@@ -2677,7 +2685,10 @@ records these models wrote before, `tests/design/test_apnovo.py`, `tests/design/
   which is what every reader here uses;
 * ESM3 mmCIF: the two header lines `#` and `_entry.id <name>` are gone (the shared writer opens with `data_<name>`); the
   `atom_site` loop and every row are byte-identical, B-factor = pLDDT x 100 included;
-* `HETATM` for a fixed ligand, the B-factor convention and the final `END` are unchanged.
+* `HETATM` for a fixed ligand, the B-factor convention and the final `END` are unchanged;
+* BindCraft / BindCraft2 (`hallucination/designs.py`): the same two differences as AlphaProtein Novo -- the atom name
+  moves from column 13 to column 14 and the line is padded to 80 columns. All 60 records of the check case are otherwise
+  byte-identical, and the `.npz`, `summary.csv` and `summary.json` the same writer produces are untouched.
 
 ## Generate enzymes (AlphaProtein Novo)
 

@@ -10,7 +10,7 @@ from foldjet.design import terms
 
 
 def test_every_model_of_the_registry_prints_a_notice_naming_itself():
-    assert set(terms.REGISTRY) == {"apnovo", "esm3", "esmif1"}
+    assert set(terms.REGISTRY) == {"af2", "apnovo", "esm3", "esmif1"}
     for name, entry in terms.REGISTRY.items():
         text = terms.notice(name)
         assert entry.title in text
@@ -30,6 +30,15 @@ def test_an_open_licence_only_prints(tmp_path):
     stream = io.StringIO()
     terms.require("esmif1", accepted=False, weights=tmp_path, stream=stream)
     assert "MIT" in stream.getvalue()
+
+
+def test_the_alphafold_parameters_print_their_non_commercial_terms(tmp_path):
+    """BindCraft / BindCraft2 load AlphaFold-Multimer weights; their licence is printed, not gated."""
+    stream = io.StringIO()
+    terms.require("af2", accepted=True, weights=tmp_path, stream=stream)
+    text = stream.getvalue()
+    assert "CC BY-NC-SA" in text
+    assert terms.FLAG not in text
 
 
 def test_the_notice_is_the_only_thing_consulted(monkeypatch, tmp_path):

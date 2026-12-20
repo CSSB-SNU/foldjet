@@ -1705,7 +1705,7 @@ def binder_command(
 )
 @click.option(
     "--length-bucket",
-    default=0,
+    default=64,
     show_default=True,
     type=click.IntRange(0, 512),
     help="bindcraft2: pad the complex (target + binder) to a multiple of this many residues, so one captured shape serves several binder lengths; padding is masked and results match the unpadded run (0 = run at the exact length).",
@@ -1971,7 +1971,7 @@ def _hallucinate_designs(
     settings: Path | None,
     hotspots: str | None = None,
     lanes: int = 1,
-    length_bucket: int = 0,
+    length_bucket: int = 64,
     mpnn_weights: Path | None = None,
     validation_weights: tuple[Path, ...] = (),
     binder_length: int,

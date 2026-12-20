@@ -27,7 +27,6 @@ __all__ = [
     "BUCKET",
     "Structure",
     "bucketed",
-    "build_atom_table",
     "nearest_ligand_atoms",
     "read_atoms",
     "read_structure",
@@ -137,55 +136,6 @@ def read_atoms(path: str | Path) -> AtomTable:
     from foldjet.structure import read_structure_file  # noqa: PLC0415
 
     return read_structure_file(path)
-
-
-def build_atom_table(
-    *,
-    coord: np.ndarray,
-    chain_id: np.ndarray | str,
-    res_id: np.ndarray | int,
-    res_name: np.ndarray | str,
-    atom_name: np.ndarray | str,
-    element: np.ndarray | str | None = None,
-    b_factor: np.ndarray | float = 0.0,
-    occupancy: np.ndarray | float = 1.0,
-    hetero: np.ndarray | bool = False,
-    ins_code: np.ndarray | str = "",
-) -> AtomTable:
-    """One :class:`~foldjet.structure.AtomTable` of ``[N, 3]`` coordinates and per-atom (or broadcast) annotations.
-
-    The one way a design model turns its own arrays into a table for :func:`foldjet.structure.write_pdb`,
-    :func:`~foldjet.structure.pdb_bytes` and :func:`~foldjet.structure.write_cif`, instead of formatting records itself.
-    ``element`` defaults to the first letter of the atom name (the PDB convention for protein heavy atoms).
-    """
-    from foldjet.structure import AtomTable as _AtomTable  # noqa: PLC0415
-
-    coord = np.ascontiguousarray(coord, np.float32).reshape(-1, 3)
-    n = len(coord)
-
-    def column(value: object, dtype: object) -> np.ndarray:
-        array = np.asarray(value)
-        if array.ndim == 0:
-            array = np.full(n, array)
-        if len(array) != n:
-            message = f"{len(array)} values for {n} atoms"
-            raise ValueError(message)
-        return np.ascontiguousarray(array.astype(dtype))
-
-    names = column(atom_name, "U6")
-    elements = np.array([str(name)[:1] for name in names], dtype="U2") if element is None else column(element, "U2")
-    return _AtomTable(
-        coord=coord,
-        chain_id=column(chain_id, "U4"),
-        res_id=column(res_id, np.int32),
-        ins_code=column(ins_code, "U1"),
-        res_name=column(res_name, "U5"),
-        atom_name=names,
-        element=column(elements, "U2"),
-        hetero=column(hetero, bool),
-        occupancy=column(occupancy, np.float64),
-        b_factor=column(b_factor, np.float64),
-    )
 
 
 def _is_protein(atoms: AtomTable) -> np.ndarray:

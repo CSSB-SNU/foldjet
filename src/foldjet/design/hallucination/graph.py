@@ -65,6 +65,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.config import get_config
+from foldjet.design.graphs import capture_step as capture_one_graph
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
@@ -185,7 +186,6 @@ class CapturedStep:
             stream = sibling.side
         side = stream if stream is not None else torch.cuda.Stream(device=device)
         self.side = side
-        side.wait_stream(torch.cuda.current_stream(device))
         # the warm-up steps and the captured one are real steps and they update the
         # parameters in place; none of them is a step of the trajectory, so the
         # sequence the capture started from is put back before the first replay
@@ -193,7 +193,9 @@ class CapturedStep:
         try:
             if loop.swap_models:
                 loop.select_models(loop.model_numbers())
-            with torch.cuda.stream(side):
+
+            def prepare() -> None:
+                """On the capture's own stream, before the warm-ups."""
                 _mark("capture.start")
                 if sibling is not None:
                     self.parts = sibling.parts
@@ -202,13 +204,12 @@ class CapturedStep:
                     # backward's SliceBackward0 remembers it and not stream 0
                     self.parts = self.stack.enter_context(connect())
                 _mark("capture.connected")
-                for i in range(warmup):
-                    self._run()
-                    if _TIMED:
-                        torch.cuda.synchronize()
-                    _mark(f"capture.warmup{i}")
-            torch.cuda.current_stream(device).wait_stream(side)
-            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+            def warm(i: int) -> None:
+                self._run()
+                if _TIMED:
+                    torch.cuda.synchronize()
+                _mark(f"capture.warmup{i}")
 
             weights = contextlib.nullcontext()
             if loop.swap_models:
@@ -217,8 +218,15 @@ class CapturedStep:
                 from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
 
                 weights = mutable_weights()
-            with weights, capture_graph(stream=side) as graph:
-                self.body = self._run()
+            graph, self.body = capture_one_graph(
+                self._run,
+                warmup=warmup,
+                stream=side,
+                prepare=prepare,
+                warm=warm,
+                around=weights,
+                synchronize=False,
+            )
             _mark("capture.captured")
             self.graph = graph
             with torch.no_grad():
@@ -367,26 +375,19 @@ class CapturedPredict:
         self.index = loop.current_index().detach().clone()
         self.graph: torch.cuda.CUDAGraph | None = None
         side = sibling.side
-        side.wait_stream(torch.cuda.current_stream(loop.params.device))
         saved = loop.dropout
         loop.dropout = False
         try:
             if loop.swap_models:
                 loop.select_models(loop.model_numbers())
-            with torch.cuda.stream(side):
-                for _ in range(warmup):
-                    self._run()
-            torch.cuda.current_stream(loop.params.device).wait_stream(side)
-            from foldjet.models.execution import capture_graph  # noqa: PLC0415
-
             weights = contextlib.nullcontext()
             if loop.swap_models:
                 from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
 
                 weights = mutable_weights()
-            with weights, capture_graph(stream=side) as graph:
-                self.body = self._run()
-            self.graph = graph
+            self.graph, self.body = capture_one_graph(
+                self._run, warmup=warmup, stream=side, around=weights, synchronize=False
+            )
         finally:
             loop.dropout = saved
 

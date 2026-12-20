@@ -110,7 +110,7 @@ def _atoms_of(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, cha
 
 def atom_table(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, *, chain_ids: list[str] | None = None):  # noqa: ANN201
     """The design's atoms as an :class:`~foldjet.structure.AtomTable` (B-factor = pLDDT x 100), for FoldJet's own writers."""
-    from foldjet.design.structure import build_atom_table  # noqa: PLC0415
+    from foldjet.structure import build_atom_table  # noqa: PLC0415
 
     rows = _atoms_of(backbone, sequence, plddt, chain_ids)
     return build_atom_table(

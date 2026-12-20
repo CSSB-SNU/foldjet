@@ -72,28 +72,41 @@ _FIELDS = (
 
 
 def _pdb_text(payload: dict[str, Any]) -> str:
-    """Atom37 positions as PDB text: the target as chain A, the binder as chain B."""
+    """Atom37 positions as PDB text: the target as chain A, the binder as chain B.
+
+    FoldJet's own writer formats the records (:func:`foldjet.structure.pdb_bytes` over a
+    table from :func:`foldjet.structure.build_atom_table`), as every other design model's
+    output does; neither it nor this module needs torch or the AF2 package.
+    """
     import numpy as np  # noqa: PLC0415
+
+    from foldjet.structure import build_atom_table, pdb_bytes  # noqa: PLC0415
 
     positions = np.asarray(payload["positions"])
     mask = np.asarray(payload["atom_mask"]) > 0.5
     aatype = payload["aatype"]  # one-letter string over the whole complex
     target_len = int(payload["target_len"])
-    lines, serial = [], 1
+    coord, chain_id, res_id, res_name, atom_name = [], [], [], [], []
     for r, letter in enumerate(aatype):
         chain = "A" if r < target_len else "B"
         number = r + 1 if r < target_len else r - target_len + 1
+        three = _THREE.get(letter, "UNK")
         for a, name in enumerate(_ATOM37):
             if not mask[r, a]:
                 continue
-            x, y, z = positions[r, a]
-            lines.append(
-                f"ATOM  {serial:5d} {name:<4s} {_THREE.get(letter, 'UNK')} {chain}"
-                f"{number:4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {name[0]:>2s}"
-            )
-            serial += 1
-    lines.append("END")
-    return "\n".join(lines) + "\n"
+            coord.append(positions[r, a])
+            chain_id.append(chain)
+            res_id.append(number)
+            res_name.append(three)
+            atom_name.append(name)
+    table = build_atom_table(
+        coord=np.asarray(coord, np.float32).reshape(-1, 3),
+        chain_id=np.asarray(chain_id),
+        res_id=np.asarray(res_id, np.int32),
+        res_name=np.asarray(res_name),
+        atom_name=np.asarray(atom_name),
+    )
+    return pdb_bytes(table).decode()
 
 
 def _serve(queue: Any, out: str, conn: Any) -> None:

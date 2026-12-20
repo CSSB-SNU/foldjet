@@ -104,8 +104,24 @@ before use; cite Hsu et al. 2022.
 """,
 )
 
+_AF2 = Terms(
+    model="af2",
+    title="AlphaFold-Multimer v3 parameters -- licence of the weights (CC BY-NC-SA 4.0)",
+    accept_required=False,
+    text="""\
+The design paths that fold with AlphaFold2-Multimer (BindCraft, BindCraft2, and anything else on
+`foldjet.design.af2`) run the released `params_model_*_multimer_v3.npz` of Google DeepMind, which
+FoldJet neither ships nor downloads: the file you point --weights at is your own copy, obtained from
+  https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar
+and governed by the AlphaFold parameters licence, CC BY-NC-SA 4.0
+(https://creativecommons.org/licenses/by-nc-sa/4.0/): NON-COMMERCIAL use only, attribution, and the
+same licence on anything derived from them. Read it yourself before you use them; FoldJet accepts no
+terms on your behalf. The code of AlphaFold is Apache-2.0 and is not what this notice is about.
+""",
+)
+
 #: model name (as the command line spells it) -> its weights terms.
-REGISTRY: dict[str, Terms] = {terms.model: terms for terms in (_APNOVO, _ESM3, _ESMIF1)}
+REGISTRY: dict[str, Terms] = {terms.model: terms for terms in (_AF2, _APNOVO, _ESM3, _ESMIF1)}
 
 _SHOWN: set[str] = set()
 

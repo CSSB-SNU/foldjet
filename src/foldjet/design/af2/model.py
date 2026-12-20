@@ -174,6 +174,11 @@ class AF2Multimer(nn.Module):
         """
         if isinstance(source, (str, Path)):
             name = model_name or self.model_name
+            # the released parameters are the user's own copy and carry their own licence:
+            # printed once per process, from the one registry (foldjet.design.terms)
+            from foldjet.design import terms  # noqa: PLC0415
+
+            terms.require("af2", accepted=True, weights=Path(source).parent, once=True)
             import_jax_weights_(self.af, str(source), version=name)
             self.model_name = name
         else:
