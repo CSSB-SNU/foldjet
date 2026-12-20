@@ -64,6 +64,12 @@ release cache and the separate language models.
 | `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | yes | the v1.0.0 release; checked against FoldJet's spec, no JAX |
 | `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | local import | not a public download; import a converted file you may use with `--from-dir` |
 
+`foldjet design esm3` (ESM3-open) is not installed by `foldjet weights`: download `data/weights/esm3_sm_open_v1.pth`,
+`esm3_structure_encoder_v0.pth` and `esm3_structure_decoder_v0.pth` from
+[biohub/esm3-sm-open-v1](https://huggingface.co/biohub/esm3-sm-open-v1) into a private directory and pass it as `--weights`
+(2.8 GB trunk). The files are read as they are (bf16 trunk, fp32 tokenizer/decoder), nothing is converted or copied. Read the
+licence first ([LICENSES.md](LICENSES.md#model-weights)); the command shows the terms and needs `--i-have-read-the-esm3-terms`.
+
 Conversion constraints and the manual conversion procedure: [CHECKPOINTS.md](CHECKPOINTS.md). That a release can be downloaded and
 that it is validated as a FoldJet checkpoint are two different facts. The command never changes a lock file and never installs a
 file that does not match.

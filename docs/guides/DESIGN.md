@@ -2639,6 +2639,70 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
+## Generate by masked decoding (ESM3-open, `foldjet.design.esm3`)
+
+```bash
+foldjet design esm3 --weights ~/esm3-weights --structure 1utn.pdb --chain A --generate sequence --num 32 \
+    --steps 20 --seed 0 --out out/ --i-have-read-the-esm3-terms
+foldjet design esm3 --weights ~/esm3-weights --sequence MKT... --generate structure --num 8 --out out/ --i-have-read-the-esm3-terms
+```
+
+Open small ESM3 (`esm3-sm-open-v1`, 1.4 B parameters), written for FoldJet: the 48-block trunk (geometric attention in block 0
+only), the structure tokenizer (VQ-VAE encoder) and the structure decoder (30 blocks, pLDDT / pTM / PAE heads). Parameter names
+and shapes equal the release's, the three weight files load with `strict=True`. **No weights are shipped or redistributed**:
+download them yourself into a private directory (`--weights`, files `data/weights/esm3_sm_open_v1.pth`,
+`esm3_structure_encoder_v0.pth`, `esm3_structure_decoder_v0.pth`). Nothing in `src/`, `tools/` or `tests/` imports `esm`,
+`biotite` or any other structure library: the structure is read with the repository's own PDB/CIF reader.
+
+**Terms.** Every run prints the terms of the weights and refuses to go ahead unless `--i-have-read-the-esm3-terms` is given.
+FoldJet accepts nothing for you. The licence history of the weights found while writing this: the Hugging Face repository
+`biohub/esm3-sm-open-v1` was gated under the *Cambrian Non-Commercial License Agreement* (non-commercial use, by users at
+non-commercial organisations only; outputs not offered as a service; "Built with ESM" attribution) in the revisions of
+January 2025 and earlier; the current model card states MIT and the repository is not gated; the upstream code repository is MIT.
+Which of them governs the copy you downloaded is for you to check (when in doubt: non-commercial use at a non-commercial
+organisation only), plus the licensor's acceptable use policy (no viral / select-agent proteins).
+
+**Modes in this first version**
+
+| mode | command | status |
+|---|---|---|
+| sequence from structure (inverse folding) | `--structure F --generate sequence` | checked |
+| structure from sequence (folding) | `--sequence S --generate structure` (or `--structure` for a sequence read from a chain) | checked |
+| free generation, secondary structure / SASA prompts | `--length N --generate sequence ...`, `--secondary-structure`, `--sasa` | runs, logits path checked, no timing |
+| function-keyword and residue-annotation tracks | not connected | the track vocabularies need the release's keyword tables and sklearn pickles (`data/`); deferred |
+| several chains in one prompt, CIF output | not connected | one chain per run; PDB output only (pLDDT x 100 as B-factor) |
+
+Residues missing N, CA or C become coordinate gaps (NaN, as the release). Sampling is the release's masked decoding (steps,
+cosine/linear schedule, random/entropy order, annealed temperature, top-p, `condition_on_coordinates_only`), with Gumbel-max
+draws from per-sample generators `derive(seed, "sample", index, "esm3", track)`: sample `i` does not depend on the batch it ran
+in, and no release RNG stream is mimicked.
+
+**Engine path.** bf16 trunk with fp32 rotary, geometry and softmax; residual add with `alpha`; the key mask of the 64-token
+bucket (padding changes no logit); sequence-only prompts skip the geometric attention (it is exactly zero without frames);
+only the head of the decoded track runs; all LayerNorms are the engine's (`cuda` backend: 200 trunk, 4 encoder, 124 decoder,
+no Triton, printed per module at load). One CUDA graph per (batch, bucket, track), captured with `capture_graph`, replayed
+for the 20 rounds; the per-round counts are computed on the host and the only device-to-host copy is the final tokens.
+
+### Checked (H100, node02; release = the `esm` package at 3.5.1 run in fp32 from the same bf16 weights, TF32 off)
+
+- weights: trunk 539 keys / 1,401,735,748 parameters, encoder 34, decoder 319, strict load, nothing missing or unexpected.
+- tokenizers (sequence, SS8, SASA) and the valid-id sets of the four tracks equal the release.
+- encoder tokens of 1utn chain A (223 residues): identical to the release, 100 %.
+- logits, rms / max-abs against the release fp32 reference (sequence head, sequence-only prompt): release bf16 0.0338 / 0.101,
+  FoldJet bf16 0.0323 / 0.105; coordinates prompt: release 0.0470 / 0.249, FoldJet 0.0536 / 0.264; the structure, SS8 and SASA
+  heads lie in the same range (`logs`: `esm3_check_95849.log`). FoldJet bf16 is as close to fp32 as the release's own bf16.
+- decoder, FoldJet fp32 against release fp32: bb_pred rms 0.0575 A, pLDDT 5.9e-4, pTM 3.2e-4, PAE 0.026 (not attributed: the
+  fp64 comparison of the decoder crashed in the LayerNorm fallback and was not repeated).
+- greedy sequence from structure: 97.8 % identical residues to the release (bf16 near-ties); greedy structure from sequence:
+  CA RMSD FoldJet-release 0.202 A, FoldJet-experiment 0.563 A, release-experiment 0.576 A; pTM 0.9115 vs release 0.9083.
+- graph against eager: tokens identical (0 differing positions) for sequence and structure; logits replay = eager, max abs
+  0.0; sample 0 independent of batch size (`esm3_gcheck_95850.log`).
+- a first version used `torch.cdist` for the direct distances of the geometric attention: 87 % of the step. Replaced by three
+  coordinate-wise differences (same direct formula, no cancellation): 20 steps for 16 designs 7.7 s -> 1.18 s.
+
+The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
+`biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
+
 ## Looked at and not connected
 
 Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are

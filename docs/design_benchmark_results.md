@@ -26,6 +26,11 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **BoltzDesign1** | Infer | PDL1 (`pdl1.yaml`), binder 100, 155 steps (30/75/45/5), 3 recycles, native Boltz-2 weights (`foldjet weights` cache `boltz2.miniworld.pt`) | 642 s wall for 1 design, n=1: the run crashed in the semi-greedy step after the 155 epochs (upstream Boltz-1 `boltzdesign.py`, `--run_ligandmpnn/--run_alphafold/--run_rosetta False`) | 112.1-113.5 s per design (design loop, 2 designs), 246.6 s command wall for 2, n=1 | not measured (n=1 each, different model: Boltz-1 vs Boltz-2) | 100.0 % (225 s) (n=1) | 91.9 % (n=1) | rc 0, 2 designs written; upstream util: steady 99.6 / whole 92.5; the 7-repeat job (FoldJet) and 3 x 2-repeat jobs (upstream) sat in the queue for 60 min with a start estimate of 8 h and were cancelled |
 | **ef2inv** | Infer | 5o45 chain A, binder 60, 150 steps, native `esmfold2-fast` (converted, 64-bin head), 1 replicate, eager | not measured | 78.8-88.7 s per design (2 designs), 178.5 s command wall for 2, n=1 | not measured | not measured (eager step; the smoke window never reaches 50 %) | 36.7 % (n=1) | rc 0, 2 designs written, no NaN loss; upstream = ESM cookbook `binder_design.py` on ESMFold2-Experimental-Fast (128-bin head), a different checkpoint from the registry's ESMFold2-Fast, so there is no like-for-like baseline; whole-step CUDA graph not wired (host-side features + ESM-C pair) |
 | **BindCraft** | Infer | PDL1 5o45 chain A, binder 100, N=2, seed 0 | not measured (no JAX BindCraft baseline run) | 50.8 s (49.4-51.4), n=5 | not measured | 99.3 % (39 s) (98.9-100.0) | 78.5 % (77.6-79.4) | |
+| **ESM3-open** | Infer (sequence from structure) | 1utn chain A (223 res), N=32, 20 steps, release defaults, batch 16 | 6.01 s (5.92-6.03), n=5, `batch_generate` 16, in-process generate | 2.59 s (2.58-2.62), n=5, in-process incl. graph capture | **2.32x** | 99.8 % (2.2 s) (98.6-99.9) | 21.9 % (21.0-24.5) | whole-command wall 11.8 s vs 12.3 s (1.04x: ~6 s weight load + imports are in both); details in the ESM3 section |
+| **ESM3-open** | Infer (sequence from structure) | same, batch 1 (sequential `generate`) | 21.90 s (21.10-22.21), n=5 | 5.14 s (5.14-5.15), n=5 | **4.26x** | 99.3 % (5.0 s) (99.0-99.5) | 37.1 % (36.8-37.6) | whole-command wall 13.8 s vs 29.1 s (2.1x) |
+| **ESM3-open** | Infer (structure from sequence) | same chain's sequence, N=32, 20 steps, batch 16, + structure decoder | 6.16 s (6.06-6.50), n=5 | 2.45 s (2.43-2.61), n=5 | **2.51x** | 99.9 % (1.6 s) (99.8-100.0) | 21.0 % (18.2-22.3) | whole-command wall 11.5 s vs 13.8 s (1.20x) |
+| **ESM3-open** | Infer (structure from sequence) | same, batch 1 | 21.35 s (21.13-22.33), n=5 | 5.02 s (5.01-5.03), n=5 | **4.25x** | 99.2 % (4.4 s) (99.2-99.4) | 34.8 % (34.5-35.1) | whole-command wall 13.8 s vs 28.6 s (2.1x) |
+| **ESM3-open** | Train | | not measured | not measured | not measured | not measured | not measured | no training code in the open release; none written |
 | **ProteinMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | MPNN runs on RTX 5090 / A5000 only; no such run in this pass, old numbers had no log |
 | **LigandMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | same |
 
@@ -66,6 +71,37 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | FOLDJET_* env switches on H100 | `fjf2_i2_93461.log` | |
 
 Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`); job scripts `*.sbatch` next to the logs.
+
+## ESM3-open Infer (2026-12-20, H100 node02, branch `w-esm3`; logs `$HOME/esm3-work/logs/esm3_bench_{95783,95812,95836,95837}.log`, per-run logs `$HOME/esm3-work/bench_*`)
+
+Three arms per mode, 7 repeats each, cold and 2nd dropped, n=5 warm: upstream sequential `generate` (batch 1), upstream
+`batch_generate` (batch 16), FoldJet (batch 16 and batch 1, same designs/steps/release-default sampler). Every repeat is a new
+process. "In-process" is the time of the generate call itself (upstream `generate` print; FoldJet `esm3: ... in X s`, which
+includes its graph capture), "wall" is the whole command (process start to end, 6 s of it weight load in both). Steady util =
+`tools/design_measure/window.py` `wsteady` (window of >= 5 consecutive >= 90 % samples, its length in brackets); the upstream
+steady numbers are the older `util.py` 1 s-bin metric, because no window of 5 consecutive 90 % samples exists in its runs.
+
+| mode, N=32 | arm | in-process (s) | wall (s) | steady util (%) | whole util (%) |
+|---|---|---:|---:|---:|---:|
+| sequence from structure | upstream `generate` | 21.90 (21.10-22.21) | 29.1 (27.8-30.5) | 48.1 (46.8-49.5) | 33.5 (32.2-35.5) |
+| | upstream `batch_generate` 16 | 6.01 (5.92-6.03) | 12.3 (12.1-12.5) | 55.3 (53.8-57.0) | 25.7 (25.1-26.3) |
+| | FoldJet batch 1 | 5.14 (5.14-5.15) | 13.8 (13.8-13.9) | 99.3 (99.0-99.5), 5.0 s | 37.1 (36.8-37.6) |
+| | FoldJet batch 16 | 2.59 (2.58-2.62) | 11.8 (10.9-12.3) | 99.8 (98.6-99.9), 2.2 s | 21.9 (21.0-24.5) |
+| structure from sequence | upstream `generate` | 21.35 (21.13-22.33) | 28.6 (28.0-30.1) | 50.0 (0-50.5) | 33.0 (32.0-34.3) |
+| | upstream `batch_generate` 16 | 6.16 (6.06-6.50) | 13.8 (13.2-16.0) | 49.4 (45.5-52.9) | 22.0 (18.3-22.3) |
+| | FoldJet batch 1 | 5.02 (5.01-5.03) | 13.8 (13.8-13.9) | 99.2 (99.2-99.4), 4.4 s | 34.8 (34.5-35.1) |
+| | FoldJet batch 16 | 2.45 (2.43-2.61) | 11.5 (10.7-12.8) | 99.9 (99.8-100.0), 1.6 s | 21.0 (18.2-22.3) |
+
+Equal-batch speedups (in-process): 16 vs 16 **2.32x** (sequence) / **2.51x** (structure); 1 vs 1 **4.26x** / **4.25x**. Wall: the
+~6 s weight load plus imports are common to both sides, so the whole-command ratio is 1.04x / 1.20x at batch 16 and 2.1x / 2.1x
+at batch 1; with N=32 the steady windows are only 1.6-5 s long and whole util is low because load and imports are 50 % of the
+command. A longer run (larger N) would raise whole util; not measured. Caveats: the in-process FoldJet time includes the
+graph capture (cold in every process); the upstream steady figure is not the window metric; upstream runs bf16 with its own
+sampler and RNG, so the designs are not the same samples (the check of the logits and of greedy decoding is in DESIGN.md).
+
+Defect found while measuring (fixed before the rows above): the first FoldJet version took 16.3 s for the same sequence run
+(batch 16) because `torch.cdist`'s direct kernel was 87 % of the step (88 ms per call, 4 calls per step); three coordinate-wise
+differences give the same direct distances.
 
 ## Where the GPU idles (2026-12-18, H100, `tools/design_measure/stepsutil.py`; logs `$HOME/fj-w-util-logs/`)
 

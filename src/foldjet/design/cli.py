@@ -1208,6 +1208,120 @@ def generate_command(
     return generation.leave(0)
 
 
+@design.command("esm3")
+@click.option(
+    "--weights",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="The directory you downloaded biohub/esm3-sm-open-v1 into (data/weights/*.pth). FoldJet ships no weights.",
+)
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@click.option(
+    "--generate",
+    "generate_tracks",
+    multiple=True,
+    type=click.Choice(["sequence", "structure", "secondary_structure", "sasa"]),
+    help="Track to decode, in order; repeatable. Default: sequence when --structure is given, else sequence then structure.",
+)
+@click.option("--structure", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A PDB / mmCIF backbone to condition on (first chain, or --chain).")
+@click.option("--chain", help="Chain of --structure.")
+@click.option("--sequence", help="Sequence prompt, `_` for a position to decode (e.g. MK____LL).")
+@click.option("--length", type=click.IntRange(min=1), help="Residues, when neither --structure nor --sequence says.")
+@click.option("--secondary-structure", "secondary_structure", help="Secondary-structure prompt, 8-class GHITEBSC, `_` free.")
+@click.option("--sasa", help="SASA prompt, comma-separated A^2 values, `_` free.")
+@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Designs.")
+@click.option("--steps", default=20, show_default=True, type=click.IntRange(min=1), help="Decoding steps per track.")
+@click.option("--strategy", default="random", show_default=True, type=click.Choice(["random", "entropy"]))
+@click.option("--schedule", default="cosine", show_default=True, type=click.Choice(["cosine", "linear"]))
+@click.option("--temperature", default=1.0, show_default=True, type=float, help="0: greedy.")
+@click.option("--anneal/--no-anneal", default=True, show_default=True, help="Temperature annealing over the steps.")
+@click.option("--top-p", default=1.0, show_default=True, type=float)
+@click.option(
+    "--condition-on",
+    default="coordinates",
+    show_default=True,
+    type=click.Choice(["coordinates", "tokens"]),
+    help="coordinates: the geometric attention only (the release's default); tokens: the structure tokens as well.",
+)
+@click.option("--batch-size", default=16, show_default=True, type=click.IntRange(min=1))
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option("--graph/--no-graph", default=True, show_default=True, help="Replay the forward from a CUDA graph.")
+@click.option(
+    "--i-have-read-the-esm3-terms",
+    "acknowledged",
+    is_flag=True,
+    help="Required in every command: you have read the terms of the weights that are printed first. FoldJet accepts nothing for you.",
+)
+def esm3_command(
+    *,
+    weights: Path,
+    out: Path,
+    generate_tracks: tuple[str, ...],
+    structure: Path | None,
+    chain: str | None,
+    sequence: str | None,
+    length: int | None,
+    secondary_structure: str | None,
+    sasa: str | None,
+    num: int,
+    steps: int,
+    strategy: str,
+    schedule: str,
+    temperature: float,
+    anneal: bool,
+    top_p: float,
+    condition_on: str,
+    batch_size: int,
+    seed: int,
+    graph: bool,
+    acknowledged: bool,
+) -> int:
+    """Generate sequence / structure / secondary-structure / SASA tracks with ESM3 (open small).
+
+    \b
+    Structure-conditioned sequence design:
+      foldjet design esm3 --weights W --structure bb.pdb --generate sequence --num 8 --out o
+    Sequence, then the structure of that sequence (the release's chain of thought):
+      foldjet design esm3 --weights W --length 120 --generate sequence --generate structure --out o
+
+    The terms of the weights are printed on every run and the command runs only with
+    --i-have-read-the-esm3-terms.
+    """
+    from foldjet.design.esm3 import run as esm3_run
+
+    tracks = generate_tracks or (("sequence",) if structure is not None else ("sequence", "structure"))
+    request = esm3_run.Request(
+        weights=weights,
+        out=out,
+        generate=tuple(tracks),
+        num=num,
+        structure=structure,
+        chain=chain,
+        sequence=sequence,
+        length=length,
+        secondary_structure=secondary_structure,
+        sasa=esm3_run.parse_sasa(sasa) if sasa else None,
+        config={
+            "steps": steps,
+            "strategy": strategy,
+            "schedule": schedule,
+            "temperature": temperature,
+            "temperature_annealing": anneal,
+            "top_p": top_p,
+            "condition_on_coordinates_only": condition_on == "coordinates",
+        },
+        seed=seed,
+        graph=graph,
+        batch_size=batch_size,
+        acknowledged=acknowledged,
+    )
+    try:
+        esm3_run.run(request)
+    except (PermissionError, ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    return 0
+
+
 @design.command("mpnn-prepare")
 @click.argument(
     "database", type=click.Path(exists=True, file_okay=False, path_type=Path)
