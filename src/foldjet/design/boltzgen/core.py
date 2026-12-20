@@ -3314,16 +3314,21 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
     class Grouped:
         def __init__(self, loader: Any) -> None:
+            from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
+
             self.loader = loader
+            # a lane that takes designs from sampler sub-batches decodes one sub-batch at a time (the decode graph pads to IF_GROUP rows
+            # either way, and a design's draws are its own): the first group needs only the first sub-batch's designs
+            self.size = stage_lanes.if_group(group)
 
         def __len__(self) -> int:
-            return -(-len(self.loader) // group)
+            return -(-len(self.loader) // self.size)
 
         def _groups(self) -> Iterator[dict[str, Any]]:
             held: list[Any] = []
             for item in self.loader:
                 held.append(item)
-                if len(held) == group:
+                if len(held) == self.size:
                     yield {"_group": held}
                     held = []
             if held:

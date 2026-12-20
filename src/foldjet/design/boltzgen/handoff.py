@@ -914,7 +914,7 @@ def _if_elsewhere(output: Path, args: Any) -> bool:  # noqa: ANN401
         base = lanes.plan(output, args, int(get_config().design.boltzgen.lanes), None)
     except Exception:  # noqa: BLE001 -- no plan: the sequential pipeline, which inverse-folds itself
         return False
-    return base is not None and base.items < base.count and lanes.if_in_idle_lane()
+    return base is not None and (base.items < base.count or base.split > 1) and lanes.if_in_idle_lane()
 
 
 def _all_steps(output: Path, args: Any) -> list[str]:  # noqa: ANN401

@@ -116,30 +116,46 @@ def plan(output: Path, args: Any, count: int, chunk: int | None) -> Lane | None:
     if inner.get("skip_existing") or int(cfg.trainer.get("devices", 1)) != 1:
         return None
     samples, items = int(cfg.diffusion_samples), int(inner.multiplicity)
-    # a design item (one sampler call over ``diffusion_samples`` designs) is never split: the engine's kernels are not
-    # batch-invariant (a batch of 5 draws other bf16 roundings than a batch of 10), so a chunk is a whole item for the design
-    # step and a range of designs for the stages after it
+    # a design item (one sampler call over ``diffusion_samples`` designs) is split only on request (:func:`subbatches`): the
+    # engine's kernels are not batch-invariant (a batch of 5 draws other bf16 roundings than a batch of 10), so by default a
+    # chunk is a whole item for the design step and a range of designs for the stages after it
     if count > samples * items:
         count = samples * items
     if count < 2:
         return None
     steps = tuple(n for n in enabled if n in LANE_STEPS)
-    return Lane(0, count, samples, 1, items, 0, 0, steps, output=str(output))
+    split = subbatches(samples)
+    return Lane(0, count, samples // split, split, items, 0, 0, steps, output=str(output))
+
+
+def subbatches(samples: int) -> int:
+    """How many sampler calls one design item is split in (``FOLDJET_SUBBATCHES``, ``FOLDJET_OFF=subbatch``): 1 = never.
+
+    The first sub-batch's designs then reach inverse folding (lane 1, which takes every design) and the refolds while the next
+    sub-batch samples, instead of everything waiting for the whole item. Only a count that divides ``diffusion_samples``, and
+    only where lane 1 is the idle inverse-folding lane (:func:`if_in_idle_lane`).
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    split = int(get_config().design.boltzgen.subbatches)
+    if split < 2 or switched_off("subbatch") or not if_in_idle_lane() or samples % split:  # noqa: PLR2004
+        return 1
+    return split
 
 
 
 
 def lane_of(base: Lane, index: int) -> Lane:
     """Lane ``index`` of ``base.count``: whole design items when there are as many as lanes, else lane 0 designs them all."""
-    if base.items >= base.count:
+    if base.items >= base.count and base.split == 1:
         lo, hi = base.items * index // base.count, base.items * (index + 1) // base.count
         return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=lo * base.chunk, last=hi * base.chunk)
-    designs = base.items * base.chunk
+    designs = base.items * base.split * base.chunk
     weights = [1.0] * base.count
     total = sum(weights)
     cut = [round(designs * sum(weights[:k]) / total) for k in range(base.count + 1)]
     first, last = cut[index], cut[index + 1]
-    lo, hi = (0, base.items) if index == 0 else (0, 0)
+    lo, hi = (0, base.items * base.split) if index == 0 else (0, 0)
     if_range = None
     if if_in_idle_lane():
         # lane 0 is on the design sampler while lane 1 waits with its inverse-folding model built and its decode graph captured:
@@ -147,6 +163,14 @@ def lane_of(base: Lane, index: int) -> Lane:
         # on to its refolds. A design's sequence is a function of its own number (the decode's draws are), not of the lane.
         if_range = (0, designs) if index == 1 else (0, 0)
     return dataclasses.replace(base, index=index, lo=lo, hi=hi, first=first, last=last, if_range=if_range)
+
+
+def if_group(default: int) -> int:
+    """The inverse-folding group size in this process: a sampler sub-batch's designs in a lane that cuts its share into them."""
+    lane = STATE
+    if lane is None or lane.split < 2:  # noqa: PLR2004
+        return default
+    return max(1, min(default, lane.chunk))
 
 
 def if_in_idle_lane() -> bool:
@@ -302,8 +326,9 @@ def _prebuild(lane: Lane) -> None:
         ensure(model)
 
 
-def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, inverse_fold: bool = False, work: bool = True) -> None:
-    """Block until every design of the lane's range has its structure and its archive in ``directory``.
+def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, inverse_fold: bool = False, work: bool = True,
+                      part: tuple[int, int] | None = None) -> None:
+    """Block until every design of the lane's range (or of ``part``, a sub-range of it) has its structure and its archive in ``directory``.
 
     A lane runs the stages after ``design`` on a range of designs another lane may still be making; the files are
     written atomically (the archive after the structure), so a design is complete when both exist.
@@ -312,7 +337,7 @@ def _wait_for_designs(directory: Path, lane: Lane, timeout: float = 900.0, *, in
 
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
-    first, last = lane.range_for(inverse_fold=inverse_fold)
+    first, last = part if part is not None else lane.range_for(inverse_fold=inverse_fold)
     if last <= first:  # no share in this step: still the directory upstream lists must hold designs (its own ones will do)
         first, last = lane.design_range
     want = set(range(first, last))
@@ -367,31 +392,57 @@ class _Deferred:
     loader's thread, once the step is waiting for its first batch -- waits for the designs and lists the directory again,
     as upstream would have then (same ``init_dataset``, same lane filter). An index past what the listing found is read as
     upstream reads a design it cannot load (an ``exception`` record, no files).
+
+    A share that spans several sampler sub-batches (``parts``, :func:`segments`) is read part by part: an item of part ``k``
+    waits only for the designs of part ``k`` (and lists the directory for them), so the first sub-batch's designs go through the
+    step while the next one is still being sampled; ``build(k)`` makes part ``k``'s dataset.
     """
 
-    def __init__(self, module: Any, template: Any, count: int, design_dir: Path, build: Any) -> None:  # noqa: ANN401
-        self.__dict__.update(_module=module, _template=template, _count=count, design_dir=design_dir, _build=build,
-                             _real=None, _lock=threading.Lock())
+    def __init__(self, module: Any, template: Any, parts: list[tuple[int, int]], design_dir: Path, build: Any) -> None:  # noqa: ANN401
+        sizes = [hi - lo for lo, hi in parts]
+        self.__dict__.update(_module=module, _template=template, _count=sum(sizes), _sizes=sizes, design_dir=design_dir,
+                             _build=build, _real=None, _reals=[None] * len(parts), _locks=[threading.Lock() for _ in parts])
 
     def __len__(self) -> int:
         return self._count
 
-    def materialised(self) -> Any:  # noqa: ANN401
-        with self._lock:
-            if self._real is None:
-                self.__dict__["_real"] = self._build()
-            return self._real
+    def materialised(self, part: int = 0) -> Any:  # noqa: ANN401
+        real = self._reals[part]
+        if real is None:
+            with self._locks[part]:
+                if self._reals[part] is None:
+                    self._reals[part] = self._build(part)
+                    if self._real is None:
+                        self.__dict__["_real"] = self._reals[part]
+                real = self._reals[part]
+        return real
 
     def __getitem__(self, idx: int) -> Any:  # noqa: ANN401
-        real = self.materialised()
-        if idx < len(real):
-            return real[idx]
+        part, offset = 0, int(idx)
+        while part < len(self._sizes) - 1 and offset >= self._sizes[part]:
+            offset -= self._sizes[part]
+            part += 1
+        real = self.materialised(part)
+        if offset < len(real):
+            return real[offset]
         return {"exception": True, "id": f"missing_{idx}", "path": self.design_dir / f"missing_{idx}.cif"}
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         real = self.__dict__.get("_real")
         source = real if real is not None else self.__dict__["_template"]
         return getattr(source, name)
+
+
+#: The design range a deferred dataset's part lists (that thread only; ``None``: the lane's whole range for the step).
+_PART = threading.local()
+
+
+def segments(lane: Lane, first: int, last: int) -> list[tuple[int, int]]:
+    """``[first, last)`` cut at the sampler sub-batch boundaries (multiples of ``lane.chunk``): the parts of a deferred share."""
+    if lane.split < 2 or last <= first:  # noqa: PLR2004
+        return [(first, last)]
+    cuts = [first, *[k for k in range((first // lane.chunk + 1) * lane.chunk, last, lane.chunk)], last]
+    return list(zip(cuts[:-1], cuts[1:], strict=True))
 
 
 def _deferrable(module: Any, design_dir: Path, lane: Lane, inverse_fold: bool) -> bool:  # noqa: ANN401, FBT001
@@ -440,18 +491,22 @@ def _defer(module: Any, design_dir: Path, lane: Lane, inverse_fold: bool, init: 
         except Exception as error:  # noqa: BLE001 -- a read-ahead: the loader reads the blobs itself
             print(f"[lane {lane.index}] defer hook failed: {error!r}", flush=True)
 
-    def build() -> Any:  # noqa: ANN401
-        _wait_for_designs(design_dir, lane, inverse_fold=inverse_fold, work=False)
+    parts = segments(lane, first, last)
+
+    def build(part: int) -> Any:  # noqa: ANN401
+        _wait_for_designs(design_dir, lane, inverse_fold=inverse_fold, work=False, part=parts[part])
         _CANONICALS.value = getattr(template, "canonicals", None)
+        _PART.value = parts[part] if len(parts) > 1 else None
         try:
             init(module, design_dir, *args, **kwargs)
         finally:
             _CANONICALS.value = None
+            _PART.value = None
         real = module.predict_set
         module.predict_set = deferred
         return real
 
-    deferred = _Deferred(module, template, last - first, design_dir, build)
+    deferred = _Deferred(module, template, parts, design_dir, build)
     module.predict_set = deferred
     return result
 
@@ -523,7 +578,7 @@ def patches() -> contextlib.AbstractContextManager:
     def gen_dataset(self: Any, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         lane = STATE
         if lane is not None:
-            lo, hi = lane.range_for(inverse_fold=bool(kwargs.get("inverse_fold", False)))
+            lo, hi = getattr(_PART, "value", None) or lane.range_for(inverse_fold=bool(kwargs.get("inverse_fold", False)))
             kept = [lo <= (design_index(Path(p).stem) or 0) < hi for p in kwargs["generated_paths"]]
             for name in ("generated_paths", "metadata_paths", "native_paths"):  # parallel lists
                 values = kwargs.get(name)
