@@ -2690,6 +2690,23 @@ records these models wrote before, `tests/design/test_apnovo.py`, `tests/design/
   moves from column 13 to column 14 and the line is padded to 80 columns. All 60 records of the check case are otherwise
   byte-identical, and the `.npz`, `summary.csv` and `summary.json` the same writer produces are untouched.
 
+**The BindCraft2 length bucket.** `--length-bucket` defaults to 64, the design bucket of every other model here; `0`
+runs at the exact length and any other multiple is still selectable. What it costs and what it does not (H100, PD-L1,
+5 parameter sets, 2 designs, 5 warm repeats; `docs/design_benchmark_results.md` has the rows and the job numbers):
+
+* binder 60 (175 tokens, padded to 192): 119.9 s against 117.3 s unpadded -- 2.2 % for 9.7 % more tokens -- with the
+  steady utilisation unchanged (88.2 % against 87.7 %);
+* binder 100 (215 tokens, padded to 256): the padded run does **not fit** on an 80 GB H100 (38.3 GiB of capture pools,
+  `torch.OutOfMemoryError`, with three parameter sets as with five), while the unpadded run of the same setting is
+  128.8 s at 88.9 % steady. A campaign of binders longer than ~200 tokens therefore has to be run with
+  `--length-bucket 0` until the capture pools are smaller;
+* the padding does not move the prediction. At binder 70 (185 -> 192) the padded run's CA coordinates sit 3.3 A from the
+  unpadded run's at one logits seed -- but at that same seed nudging the *unpadded* logits by 1e-4 moves them 0.7 A and
+  by 1e-3 moves them 2.3 A, with pLDDT and ipTM equal to within 0.002 in every case, and at other seeds padded and
+  nudged alike stay at 0.2 A. The spread is the prediction's own sensitivity at that sequence and length, not the
+  padding's: padding is one more perturbation of the last digits, and the confidences the design loss is built from do
+  not move (`$HOME/fj-bc2-flip.py`).
+
 ## Generate enzymes (AlphaProtein Novo)
 
 AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, Apache-2.0; preprint bioRxiv 10.64898/2026.10.01.756017) co-generates
