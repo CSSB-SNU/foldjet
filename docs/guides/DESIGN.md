@@ -2681,7 +2681,7 @@ organisation only), plus the licensor's acceptable use policy (no viral / select
 | secondary-structure / SASA prompts | `--length N --secondary-structure GHITEBSC.. / --sasa 12.5,_,40 --generate sequence` | checked (logits), timed |
 | function of a sequence (InterPro ids and keywords) | `--sequence S --generate function` | checked (tokens, decoder), timed |
 | a sequence for a function; residue annotations | `--annotation START-END=LABEL` (InterPro id, keyword or residue annotation; repeatable) | checked (tokens, logits to 1e-6 in fp32) |
-| complexes | `--structure F --chain A,B` or `all`; `--sequence "AAA\|BBB"`; any track | checked (encoder, greedy decoding), timed: no |
+| complexes | `--structure F --chain A,B` or `all`; `--sequence "AAA\|BBB"`; any track | checked (encoder, greedy decoding), timed (sequence, 99.6 % steady); chain-B placement of the structure track is open (CA RMSD vs release 0.54 A on chain A, 4.56 A on both chains) |
 | structure output | `--format pdb\|cif\|both` (pLDDT x 100 as B-factor, one chain id per chain) | tested (round trip through the native reader) |
 | iterating residue annotations | refused | the release refuses it as well (`Iterative sampling residue_annotations is not supported`); they can be prompted only |
 

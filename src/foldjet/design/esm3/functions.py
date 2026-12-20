@@ -248,10 +248,10 @@ class FunctionDecoder(nn.Module):
         def head(out: int) -> nn.Sequential:
             return nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), LayerNorm(4 * d), nn.Linear(4 * d, out))
 
-        self.heads = nn.ModuleDict({"keyword_logits": head(self.KEYWORDS), "keyword_tfidf": head(self.KEYWORDS), "interpro_logits": head(self.INTERPRO)})
+        self.heads = nn.ModuleDict({"keyword_logits": head(self.KEYWORDS), "interpro_logits": head(self.INTERPRO)})
 
     def forward(self, tokens: torch.Tensor, heads: tuple[str, ...] | None = None) -> dict[str, torch.Tensor]:
-        """``tokens [N, 8]`` function ids -> the heads' ``[N, ...]`` logits (all three, or the ``heads`` asked for)."""
+        """``tokens [N, 8]`` function ids -> the heads' ``[N, ...]`` logits (both, or the ``heads`` asked for)."""
         from foldjet.design.esm3.model import rotary_tables  # noqa: PLC0415
 
         bits = (tokens - LSH_OFFSET).unsqueeze(1) & (1 << torch.arange(LSH_BITS, device=tokens.device)).view(1, -1, 1)  # [N, 8 bits, 8 depth]
@@ -268,9 +268,15 @@ class FunctionDecoder(nn.Module):
         return {name: head(pooled) for name, head in self.heads.items() if heads is None or name in heads}
 
     @torch.no_grad()
+    def warm(self, rows: int = 2048) -> None:
+        """Run the network once on a full chunk (library plans, allocator), so the first decode is not the cold one."""
+        device = next(self.parameters()).device
+        self(torch.full((rows, DEPTH), LSH_OFFSET, dtype=torch.long, device=device), ("interpro_logits", "keyword_logits"))
+
+    @torch.no_grad()
     def decode_many(
         self, data: FunctionData, token_sets: list[torch.Tensor], *, threshold: float = 0.1, keyword_threshold: float = 0.5,
-        min_length: int | None = 5, gap: int | None = 3, chunk: int = 2048,
+        min_length: int | None = 5, gap: int | None = 3, chunk: int = 2048, rows_per_read: int = 8192,
     ) -> list[list[Annotation]]:  # fmt: skip
         """Annotations of each ``[L + 2, 8]`` token set (BOS / EOS included), as ``decode_function_tokens`` of the release.
 
@@ -287,12 +293,21 @@ class FunctionDecoder(nn.Module):
             owner.append(torch.full_like(index, i))
             position.append(index)
         rows, owner, position = torch.cat(rows), torch.cat(owner), torch.cat(position)
-        hits: dict[str, list[torch.Tensor]] = {"interpro_logits": [], "keyword_logits": []}
+        limits = {"interpro_logits": threshold, "keyword_logits": keyword_threshold}
+        hits: dict[str, list[torch.Tensor]] = {name: [] for name in limits}
+        masks: dict[str, list[torch.Tensor]] = {name: [] for name in limits}
+        # no host wait inside the loop: the thresholded masks of a few chunks are collected on the card and
+        # read once (a single `nonzero` per head and super-chunk of `rows_per_read` rows)
         for lo in range(0, len(rows), chunk):
-            out = self(rows[lo : lo + chunk], ("interpro_logits", "keyword_logits"))  # the TF-IDF head is not used to decode
-            for name, limit in (("interpro_logits", threshold), ("keyword_logits", keyword_threshold)):
-                r, c = (F.sigmoid(out[name]) >= limit).nonzero(as_tuple=True)
-                hits[name].append(torch.stack([owner[lo : lo + chunk][r], position[lo : lo + chunk][r], c], dim=1))
+            out = self(rows[lo : lo + chunk], tuple(limits))  # the TF-IDF head is not used to decode
+            for name, limit in limits.items():
+                masks[name].append(out[name].sigmoid_() >= limit)
+            if (lo + chunk) % rows_per_read == 0 or lo + chunk >= len(rows):
+                for name in limits:
+                    r, c = torch.cat(masks[name]).nonzero(as_tuple=True)
+                    base = min(lo + chunk, len(rows)) - sum(m.shape[0] for m in masks[name])
+                    hits[name].append(torch.stack([owner[base + r], position[base + r], c], dim=1))
+                    masks[name] = []
         found = {name: (torch.cat(parts).cpu().numpy() if parts else np.zeros((0, 3), np.int64)) for name, parts in hits.items()}
 
         def runs(pairs: np.ndarray, label_of) -> list[Annotation]:  # noqa: ANN001
@@ -332,8 +347,10 @@ def load_decoder(weights: str | Path, device: torch.device | str, state: dict | 
     with torch.device("meta"):
         model = FunctionDecoder()
     state = read_decoder_state(weights) if state is None else state
+    # the TF-IDF head (a third of the checkpoint) is not used to decode: not built, not copied
+    state = {k: v for k, v in state.items() if not k.startswith("heads.keyword_tfidf.")}
     model.load_state_dict(state, assign=True, strict=True)
-    model = model.to(device=device, dtype=torch.float32)
+    model = model.to(device=device).to(torch.float32)  # copy as stored (bf16), widen on the card
     return model.eval().requires_grad_(False)
 
 

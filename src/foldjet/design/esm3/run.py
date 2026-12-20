@@ -119,6 +119,7 @@ def run(request: Request) -> list[Design]:
         config = GenerationConfig(track=track, **request.config)
         designs = model.generate(designs, config, seed=request.seed, batch_size=request.batch_size)
     if reader is not None:
+        model.graph_ready.set()  # eager runs never capture
         model.adopt_function(reader.result())
     if "structure" in request.generate:
         model.decode_structure(designs)

@@ -21,6 +21,7 @@ approximation:
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -280,15 +281,32 @@ class Esm3:
     _function_data = None
     _function_decoder = None
     _function_state = None
+    capture_lock = threading.Lock()
+    graph_ready = threading.Event()
 
     def preload_function(self):  # noqa: ANN201
-        """Read the function tables and the decoder checkpoint on the CPU only (for a thread beside a busy card); `adopt_function` takes them."""
-        from foldjet.design.esm3.functions import FunctionData, read_decoder_state  # noqa: PLC0415
+        """Read the function tables and build the decoder on the card from a thread beside the generating card.
 
-        return FunctionData(self.root), read_decoder_state(self.root)
+        The checkpoint is read on the CPU, copied to the card on a side stream and the network is run once on a full chunk
+        (the cuBLAS and LayerNorm plans of the decode), so that nothing of the decode start-up is left for the end of the run.
+        """
+        from foldjet.design.esm3.functions import FunctionData  # noqa: PLC0415
+
+        from foldjet.design.esm3.functions import read_decoder_state  # noqa: PLC0415
+
+        data = FunctionData(self.root)
+        state = read_decoder_state(self.root)
+        self.graph_ready.wait(timeout=120)  # after the first capture; the card is busy with replays from then on
+        stream = torch.cuda.Stream(self.device)
+        with self.capture_lock, torch.cuda.stream(stream):
+            self._function_state = state
+            decoder = self.function_decoder()
+            decoder.warm()
+        stream.synchronize()
+        return data, decoder
 
     def adopt_function(self, loaded) -> None:  # noqa: ANN001
-        self._function_data, self._function_state = loaded
+        self._function_data, self._function_decoder = loaded
 
     def function_tables(self):  # noqa: ANN201
         """The keyword / InterPro / residue-annotation tables of `<weights>/data` (read on first use)."""
@@ -363,9 +381,12 @@ class Esm3:
     def _graph_for(self, batch: int, length: int, track: str, frames: bool, padded: bool, function: bool = False, residue: bool = False) -> _StepGraph:
         key = (batch, length, track, frames, padded, function, residue)
         if key not in self._graphs:
-            self._graphs[key] = _StepGraph(
+            # a capture must not meet a CUDA call of another thread (`preload_function` copies the decoder in one)
+            with self.capture_lock:
+                self._graphs[key] = _StepGraph(
                 self.trunk, batch, length, track, frames=frames, padded=padded, graph=self.use_graph, pool=self._pool, function=function, residue=residue
-            )
+                )
+            self.graph_ready.set()
         return self._graphs[key]
 
     def generate(

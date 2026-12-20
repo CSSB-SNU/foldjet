@@ -124,19 +124,28 @@ annotation of the chain's sequence, 8 steps, plus the function decoder). n=5 war
 | | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.5 |
 | function annotation | upstream `generate` | 19.90 | 25.9 (25.8-26.6) | 51.1 (50.5-51.6) | 36.8 (35.8-37.2) |
 | | upstream `batch_generate` 16 | 6.12 | 12.2 (12.1-12.3) | 48.1 (46.7-50.5) | 24.3 (23.8-24.6) |
-| | FoldJet batch 1 | 6.43 (6.38-6.44) | 11.3 | **88.1** (82.5-89.3); wsteady 91.0, 5.8 s | 47.7 |
-| | FoldJet batch 16 | 4.01 (3.80-4.01) | 8.9 | **80.6** (79.6-87.6); wsteady 81.0, 3.2 s | 32.0 |
+| | FoldJet batch 1 | 6.30 (6.07-7.37) | 11.9 | 90.8 (79.8-95.7); wsteady **99.0** (81.9-99.4), 5.2 s | 46.7 |
+| | FoldJet batch 16 | 3.56 (3.56-3.80) | 9.3 | 92.1 (85.4-95.7); wsteady **99.2** (98.3-99.8), 2.8 s | 33.5 |
 
 N=128 (batch 16, in-process, n=5 median): sequence FoldJet 9.58 s vs upstream 19.55 s (**2.04x**), steady 99.7 % (9.4 s window) vs 61.7 %,
 whole 52.3 % vs 45.0 %, wall 18.5 vs 26.5 s; structure FoldJet 8.52 s vs 20.22 s (**2.37x**), steady 99.4 % (8.0 s) vs 56.3 %, whole 47.0 % vs
 39.9 %, wall 17.8 vs 28.8 s. Larger N raises whole util as expected (21 -> 47-52 %), but whole stays below 98 % because ~9 s of the command is
 process start, weight load and the CUDA-graph capture.
 
-Function annotation does NOT reach the 98 % steady target (81-88 %). The GPU idles while the function tables (0.2 s) and the 3-block decoder
-checkpoint (0.9 s) are read and while the 58641-wide heads are decoded and the runs merged on the host; reading tables/checkpoint on a CPU
-thread during generation (done) moved FoldJet batch 16 from 68.5 % to 80.6 % and the in-process time from 4.37 to 4.01 s. Not closed:
-the decoder itself (fp32, one host read-back per chunk) and the short generation phase (8 steps) in the window. Speedup of the function mode
-at equal batch is 1.5x (16 vs 16) and 3.1x (1 vs 1).
+Function annotation (job 96031, after the fix below; the earlier 4.01 s / 80.6 % and 6.43 s / 88.1 % rows are replaced): speedup at
+equal batch 1.72x (16 vs 16) and 3.16x (1 vs 1), wsteady 99.2 % / 99.0 %. What was idle: (1) the decoder was copied to the card and
+warmed after generation (0.3-1.5 s of idle at the hand-over); it is now read, copied (bf16 as stored, widened on the card; the unused TF-IDF
+head, a third of the checkpoint, is neither built nor copied), and run once on a full chunk from a thread on a side stream right after the
+first graph capture, under a lock that keeps later captures away from it, so it is ready before the last step; (2) the decode no longer
+waits on the host per chunk: the thresholded masks of 8192 rows are collected on the card and read with one `nonzero` per head. The
+logits head stays fp32 (the release runs it in bf16; no accuracy trade was needed). The merge of the hits into runs and the label
+lookup remain on the host after the last kernel (outside the steady window).
+
+Multi-chain complex (`--structure complex_1utn_AB.pdb --chain A,B --generate sequence`, 447 rows with the break, N=32, job 96032, FoldJet only,
+no upstream arm): batch 16 6.55 s (6.55-7.41) in-process, wall 16.0 s, wsteady 99.7 % (6.0 s window), whole 40.1 %; batch 1 8.70 s (8.39-8.71),
+wall 17.8 s, wsteady 99.6 % (8.4 s), whole 48.1 %. Chain-B placement (structure track) is not solved: for this synthetic complex (chain A plus a
+copy shifted 40 A) the greedy structure decode matches the release on chain A (CA RMSD 0.54 A) but not on the full complex (4.56 A, FoldJet pTM
+0.52); the encoder tokens and the break token are identical, the greedy sequence is 96.6 % identical. Not investigated further.
 
 ## Where the GPU idles (2026-12-18, H100, `tools/design_measure/stepsutil.py`; logs `$HOME/fj-w-util-logs/`)
 
