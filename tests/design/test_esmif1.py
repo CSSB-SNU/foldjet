@@ -134,3 +134,63 @@ def test_fixed_positions_are_kept_and_omitted_letters_are_never_drawn():
 
     without = sampler.sample([backbone], num=2, seed=0, omit="AC")[0]
     assert all(set(d.sequence).isdisjoint("AC") for d in without)
+
+
+def _reference_draws(model, backbone, num, seed):
+    """The sampler's contract written out (eager, no graph, no pipelining): sample ``i`` takes ``argmax(logits + g_i)`` with Gumbel noise ``g_i``
+    drawn from ``sample_generator(seed, i, device, "draw")`` as one ``[cache, vocabulary]`` uniform, one decoder step per position."""
+    from foldjet.design.esmif1.generate import _round
+    from foldjet.utils import seed as seeding
+    from foldjet_engine.modules.esm_if1.alphabet import CATH, decode
+
+    c = model.config
+    steps, cache = backbone.target_length, _round(backbone.target_length + 1)
+    coords, confidence, padding = pack([backbone], "cpu")
+    encoded = model.encoder(coords, padding, confidence)
+    k, v = model.decoder.cross_cache(encoded)
+    uniform = torch.stack([torch.empty(cache, c.vocabulary).uniform_(generator=seeding.sample_generator(seed, i, "cpu", "draw")) for i in range(num)])
+    gumbel = -torch.log(-torch.log(uniform.clamp(1e-12, 1 - 1e-7)))
+    self_k, self_v = model.decoder.new_self_cache(num, cache, dtype=torch.float32, device=torch.device("cpu"))
+    token = torch.full((1, num), CATH, dtype=torch.long)
+    out = []
+    for position in range(steps):
+        logits = model.decoder.step(token, torch.tensor(position), self_k, self_v, k, v, (~padding)[:, None, None, :])
+        token = (logits + gumbel[:, position].reshape(1, num, -1)).argmax(-1)
+        out.append(token.reshape(-1))
+    return [decode(row.tolist()) for row in torch.stack(out, 1)]
+
+
+def test_the_sampler_equals_its_written_out_contract_and_a_pipelined_call_equals_a_sequential_one():
+    """Regression for the host-side restructuring (batched read-back, prologue graph, ``submit`` / ``sample_stream``): the drawn sequences stay a
+    function of (seed, sample index) and of nothing else, in the order the calls were made."""
+    model = _tiny_model()
+    backbone = backbone_of({"A": _chain(13, 12), "B": _chain(6, 13)}, "A")
+    sampler = Sampler(model, precision="fp32", graph=False)
+
+    got = [d.sequence for d in sampler.sample([backbone], num=5, seed=4)[0]]
+    assert got == _reference_draws(model, backbone, 5, 4)
+
+    calls = [{"backbones": [backbone], "num": 3, "seed": s} for s in (1, 2, 3)]
+    streamed = [[d.sequence for d in result[0]] for result in sampler.sample_stream(iter(calls))]
+    assert streamed == [[d.sequence for d in sampler.sample(**call)[0]] for call in calls]
+    # the draws of a sample do not depend on the batch it ran in
+    assert [d.sequence for d in sampler.sample([backbone], num=2, seed=4)[0]] == got[:2]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the CUDA-graph path needs a card")
+def test_the_graphed_sampler_gives_the_eager_designs():
+    model = _tiny_model().cuda()
+    backbone = backbone_of({"A": _chain(13, 12), "B": _chain(6, 13)}, "A")
+    graphed = Sampler(model, precision="fp32", graph=True)
+    eager = Sampler(model, precision="fp32", graph=False)
+    for seed in (4, 5):  # the second call replays what the first captured
+        a = graphed.sample([backbone], num=5, seed=seed)[0]
+        b = eager.sample([backbone], num=5, seed=seed)[0]
+        assert [d.sequence for d in a] == [d.sequence for d in b]
+        assert np.allclose([d.negative_log_likelihood for d in a], [d.negative_log_likelihood for d in b], atol=1e-4)
+    first = graphed.submit([backbone], num=3, seed=9)
+    second = graphed.submit([backbone], num=3, seed=10)  # enqueued behind the first before its result is read
+    assert [d.sequence for d in second.result()[0]] == [d.sequence for d in eager.sample([backbone], num=3, seed=10)[0]]
+    assert [d.sequence for d in first.result()[0]] == [d.sequence for d in eager.sample([backbone], num=3, seed=9)[0]]
+    greedy = graphed.sample([backbone], num=2, argmax=True)[0]  # after sampled calls: the graph takes zero noise, not the last draw
+    assert greedy[0].sequence == greedy[1].sequence == eager.sample([backbone], num=1, argmax=True)[0][0].sequence
