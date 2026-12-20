@@ -826,17 +826,19 @@ class Hallucination:
             self.clear_best()
         self.dropout = bool(self.spec.stage_dropout and stage.dropout)
         if stage.kind == "semigreedy":
-            if self.spec.mutation_weighting == "interface_iptm":
-                self.run_mutation(stage)
-            else:
-                self.run_semigreedy(stage)
+            with phase(f"stage.{stage.name}"):
+                if self.spec.mutation_weighting == "interface_iptm":
+                    self.run_mutation(stage)
+                else:
+                    self.run_semigreedy(stage)
             return
         for i in range(stage.iters):
             self.gradient_step(stage, stage.values(i), defer=True)
             yield
-        self.flush()
-        if stage.resume_best:
-            self.resume_from_best()
+        with phase("stage.flush"):
+            self.flush()
+            if stage.resume_best:
+                self.resume_from_best()
 
     def resume_from_best(self) -> None:
         """Continue from the parameters of the stage's lowest-loss step.
@@ -871,7 +873,8 @@ class Hallucination:
         captured = getattr(self, "predict_graph", None)
         if captured is not None and not self.dropout:
             return captured.run(index, models)
-        return self._predict_eager(index, models=models)
+        with phase("predict.eager"):
+            return self._predict_eager(index, models=models)
 
     def capture_predict(self) -> Any:
         """Capture :meth:`predict` at this shape once a gradient capture exists."""
@@ -1010,30 +1013,36 @@ class Hallucination:
             models = self.model_numbers()
             candidate = best_index
             if step:
-                candidate = torch.as_tensor(
-                    self.mutate(best_index.cpu().numpy(), plddt, weight=weight),
-                    device=self.params.device,
+                with phase("mut.draw"):
+                    candidate = torch.as_tensor(
+                        self.mutate(best_index.cpu().numpy(), plddt, weight=weight),
+                        device=self.params.device,
+                    )
+            with phase("mut.predict"):
+                state = self.predict(candidate, models=models)
+            with phase("mut.total"):
+                total = float(state["total"])
+            with phase("mut.record"):
+                self.record(
+                    stage,
+                    values,
+                    state["output"],
+                    losses=state["losses"],
+                    total=state["total"],
+                    models=models,
+                    params=state["params"],
                 )
-            state = self.predict(candidate, models=models)
-            total = float(state["total"])
-            self.record(
-                stage,
-                values,
-                state["output"],
-                losses=state["losses"],
-                total=state["total"],
-                models=models,
-                params=state["params"],
-            )
             self.step_index += 1
-            plddt = self.binder_plddt(state["output"]).float().cpu().numpy()
-            weight = bc2.interface_weights(
-                state["output"], self.layout.target_len, self.binder_len
-            )
+            with phase("mut.weights"):
+                plddt = self.binder_plddt(state["output"]).float().cpu().numpy()
+                weight = bc2.interface_weights(
+                    state["output"], self.layout.target_len, self.binder_len
+                )
             if total < best_total:
                 best, best_total, best_index = state, total, candidate
         models = self.model_numbers()
-        final = self.predict(best["index"], models=models)
+        with phase("mut.final"):
+            final = self.predict(best["index"], models=models)
         self.record(
             stage,
             values,
@@ -1099,11 +1108,12 @@ class Hallucination:
             if on_stage is not None:
                 on_stage(stage.name, plddt)
             if checks:
-                failed = self.check_stage(stage.name)
-                if stage.kind == "semigreedy":
-                    failed += [
-                        n for n in self.check_stage("final") if n not in failed
-                    ]
+                with phase("stage.checks"):
+                    failed = self.check_stage(stage.name)
+                    if stage.kind == "semigreedy":
+                        failed += [
+                            n for n in self.check_stage("final") if n not in failed
+                        ]
                 if failed:
                     failures.append(f"{stage.name}:{'+'.join(failed)}")
                     break

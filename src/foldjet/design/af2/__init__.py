@@ -31,13 +31,14 @@ from .features import (
     straight_through_onehot,
     to_device,
 )
-from .model import AF2Multimer, AF2Output, AF2ParamBank
+from .model import AF2FlatBank, AF2Multimer, AF2Output, AF2ParamBank
 from .msa_ops import msa_backend_for, msa_depths
 
 __all__ = [
     "MODEL_NAMES",
     "PAIR_KERNEL_WIDTHS",
     "PARTS",
+    "AF2FlatBank",
     "AF2Multimer",
     "AF2Output",
     "AF2ParamBank",
