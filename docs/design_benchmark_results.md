@@ -472,3 +472,25 @@ Why the gap does not close: with both models resident and warm the card still id
 | 3 lanes, lane 0 samples only | 51.4 / 50.1 / 49.8 | 73.8 / 80.1 / 80.6 | 47.7-49.0 | 24018 |
 
 More lanes only lengthen the wall (the sampler and the host stretches of the extra lanes contend); a sampler-only lane 0 is inside the spread. Nothing kept. The in-process hand-off of the design/IF/fold stages (no files, no per-stage Lightning trainer) was not built: the stages' inputs are featurised from the written cif/npz (coordinates rounded by the cif text), so a byte-identical bypass has to reproduce that parse and the loader/collate path.
+
+## ESM-IF1 sampling (2026-12-20, H100, 4UV3 chain A = 248 residues, T = 1, reference script outside the repository (upstream needs biotite for its structure loader); logs `$HOME/esmif1-logs/bench-*.out`)
+
+Upstream `GVPTransformerModel.sample`, one sequence per call (fp32, incremental decoding, no CUDA graph; it cannot batch draws), against the
+port (`Sampler.sample`, encoder + noise + graph replays + read-back in the timed call, CUDA-graph step). Cold and 2nd repeat dropped, median of
+the rest (spread = min-max); steady = `window.py` over the repeats, whole = the whole command incl. imports, weight load and graph capture.
+
+| N sequences | arm | time (s) | spread (s) | repeats kept | speed-up | steady util (%) | whole (%) |
+|---|---|---|---|---|---|---|---|
+| 4 | upstream | 3.563 | 3.553-3.579 | 4 | 1 | 0 (no busy window) | 24.6 |
+| 4 | port fp32 | 0.318 | 0.317-0.318 | 6 | 11.2x | 98.4 | 38.8 |
+| 4 | port bf16 | 0.230 | 0.230-0.231 | 10 | 15.5x | 98.9 | 33.3 |
+| 64 | port fp32 | 0.627 | 0.626-0.627 | 10 | 91x (1) | 99.1 | 64.4 |
+| 64 | port bf16 | 0.263 | 0.262-0.263 | 18 | 217x (1) | 98.0 | 52.4 |
+| 256 | port fp32 | 1.200 | 1.199-1.200 | 10 | 190x (1) | 100.0 | 77.9 |
+| 256 | port bf16 | 0.352 | 0.352-0.352 | 18 | 648x (1) | **97.1** | 61.0 |
+
+(1) upstream measured at N = 4 only (0.891 s per sequence); N = 64 / 256 are 0.891 s x N, linear because upstream decodes one sequence per call.
+Steady util >= 98 % holds in 6 of 7 rows; bf16 at N = 256 (0.35 s per call) is 97.1 %: the host work between calls (255 per-sample generator
+launches, the encoder's launches) is a visible share of a 0.35 s call. Peak GPU memory 0.8-2.9 GB. Whole util is low because the command is
+7-20 s, mostly imports, the 1.7 GB checkpoint load and capture. Not measured: A100, 5090, B200; a fused / custom-kernel decoder (the step is
+~400 small kernels, launch-bound inside the graph); multi-backbone batches; the encoder inside a graph.
