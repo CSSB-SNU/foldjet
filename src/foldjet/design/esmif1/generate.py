@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 
 from foldjet.design.esmif1.core import Backbone, bucket_length, pack
 from foldjet.design.graphs import capture_step
@@ -71,8 +70,11 @@ def _autocast(precision: str):
 
 
 def _upload(destination: torch.Tensor, host: torch.Tensor) -> None:
-    """Host to device without a stream synchronisation (pinned source, ``non_blocking``): a pageable ``copy_`` waits for the stream, which would
-    serialise a call behind the replays of the one before it."""
+    """Copy host to device without a stream synchronisation.
+
+    The source is pinned and the copy ``non_blocking``: a pageable ``copy_`` waits for the stream, which would serialise a call behind the replays of
+    the one before it.
+    """
     if destination.is_cuda:
         destination.copy_(host.pin_memory(), non_blocking=True)
     else:
@@ -111,11 +113,12 @@ class _Run:
         self.coords = torch.zeros(batch, encoder, 3, 3, dtype=torch.float32, device=device)
         self.confidence = torch.zeros(batch, encoder, dtype=torch.float32, device=device)
         self.padding = torch.ones(batch, encoder, dtype=torch.bool, device=device)
-        self.graph: torch.cuda.CUDAGraph | None = None
+        self.graphs: list[torch.cuda.CUDAGraph] = []  # the step, one graph per BUCKET block of the cache (a step reads only the block it is in)
+        self.limit: int | None = None
         self.prologue_graph: torch.cuda.CUDAGraph | None = None
 
     def prologue(self) -> None:
-        """Encoder, cross-attention keys / values and mask into the step's static buffers, the step's state back to the start."""
+        """Write the encoder, cross-attention keys / values and mask into the step's static buffers and put the step's state back to the start."""
         with _autocast(self.precision):
             encoded = self.model.encoder(self.coords, self.padding, self.confidence)
             k, v = self.model.decoder.cross_cache(encoded)
@@ -127,7 +130,7 @@ class _Run:
     def body(self) -> None:
         batch, rows = self.batch, self.rows
         with _autocast(self.precision):
-            logits = self.model.decoder.step(self.token, self.position, self.self_k, self.self_v, self.cross_k, self.cross_v, self.cross_mask)
+            logits = self.model.decoder.step(self.token, self.position, self.self_k, self.self_v, self.cross_k, self.cross_v, self.cross_mask, self.limit)
         logits = logits.float() + self.bias
         log_p = torch.log_softmax(logits, dim=-1)
         scaled = logits * self.inverse_temperature + self.noise.index_select(1, self.position.view(1)).reshape(batch, rows, -1)  # argmax: zero noise
@@ -147,7 +150,12 @@ class _Run:
     def capture(self) -> None:
         # one eager call on a side stream: cuBLAS / SDPA selection and workspaces are made outside the capture (the inputs are loaded)
         self.prologue_graph, _ = capture_step(self.prologue, warmup=1, reset=self.reset)
-        self.graph, _ = capture_step(self.body, warmup=1, reset=self.reset)
+        pool = torch.cuda.graph_pool_handle()
+        for block in range(self.cache // BUCKET):
+            self.limit = (block + 1) * BUCKET
+            graph, _ = capture_step(self.body, warmup=1, reset=self.reset, pool=pool)
+            self.graphs.append(graph)
+        self.limit = None
 
 
 class Sampler:
@@ -184,10 +192,13 @@ class Sampler:
         argmax: bool = False,
         fixed: list[str | None] | None = None,
         omit: str = "",
+        first: int = 0,
     ) -> Pending:
-        """Enqueue a call (encoder, every decoding step, the read-back) and return at once; :meth:`Pending.result` waits for it and builds the
-        designs. Calls run in submission order on the card, so the host work of one (noise, uploads, building the designs of the one before)
-        happens while the card still replays the one before: submit call ``k + 1`` before asking for the result of call ``k``."""
+        """Enqueue a call (encoder, every decoding step, the read-back) and return at once.
+
+        :meth:`Pending.result` waits for it and builds the designs. Calls run in submission order on the card, so the host work of one (noise, uploads, building the designs of the one before)
+        happens while the card still replays the one before: submit call ``k + 1`` before asking for the result of call ``k``.
+        """
         if temperature <= 0:
             message = "temperature must be positive"
             raise ValueError(message)
@@ -222,13 +233,13 @@ class Sampler:
         if argmax:
             run.noise.zero_()
         else:
-            indices = [j for _ in range(batch) for j in range(num)]
+            indices = [first + j for _ in range(batch) for j in range(num)]  # sample index: ``first`` is the index of the call's first sample
             for row, index in enumerate(indices):  # one private CUDA generator per sample: drawn on the card, no host read between calls
                 run.noise[row].uniform_(generator=seeding.sample_generator(seed, index, self.device, "draw"))
             run.noise.clamp_(1e-12, 1 - 1e-7).log_().neg_().log_().neg_()
         if self.use_graph:
-            for _ in range(steps):
-                run.graph.replay()
+            for step in range(steps):
+                run.graphs[step // BUCKET].replay()
         else:
             for _ in range(steps):
                 run.body()
@@ -253,14 +264,20 @@ class Sampler:
         argmax: bool = False,
         fixed: list[str | None] | None = None,
         omit: str = "",
+        first: int = 0,
     ) -> list[list[Design]]:
-        """``num`` sequences for each backbone. ``fixed[b]`` is a string of the target's length, ``-`` where the position is sampled and an
-        amino acid where it is kept (the original's ``partial_seq``). ``omit`` lists residue letters (or any alphabet token) never drawn."""
-        return self.submit(backbones, num=num, temperature=temperature, seed=seed, argmax=argmax, fixed=fixed, omit=omit).result()
+        """Sample ``num`` sequences for each backbone.
+
+        ``fixed[b]`` is a string of the target's length, ``-`` where the position is sampled and an
+        amino acid where it is kept (the original's ``partial_seq``). ``omit`` lists residue letters (or any alphabet token) never drawn.
+        """
+        return self.submit(backbones, num=num, temperature=temperature, seed=seed, argmax=argmax, fixed=fixed, omit=omit, first=first).result()
 
     def sample_stream(self, calls: Iterable[dict]) -> Iterator[list[list[Design]]]:
-        """The results of ``calls`` (each the keyword arguments of :meth:`sample`, ``backbones`` included), in order, with call ``k + 1`` already
-        enqueued while the designs of call ``k`` are built: the card does not wait for the host between calls."""
+        """Yield the results of ``calls`` (each the keyword arguments of :meth:`sample`, ``backbones`` included), in order.
+
+        Call ``k + 1`` is already enqueued while the designs of call ``k`` are built: the card does not wait for the host between calls.
+        """
         pending: Pending | None = None
         for call in calls:
             following = self.submit(**call)

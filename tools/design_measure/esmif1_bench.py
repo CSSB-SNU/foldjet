@@ -7,12 +7,9 @@ cold and 2nd repeat dropped, median and min / max of the rest. Wall time of a ca
 from __future__ import annotations
 
 import argparse
-import copy
 import statistics
-import sys
 import time
 
-import numpy as np
 import torch
 
 p = argparse.ArgumentParser()
@@ -80,7 +77,7 @@ else:
             sampler.sample([bb], num=a.n, temperature=a.temperature, seed=i + 1)
             times.append(time.perf_counter() - t)
             print("RUN", times[-1], flush=True)
-kept = times[2:] if len(times) > 3 else times
+kept = times[2:] if len(times) > 3 else times  # noqa: PLR2004
 print(
     "SUMMARY", a.arm, "N", a.n, "median_s", statistics.median(kept), "min_s", min(kept), "max_s", max(kept), "n_kept", len(kept),
     "per_seq_ms", 1000 * statistics.median(kept) / a.n, "peak_mem_GB", torch.cuda.max_memory_allocated() / 2**30,

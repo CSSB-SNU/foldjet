@@ -136,7 +136,7 @@ def test_fixed_positions_are_kept_and_omitted_letters_are_never_drawn():
     assert all(set(d.sequence).isdisjoint("AC") for d in without)
 
 
-def _reference_draws(model, backbone, num, seed):
+def _reference_draws(model, backbone, num, seed) -> list[str]:
     """The sampler's contract written out (eager, no graph, no pipelining): sample ``i`` takes ``argmax(logits + g_i)`` with Gumbel noise ``g_i``
     drawn from ``sample_generator(seed, i, device, "draw")`` as one ``[cache, vocabulary]`` uniform, one decoder step per position."""
     from foldjet.design.esmif1.generate import _round
@@ -175,6 +175,7 @@ def test_the_sampler_equals_its_written_out_contract_and_a_pipelined_call_equals
     assert streamed == [[d.sequence for d in sampler.sample(**call)[0]] for call in calls]
     # the draws of a sample do not depend on the batch it ran in
     assert [d.sequence for d in sampler.sample([backbone], num=2, seed=4)[0]] == got[:2]
+    assert [d.sequence for d in sampler.sample([backbone], num=3, seed=4, first=2)[0]] == got[2:]  # a later batch of the same run (the CLI's --batch)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the CUDA-graph path needs a card")
