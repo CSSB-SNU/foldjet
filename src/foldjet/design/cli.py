@@ -1220,15 +1220,23 @@ def generate_command(
     "--generate",
     "generate_tracks",
     multiple=True,
-    type=click.Choice(["sequence", "structure", "secondary_structure", "sasa"]),
+    type=click.Choice(["sequence", "structure", "secondary_structure", "sasa", "function"]),
     help="Track to decode, in order; repeatable. Default: sequence when --structure is given, else sequence then structure.",
 )
 @click.option("--structure", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A PDB / mmCIF backbone to condition on (first chain, or --chain).")
-@click.option("--chain", help="Chain of --structure.")
+@click.option("--chain", help="Chain(s) of --structure: A, A,B (a complex, in that order) or all. Default: the first chain.")
 @click.option("--sequence", help="Sequence prompt, `_` for a position to decode (e.g. MK____LL).")
 @click.option("--length", type=click.IntRange(min=1), help="Residues, when neither --structure nor --sequence says.")
 @click.option("--secondary-structure", "secondary_structure", help="Secondary-structure prompt, 8-class GHITEBSC, `_` free.")
 @click.option("--sasa", help="SASA prompt, comma-separated A^2 values, `_` free.")
+@click.option(
+    "--annotation",
+    "annotations",
+    multiple=True,
+    help="Function / residue annotation of the prompt, START-END=LABEL (1-based, inclusive): an InterPro id (12-60=IPR000719), "
+    "a function keyword (5-20=kinase) or a residue annotation (7=active site). Repeatable.",
+)
+@click.option("--format", "structure_format", default="pdb", show_default=True, type=click.Choice(["pdb", "cif", "both"]), help="Structure files to write.")
 @click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Designs.")
 @click.option("--steps", default=20, show_default=True, type=click.IntRange(min=1), help="Decoding steps per track.")
 @click.option("--strategy", default="random", show_default=True, type=click.Choice(["random", "entropy"]))
@@ -1263,6 +1271,8 @@ def esm3_command(
     length: int | None,
     secondary_structure: str | None,
     sasa: str | None,
+    annotations: tuple[str, ...],
+    structure_format: str,
     num: int,
     steps: int,
     strategy: str,
@@ -1283,11 +1293,17 @@ def esm3_command(
       foldjet design esm3 --weights W --structure bb.pdb --generate sequence --num 8 --out o
     Sequence, then the structure of that sequence (the release's chain of thought):
       foldjet design esm3 --weights W --length 120 --generate sequence --generate structure --out o
+    A complex, both chains of the file (a `|` marks the break), written as mmCIF:
+      foldjet design esm3 --weights W --structure cplx.pdb --chain A,B --generate sequence --format cif --out o
+    Function: a sequence for a described function, and the function of a sequence:
+      foldjet design esm3 --weights W --length 150 --annotation 10-90=IPR000719 --generate sequence --out o
+      foldjet design esm3 --weights W --sequence MKT... --generate function --out o
 
     The terms of the weights are printed on every run and the command runs only with
     --i-have-read-the-esm3-terms.
     """
     from foldjet.design.esm3 import run as esm3_run
+    from foldjet.design.esm3.functions import parse_annotation
 
     tracks = generate_tracks or (("sequence",) if structure is not None else ("sequence", "structure"))
     request = esm3_run.Request(
@@ -1301,6 +1317,8 @@ def esm3_command(
         length=length,
         secondary_structure=secondary_structure,
         sasa=esm3_run.parse_sasa(sasa) if sasa else None,
+        annotations=[parse_annotation(a) for a in annotations],
+        format=structure_format,
         config={
             "steps": steps,
             "strategy": strategy,

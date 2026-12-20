@@ -103,6 +103,41 @@ Defect found while measuring (fixed before the rows above): the first FoldJet ve
 (batch 16) because `torch.cdist`'s direct kernel was 87 % of the step (88 ms per call, 4 calls per step); three coordinate-wise
 differences give the same direct distances.
 
+### More modes and larger N (same method; logs `$HOME/esm3-work/logs/esm3_bench_{95964,95995,95996,96005,...}.log`)
+
+Same designs/steps as above (1utn chain A, N=32, 20 steps for the prompt modes; `free` = length 150, sequence then structure; `func` = function
+annotation of the chain's sequence, 8 steps, plus the function decoder). n=5 warm medians. FoldJet steady = `wsteady`; upstream steady = `util.py`.
+
+| mode, N=32 | arm | in-process (s) | wall (s) | steady util (%) | whole util (%) |
+|---|---|---:|---:|---:|---:|
+| free generation | upstream `generate` | 38.33 (36.40-39.79) | 45.2 | 49.3 | 39.2 |
+| | upstream `batch_generate` 16 | 7.52 (7.47-8.19) | 14.6 | 54.3 | 27.7 |
+| | FoldJet batch 1 | 8.85 (8.65-9.12) | 17.6 | 98.4, 8.2 s | 47.2 |
+| | FoldJet batch 16 | 3.34 (3.32-3.64) | 12.2 | 98.1, 2.8 s | 25.5 |
+| SS8 prompt | upstream `generate` | 18.57 | 24.9 | 50.5 | 34.8 |
+| | upstream `batch_generate` 16 | 3.87 | 10.2 | 47.6 | 19.0 |
+| | FoldJet batch 1 | 4.43 | 9.7 | 99.2 | 43.2 |
+| | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.8 |
+| SASA prompt | upstream `generate` | 18.41 | 24.7 | 51.4 | 35.6 |
+| | upstream `batch_generate` 16 | 3.90 | 10.0 | 48.1 | 19.6 |
+| | FoldJet batch 1 | 4.44 | 9.8 | 99.25 | 42.6 |
+| | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.5 |
+| function annotation | upstream `generate` | 19.90 | 25.9 (25.8-26.6) | 51.1 (50.5-51.6) | 36.8 (35.8-37.2) |
+| | upstream `batch_generate` 16 | 6.12 | 12.2 (12.1-12.3) | 48.1 (46.7-50.5) | 24.3 (23.8-24.6) |
+| | FoldJet batch 1 | 6.43 (6.38-6.44) | 11.3 | **88.1** (82.5-89.3); wsteady 91.0, 5.8 s | 47.7 |
+| | FoldJet batch 16 | 4.01 (3.80-4.01) | 8.9 | **80.6** (79.6-87.6); wsteady 81.0, 3.2 s | 32.0 |
+
+N=128 (batch 16, in-process, n=5 median): sequence FoldJet 9.58 s vs upstream 19.55 s (**2.04x**), steady 99.7 % (9.4 s window) vs 61.7 %,
+whole 52.3 % vs 45.0 %, wall 18.5 vs 26.5 s; structure FoldJet 8.52 s vs 20.22 s (**2.37x**), steady 99.4 % (8.0 s) vs 56.3 %, whole 47.0 % vs
+39.9 %, wall 17.8 vs 28.8 s. Larger N raises whole util as expected (21 -> 47-52 %), but whole stays below 98 % because ~9 s of the command is
+process start, weight load and the CUDA-graph capture.
+
+Function annotation does NOT reach the 98 % steady target (81-88 %). The GPU idles while the function tables (0.2 s) and the 3-block decoder
+checkpoint (0.9 s) are read and while the 58641-wide heads are decoded and the runs merged on the host; reading tables/checkpoint on a CPU
+thread during generation (done) moved FoldJet batch 16 from 68.5 % to 80.6 % and the in-process time from 4.37 to 4.01 s. Not closed:
+the decoder itself (fp32, one host read-back per chunk) and the short generation phase (8 steps) in the window. Speedup of the function mode
+at equal batch is 1.5x (16 vs 16) and 3.1x (1 vs 1).
+
 ## Where the GPU idles (2026-12-18, H100, `tools/design_measure/stepsutil.py`; logs `$HOME/fj-w-util-logs/`)
 
 * **BoltzGen Infer** (N=8, `bgprof_93530`, `bgi_93601`): per step GPU util design 32 % (11.3 s), inverse_folding 5-7 % (2.9 s), folding 67 % (18.7 s),

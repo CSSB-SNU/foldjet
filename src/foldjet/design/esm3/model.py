@@ -6,8 +6,8 @@ Parameter names are those of the released ``esm.models.esm3.ESM3`` (``encoder.*`
 prompt shape through 48 layers for every decoding step -- and differs from the release's
 in where it costs nothing to differ:
 
-* the function and residue-annotation tracks are not prompted, so their embeddings are one
-  constant row (``padding_idx`` 0 / an empty bag), added once; their heads are not run;
+* a function or residue-annotation track that is not prompted is one constant row (``padding_idx`` 0 / an
+  empty bag), added once; a prompted one is the sum of its embeddings; only the head of the decoded track runs;
 * only the head of the track being decoded is run;
 * the geometric-attention block runs only when the prompt carries coordinates: with none,
   every query is frameless and the release zeroes that block's output, so skipping it is
@@ -46,6 +46,8 @@ _HEAD_NAME = {
     "structure": "structure_head",
     "secondary_structure": "ss8_head",
     "sasa": "sasa_head",
+    "function": "function_head",
+    "residue_annotations": "residue_head",
 }
 
 
@@ -263,6 +265,10 @@ class Prompt:
     real: torch.Tensor | None = None
     #: ``(rot [B, L, 3, 3], trans [B, L, 3], valid [B, L])`` or None for a prompt without coordinates
     frames: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+    #: ``[B, L, 8]`` function tokens, or None: the track is not prompted (all pad)
+    function: torch.Tensor | None = None
+    #: ``[B, L, 16]`` residue-annotation tokens, or None: not prompted
+    residue: torch.Tensor | None = None
 
 
 class ESM3(nn.Module):
@@ -275,6 +281,7 @@ class ESM3(nn.Module):
         self.transformer = Transformer(d_model, n_heads, v_heads, n_layers)
         self.output_heads = OutputHeads(d_model)
         self._constant: torch.Tensor | None = None
+        self._function_pad: torch.Tensor | None = None
         self._rope: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
 
     @property
@@ -292,6 +299,7 @@ class ESM3(nn.Module):
         function = torch.cat([e.weight[0] for e in enc.function_embed], dim=-1)
         # the table indexed by "residue has coordinates": everything that does not depend on a token
         self._constant = (per_res.float() + (average.float() + function.float())[None]).contiguous()
+        self._function_pad = function.float()
 
     def rope(self, length: int) -> tuple[torch.Tensor, torch.Tensor]:
         key = (length, self.device)
@@ -311,6 +319,14 @@ class ESM3(nn.Module):
         )
         assert self._constant is not None
         total = total + self._constant[prompt.confidence.long()]
+        if prompt.function is not None:  # the 8 depth embeddings side by side; the constant already holds the pad row
+            assert self._function_pad is not None
+            function = torch.cat([embed(ids) for embed, ids in zip(enc.function_embed, prompt.function.unbind(-1), strict=True)], dim=-1)
+            total = total + function.float() - self._function_pad
+        if prompt.residue is not None:  # a bag of up to 16 ids per position, pad (0) ignored
+            batch, length, bag = prompt.residue.shape
+            bags = F.embedding_bag(prompt.residue.reshape(batch * length, bag), enc.residue_embed.weight, mode="sum", padding_idx=0)
+            total = total + bags.reshape(batch, length, -1).float()
         return total.to(enc.sequence_embed.weight.dtype)
 
     def hidden(self, prompt: Prompt) -> torch.Tensor:
@@ -321,7 +337,8 @@ class ESM3(nn.Module):
     def logits(self, prompt: Prompt, track: str) -> torch.Tensor:
         """fp32 logits ``[B, L, vocabulary]`` of ``track``."""
         head = getattr(self.output_heads, _HEAD_NAME[track])
-        return head(self.hidden(prompt)).float()
+        out = head(self.hidden(prompt)).float()
+        return out.unflatten(-1, (8, 260)) if track == "function" else out
 
     def all_logits(self, prompt: Prompt) -> dict[str, torch.Tensor]:
         hidden = self.hidden(prompt)
@@ -336,6 +353,8 @@ def build_prompt(
     coordinates: torch.Tensor | None,
     *,
     real: torch.Tensor | None = None,
+    function: torch.Tensor | None = None,
+    residue: torch.Tensor | None = None,
 ) -> Prompt:
     """A :class:`Prompt` from token tensors and (optionally) ``[B, L, 3, 3]`` N / CA / C coordinates (inf / NaN where unknown).
 
@@ -358,7 +377,7 @@ def build_prompt(
         # the release's per_res_plddt: 1 where ANY of N / CA / C is finite (a frame needs all three)
         confidence = torch.isfinite(coordinates[..., :3, :]).all(-1).any(-1).long()
         frames = (rot, trans, valid)
-    return Prompt(sequence, structure, secondary_structure, sasa, confidence, real, frames)
+    return Prompt(sequence, structure, secondary_structure, sasa, confidence, real, frames, function, residue)
 
 
 def parameter_names(model: nn.Module) -> Sequence[str]:
