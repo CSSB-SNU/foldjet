@@ -806,3 +806,75 @@ def _unwrap_checkpoints(model: torch.nn.Module) -> int:
             del module.__dict__["forward"]
             removed += 1
     return removed
+
+
+def bindcraft2_validator(
+    setup: Setup,
+    *,
+    mpnn: Path,
+    validation: list[Path],
+    settings: Path | None,
+    out: Path | None,
+    device: torch.device,
+    mpnn_backend: str | None = None,
+) -> Any:
+    """BindCraft2's validation stage for ``setup``'s target: ProteinMPNN redesign, held-out refolds, filters.
+
+    ``mpnn`` is one of BindCraft2's MPNN variants (``weights_negative/v_48_020.npz``),
+    ``validation`` the AlphaFold-Multimer parameter sets the design did not use. The
+    refolds run on a model of their own (the design's parameters live in the captured
+    step's storage and are not to be swapped), connected to the engine like the design's.
+    """
+    from foldjet.design.af2 import AF2Multimer, blank_features  # noqa: PLC0415
+    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
+    from foldjet.design.hallucination import validate  # noqa: PLC0415
+
+    loaded = bc2.load_settings(settings)
+    loop = setup.loop
+    backend = mpnn_backend or _mpnn_backend(device)
+    net = validate.load_mpnn(mpnn, backend=backend, device=device)
+    model = AF2Multimer.from_released_params(
+        validation[0], _model_name(validation[0]), mask_template_interchain=True, stop_rot_gradient=False
+    ).to(device)
+    sets = [{k: v.detach().clone() for k, v in model.af.state_dict().items()}]
+    for extra in validation[1:]:
+        other = AF2Multimer.from_released_params(extra, _model_name(extra))
+        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
+        del other
+    model.set_activation_checkpointing(None)
+    ctx = af2_connect(model, backend="auto")
+    ctx.__enter__()
+    setup.keep.append(ctx)
+    live = {"index": 0}
+    letters = loop.spec.alphabet
+    target_onehot = loop.target_onehot
+
+    def one_hot(sequence: str) -> torch.Tensor:
+        index = torch.tensor([letters.index(a) for a in sequence], device=device)
+        return torch.nn.functional.one_hot(index, loop.spec.width).float()
+
+    def fold(sequence: str, alone: bool, index: int, recycles: int) -> Any:
+        if index != live["index"]:
+            model.load_params(sets[index], model_name=_model_name(validation[index]))
+            live["index"] = index
+        with torch.no_grad():
+            if alone:
+                binder = one_hot(sequence)
+                out_ = model(blank_features([len(sequence)], device=device), soft_sequence=binder,
+                             hard_sequence=binder, num_recycles=recycles)
+                return validate.Prediction(out_.positions, out_.atom_mask.float(), out_.plddt, out_.pae, float(out_.ptm), float(out_.iptm))
+            binder = one_hot(sequence[target_onehot.shape[0]:])
+            full = torch.cat([target_onehot, binder])
+            out_ = model(loop.feats, soft_sequence=full, hard_sequence=full, num_recycles=recycles)
+        pae = (out_.pae + out_.pae.T) / 2  # upstream's metrics['pae'] is the symmetrised one
+        return validate.Prediction(out_.positions, out_.atom_mask.float(), out_.plddt, pae, float(out_.ptm), float(out_.iptm))
+
+    omit = "".join(a for a, w in (loaded.get("aa_bias") or {}).items() if float(w) <= 0)
+    return validate.Validator(net, fold, len(validation), loaded, out, omit="X" + omit)
+
+
+def _mpnn_backend(device: torch.device) -> str:
+    """The MPNN family's kernels are written for the 5090 (sm_120) and the A5000 (sm_86); anything else runs the reference."""
+    if device.type == "cuda" and torch.cuda.get_device_capability(device) in {(8, 6), (12, 0)}:
+        return "triton"
+    return "pytorch"

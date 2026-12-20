@@ -1398,6 +1398,17 @@ def binder_command(
     "numbering (54,56,66-70).",
 )
 @click.option(
+    "--mpnn-weights",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="bindcraft2: one of BindCraft2's ProteinMPNN variants (weights_negative/v_48_020.npz). With --validation-weights it switches on the validation stage: redesign each passing design, refold the candidates, filter and rank (written to OUT/validation).",
+)
+@click.option(
+    "--validation-weights",
+    multiple=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="bindcraft2: AlphaFold-Multimer parameter sets the design did not use (repeatable), for the validation refolds.",
+)
+@click.option(
     "--length-bucket",
     default=0,
     show_default=True,
@@ -1489,6 +1500,8 @@ def hallucinate_command(
     hotspots: str | None,
     lanes: int,
     length_bucket: int,
+    mpnn_weights: Path | None,
+    validation_weights: tuple[Path, ...],
     binder_length: int,
     seed: int,
     as_json: bool,
@@ -1542,6 +1555,8 @@ def hallucinate_command(
             hotspots=hotspots,
             lanes=lanes,
             length_bucket=length_bucket,
+            mpnn_weights=mpnn_weights,
+            validation_weights=validation_weights,
             binder_length=binder_length,
             seed=seed,
             num_designs=num_designs,
@@ -1662,6 +1677,8 @@ def _hallucinate_designs(
     hotspots: str | None = None,
     lanes: int = 1,
     length_bucket: int = 0,
+    mpnn_weights: Path | None = None,
+    validation_weights: tuple[Path, ...] = (),
     binder_length: int,
     seed: int,
     deterministic: bool,
@@ -1682,6 +1699,12 @@ def _hallucinate_designs(
         raise click.UsageError(message)
     if model in {"bindcraft", "bindcraft2"} and not weights:
         message = f"{model} needs --weights params_model_N_multimer_v3.npz"
+        raise click.UsageError(message)
+    if bool(mpnn_weights) != bool(validation_weights):
+        message = "the validation stage needs both --mpnn-weights and --validation-weights"
+        raise click.UsageError(message)
+    if mpnn_weights and model != "bindcraft2":
+        message = "--mpnn-weights/--validation-weights are bindcraft2's validation stage"
         raise click.UsageError(message)
     if model == "ef2inv" and (not weights or ccd is None):
         message = "ef2inv needs --weights (an ESMFold2 directory, repeatable) and --ccd (ccd.pkl)"
@@ -1753,6 +1776,24 @@ def _hallucinate_designs(
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         writer.close()
         raise click.ClickException(str(error)) from error
+    validate_stage = None
+    if mpnn_weights:
+        try:
+            validator = targets.bindcraft2_validator(
+                setup, mpnn=mpnn_weights, validation=list(validation_weights), settings=settings,
+                out=out / "validation", device=device,
+            )
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            writer.close()
+            raise click.ClickException(str(error)) from error
+
+        def validate_stage(index: int, trajectory: Any, owner: Any, trajectory_seed: int) -> None:
+            validator.run(
+                f"design_{index:05d}", trajectory.positions, trajectory.atom_mask,
+                setup.target_sequence, trajectory.sequence, owner.feats["residue_index"],
+                seed=trajectory_seed,
+            )
+
     marks["setup"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()
@@ -1773,6 +1814,7 @@ def _hallucinate_designs(
         target_sequence=setup.target_sequence,
         timings=timings,
         lanes=[(s.loop, s.connect) for s in extra_setups],
+        validate=validate_stage,
     )
     marks["designs"] = time.time()
     report = writer.close()

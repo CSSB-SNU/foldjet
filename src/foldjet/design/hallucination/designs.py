@@ -269,6 +269,7 @@ def run_designs(
     on_design: Callable[[int, dict[str, Any]], None] | None = None,
     timings: dict[str, float] | None = None,
     lanes: Sequence[tuple[Hallucination, Callable[[], Any] | None]] = (),
+    validate: Callable[[int, Trajectory, Hallucination, int], Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Run ``count`` designs back to back against ``loop``'s one target.
 
@@ -277,6 +278,8 @@ def run_designs(
     ``connect``: the connector context to open inside the capture stream.
     ``judge``: a model's own verdict on a finished trajectory (BindCraft's).
     ``target_sequence``: the target's one-letter sequence, for the structure files.
+    ``validate``: BindCraft2's validation stage, called with ``(index, trajectory, loop, seed)`` for each
+    design whose trajectory passed its verdict.
     Returns the summary rows, in design order.
     """
     seeding.seed_all(seeding.derive(seed, "process"))
@@ -327,6 +330,9 @@ def run_designs(
                 with phase("design.judge"):
                     trajectory = judge(trajectory)
             t_judge = time.perf_counter()
+            if validate is not None and not trajectory.failures:
+                with phase("design.validate"):
+                    validate(i, trajectory, owner, children[i])
             with phase("design.payload"):
                 row = _payload(
                     owner,

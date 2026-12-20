@@ -26,8 +26,7 @@ already do:
   (:func:`interface_weights`).
 * **its verdict.** A trajectory that misses a gate is a failure of that stage.
 
-Not here, on purpose: the ProteinMPNN redesign and the held-out refolds. They run on
-the MPNN family's own devices; see ``docs/guides/DESIGN.md``.
+The ProteinMPNN redesign and the held-out refolds are :mod:`foldjet.design.hallucination.validate`.
 """
 
 from __future__ import annotations
@@ -94,6 +93,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     },
     "aa_bias": {"C": 0},
     "binder_lengths": [60, 180],
+    # the validation stage (:mod:`foldjet.design.hallucination.validate`)
+    "sequence_candidates": 10,
+    "kept_sequences": 1,
+    "enough_passing_sequences": 3,
+    "validation_recycles": 3,
+    "redesign_interface": False,
+    "filters": {
+        "Unbound_Binder_pLDDT": {"threshold": 0.8, "higher": True},
+        "pTM": {"threshold": 0.55, "higher": True},
+        "i_pTM": {"threshold": 0.7, "higher": True},
+        "i_pAE": {"threshold": 0.35, "higher": False},
+        "Backbone_Clashes": {"threshold": 0, "higher": False},
+        "Interface_Residues": {"threshold": 7, "higher": True},
+    },
 }
 
 #: Upstream's own defaults of the loss functions a settings file leaves unparameterised
