@@ -329,3 +329,113 @@ def test_validator_gives_up_when_the_remaining_sets_cannot_save_a_candidate(monk
     # the confidence check itself fails at once on i_pTM 0.1 < 0.7
     assert validator.run("d", pos, mask, "ARNDCQ", "WWWWW", torch.arange(11), seed=0) == []
     assert seen == [0]
+
+
+# ---- the refold capture --------------------------------------------------------------
+class _StubTrunk(torch.nn.Module):
+    """A capturable stand-in for AlphaFold: the same call shape, a few matmuls."""
+
+    def __init__(self, width: int, seed: int = 0) -> None:
+        super().__init__()
+        generator = torch.Generator().manual_seed(seed)
+        self.register_buffer("w", torch.randn(width, 3, generator=generator))
+        self.register_buffer("bias", torch.zeros(()))
+
+    def forward(  # noqa: ANN202
+        self, feats, *, soft_sequence, hard_sequence, num_recycles
+    ):
+        from types import SimpleNamespace
+
+        x = soft_sequence
+        for _ in range(num_recycles + 1):
+            x = torch.tanh(x + 0.01 * hard_sequence)
+        rows = x @ self.w + self.bias
+        length = rows.shape[0]
+        return SimpleNamespace(
+            positions=rows[:, None, :].expand(length, 37, 3).contiguous(),
+            atom_mask=torch.ones(length, 37, device=rows.device),
+            plddt=torch.sigmoid(rows.sum(-1)),
+            pae=torch.abs(rows @ rows.T),
+            ptm=torch.sigmoid(rows.mean()),
+            iptm=torch.sigmoid(rows.std()),
+        )
+
+
+class _StubBank:
+    """One flat-bank-shaped stand-in: `activate` shifts the stub's one buffer."""
+
+    def __init__(self, model: _StubTrunk, count: int) -> None:
+        self.model = model
+        self.banks = list(range(count))
+        self.index = 0
+
+    def activate(self, index: int) -> None:
+        if index != self.index:
+            self.model.bias.fill_(float(index))
+            self.index = index
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="the capture needs a CUDA device"
+)
+def test_a_captured_refold_returns_what_the_eager_one_returns():
+    """The graphs the stage replays must not change a value the filters judge on."""
+    from foldjet.design.hallucination.targets import ValidationFold
+
+    device = torch.device("cuda")
+    width, target, binder = 20, 6, 5
+    model = _StubTrunk(width).to(device)
+    feats = {"seq_mask": torch.ones(target + binder, device=device)}
+    target_onehot = torch.nn.functional.one_hot(
+        torch.arange(target, device=device) % width, width
+    ).float()
+    letters = "ACDEFGHIKLMNPQRSTVWY"[:width]
+
+    def build(*, graph: bool) -> ValidationFold:
+        return ValidationFold(
+            model, _StubBank(model, 2), feats=feats, target_onehot=target_onehot,
+            letters=letters, width=width, device=device, graph=graph,
+            blank=lambda size: {"seq_mask": torch.ones(size, device=device)},
+        )
+
+    eager, graphed = build(graph=False), build(graph=True)
+    sequences = ["ACDEFGHIKLM"[: target + binder], "WYACDEFGHIK"[: target + binder]]
+    for index in (0, 1, 0):
+        for sequence in sequences:
+            for alone in (False, True):
+                text = sequence[target:] if alone else sequence
+                want = eager(text if alone else sequence, alone, index, 2)
+                got = graphed(text if alone else sequence, alone, index, 2)
+                assert graphed.captured[alone] is not None, "the capture was refused"
+                for name in ("positions", "atom_mask", "plddt", "pae"):
+                    assert torch.equal(getattr(got, name), getattr(want, name)), (
+                        f"{name} differs (alone={alone}, set={index})"
+                    )
+                assert got.ptm == want.ptm
+                assert got.iptm == want.iptm
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="the capture needs a CUDA device"
+)
+def test_a_replay_does_not_hand_back_the_previous_candidates_buffers():
+    """The stage holds one prediction per set, so a replay's values are copies."""
+    from foldjet.design.hallucination.targets import ValidationFold
+
+    device = torch.device("cuda")
+    width, target, binder = 20, 6, 5
+    model = _StubTrunk(width, seed=3).to(device)
+    fold = ValidationFold(
+        model, _StubBank(model, 1),
+        feats={"seq_mask": torch.ones(target + binder, device=device)},
+        target_onehot=torch.nn.functional.one_hot(
+            torch.arange(target, device=device) % width, width
+        ).float(),
+        letters="ACDEFGHIKLMNPQRSTVWY"[:width], width=width, device=device, graph=True,
+    )
+    bound = False
+    first = fold("ACDEFGHIKLM", bound, 0, 1)
+    kept = first.plddt.clone()
+    second = fold("WYACDEFGHIK", bound, 0, 1)
+    assert not torch.equal(second.plddt, kept), "both candidates fold the same"
+    assert torch.equal(first.plddt, kept), "the first prediction was overwritten"

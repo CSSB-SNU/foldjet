@@ -2089,6 +2089,14 @@ def _hallucinate_designs(
                 seed=trajectory_seed,
             )
 
+        # the refold graphs are captured here, beside the weight loading and the design
+        # step's own capture, so the stage itself is replays only
+        if isinstance(validator.fold, targets.ValidationFold):
+            validator.fold.prewarm(
+                recycles=int(validator.settings.get("validation_recycles", 3)),
+                unbound=validator.unbound,
+            )
+
     marks["setup"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()
@@ -2118,6 +2126,12 @@ def _hallucinate_designs(
         if validate_stage is not None:
             timings.update(
                 {f"validate.{key}": value for key, value in validator.seconds.items()}
+            )
+            timings.update(
+                {
+                    f"validate.fold.{key}": value
+                    for key, value in getattr(validator.fold, "seconds", {}).items()
+                }
             )
         click.echo(f"timings (s, summed over designs): {json.dumps(timings)}", err=True)
         from foldjet.design.hallucination import graph as graph_marks

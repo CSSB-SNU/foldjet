@@ -2718,15 +2718,36 @@ runs at the exact length and any other multiple is still selectable. What it cos
   padding's: padding is one more perturbation of the last digits, and the confidences the design loss is built from do
   not move (`$HOME/fj-bc2-flip.py`).
 
-**The validation stage is where the card goes idle.** With `--mpnn-weights` and `--validation-weights` the design loop
-holds **98.9-99.2 %** steady utilisation, and then the stage that redesigns the binder and refolds it on the held-out
-parameter sets runs 23-25 s at **25-27 %** -- not one of its 1-second bins reaches 50 %, so it does not even enter the
-command's steady window. The per-part split (`FOLDJET_DESIGN_TIMINGS=1` now reports `validate.*`) says it is the refolds
-and nothing else: of 24.9 s, `validate.refold` 24.7 s, `validate.redesign` 0.19 s, `validate.filters` 0.017 s,
-`validate.write` 0.002 s. The reason is that **the validation fold is eager**: it is one forward per held-out set per
-candidate (two with `Unbound_Binder_pLDDT`), at a shape the design step's capture does not serve, and nothing captures
-it. Capturing it -- one graph per (bound, unbound) shape, replayed per set and candidate -- is the open item; the
-ProteinMPNN redesign is not worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
+**The validation stage replays, like everything else.** With `--mpnn-weights` and `--validation-weights` the stage that
+redesigns the binder and refolds it on the held-out parameter sets used to be the one eager thing left in a campaign:
+one forward per held-out set per candidate (two with `Unbound_Binder_pLDDT`), launched from the host, at a shape the
+design step's capture does not serve. Measured, it was **24.9 s at 25-27 %** against the design loop's 99 %, and not
+one of its 1-second bins reached 50 %, so it did not even enter the command's steady window.
+
+`targets.ValidationFold` captures it: both shapes are fixed within a campaign (the complex is the design's own
+features, the binder's length does not change), so each is captured once and replayed, the candidate's one-hot sequence
+copied into a static buffer and the held-out set drawn by the same single flat-bank copy the design step uses
+(`AF2FlatBank`, under the engine's `mutable_weights`). Every replay's outputs are cloned, because the stage keeps one
+`Prediction` per set and compares them after the last one; pTM and i-pTM stay tensors inside the graph and are read as
+floats after the replay (reading them inside would be a device-to-host copy, which a capture refuses). A refused
+capture falls back to the eager fold for that shape, so the stage always runs.
+`tests/design/test_bindcraft2.py` pins the result: graphed and eager agree exactly -- every value the filters judge on,
+over two parameter sets, two sequences and both shapes -- and a replay's prediction is not the previous candidate's
+buffer.
+
+The captures themselves (6.5-8.1 s for the two shapes, mostly host work) are taken at **setup**, beside the weight
+loading and the design step's own capture, so the stage is replays only. What that leaves, on an H100 (PD-L1, binder
+60, bucket 64, 3 design sets + 2 held-out, 5 warm repeats):
+
+| | validation stage | its own window's util | whole command | whole command's steady |
+|---|---:|---:|---:|---:|
+| eager (before, 4 reps) | 24.9 s | 24.9-27.4 % | 83.8-92.8 s | 98.6-99.7 %, design loop only |
+| captured, N=1 | **4.60 s** | **97.4 %** (96.1-99.0) | **73.9 s** | **98.8 %** (97.4-99.5) |
+| captured, N=2 | **4.32 s** per design | **98.7 %** (93.6-99.6) | **117.5 s** | **99.2 %** (98.9-99.4) |
+
+Per part, of the 4.60 s: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `validate.filters` 0.021 s,
+`validate.write` 0.002 s (`FOLDJET_DESIGN_TIMINGS=1` reports all of them, and `validate.fold.capture` beside them). The
+ProteinMPNN redesign was never worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
 anyway (the MPNN family's kernels are Triton-only and are measured on 5090 / A5000).
 
 ## Generate enzymes (AlphaProtein Novo)

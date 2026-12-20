@@ -33,7 +33,7 @@ from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from foldjet.design.hallucination.loop import Trajectory
     from foldjet.design.hallucination.spec import Stage
@@ -67,6 +67,7 @@ def checkpoint_blocks(padded: int) -> int | None:
 
 __all__ = [
     "Setup",
+    "ValidationFold",
     "bindcraft2_setup",
     "bindcraft_setup",
     "boltzdesign1_setup",
@@ -844,6 +845,201 @@ def _unwrap_checkpoints(model: torch.nn.Module) -> int:
     return removed
 
 
+class ValidationFold:
+    """The held-out refolds as CUDA graphs: one per shape, replayed per set.
+
+    The validation stage folds every redesigned candidate on every held-out
+    parameter set (and, when ``Unbound_Binder_pLDDT`` is asked for, the binder by
+    itself as well). Eagerly that is the whole trunk launched from the host each
+    time, at a shape the design step's own capture does not serve: measured on an
+    H100 (hPDL1, binder 60, two held-out sets) **24.7 s of a 24.9 s stage at 25 %
+    utilisation**, against 99 % in the design loop.
+
+    Within one campaign both shapes are fixed -- the complex is the design's own
+    features and the binder's length does not change -- so each is captured once
+    and replayed. The only input that varies is the candidate's one-hot sequence,
+    which lives in a static buffer the caller copies into; the parameter set is
+    drawn by one flat-bank copy into the module's live storage *before* the replay,
+    exactly as the design step draws its own
+    (:class:`~foldjet.design.af2.model.AF2FlatBank`), and the capture is taken
+    under the engine's ``mutable_weights`` so a replay rebuilds its weight packs.
+
+    The outputs are the graph's own memory, so every replay's values are cloned
+    before they are handed over: the stage keeps one
+    :class:`~foldjet.design.hallucination.validate.Prediction` per set and compares
+    them after the last one. A capture that is refused falls back to the eager fold
+    for that shape, so the stage always runs.
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        bank: Any,
+        *,
+        feats: Mapping[str, torch.Tensor],
+        target_onehot: torch.Tensor,
+        letters: str,
+        width: int,
+        device: torch.device,
+        graph: bool = True,
+        blank: Callable[[int], Mapping[str, torch.Tensor]] | None = None,
+    ) -> None:
+        """Hold what a refold needs; the graphs themselves are captured on first use."""
+        self.model = model
+        self.bank = bank
+        self.feats = feats
+        self.target_onehot = target_onehot
+        self.letters = letters
+        self.width = width
+        self.device = device
+        self.graph = graph and device.type == "cuda"
+        self.binder_len = int(feats["seq_mask"].shape[0]) - int(target_onehot.shape[0])
+        #: ``alone -> (graph, outputs, input buffer)``; ``None`` = refused capture.
+        self.captured: dict[bool, Any] = {}
+        #: seconds spent capturing (once per shape) and replaying, so a run can say
+        #: which of the two a validation stage's wall is
+        self.seconds: dict[str, float] = {}
+        self._build_blank = blank
+        self._blank: dict[int, Mapping[str, torch.Tensor]] = {}
+
+    def one_hot(self, sequence: str) -> torch.Tensor:
+        """Turn ``sequence`` into ``[L, width]`` one-hot rows in the spec's alphabet."""
+        index = torch.tensor(
+            [self.letters.index(a) for a in sequence], device=self.device
+        )
+        return torch.nn.functional.one_hot(index, self.width).float()
+
+    def blank(self, length: int) -> Mapping[str, torch.Tensor]:
+        """Build the all-blank features of one chain of ``length`` (once per length)."""
+        if length not in self._blank:
+            build = self._build_blank
+            if build is None:
+                from foldjet.design.af2 import blank_features  # noqa: PLC0415
+
+                def build(size: int) -> Mapping[str, torch.Tensor]:
+                    return blank_features([size], device=self.device)
+
+            self._blank[length] = build(length)
+        return self._blank[length]
+
+    def _forward(
+        self, binder: torch.Tensor, *, alone: bool, recycles: int
+    ) -> dict[str, Any]:
+        """One refold of ``binder``; the tensors are the model's own, not copies."""
+        with torch.no_grad():
+            if alone:
+                out = self.model(
+                    self.blank(int(binder.shape[0])),
+                    soft_sequence=binder,
+                    hard_sequence=binder,
+                    num_recycles=recycles,
+                )
+                pae = out.pae
+            else:
+                full = torch.cat([self.target_onehot, binder])
+                out = self.model(
+                    self.feats,
+                    soft_sequence=full,
+                    hard_sequence=full,
+                    num_recycles=recycles,
+                )
+                # upstream's metrics['pae'] is the symmetrised one
+                pae = (out.pae + out.pae.T) / 2
+        return {
+            "positions": out.positions,
+            "atom_mask": out.atom_mask.float(),
+            "plddt": out.plddt,
+            "pae": pae,
+            # pTM and i-pTM stay tensors here: reading them as Python floats is a
+            # device-to-host copy, which a capture refuses
+            "ptm": out.ptm,
+            "iptm": out.iptm,
+        }
+
+    def prewarm(self, *, recycles: int, unbound: bool) -> None:
+        """Capture the shapes the stage will replay, before the designs start.
+
+        A capture is warm-up plus the capture itself, and on an H100 the two refold
+        shapes cost about 6 s of mostly host work. Taken on the first candidate that
+        is 6 s of a validation stage that otherwise runs at the design loop's own
+        utilisation, and it lands inside the measured window; taken here it sits with
+        the weight loading and the design step's own capture, before the run proper.
+        ``unbound``: whether the stage will ask for the binder by itself (the
+        ``Unbound_Binder_pLDDT`` filter).
+        """
+        for alone in (False, True) if unbound else (False,):
+            if self.graph and alone not in self.captured:
+                self._capture(alone=alone, recycles=recycles)
+
+    def _capture(self, *, alone: bool, recycles: int) -> Any:
+        """Capture this shape, or remember that it was refused."""
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415
+
+        started = time.perf_counter()
+        buffer = torch.zeros(self.binder_len, self.width, device=self.device)
+        around = None
+        if len(getattr(self.bank, "banks", ())) > 1:
+            from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+
+            around = mutable_weights()
+        try:
+            graph, out = capture_step(
+                lambda: self._forward(buffer, alone=alone, recycles=recycles),
+                warmup=1,
+                around=around,
+            )
+        except Exception:  # noqa: BLE001 - any refusal leaves the eager fold in place
+            self.captured[alone] = None
+            self.seconds["capture"] = self.seconds.get("capture", 0.0) + (
+                time.perf_counter() - started
+            )
+            return None
+        self.captured[alone] = (graph, out, buffer)
+        self.seconds["capture"] = self.seconds.get("capture", 0.0) + (
+            time.perf_counter() - started
+        )
+        return self.captured[alone]
+
+    def __call__(
+        self,
+        sequence: str,
+        alone: bool,  # noqa: FBT001 - the stage's own call signature
+        index: int,
+        recycles: int,
+    ) -> Any:
+        """Fold ``sequence`` on held-out set ``index``, into its own tensors."""
+        from foldjet.design.hallucination import validate  # noqa: PLC0415
+
+        with phase("validate.swap"):
+            self.bank.activate(index)
+        binder = self.one_hot(
+            sequence if alone else sequence[self.target_onehot.shape[0] :]
+        )
+        held = self.captured.get(alone, False)
+        if held is False and self.graph:
+            with phase("validate.capture"):
+                held = self._capture(alone=alone, recycles=recycles)
+        if held:
+            graph, out, buffer = held
+            with phase("validate.replay"):
+                buffer.copy_(binder)
+                graph.replay()
+            values = {
+                key: (value.clone() if torch.is_tensor(value) else value)
+                for key, value in out.items()
+            }
+        else:
+            values = self._forward(binder, alone=alone, recycles=recycles)
+        return validate.Prediction(
+            values["positions"],
+            values["atom_mask"],
+            values["plddt"],
+            values["pae"],
+            float(values["ptm"]),
+            float(values["iptm"]),
+        )
+
+
 def bindcraft2_validator(
     setup: Setup,
     *,
@@ -861,7 +1057,7 @@ def bindcraft2_validator(
     refolds run on a model of their own (the design's parameters live in the captured
     step's storage and are not to be swapped), connected to the engine like the design's.
     """
-    from foldjet.design.af2 import AF2Multimer, blank_features  # noqa: PLC0415
+    from foldjet.design.af2 import AF2FlatBank, AF2Multimer  # noqa: PLC0415
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
     from foldjet.design.hallucination import validate  # noqa: PLC0415
 
@@ -878,32 +1074,24 @@ def bindcraft2_validator(
         sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
         del other
     model.set_activation_checkpointing(None)
+    # the held-out sets live in one flat bank, so drawing one is a single copy into the
+    # module's live storage and a captured refold can replay under whichever was drawn;
+    # as in `bindcraft_setup`, the bank is built BEFORE `connect` takes its views
+    bank = AF2FlatBank(model, sets, [_model_name(p) for p in validation])
+    del sets
     ctx = af2_connect(model, backend="auto")
     ctx.__enter__()
     setup.keep.append(ctx)
-    live = {"index": 0}
-    letters = loop.spec.alphabet
-    target_onehot = loop.target_onehot
-
-    def one_hot(sequence: str) -> torch.Tensor:
-        index = torch.tensor([letters.index(a) for a in sequence], device=device)
-        return torch.nn.functional.one_hot(index, loop.spec.width).float()
-
-    def fold(sequence: str, alone: bool, index: int, recycles: int) -> Any:
-        if index != live["index"]:
-            model.load_params(sets[index], model_name=_model_name(validation[index]))
-            live["index"] = index
-        with torch.no_grad():
-            if alone:
-                binder = one_hot(sequence)
-                out_ = model(blank_features([len(sequence)], device=device), soft_sequence=binder,
-                             hard_sequence=binder, num_recycles=recycles)
-                return validate.Prediction(out_.positions, out_.atom_mask.float(), out_.plddt, out_.pae, float(out_.ptm), float(out_.iptm))
-            binder = one_hot(sequence[target_onehot.shape[0]:])
-            full = torch.cat([target_onehot, binder])
-            out_ = model(loop.feats, soft_sequence=full, hard_sequence=full, num_recycles=recycles)
-        pae = (out_.pae + out_.pae.T) / 2  # upstream's metrics['pae'] is the symmetrised one
-        return validate.Prediction(out_.positions, out_.atom_mask.float(), out_.plddt, pae, float(out_.ptm), float(out_.iptm))
+    fold = ValidationFold(
+        model,
+        bank,
+        feats=loop.feats,
+        target_onehot=loop.target_onehot,
+        letters=loop.spec.alphabet,
+        width=loop.spec.width,
+        device=device,
+        graph=setup.graph_ok,
+    )
 
     omit = "".join(a for a, w in (loaded.get("aa_bias") or {}).items() if float(w) <= 0)
     return validate.Validator(net, fold, len(validation), loaded, out, omit="X" + omit)
