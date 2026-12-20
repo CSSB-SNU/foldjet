@@ -8,7 +8,8 @@ import pytest
 import torch
 
 from foldjet.design.esm3 import constants as C
-from foldjet.design.esm3 import frames, licence
+from foldjet.design import terms
+from foldjet.design.esm3 import frames
 from foldjet.design.esm3 import tokens as T
 from foldjet.design.esm3.generate import GenerationConfig, num_to_sample, temperatures, top_p_filter
 
@@ -63,11 +64,11 @@ def test_frames_are_rigid_and_missing_residues_have_none():
 def test_licence_is_shown_and_never_auto_accepted(tmp_path):
     (tmp_path / "README.md").write_text("model card text")
     out = io.StringIO()
-    with pytest.raises(PermissionError, match="not acknowledged"):
-        licence.require(tmp_path, False, out)
+    with pytest.raises(terms.TermsNotAccepted, match="--accept-terms"):
+        terms.require("esm3", accepted=False, weights=tmp_path, stream=out)
     text = out.getvalue()
     assert "Cambrian Non-Commercial" in text and "MIT" in text and "model card text" in text
-    licence.require(tmp_path, True, io.StringIO())
+    terms.require("esm3", accepted=True, weights=tmp_path, stream=io.StringIO())
 
 
 def test_tiny_trunk_forward_and_padding_invariance():
@@ -198,7 +199,8 @@ def test_a_complex_round_trips_through_the_writers_and_the_reader(tmp_path):
     backbone = rng.normal(size=(len(sequence), 4, 3)).astype(np.float32) * 5
     plddt = np.linspace(0.5, 0.9, len(sequence)).astype(np.float32)
     text = esm_io.pdb_text(backbone, sequence, plddt)
-    assert text.count("TER") == 2  # between the chains, and at the end
+    # written by foldjet.structure's own writer: no TER records, the chains are told apart by their chain id
+    assert "TER" not in text and text.endswith("END\n")
     path = tmp_path / "complex.pdb"
     path.write_text(text + "")
     coords, letters, chains = esm_io.read_complex(path, "all")
@@ -210,7 +212,8 @@ def test_a_complex_round_trips_through_the_writers_and_the_reader(tmp_path):
     assert letters_b == "GHIK" and only_b.shape == (4, 3, 3)
     assert esm_io.read_complex(path, None)[1] == "ACDEF"  # the first chain, as the release's from_pdb detects
     cif = esm_io.cif_text(backbone, sequence, plddt, name="t")
-    assert cif.count("\nATOM ") == 4 * 9 and "_atom_site.B_iso_or_equiv" in cif and " 90.00 " in cif
+    assert len([line for line in cif.splitlines() if line.startswith("ATOM")]) == 4 * 9
+    assert "_atom_site.B_iso_or_equiv" in cif and "90.00" in cif
     from foldjet.structure import read_structure_file
 
     cif_path = tmp_path / "complex.cif"
@@ -226,7 +229,7 @@ def test_unresolved_atoms_stay_as_nan_rows(tmp_path):
     backbone = np.arange(3 * 4 * 3, dtype=np.float32).reshape(3, 4, 3)
     text = esm_io.pdb_text(backbone, "AGS", None)
     lines = [line for line in text.splitlines() if not (line[12:16].strip() == "CA" and line[22:26].strip() == "2")]  # residue 2 has no CA
-    lines.insert(-2, "HETATM  999  N   MSE A  77      1.000   2.000   3.000  1.00  0.00           N")
+    lines.insert(-1, "HETATM  999  N   MSE A  77      1.000   2.000   3.000  1.00  0.00           N")  # before the END record
     path = tmp_path / "gap.pdb"
     path.write_text("\n".join(lines) + "\n")
     coords, letters = esm_io.read_backbone(path, "A")

@@ -19,7 +19,7 @@ from foldjet.design.apnovo.sampler import (
     sequence_alpha,
     step,
 )
-from foldjet.models.execution import capture_graph
+from foldjet.design.graphs import capture_step
 from foldjet_engine.modules.apnovo import APNovoDenoiser
 
 
@@ -69,16 +69,7 @@ class Run:
     def _prepare(self) -> None:
         """Warm up eagerly (cuBLAS handles, lazy kernels) and capture the step; buffers are restored by ``sample``."""
         with torch.no_grad():
-            side = torch.cuda.Stream()
-            side.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(side):
-                for _ in range(2):
-                    self._body()
-            torch.cuda.current_stream().wait_stream(side)
-            torch.cuda.synchronize()
-            self._graph = torch.cuda.CUDAGraph()
-            with capture_graph(self._graph):
-                self._body()
+            self._graph, _ = capture_step(self._body)
 
     def sample(self, seed: int, indices: list[int], initial_positions: torch.Tensor, initial_aatype: torch.Tensor) -> Result:
         """``initial_positions`` ``[B, L, A, 3]``: what upstream's ``preprocess_diffusion_input`` hands to ``_init_sampling`` (zeros but the motif for a de novo run,

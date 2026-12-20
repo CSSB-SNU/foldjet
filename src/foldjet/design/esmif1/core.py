@@ -1,20 +1,21 @@
 """ESM-IF1 inputs and weights: the released checkpoint, a backbone read as the original reads it, and the packed encoder batch.
 
 The model is :mod:`foldjet_engine.modules.esm_if1` (the released ``esm_if1_gvp4_t16_142M_UR50`` state dict loads into it as it is).
-Weights are not redistributed: the checkpoint is a file the user downloaded from Meta (``TERMS``) and gives by path; its terms are shown
-on first load.
+Weights are not redistributed: the checkpoint is a file the user downloaded from Meta and gives by path; its licence notice
+(:mod:`foldjet.design.terms`, the one registry of every design model's weights terms) is shown on first load. The weights are MIT:
+nothing has to be accepted.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import numpy as np
 import torch
 
+from foldjet.design import terms
 from foldjet.design.structure import (
     BUCKET,
     _backbone_atoms,
@@ -23,9 +24,6 @@ from foldjet.design.structure import (
     _THREE_TO_ONE,
     read_atoms,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 try:
     from foldjet_engine.modules.esm_if1 import ESMIF1, ESMIF1Config, pack_coordinates
@@ -36,14 +34,6 @@ except ImportError as error:  # pragma: no cover - depends on the installed engi
     )
     raise ImportError(_MESSAGE) from error
 
-#: Shown once per process on the first load of a checkpoint.
-TERMS = (
-    "ESM-IF1 (esm_if1_gvp4_t16_142M_UR50): Hsu et al., 'Learning inverse folding from millions of predicted structures', ICML 2022. "
-    "Code and weights are Meta Platforms, Inc.'s (facebookresearch/esm, MIT licence, Copyright (c) Meta Platforms, Inc. and affiliates), "
-    "downloaded by you from https://dl.fbaipublicfiles.com/fair-esm/models/esm_if1_gvp4_t16_142M_UR50.pt; foldjet does not redistribute "
-    "them. Read the licence and the Meta Open Source terms (https://opensource.fb.com/legal/terms/) before use; cite Hsu et al. 2022."
-)
-_SHOWN = False
 
 #: Padding rows between chains of a complex, as the original's ``_concatenate_coords``.
 CHAIN_GAP = 10
@@ -68,10 +58,8 @@ def _rename(name: str) -> str:
 def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", quiet: bool = False) -> ESMIF1:
     """The released model on ``device`` (fp32 parameters, eval). The checkpoint is read with ``weights_only=True``
     (only its argparse namespace is allowed besides tensors)."""
-    global _SHOWN  # noqa: PLW0603
-    if not _SHOWN and not quiet:
-        _SHOWN = True
-        sys.stderr.write(f"[foldjet] {TERMS}\n")
+    if not quiet:  # MIT weights: the notice is printed, nothing has to be accepted (foldjet.design.terms)
+        terms.require("esmif1", accepted=True, weights=Path(checkpoint).parent, once=True)
     torch.serialization.add_safe_globals([argparse.Namespace])
     data = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
     config = ESMIF1Config.from_args(data["args"])

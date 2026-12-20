@@ -154,3 +154,44 @@ def test_the_generate_command_still_refuses_a_model_it_does_not_know():
     result = CliRunner().invoke(design, ["generate", "--", "infer", "-i", "t.yaml"])
     assert result.exit_code != 0
     assert "unknown generation model 'infer'" in result.output
+
+
+def test_a_model_with_its_own_options_is_reached_through_its_capability_verb(tmp_path):
+    """``generate esm3`` / ``sample esmif1`` / ``score esmif1``: the verb dispatches, the model parses its own line."""
+    pytest.importorskip("rich_click")
+    from click.testing import CliRunner
+
+    from foldjet.design.cli import design
+
+    runner = CliRunner()
+    for line, expected in (
+        (["generate", "esm3", "--help"], "--accept-terms"),
+        (["sample", "esmif1", "--help"], "--checkpoint"),
+        (["score", "esmif1", "--help"], "--sequence"),
+        (["esm3", "--help"], "--accept-terms"),  # the older spelling
+        (["esmif1", "--help"], "--checkpoint"),
+    ):
+        result = runner.invoke(design, line)
+        assert result.exit_code == 0, (line, result.output)
+        assert expected in result.output, (line, result.output)
+
+    # the older flag spellings stay, as further spellings of the one flag
+    def flag_of(command, name):
+        return next(p for p in design.commands[command].params if p.name == name).opts
+
+    assert {"--accept-terms", "--accept-apn-terms"} <= set(flag_of("generate", "accept_terms"))
+    assert {"--accept-terms", "--i-have-read-the-esm3-terms"} <= set(flag_of("esm3", "acknowledged"))
+
+    # the verbs keep their own command lines for the models that have no own command
+    assert runner.invoke(design, ["generate", "--help"]).exit_code == 0
+
+    # score needs a sequence to score, sample refuses one (the options are otherwise the same)
+    structure = tmp_path / "x.pdb"
+    structure.write_text("END\n")
+    checkpoint = tmp_path / "w.pt"
+    checkpoint.write_bytes(b"0")
+    common = [str(structure), "--checkpoint", str(checkpoint), "--chain", "A"]
+    scored = runner.invoke(design, ["score", "esmif1", *common])
+    assert scored.exit_code != 0 and "needs at least one --sequence" in scored.output
+    sampled = runner.invoke(design, ["sample", "esmif1", *common, "--sequence", "AAA"])
+    assert sampled.exit_code != 0 and "takes no --sequence" in sampled.output

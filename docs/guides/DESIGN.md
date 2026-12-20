@@ -2639,6 +2639,46 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
+## What every design model shares
+
+One shape for all of them, so a reader of one model's code has read the others' (the models added in this round --
+AlphaProtein Novo, ESM3-open, ESM-IF1 -- were unified onto it; BindCraft2 follows):
+
+* **Command line.** The verb is the capability and the first word after it is the model:
+  `design generate pxdesign|boltzgen|rfd4|apnovo|esm3`, `design hallucinate bindcraft|boltzdesign1|ef2inv`,
+  `design score|sample proteinmpnn-or-ligandmpnn-checkpoint|esmif1`. A model with its own option set is reached through the
+  verb and keeps its own `--help` (`foldjet design generate esm3 --help`). The older top-level spellings (`design esm3`,
+  `design esmif1`) still work and are hidden from `--help`.
+* **Weights terms.** One registry and one gate, `foldjet.design.terms`: the notice of each model's weights is printed on
+  every run that loads them, and a model whose weights restrict their use (AlphaProtein Novo; ESM3, whose two licence
+  histories are both shown) refuses to start without `--accept-terms` on that very command line. No environment variable,
+  file or remembered answer ever accepts, and no weights are shipped, downloaded or copied. ESM-IF1's weights are MIT:
+  the notice is printed, nothing has to be accepted. The older flags (`--accept-apn-terms`,
+  `--i-have-read-the-esm3-terms`) are aliases of `--accept-terms`.
+* **Structures.** Reading is `foldjet.design.structure.read_atoms` / `foldjet.structure.read_structure_file`, writing is
+  `foldjet.structure.write_pdb` / `pdb_bytes` / `write_cif` / `cif_bytes` over an `AtomTable` built by the one shared
+  helper `foldjet.design.structure.build_atom_table` (coordinates plus chain, residue, atom, element, B-factor, HETATM).
+  No model formats its own records; no biotite, gemmi or atomworks anywhere.
+* **CUDA graphs.** Every capture goes through `foldjet.design.graphs.capture_step` (warm-up on a side stream, then
+  `foldjet.models.execution.capture_graph`); no model touches `torch.cuda.CUDAGraph` itself.
+* **Seeds.** Only `foldjet.utils.seed`: `derive`, `sample_generator` (a `stream` may be several keys, e.g. ESM3's
+  `("esm3", track)`), `numpy_rng`, and `default_rng` where a release's own seed value has to be kept (AlphaProtein Novo's
+  linker resampling, which its featuriser parity is measured against).
+* **Package layout.** Per model: weights/checkpoint reading, features / io, the model glue to `foldjet_engine`, the
+  sampler or generator, the runner the CLI calls, and constants.
+
+**What the shared writers changed in the bytes** (the values are the same; checked record by record against the
+records these models wrote before, `tests/design/test_apnovo.py`, `tests/design/test_esm3.py`):
+
+* every line is padded to the 80 columns of the PDB format (the models' own writers stopped after the element column);
+* AlphaProtein Novo: an atom name of 1-3 characters with a one-character element now starts in column 14, as the format
+  says (` CA `), instead of column 13 (`CA  `). ESM3 already wrote it in column 14;
+* ESM3: no `TER` records (there was one between chains and one before `END`); chains are told apart by their chain id,
+  which is what every reader here uses;
+* ESM3 mmCIF: the two header lines `#` and `_entry.id <name>` are gone (the shared writer opens with `data_<name>`); the
+  `atom_site` loop and every row are byte-identical, B-factor = pLDDT x 100 included;
+* `HETATM` for a fixed ligand, the B-factor convention and the final `END` are unchanged.
+
 ## Generate enzymes (AlphaProtein Novo)
 
 AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, Apache-2.0; preprint bioRxiv 10.64898/2026.10.01.756017) co-generates
@@ -2657,12 +2697,12 @@ backbone and sequence for de novo enzymes from a catalytic motif. It is the "Alp
   `parse_super_all_atom_prot`; designs are written as PDB + a JSON with the sequence.
 
 ```
-foldjet design generate apnovo --spec manifest.json --weights DIR_WITH_generator.bin.zst --out OUT --seed 0 --accept-apn-terms [-- --batch 8 --steps 1000 --ccd components.cif.gz]
+foldjet design generate apnovo --spec manifest.json --weights DIR_WITH_generator.bin.zst --out OUT --seed 0 --accept-terms [-- --batch 8 --steps 1000 --ccd components.cif.gz]
 ```
 
 **Weights and terms.** FoldJet never ships, downloads or copies the weights; `--weights` is the user's own copy from Google. Every run prints the terms (non-commercial use by
 non-commercial organizations only; no sharing of the parameters; Output must not train design/structure/sequence models; AlphaFold 3 parameters have their own terms) and refuses to
-start without `--accept-apn-terms` on that command line; no environment variable or file accepts for the user. `zstandard` is the one extra import (checkpoint reading).
+start without `--accept-terms` on that command line; no environment variable or file accepts for the user. `zstandard` is the one extra import (checkpoint reading).
 
 **Ported.** Everything the manifest format offers: indexed protein motifs with full-residue or tip-atom (`motif_atoms`) conditioning, linker ranges, `|` placements, `seq_length`,
 several chains in `motif_str` including fixed ligand chains (one token per heavy atom of the component: atom order, element token, formal charge, RDKit hybridisation), the unindexed motif rows
@@ -2727,7 +2767,7 @@ command wall is 6x to 7x shorter at B = 1 and more with batching. Where the marg
 2. `APN_UPSTREAM=<clone> APN_WEIGHTS=<dir with generator.bin.zst> python tools/design_measure/apnovo_reference/gen_denoiser.py REFDIR` and `.../gen_sampler.py REFDIR` (writes the
    parameters, inputs and upstream's outputs to `REFDIR`; without `APN_WEIGHTS` they are random-initialised, which is what the tables above used; `time_upstream.py REFDIR L K` times upstream);
 3. on a GPU node, with FoldJet's environment: `python tools/design_measure/apnovo_parity.py REFDIR` and `apnovo_sampler_parity.py REFDIR`, and compare with the tables above;
-4. the real run: `foldjet design generate apnovo --spec ... --weights <dir> --accept-apn-terms`.
+4. the real run: `foldjet design generate apnovo --spec ... --weights <dir> --accept-terms`.
 
 **Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
 depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
@@ -2735,12 +2775,12 @@ depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 5
 ## Generate by masked decoding (ESM3-open, `foldjet.design.esm3`)
 
 ```bash
-foldjet design esm3 --weights ~/esm3-weights --structure 1utn.pdb --chain A --generate sequence --num 32 \
-    --steps 20 --seed 0 --out out/ --i-have-read-the-esm3-terms
-foldjet design esm3 --weights ~/esm3-weights --sequence MKT... --generate structure --num 8 --format both --out out/ --i-have-read-the-esm3-terms
-foldjet design esm3 --weights ~/esm3-weights --structure cplx.pdb --chain A,B --generate sequence --out out/ --i-have-read-the-esm3-terms
-foldjet design esm3 --weights ~/esm3-weights --length 150 --annotation 10-90=IPR000719 --generate sequence --out out/ --i-have-read-the-esm3-terms
-foldjet design esm3 --weights ~/esm3-weights --sequence MKT... --generate function --out out/ --i-have-read-the-esm3-terms
+foldjet design generate esm3 --weights ~/esm3-weights --structure 1utn.pdb --chain A --generate sequence --num 32 \
+    --steps 20 --seed 0 --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --sequence MKT... --generate structure --num 8 --format both --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --structure cplx.pdb --chain A,B --generate sequence --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --length 150 --annotation 10-90=IPR000719 --generate sequence --out out/ --accept-terms
+foldjet design generate esm3 --weights ~/esm3-weights --sequence MKT... --generate function --out out/ --accept-terms
 ```
 
 Open small ESM3 (`esm3-sm-open-v1`, 1.4 B parameters), written for FoldJet: the 48-block trunk (geometric attention in block 0
@@ -2756,7 +2796,7 @@ no scikit-learn is involved (the release mimics `TfidfVectorizer` with numpy; so
 `tests/` imports `esm`, `biotite`, `gemmi` or any other structure or sklearn library: structures are read and written by the
 repository's own readers.
 
-**Terms.** Every run prints the terms of the weights and refuses to go ahead unless `--i-have-read-the-esm3-terms` is given.
+**Terms.** Every run prints the terms of the weights and refuses to go ahead unless `--accept-terms` is given.
 FoldJet accepts nothing for you. The licence history of the weights found while writing this: the Hugging Face repository
 `biohub/esm3-sm-open-v1` was gated under the *Cambrian Non-Commercial License Agreement* (non-commercial use, by users at
 non-commercial organisations only; outputs not offered as a service; "Built with ESM" attribution) in the revisions of
@@ -4009,9 +4049,11 @@ phenomenon -- bf16 error amplified through 52 pair blocks -- not a separate defe
 
 ## Sequence design (ESM-IF1)
 
-`foldjet design esmif1 STRUCTURE --checkpoint esm_if1_gvp4_t16_142M_UR50.pt --chain A [--num N --temperature T --seed S --precision bf16|fp32]`
-samples sequences for the backbone (N, CA, C) of one chain; `--sequence ...` scores given sequences instead (`ll_fullseq`,
-`ll_withcoord` of the original's `score_sequence`). The other chains of the file are encoded as context, the target chain first and
+`foldjet design sample esmif1 STRUCTURE --checkpoint esm_if1_gvp4_t16_142M_UR50.pt --chain A [--num N --temperature T --seed S --precision bf16|fp32]`
+samples sequences for the backbone (N, CA, C) of one chain; `foldjet design score esmif1 ... --sequence ...` scores given sequences
+(`ll_fullseq`, `ll_withcoord` of the original's `score_sequence`). ESM-IF1 is sequence design on a fixed backbone, so it lives under the
+same two verbs as ProteinMPNN / LigandMPNN, with the model as the first word; `foldjet design esmif1 ...` is the older spelling and
+still works (it scores when `--sequence` is given). The other chains of the file are encoded as context, the target chain first and
 10 NaN rows between chains, as `esm.inverse_folding.multichain_util` does. Python: `foldjet.design.esmif1` (`load_model`, `read_chains`,
 `backbone_of`, `Sampler.sample`, `score`).
 
@@ -4022,8 +4064,8 @@ kernel, no `requirements_*.csv` row and no registry entry for it. This is not th
 142M Transformer, ProteinMPNN's 1.7M message-passing net is another thing), so the first card is the H100; other cards are not measured.
 
 **Weights** are Meta's (`facebookresearch/esm`, MIT licence; <https://dl.fbaipublicfiles.com/fair-esm/models/esm_if1_gvp4_t16_142M_UR50.pt>),
-not redistributed: the user downloads the file and gives its path. The terms (licence, source, citation: Hsu et al., ICML 2022) are
-printed on the first load. The file is read with `weights_only=True` (its argparse namespace is the only non-tensor allowed).
+not redistributed: the user downloads the file and gives its path. The notice (licence, source, citation: Hsu et al., ICML 2022) comes
+from the shared registry `foldjet.design.terms` and is printed on the first load; MIT weights need no `--accept-terms`. The file is read with `weights_only=True` (its argparse namespace is the only non-tensor allowed).
 
 **Sampling** is the original's autoregressive decode, batched: the encoder runs once per backbone, the `R` samples of a backbone are the
 queries of one cross-attention (no copy of the encoder keys), the decoding step runs on a preallocated key/value cache and is one CUDA graph

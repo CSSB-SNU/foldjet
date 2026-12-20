@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import rich_click as click
 
@@ -105,13 +106,66 @@ _DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
 
 @click.group("design")
 def design() -> None:
-    """Design, by capability, with the model as a parameter.
+    """Design, by capability, with the model as the first word after it.
 
-    ``score``/``sample``: sequence design (ProteinMPNN, LigandMPNN); ``esmif1``: ESM-IF1.
-    ``generate``: design by diffusion (pxdesign, boltzgen, rfd4).
-    ``hallucinate``: design by gradient descent on a sequence (BindCraft,
+    ``score``/``sample`` MODEL: sequence design on a fixed backbone (ProteinMPNN,
+    LigandMPNN, esmif1).
+    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, apnovo, esm3).
+    ``hallucinate`` MODEL: design by gradient descent on a sequence (BindCraft,
     BoltzDesign1, ef2inv).
+
+    Every model whose weights carry terms prints them on every run and takes
+    ``--accept-terms`` (foldjet.design.terms); the older per-model spellings of that flag
+    and of these command names keep working.
     """
+
+
+#: verb -> the models whose own command line that verb dispatches to (filled where the commands are defined,
+#: read when a command line runs).
+_GENERATE_MODELS: dict[str, click.Command] = {}
+_SAMPLE_MODELS: dict[str, click.Command] = {}
+_SCORE_MODELS: dict[str, click.Command] = {}
+
+
+def _dispatching(delegates: dict[str, click.Command]) -> type[click.Command]:
+    """Build a command class whose first word may name a model that has its own command line.
+
+    ``design generate esm3 --weights ...`` and ``design sample esmif1 --checkpoint ...`` are then the model's own command,
+    parsed by the model's own options, while the verb keeps the command line it had for the models it already ran
+    (``generate rfd4 --spec ...``). The one way a model with its own options joins a capability verb.
+    """
+    base: type[click.Command] = getattr(click, "RichCommand", click.Command)
+
+    class Dispatching(base):  # type: ignore[valid-type, misc]
+        @property
+        def delegate_models(self) -> tuple[str, ...]:
+            """The model words this command dispatches (read by ``cli_v2``, which must not eat them)."""
+            return tuple(delegates)
+
+        def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+            if args and args[0] in delegates:
+                ctx.meta["foldjet.design.delegate"] = (delegates[args[0]], args[1:])
+                ctx.params = {}
+                return []
+            return super().parse_args(ctx, args)
+
+        def invoke(self, ctx: click.Context) -> object:
+            target = ctx.meta.pop("foldjet.design.delegate", None)
+            if target is None:
+                return super().invoke(ctx)
+            command, rest = target
+            sub = command.make_context(f"{self.name} {command.name}", list(rest), parent=ctx)
+            with sub:
+                return command.invoke(sub)
+
+        def get_help(self, ctx: click.Context) -> str:
+            text = super().get_help(ctx)
+            if not delegates:
+                return text
+            own = ", ".join(f"{self.name} {name}" for name in sorted(delegates))
+            return f"{text}\nModels with their own command line (--help each): {own}\n"
+
+    return Dispatching
 
 
 def _many_options(function):  # noqa: ANN001, ANN202
@@ -238,7 +292,7 @@ def _backbones(
         raise click.ClickException(str(error)) from error
 
 
-@design.command("score")
+@design.command("score", cls=_dispatching(_SCORE_MODELS))
 @click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--checkpoint",
@@ -390,7 +444,7 @@ def score_command(
     return 0
 
 
-@design.command("sample")
+@design.command("sample", cls=_dispatching(_SAMPLE_MODELS))
 @click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @click.option(
     "--checkpoint",
@@ -631,40 +685,53 @@ def sample_command(
     return 0
 
 
-@design.command("esmif1")
-@click.argument("structure", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option(
-    "--checkpoint",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its terms are shown on load).",
-)
-@click.option("--chain", required=True, help="The chain to design / score; the other chains of the file are context.")
-@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample.")
-@click.option("--temperature", default=1.0, show_default=True, type=click.FloatRange(min=0, min_open=True))
-@click.option(
-    "--sequence",
-    "sequences",
-    multiple=True,
-    help="Score this sequence (one letter per residue of CHAIN) instead of sampling; repeatable.",
-)
-@click.option("--seed", default=0, show_default=True, type=int)
-@click.option("--precision", type=click.Choice(["bf16", "fp32"]), default="bf16", show_default=True)
-@click.option("--device", default="cuda", show_default=True)
-def esmif1_command(
-    *, structure: Path, checkpoint: Path, chain: str, num: int, temperature: float, sequences: tuple[str, ...], seed: int, precision: str, device: str
-) -> int:
-    """ESM-IF1 inverse folding: sample sequences for a chain's backbone (N, CA, C), or score given sequences.
+def _esmif1_options(function):  # noqa: ANN001, ANN202
+    """Add the options of every ``esmif1`` spelling (``design sample esmif1``, ``design score esmif1``, ``design esmif1``)."""
+    for option in reversed(
+        (
+            click.argument("structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
+            click.option(
+                "--checkpoint",
+                required=True,
+                type=click.Path(exists=True, dir_okay=False, path_type=Path),
+                help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its licence notice is shown on load).",
+            ),
+            click.option("--chain", required=True, help="The chain to design / score; the other chains of the file are context."),
+            click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample."),
+            click.option("--temperature", default=1.0, show_default=True, type=click.FloatRange(min=0, min_open=True)),
+            click.option(
+                "--sequence",
+                "sequences",
+                multiple=True,
+                help="Score this sequence (one letter per residue of CHAIN); repeatable. Required by `score`, refused by `sample`.",
+            ),
+            click.option("--seed", default=0, show_default=True, type=int),
+            click.option("--precision", type=click.Choice(["bf16", "fp32"]), default="bf16", show_default=True),
+            click.option("--device", default="cuda", show_default=True),
+        )
+    ):
+        function = option(function)
+    return function
 
-    Prints JSON: per sequence its negative log-likelihood (and recovery when sampled). Multi-chain files: the other chains
-    are encoded as context, as in the original's ``multichain_util``.
-    """
+
+def _esmif1(
+    *, mode: str, structure: Path, checkpoint: Path, chain: str, num: int, temperature: float, sequences: tuple[str, ...], seed: int, precision: str, device: str
+) -> int:
+    """``mode``: ``sample``, ``score`` or ``auto`` (the old ``design esmif1``: score when --sequence is given)."""
+    if mode == "score" and not sequences:
+        message = "score esmif1 needs at least one --sequence; to design new ones use: foldjet design sample esmif1"
+        raise click.UsageError(message)
+    if mode == "sample" and sequences:
+        message = "sample esmif1 designs sequences and takes no --sequence; to score given ones use: foldjet design score esmif1"
+        raise click.UsageError(message)
+    scoring = mode == "score" or (mode == "auto" and bool(sequences))
+
     from foldjet.design import esmif1
 
     try:
         model = esmif1.load_model(checkpoint, device=device)
         backbone = esmif1.backbone_of(esmif1.read_chains(structure), chain, structure.stem)
-        if sequences:
+        if scoring:
             rows = [
                 {"sequence": s, "ll_fullseq": r.ll_fullseq, "ll_withcoord": r.ll_withcoord}
                 for s, r in zip(sequences, esmif1.score(model, backbone, list(sequences), precision=precision), strict=True)
@@ -679,6 +746,34 @@ def esmif1_command(
         raise click.ClickException(str(error)) from error
     click.echo(json.dumps({"model": "esm_if1_gvp4_t16_142M_UR50", "chain": chain, "residues": backbone.target_length, "results": rows}, indent=2))
     return 0
+
+
+@click.command("esmif1", short_help="ESM-IF1 inverse folding: sequences for a chain's backbone.")
+@_esmif1_options
+def esmif1_sample_command(**options: Any) -> int:
+    """``design sample esmif1 STRUCTURE --checkpoint W --chain A [--num N]``: design sequences for a backbone.
+
+    Prints JSON: per sequence its negative log-likelihood and its recovery against the native one. Multi-chain files:
+    the other chains are encoded as context, as in the original's ``multichain_util``.
+    """
+    return _esmif1(mode="sample", **options)
+
+
+@click.command("esmif1", short_help="ESM-IF1 likelihoods of given sequences on a backbone.")
+@_esmif1_options
+def esmif1_score_command(**options: Any) -> int:
+    """``design score esmif1 STRUCTURE --checkpoint W --chain A --sequence S``: the likelihood of sequences on a backbone.
+
+    Prints JSON: per sequence ``ll_fullseq`` and ``ll_withcoord``, the original's two averages.
+    """
+    return _esmif1(mode="score", **options)
+
+
+@design.command("esmif1", hidden=True)
+@_esmif1_options
+def esmif1_command(**options: Any) -> int:
+    """Run the older spelling of ``design sample esmif1`` / ``design score esmif1`` (scores when --sequence is given)."""
+    return _esmif1(mode="auto", **options)
 
 
 @design.command("train")
@@ -1046,6 +1141,7 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 @design.command(
     "generate",
+    cls=_dispatching(_GENERATE_MODELS),
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
 @click.argument("model", required=False, default="rfd4")
@@ -1127,7 +1223,14 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
     metavar="KEY=VALUE",
     help="rfd4: a further rfd4-generate override; repeatable.",
 )
-@click.option("--accept-apn-terms", is_flag=True, help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied.")
+@click.option(
+    "--accept-terms",
+    "--accept-apn-terms",
+    "accept_terms",
+    is_flag=True,
+    help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied "
+    "(--accept-apn-terms is the older spelling of the same flag).",
+)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
@@ -1144,12 +1247,12 @@ def generate_command(
     network: bool | None,
     compile_: bool,
     overrides: tuple[str, ...],
-    accept_apn_terms: bool,
+    accept_terms: bool,
     arguments: tuple[str, ...],
 ) -> int:
-    """Design by diffusion with MODEL: pxdesign, boltzgen or rfd4 (the default).
+    """Design by generation with MODEL: pxdesign, boltzgen, rfd4 (the default), apnovo or esm3.
 
-    All three sample coordinates with a diffusion module whose transformers FoldJet
+    pxdesign, boltzgen and rfd4 sample coordinates with a diffusion module whose transformers FoldJet
     puts on the engine; what differs is what a run conditions on and what comes out
     (foldjet.design.generation.spec). PXDesign and BoltzGen take their OWN command
     line, after a ``--``, which FoldJet neither reads nor rewrites:
@@ -1162,12 +1265,15 @@ def generate_command(
 
         foldjet design generate rfd4 --spec in.yaml --weights W --out out --num 8
 
+    apnovo (AlphaProtein Novo) runs here too, with --spec/--weights/--out and --accept-terms;
+    esm3 (masked decoding) has its own options: ``foldjet design generate esm3 --help``.
+
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     if model == "apnovo":
-        return _apnovo_generate(spec_file, weights, out, seed, accept_apn_terms, arguments)
+        return _apnovo_generate(spec_file, weights, out, seed, accept_terms, arguments)
 
     from foldjet.design import generation
 
@@ -1263,7 +1369,7 @@ def generate_command(
     return generation.leave(0)
 
 
-@design.command("esm3")
+@design.command("esm3", hidden=True, short_help="ESM3-open masked decoding (sequence, structure, SS8, SASA, function).")
 @click.option(
     "--weights",
     required=True,
@@ -1310,10 +1416,12 @@ def generate_command(
 @click.option("--seed", default=0, show_default=True, type=int)
 @click.option("--graph/--no-graph", default=True, show_default=True, help="Replay the forward from a CUDA graph.")
 @click.option(
+    "--accept-terms",
     "--i-have-read-the-esm3-terms",
     "acknowledged",
     is_flag=True,
-    help="Required in every command: you have read the terms of the weights that are printed first. FoldJet accepts nothing for you.",
+    help="Required in every command: you have read the terms of the weights that are printed first. FoldJet accepts nothing for you "
+    "(--i-have-read-the-esm3-terms is the older spelling of the same flag).",
 )
 def esm3_command(
     *,
@@ -1345,17 +1453,17 @@ def esm3_command(
 
     \b
     Structure-conditioned sequence design:
-      foldjet design esm3 --weights W --structure bb.pdb --generate sequence --num 8 --out o
+      foldjet design generate esm3 --weights W --structure bb.pdb --generate sequence --num 8 --out o
     Sequence, then the structure of that sequence (the release's chain of thought):
-      foldjet design esm3 --weights W --length 120 --generate sequence --generate structure --out o
+      foldjet design generate esm3 --weights W --length 120 --generate sequence --generate structure --out o
     A complex, both chains of the file (a `|` marks the break), written as mmCIF:
-      foldjet design esm3 --weights W --structure cplx.pdb --chain A,B --generate sequence --format cif --out o
+      foldjet design generate esm3 --weights W --structure cplx.pdb --chain A,B --generate sequence --format cif --out o
     Function: a sequence for a described function, and the function of a sequence:
-      foldjet design esm3 --weights W --length 150 --annotation 10-90=IPR000719 --generate sequence --out o
-      foldjet design esm3 --weights W --sequence MKT... --generate function --out o
+      foldjet design generate esm3 --weights W --length 150 --annotation 10-90=IPR000719 --generate sequence --out o
+      foldjet design generate esm3 --weights W --sequence MKT... --generate function --out o
 
-    The terms of the weights are printed on every run and the command runs only with
-    --i-have-read-the-esm3-terms.
+    The terms of the weights are printed on every run and the command runs only with --accept-terms.
+    ``foldjet design esm3 ...`` is the older spelling of this command.
     """
     from foldjet.design.esm3 import run as esm3_run
     from foldjet.design.esm3.functions import parse_annotation
@@ -1930,8 +2038,9 @@ def _hallucinate_designs(
 
 
 def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...]) -> int:
-    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-apn-terms`` [-- --batch N --steps N --ccd components.cif.gz]: AlphaProtein Novo natively (terms shown, flag required)."""
-    from foldjet.design.apnovo import features, generate, terms  # noqa: PLC0415
+    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz]: AlphaProtein Novo natively (terms shown, flag required)."""
+    from foldjet.design import terms  # noqa: PLC0415
+    from foldjet.design.apnovo import features, generate  # noqa: PLC0415
 
     if manifest is None or weights is None or out is None:
         message = "apnovo needs --spec (the manifest), --weights (the directory holding your generator.bin.zst) and --out"
@@ -1946,3 +2055,10 @@ def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | No
         return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None)
     except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
         raise click.ClickException(str(error)) from error
+
+
+# The models whose own command line a capability verb dispatches to (`design generate esm3 ...`,
+# `design sample esmif1 ...`, `design score esmif1 ...`); their older top-level spellings stay, hidden.
+_GENERATE_MODELS["esm3"] = esm3_command
+_SAMPLE_MODELS["esmif1"] = esmif1_sample_command
+_SCORE_MODELS["esmif1"] = esmif1_score_command

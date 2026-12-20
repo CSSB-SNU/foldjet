@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from foldjet.design import terms
 from foldjet.design.esm3 import constants as C
-from foldjet.design.esm3 import licence
 from foldjet.design.esm3 import tokens as T
 from foldjet.design.esm3.generate import TRACKS, Design, Esm3, GenerationConfig
 from foldjet.design.esm3.io import BREAK, cif_text, pdb_text, read_complex
@@ -93,7 +93,7 @@ def prompts(request: Request, model: Esm3) -> list[Design]:
 
 def run(request: Request) -> list[Design]:
     """Show the terms, load the model, decode the requested tracks and write the designs."""
-    licence.require(request.weights, request.acknowledged)
+    terms.require("esm3", accepted=request.acknowledged, weights=request.weights)
     for track in request.generate:
         if track not in TRACKS:
             message = (

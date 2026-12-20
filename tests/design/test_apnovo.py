@@ -9,7 +9,8 @@ import sys
 import numpy as np
 import pytest
 
-from foldjet.design.apnovo import TermsNotAccepted, check_acknowledged
+from foldjet.design import terms as design_terms
+from foldjet.design.apnovo import TermsNotAccepted
 from foldjet.design.apnovo.checkpoint import read_checkpoint, write_checkpoint
 from foldjet.design.apnovo.constants import RESIDUE_ATOM37_MASK
 from foldjet.design.apnovo import features
@@ -19,16 +20,17 @@ from foldjet.design.apnovo.sampler import SamplingConfig, lognormal_timesteps, s
 
 def test_refuses_without_flag_and_prints_terms() -> None:
     stream = io.StringIO()
-    with pytest.raises(TermsNotAccepted, match="--accept-apn-terms"):
-        check_acknowledged(False, stream=stream)
+    with pytest.raises(TermsNotAccepted, match="--accept-terms"):
+        design_terms.require("apnovo", accepted=False, stream=stream)
     assert "non-commercial" in stream.getvalue()
+    design_terms.require("apnovo", accepted=True, stream=io.StringIO())  # with the flag the run goes ahead
 
 
 def test_environment_never_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("FOLDJET_APN_TERMS_ACCEPTED", "APN_ACCEPT_TERMS", "ACCEPT_APN_TERMS"):
+    for name in ("FOLDJET_APN_TERMS_ACCEPTED", "APN_ACCEPT_TERMS", "ACCEPT_APN_TERMS", "FOLDJET_ACCEPT_TERMS"):
         monkeypatch.setenv(name, "1")
     with pytest.raises(TermsNotAccepted):
-        check_acknowledged(False, stream=io.StringIO())
+        design_terms.require("apnovo", accepted=False, stream=io.StringIO())
 
 
 def test_checkpoint_roundtrip(tmp_path) -> None:
@@ -136,6 +138,38 @@ def test_timesteps_and_alpha() -> None:
     assert abs(float(t[0]) - 100.0) < 1e-2 and abs(float(t[-1]) - 0.01) < 1e-5
     a = sequence_alpha(t, cfg)
     assert float(a[-1]) == pytest.approx(1.0, abs=1e-6) and float(a[0]) == pytest.approx(0.0, abs=1e-3)
+
+
+def test_write_complex_goes_through_foldjets_own_writer(tmp_path) -> None:
+    """Protein rows as ATOM, the fixed ligand as HETATM, read back by the repository's own reader."""
+    from foldjet.design.apnovo.postprocess import write_complex
+    from foldjet.structure import read_structure_file
+
+    length = 3
+    atom_mask = np.zeros((length, 37), np.int32)
+    atom_mask[:2, :4] = 1  # two residues, backbone atoms N CA C CB
+    atom_mask[2, 0] = 1  # the ligand atom
+    positions = np.arange(length * 37 * 3, dtype=np.float32).reshape(length, 37, 3) / 10.0
+    path = tmp_path / "design.pdb"
+    write_complex(
+        path,
+        positions=positions,
+        atom_mask=atom_mask,
+        aatype=np.array([0, 5, 21]),  # ALA, GLU, the first ligand element (C)
+        residue_index=np.array([1, 2, 1]),
+        chain_index=np.array([1, 1, 2]),
+        is_ligand=np.array([False, False, True]),
+        ligand_atom=[None, None, "C1"],
+        ligand_name={2: "LIG"},
+    )
+    atoms = read_structure_file(path)
+    assert len(atoms) == 2 * 4 + 1
+    assert atoms.hetero.tolist() == [False] * 8 + [True]
+    assert atoms.chain_id.tolist() == ["A"] * 8 + ["B"]
+    assert atoms.res_name.tolist()[:1] == ["ALA"] and atoms.res_name.tolist()[-1] == "LIG"
+    assert atoms.atom_name.tolist()[:4] == ["N", "CA", "C", "CB"] and atoms.atom_name.tolist()[-1] == "C1"
+    assert np.allclose(atoms.coord[0], positions[0, 0], atol=1e-3)
+    assert path.read_text().endswith("END\n")
 
 
 def test_parse_infers_residue_from_atoms_that_left_the_placeholder() -> None:

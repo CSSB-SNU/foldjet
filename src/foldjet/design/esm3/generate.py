@@ -31,7 +31,7 @@ import torch
 
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk
-from foldjet.utils.seed import derive
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -195,18 +195,9 @@ class _StepGraph:
         return Prompt(self.sequence, self.structure, self.secondary_structure, self.sasa, self.confidence, self.real, self.frames, self.function, self.residue)
 
     def _capture(self, pool) -> None:  # noqa: ANN001
-        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415
 
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            for _ in range(2):  # cuBLAS / allocator warm-up on a side stream
-                self.model.logits(self._prompt(), self.track)
-        torch.cuda.current_stream().wait_stream(stream)
-        torch.cuda.synchronize()
-        with capture_graph(pool=pool) as captured:
-            self.out = self.model.logits(self._prompt(), self.track)
-        self.graph = captured
+        self.graph, self.out = capture_step(lambda: self.model.logits(self._prompt(), self.track), pool=pool)
 
     def load(self, tokens: dict[str, torch.Tensor], coordinates: torch.Tensor | None, real: torch.Tensor | None) -> None:
         """Copy a batch's prompt into the static inputs (the release's special-position overrides and frames included)."""
@@ -477,7 +468,7 @@ class Esm3:
         if track == "structure" and bool(chain_break.any()):
             step.set_track(track, tokens)
 
-        generators = [torch.Generator(device=device).manual_seed(derive(seed, "sample", index, "esm3", track)) for index in indices]
+        generators = [seeding.sample_generator(seed, index, device, stream=("esm3", track)) for index in indices]
         if track not in _DEPTH:
             valid = torch.zeros(_head_size(track), dtype=torch.bool, device=device)
             valid[list(_VALID[track])] = True

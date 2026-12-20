@@ -665,7 +665,7 @@ def prepare(job: Job, design_index: int, struct: Structure, seed: int, partial: 
     reseq = job.reseq_residues if to_internal is None else renumber_motif(job.reseq_residues, to_internal)
     unindexed = job.unindexed_motif_residues if to_internal is None else renumber_motif(job.unindexed_motif_residues, to_internal)
     if sampled is None:
-        rng = np.random.default_rng(design_seed)
+        rng = seeding.default_rng(design_seed)  # upstream's own value for this design, not a child of it
         sampled = sample_designable_lengths(motif, rng, job.seq_length)
         sampled = _drop_missing(sampled, struct)
     raw = featurize(sampled, struct, motif_atoms=atoms, reseq=reseq, unindexed=unindexed, motif_for_unindexed=motif, partial=partial)

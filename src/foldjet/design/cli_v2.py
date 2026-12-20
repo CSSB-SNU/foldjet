@@ -9,12 +9,13 @@ command whose body is a hook its owner fills in.
 
 ::
 
-    foldjet design generate    pxdesign | boltzgen | rfd4       (diffusion over coordinates)
+    foldjet design generate    pxdesign | boltzgen | rfd4 | apnovo | esm3   (generated coordinates / tracks)
     foldjet design hallucinate bindcraft | boltzdesign1 | ef2inv   (gradient through a predictor)
-    foldjet design sequence score  | sample  [proteinmpnn | ligandmpnn]
+    foldjet design sequence score  | sample  [proteinmpnn | ligandmpnn | esmif1]
     foldjet design train       ...                              (as today)
 
-and the old names -- ``score``, ``sample``, ``binder``, ``mpnn-train``, ``mpnn-prepare``
+and the old names -- ``score``, ``sample``, ``binder``, ``mpnn-train``, ``mpnn-prepare``,
+``esm3``, ``esmif1``
 -- keep working, listed in :data:`ALIASES` and hidden from ``--help``.
 
 ``--seed`` is on every command that draws a random number, with the one meaning
@@ -49,9 +50,9 @@ __all__ = ["ALIASES", "CAPABILITIES", "design_v2", "main"]
 
 #: capability -> models. The first entry of each is the default of the old command.
 CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "generate": ("pxdesign", "boltzgen", "rfd4", "apnovo"),
+    "generate": ("pxdesign", "boltzgen", "rfd4", "apnovo", "esm3"),
     "hallucinate": ("bindcraft", "boltzdesign1", "ef2inv"),
-    "sequence": ("proteinmpnn", "ligandmpnn"),
+    "sequence": ("proteinmpnn", "ligandmpnn", "esmif1"),
 }
 
 #: every name ``foldjet design`` answers to today -> its place in the target shape.
@@ -61,6 +62,8 @@ ALIASES: dict[str, str] = {
     "generate": "generate <model>",
     "binder": "generate <model> -- <the release's own arguments>",
     "hallucinate": "hallucinate <model>",
+    "esm3": "generate esm3",
+    "esmif1": "sequence sample|score esmif1",
     "train": "train",
     "mpnn-train": "train --model proteinmpnn|ligandmpnn   (proposal; `mpnn-train` stays)",
     "mpnn-prepare": "sequence prepare   (proposal; `mpnn-prepare` stays)",
@@ -159,12 +162,17 @@ def _px_seed(kwargs: dict[str, Any]) -> dict[str, Any]:
     return {**kwargs, "arguments": arguments}
 
 
-def _leading_model(models: Sequence[str]) -> type[click.Command]:
-    """A command class that takes an optional leading MODEL word, then the old command line."""
+def _leading_model(models: Sequence[str], base: type[click.Command] = click.Command) -> type[click.Command]:
+    """A command class that takes an optional leading MODEL word, then the old command line.
 
-    class WithModel(click.Command):
+    ``base`` is the class of the command in :mod:`foldjet.design.cli` this one wraps: a model that has its own command
+    line there (``sample esmif1``) is dispatched by that class, so its word is left for it instead of being eaten here.
+    """
+
+    class WithModel(base):  # type: ignore[valid-type, misc]
         def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
-            if args and args[0] in models:
+            dispatched = tuple(getattr(self, "delegate_models", ()))
+            if args and args[0] in models and args[0] not in dispatched:
                 ctx.meta["foldjet.design.model"] = args[0]
                 args = args[1:]
             return super().parse_args(ctx, args)
@@ -189,7 +197,7 @@ def build() -> click.Group:
     commands = old.design.commands
     group = click.Group("design", help=_HELP)
 
-    generate = _wrapped(commands["generate"], name="generate", translate=_px_seed)
+    generate = _wrapped(commands["generate"], name="generate", translate=_px_seed, cls=type(commands["generate"]))
     group.add_command(generate)
 
     sequence = click.Group("sequence", help="Sequence design on a fixed backbone.")
@@ -198,7 +206,7 @@ def build() -> click.Group:
             commands[verb],
             name=verb,
             model=CAPABILITIES["sequence"],
-            cls=_leading_model(CAPABILITIES["sequence"]),
+            cls=_leading_model(CAPABILITIES["sequence"], type(commands[verb])),
         )
         sequence.add_command(wrapped)
     group.add_command(sequence)
@@ -217,6 +225,9 @@ def build() -> click.Group:
         _wrapped(commands["binder"], name="binder", translate=_px_seed, hidden=True)
     )
     group.add_command(_wrapped(commands["mpnn-train"], name="mpnn-train", hidden=True))
+    for old_name in ("esm3", "esmif1"):  # the models' own older top-level spellings
+        if old_name in commands:
+            group.add_command(_wrapped(commands[old_name], name=old_name, hidden=True))
     group.add_command(commands["mpnn-prepare"])  # no random draw: no --seed
     if "train-smoke-data" in commands:
         group.add_command(commands["train-smoke-data"])  # builds files from CIFs: no --seed

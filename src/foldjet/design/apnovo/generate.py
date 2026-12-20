@@ -15,7 +15,7 @@ from foldjet.design.apnovo import features, ligand, postprocess
 from foldjet.design.apnovo.checkpoint import read_checkpoint
 from foldjet.design.apnovo.runner import Run
 from foldjet.design.apnovo.sampler import SamplingConfig
-from foldjet.design.apnovo.terms import check_acknowledged
+from foldjet.design import terms
 from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
 from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 
@@ -37,7 +37,7 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
     """Design every job of the manifest, ``batch`` designs at a time (each batch is one padded shape, one captured graph).
 
     ``ccd``: the wwPDB ``components.cif[.gz]`` for fixed ligands that are wwPDB components (a ligand the input file describes by SMILES needs nothing)."""
-    check_acknowledged(accepted)
+    terms.require("apnovo", accepted=accepted, weights=weights)
     jobs, _ = features.read_manifest(manifest)
     device = torch.device("cuda")
     model = load_model(weights, device=device, compile_=compile_)

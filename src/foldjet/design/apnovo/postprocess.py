@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from foldjet.design.apnovo.constants import AA_ONE, AA_THREE, ATOM37, ATOM37_ORDER, BACKBONE_ATOM37_MASK, RESIDUE_ATOM37_MASK
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 CA = ATOM37_ORDER["CA"]
 
@@ -32,19 +35,6 @@ def parse(
     return {"aatype": emitted, "atom_mask": keep, "positions": positions * keep[..., None], "saa_aatype": saa_aatype, "unsupported": unsupported.sum(-1)}
 
 
-def write_pdb(path: str | Path, positions: np.ndarray, atom_mask: np.ndarray, aatype: np.ndarray, residue_index: np.ndarray, sequence_mask: np.ndarray, chain: str = "A") -> None:
-    """Plain PDB ``ATOM`` records of the designed chain (heavy atoms; no hydrogens, no ligands)."""
-    lines, serial = [], 1
-    for i in np.flatnonzero(sequence_mask):
-        name = AA_THREE[int(aatype[i])]
-        for a in np.flatnonzero(atom_mask[i]):
-            x, y, z = positions[i, a]
-            atom = ATOM37[a]
-            lines.append(f"ATOM  {serial:5d} {atom:<4s} {name} {chain}{int(residue_index[i]):4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {atom[0]:>2s}")
-            serial += 1
-    Path(path).write_text("\n".join([*lines, "END", ""]))
-
-
 def sequence(aatype: np.ndarray, sequence_mask: np.ndarray) -> str:
     return "".join(AA_ONE[int(a)] for a, m in zip(aatype, sequence_mask, strict=True) if m)
 
@@ -53,25 +43,35 @@ def write_complex(
     path: str | Path, *, positions: np.ndarray, atom_mask: np.ndarray, aatype: np.ndarray, residue_index: np.ndarray, chain_index: np.ndarray, is_ligand: np.ndarray,
     ligand_atom: list[str | None], ligand_name: dict[int, str],
 ) -> None:
-    """The whole design: protein chains (``chain_index`` 1 -> A, 2 -> B, ...) as ``ATOM`` rows, fixed ligands as ``HETATM`` rows (one row per heavy atom, residue name from ``ligand_name`` per chain)."""
-    from foldjet.design.apnovo.ligand import INCLUDED_ELEMENTS, NUM_PROTEIN_TYPES  # noqa: PLC0415
+    """The whole design: protein chains (``chain_index`` 1 -> A, 2 -> B, ...) as ``ATOM`` rows, fixed ligands as ``HETATM`` rows (one row per heavy atom, residue name from ``ligand_name`` per chain).
 
-    lines, serial = [], 1
+    Written by FoldJet's own writer (:func:`foldjet.structure.write_pdb`, through :func:`foldjet.design.structure.build_atom_table`),
+    the one the whole repository uses; see ``docs/guides/DESIGN.md`` for how its records differ from the ones this model wrote before.
+    """
+    from foldjet.design.apnovo.ligand import INCLUDED_ELEMENTS, NUM_PROTEIN_TYPES  # noqa: PLC0415
+    from foldjet.design.structure import build_atom_table  # noqa: PLC0415
+    from foldjet.structure import write_pdb  # noqa: PLC0415
+
+    rows: list[tuple] = []
     for i in range(len(aatype)):
         chain = chr(ord("A") + (int(chain_index[i]) - 1) % 26)
         if is_ligand[i]:
             if not atom_mask[i, 0]:
                 continue
-            x, y, z = positions[i, 0]
             element = INCLUDED_ELEMENTS[int(aatype[i]) - NUM_PROTEIN_TYPES] if aatype[i] >= NUM_PROTEIN_TYPES else "X"
-            name = ligand_atom[i] or element
-            lines.append(f"HETATM{serial:5d} {name:<4s} {ligand_name.get(int(chain_index[i]), 'LIG'):>3s} {chain}{max(int(residue_index[i]), 1):4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {element.upper():>2s}")
-            serial += 1
+            rows.append((positions[i, 0], chain, max(int(residue_index[i]), 1), ligand_name.get(int(chain_index[i]), "LIG"), ligand_atom[i] or element, element.upper(), True))
             continue
         res = AA_THREE[int(aatype[i])]
         for a in np.flatnonzero(atom_mask[i]):
-            x, y, z = positions[i, a]
             atom = ATOM37[a]
-            lines.append(f"ATOM  {serial:5d} {atom:<4s} {res} {chain}{int(residue_index[i]):4d}    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {atom[0]:>2s}")
-            serial += 1
-    Path(path).write_text("\n".join([*lines, "END", ""]))
+            rows.append((positions[i, a], chain, int(residue_index[i]), res, atom, atom[0], False))
+    table = build_atom_table(
+        coord=np.array([r[0] for r in rows], np.float32).reshape(-1, 3),
+        chain_id=np.array([r[1] for r in rows]),
+        res_id=np.array([r[2] for r in rows], np.int32),
+        res_name=np.array([r[3] for r in rows]),
+        atom_name=np.array([r[4] for r in rows]),
+        element=np.array([r[5] for r in rows]),
+        hetero=np.array([r[6] for r in rows], bool),
+    )
+    write_pdb(path, table)

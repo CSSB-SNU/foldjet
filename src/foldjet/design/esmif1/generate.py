@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as F
 
 from foldjet.design.esmif1.core import Backbone, bucket_length, pack
-from foldjet.models.execution import capture_graph
+from foldjet.design.graphs import capture_step
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -115,16 +115,8 @@ class _Run:
         self.position.zero_()
 
     def capture(self) -> None:
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            self.body()  # one eager step: cuBLAS / SDPA selection and workspaces are made outside the capture
-        torch.cuda.current_stream().wait_stream(stream)
-        self.reset()
-        with capture_graph() as graph:
-            self.body()
-        self.graph = graph
-        self.reset()
+        # one eager step on a side stream: cuBLAS / SDPA selection and workspaces are made outside the capture
+        self.graph, _ = capture_step(self.body, warmup=1, reset=self.reset)
 
 
 class Sampler:

@@ -108,38 +108,35 @@ def _atoms_of(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, cha
     return rows
 
 
+def atom_table(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, *, chain_ids: list[str] | None = None):  # noqa: ANN201
+    """The design's atoms as an :class:`~foldjet.structure.AtomTable` (B-factor = pLDDT x 100), for FoldJet's own writers."""
+    from foldjet.design.structure import build_atom_table  # noqa: PLC0415
+
+    rows = _atoms_of(backbone, sequence, plddt, chain_ids)
+    return build_atom_table(
+        coord=np.array([r[5] for r in rows], np.float32).reshape(-1, 3),
+        chain_id=np.array([r[0][:1] for r in rows]),
+        res_id=np.array([r[1] for r in rows], np.int32),
+        res_name=np.array([r[2] for r in rows]),
+        atom_name=np.array([r[3] for r in rows]),
+        element=np.array([r[4] for r in rows]),
+        b_factor=np.array([r[6] for r in rows], np.float64),
+    )
+
+
 def pdb_text(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, *, chain_ids: list[str] | None = None) -> str:
-    """PDB records of ``[L, 4, 3]`` N / CA / C / O with pLDDT (0..1 scaled to 0..100) as the B-factor; ``|`` splits chains."""
-    lines, serial, last = [], 1, None
-    for chain, number, residue, atom, element, xyz, bfactor in _atoms_of(backbone, sequence, plddt, chain_ids):
-        if last is not None and chain != last:
-            lines.append("TER")
-        last = chain
-        lines.append(
-            f"ATOM  {serial % 100000:5d} {' ' + atom.ljust(3)} {residue:>3s} {chain[:1]}{number % 10000:4d}    "
-            f"{xyz[0]:8.3f}{xyz[1]:8.3f}{xyz[2]:8.3f}{1.0:6.2f}{bfactor:6.2f}          {element:>2s}"
-        )
-        serial += 1
-    lines += ["TER", "END"]
-    return "\n".join(lines) + "\n"
+    """PDB records of ``[L, 4, 3]`` N / CA / C / O with pLDDT (0..1 scaled to 0..100) as the B-factor; ``|`` splits chains.
+
+    Written by :func:`foldjet.structure.pdb_bytes`, the repository's own writer (no model-private record formatting);
+    see ``docs/guides/DESIGN.md`` for how its records differ from the ones this model wrote before (no ``TER``).
+    """
+    from foldjet.structure import pdb_bytes  # noqa: PLC0415
+
+    return pdb_bytes(atom_table(backbone, sequence, plddt, chain_ids=chain_ids)).decode()
 
 
 def cif_text(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, *, name: str = "esm3", chain_ids: list[str] | None = None) -> str:
-    """The same atoms as mmCIF text (``atom_site`` only, B-factor = pLDDT x 100, ``label_*`` = ``auth_*``)."""
-    head = [
-        f"data_{name}", "#", f"_entry.id {name}", "#", "loop_",
-        "_atom_site.group_PDB", "_atom_site.id", "_atom_site.type_symbol", "_atom_site.label_atom_id", "_atom_site.label_alt_id",
-        "_atom_site.label_comp_id", "_atom_site.label_asym_id", "_atom_site.label_entity_id", "_atom_site.label_seq_id",
-        "_atom_site.pdbx_PDB_ins_code", "_atom_site.Cartn_x", "_atom_site.Cartn_y", "_atom_site.Cartn_z",
-        "_atom_site.occupancy", "_atom_site.B_iso_or_equiv", "_atom_site.auth_seq_id", "_atom_site.auth_comp_id",
-        "_atom_site.auth_asym_id", "_atom_site.auth_atom_id", "_atom_site.pdbx_PDB_model_num",
-    ]  # fmt: skip
-    entities: dict[str, int] = {}
-    lines = []
-    for serial, (chain, number, residue, atom, element, xyz, bfactor) in enumerate(_atoms_of(backbone, sequence, plddt, chain_ids), start=1):
-        entity = entities.setdefault(chain, len(entities) + 1)
-        lines.append(
-            f"ATOM {serial} {element} {atom} . {residue} {chain} {entity} {number} ? {xyz[0]:.3f} {xyz[1]:.3f} {xyz[2]:.3f} 1.00 {bfactor:.2f} "
-            f"{number} {residue} {chain} {atom} 1"
-        )
-    return "\n".join([*head, *lines, "#", ""])
+    """The same atoms as mmCIF text, written by :func:`foldjet.structure.cif_bytes` (B-factor = pLDDT x 100)."""
+    from foldjet.structure import cif_bytes  # noqa: PLC0415
+
+    return cif_bytes(atom_table(backbone, sequence, plddt, chain_ids=chain_ids), block=name).decode()
