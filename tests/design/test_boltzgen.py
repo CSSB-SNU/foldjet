@@ -373,6 +373,31 @@ def test_the_warm_up_imports_what_the_first_step_imports():
     assert "wave" in sys.modules  # the missing one did not stop the rest
 
 
+def test_the_triton_cache_lookup_stats_before_it_makes(monkeypatch, tmp_path):
+    """An existing kernel directory is not ``mkdir``-ed again; a missing one is made; Triton's manager comes back."""
+    import os
+
+    knobs = pytest.importorskip("triton").knobs
+    from triton.runtime import cache as triton_cache
+
+    monkeypatch.delenv("TRITON_CACHE_MANAGER", raising=False)
+    monkeypatch.setattr(knobs.cache, "dir", str(tmp_path))
+    (tmp_path / "kept").mkdir()
+    made = []
+    real = os.makedirs
+    monkeypatch.setattr(os, "makedirs", lambda path, *a, **k: (made.append(path), real(path, *a, **k))[1])
+    before = knobs.cache.manager_class
+    with boltzgen.stat_first_triton_cache():
+        manager = knobs.cache.manager_class("kept")  # get_cache_manager's own call, its key already encoded
+        assert made == []
+        assert manager.cache_dir == str(tmp_path / "kept")
+        assert manager.lock_path == str(tmp_path / "kept" / "lock")
+        assert issubclass(knobs.cache.manager_class, triton_cache.FileCacheManager)
+        knobs.cache.manager_class("fresh")
+        assert made == [str(tmp_path / "fresh")]
+    assert knobs.cache.manager_class is before
+
+
 def test_the_artifacts_are_asked_of_the_cache_before_the_hub(monkeypatch):
     """A checkpoint the cache already holds is not an ETag request over the network."""
     hub = pytest.importorskip("huggingface_hub")

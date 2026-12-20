@@ -2195,6 +2195,52 @@ WARM_IMPORTS = (
 
 
 @contextlib.contextmanager
+def stat_first_triton_cache() -> Iterator[None]:
+    """Triton's file cache, with a lookup that does not ``mkdir`` a directory that exists.
+
+    Every Triton kernel a process launches for the first time (a new kernel, or a new specialisation of one) makes a
+    ``FileCacheManager`` for its key, whose constructor is ``os.makedirs(<cache dir>/<key>, exist_ok=True)``: a ``mkdir`` system
+    call that fails with ``EEXIST`` on a warm cache, and takes the cache directory's inode lock exclusively while it does. With
+    a few hundred thousand entries in that directory and every lane taking the same lock at the same moment, it was 10-60 ms a
+    kernel (``mkdir`` timed on the directory; stack samples: both lanes inside ``cache.py`` ``__init__`` for 2 s with the card
+    idle, at the first forward of the first refold). A ``stat`` of the directory first is a shared lookup; a missing directory
+    is still made, by Triton's own code. The files read and written, and therefore every kernel, are the same.
+    ``FOLDJET_OFF=tritonstat``, or a ``TRITON_CACHE_MANAGER`` of the user's own, leaves Triton's.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    try:
+        from triton import knobs  # noqa: PLC0415
+        from triton.runtime import cache as triton_cache  # noqa: PLC0415
+    except ImportError:
+        yield
+        return
+    if switched_off("tritonstat") or os.environ.get("TRITON_CACHE_MANAGER") or knobs.cache.manager_class not in (None, triton_cache.FileCacheManager):
+        yield
+        return
+
+    class StatFirst(triton_cache.FileCacheManager):
+        def __init__(self, key: str, override: bool = False, dump: bool = False) -> None:  # noqa: FBT001, FBT002
+            base = knobs.cache.dir
+            if override or dump or not base or not os.path.isdir(os.path.join(base, key)):  # noqa: PTH112, PTH118 -- Triton's own str paths
+                super().__init__(key, override=override, dump=dump)
+                return
+            self.key = key
+            self.cache_dir = os.path.join(base, key)  # noqa: PTH118
+            self.lock_path = os.path.join(self.cache_dir, "lock")  # noqa: PTH118
+
+    previous = knobs.cache.manager_class
+    knobs.cache.manager_class = StatFirst
+    try:
+        yield
+    finally:
+        if previous is None:
+            del knobs.cache.manager_class  # back to the environment's (unset)
+        else:
+            knobs.cache.manager_class = previous
+
+
+@contextlib.contextmanager
 def warmed_imports(modules: Sequence[str] = WARM_IMPORTS) -> Iterator[None]:
     """Import what the first step imports, while upstream is still building its model.
 
@@ -4044,6 +4090,7 @@ def connected_models(
     _RUN.clear()
     with (
         cached_artifacts(),
+        stat_first_triton_cache(),
         _fast_infer_io(),
         warmed_imports(),
         chosen_workers(workers),
