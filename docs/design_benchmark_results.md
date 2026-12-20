@@ -5,6 +5,9 @@
 > Every number below comes from a log listed in the footer; a cell without a measurement says `not measured` and why.
 > The earlier version of this file carried numbers without logs (commits 518f6fd, c385840, b6a8ecb, 5199ae6, dd2601c, e7f2a12);
 > they are gone.
+> The ProteinMPNN and LigandMPNN rows were measured on 2026-12-21 on an RTX 5090 (`cssb-rtx`) and an RTX A5000 (`cssb` gpu02),
+> branch `w-mpnnu` on `int-newmodels` with engine `e-mpnnu`; those two families do not run on the H100 (see the section at the
+> end of this file).
 
 ## Unified table (inference and training)
 
@@ -38,8 +41,12 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **ESM3-open** | Infer (structure from sequence) | same chain's sequence, N=32, 20 steps, batch 16, + structure decoder | 6.16 s (6.06-6.50), n=5 | 2.45 s (2.43-2.61), n=5 | **2.51x** | 99.9 % (1.6 s) (99.8-100.0) | 21.0 % (18.2-22.3) | whole-command wall 11.5 s vs 13.8 s (1.20x) |
 | **ESM3-open** | Infer (structure from sequence) | same, batch 1 | 21.35 s (21.13-22.33), n=5 | 5.02 s (5.01-5.03), n=5 | **4.25x** | 99.2 % (4.4 s) (99.2-99.4) | 34.8 % (34.5-35.1) | whole-command wall 13.8 s vs 28.6 s (2.1x) |
 | **ESM3-open** | Train | | not measured | not measured | not measured | not measured | not measured | no training code in the open release; none written |
-| **ProteinMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | MPNN runs on RTX 5090 / A5000 only; no such run in this pass, old numbers had no log |
-| **LigandMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | same |
+| **ProteinMPNN** | Sample | 2GFB (3464 residues), 32 sequences, batch 8, T = 0.1, `v_48_020.pt`, **RTX 5090** | 15.80 s (15.77-15.81), n=5 | 4.29 s (4.28-4.30), n=5 | **3.68x** | 98.2 % (2.5 s) (96.2-98.6) | 58.7 % (57.7-66.5) | upstream `protein_mpnn_run.py`, same structure / count / batch / temperature; upstream util: steady 63.3 % (9.9 s) / whole 50.2 %. nsys kernel union of the FoldJet arm: 97.3 % busy in the window, of which 1.0 % is the 11 gaps of 1-5 ms at the four batch boundaries and 1.5 % the 13.8 k sub-5 us gaps between the per-residue graph replays (one replay per decoded position). Second configuration: 4GYT (354 residues), 64 sequences, batch 16 — 2.87 s vs 1.87 s (**1.53x**), too short for a busy window |
+| **ProteinMPNN** | Score | 2GFB, own sequence, 500 random decoding orders, **RTX 5090** | 21.66 s (21.63-21.67), n=5 | 1.78 s (1.78-1.79), n=5 | **12.2x** | 100.0 % (0.5 s) | 22.2 % (8.4-27.8) | upstream `protein_mpnn_run.py --score_only 1 --num_seq_per_target 500`; upstream util: steady 100.0 % (18.7 s) / whole 86.8 %. The FoldJet arm's GPU phase is 0.32 s of kernels, so the command is import- and weight-load-bound; this row is after the capture fix below (before it: 1.84 s, 9185 launches, 45 % kernel-union busy, no busy window at all). Second configuration: 4GYT, 200 orders — 2.15 s vs 1.58 s |
+| **ProteinMPNN** | Train | 10k-token batches of the unit-DB cache (`design mpnn-train`, bf16, forward+backward in one CUDA graph per padded shape, fused Adam outside it), **A5000**, 600 steps x 5 runs | 353.7 ms/step (352.7-354.8), n=5 — the released `training/model_utils.py` as shipped (fp16 autocast, its own checkpointing, Adam), same shape 640x15 | 71.4 ms/step (71.3-71.5), n=5 at the same shape; the command's own log: 71.5 ms/step (70.3-72.7) over the run | **4.95x** per step | 85.5 % (72.9 s) (72.8-86.7) whole window; **98.7 % (96.3-98.7) over its second half** | 47.9 % (46.6-52.3) | the released training script's data pipeline (`pdb_2021aug02`) is not on this cluster, so the speedup is the step at matched shapes, not its command. The window's first half holds the 59 CUDA-graph captures of a 600-step run (one per padded shape, each with a `torch.compile` of the new shape); they amortise, which is what the second-half number shows. Loader wait 1.2-1.5 % of the step time. L = 256, B = 39: released 359.9 vs FoldJet 74.5 ms (**4.83x**). On the 5090 the same shape is 148.3 vs 17.3 ms (**8.6x**), but that card has no training cache, so only the step was measured there |
+| **LigandMPNN** | Sample | 2GFB with its ligand, 32 sequences, batch 8, T = 0.1, `ligandmpnn_v_32_010_25.pt`, **RTX 5090** | 17.82 s (17.78-17.93), n=5 | 4.40 s (4.34-4.41), n=5 | **4.05x** | 98.4 % (2.5 s) (96.0-100.0) | 57.7 % (56.1-61.2) | upstream `run.py --model_type ligand_mpnn`, 4 batches of 8; upstream util: steady 91.0 % (0.5 s) / whole 28.4 %. nsys kernel union of the FoldJet arm: 97.2 % busy (same two causes as ProteinMPNN Sample). Second configuration: 4GYT, 64 sequences, batch 16 — 3.52 s vs 1.93 s (**1.82x**) |
+| **LigandMPNN** | Score | 2GFB with its ligand, own sequence, 500 random decoding orders, **RTX 5090** | 40.50 s (39.98-41.64), n=5 | 1.86 s (1.78-1.86), n=5 | **21.8x** | not measured: the GPU phase is 0.26 s of kernels, under the busy-run rule (5 samples of 100 ms) | 15.5 % (0.3-22.2) | upstream `score.py --autoregressive_score 1 --number_of_batches 500`; upstream util: steady 100.0 % (32.0 s) / whole 78.8 %. Second configuration: 4GYT, 200 orders — 3.01 s vs 1.73 s |
+| **LigandMPNN** | Train | 10k-token batches of the ligand cache (`design mpnn-train --model ligand`), **A5000**, 300 steps x 4 runs | not measured at 10k tokens: the released module's training step needs 40.1 GiB (A5000 24 GB, 5090 32 GB both out of memory). At the batches it does fit: 134.1 ms/step (134.0-134.3) at 2048 tokens and 168.9 ms (168.7-169.1) at 2560, n=5 | 240.0 ms/step (239.6-240.2), n=5 at 10k tokens (peak 7.9 GiB); the command's own log 250 ms/step; 48.9 ms (48.7-48.9) at 2048 tokens, 61.6 ms at 2560 | **2.74x** at 2048 and at 2560 tokens (the only batches both sides fit) | 88.7 % (145.3 s) (88.0-89.5) whole window; **97.5 % (97.4-97.6) over its second half** | 45.5 % (44.3-46.6) | n=2 warm runs (a run is 4.7 min and the job's 25 min hold four); the released arm is LigandMPNN's own teacher-forced `score` (the release ships no training script), fp16 autocast + Adam. Loader wait 0.9-1.1 %. The captures are the same story as ProteinMPNN Train |
 
 ## Method and caveats
 
@@ -50,6 +57,9 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 * Several FoldJet commands are short (PXDesign 7.9 s), so "steady" is a window of a few seconds and "whole" is dominated by
   start-up; both are given because both were asked for.
 * Not comparable columns of the old table (`L = 256 / 384 / 512`) are gone: the configs above are single targets.
+* The MPNN rows are not on the H100: ProteinMPNN and LigandMPNN run on the RTX 5090 and the A5000 only, so Sample and Score are
+  the 5090 (`cssb-rtx`, which has both released upstreams and no queue) and Train is the A5000 (the training caches are there).
+  Their kernels are Triton on every card, by design, so "Triton connected" is the expected backend of these rows.
 
 ## Defects found while measuring
 
@@ -501,3 +511,91 @@ Steady util >= 98 % holds in 6 of 7 rows; bf16 at N = 256 (0.35 s per call) is 9
 launches, the encoder's launches) is a visible share of a 0.35 s call. Peak GPU memory 0.8-2.9 GB. Whole util is low because the command is
 7-20 s, mostly imports, the 1.7 GB checkpoint load and capture. Not measured: A100, 5090, B200; a fused / custom-kernel decoder (the step is
 ~400 small kernels, launch-bound inside the graph); multi-backbone batches; the encoder inside a graph.
+
+## ProteinMPNN / LigandMPNN (2026-12-21, RTX 5090 `cssb-rtx` and RTX A5000 `cssb` gpu02, branch `w-mpnnu` on `int-newmodels`, engine `e-mpnnu`)
+
+The rows of the unified table above. These two families run on the 5090 and the A5000 only, and their kernels are Triton on
+both cards; the H100 tables of `kernels/mpnn_*` are untouched.
+
+### Configurations and the upstream arms
+
+Inputs are the LigandMPNN release's own: `4GYT.pdb` (354 residues, with a ligand) and `2GFB.pdb` (3464 residues, with a ligand).
+Weights are the released `v_48_020.pt` (ProteinMPNN) and `ligandmpnn_v_32_010_25.pt` (LigandMPNN).
+
+| Row | FoldJet command | Upstream command |
+|---|---|---|
+| Sample | `design sample STRUCT --checkpoint W --num 32 --batch 8 --temperature 0.1` | ProteinMPNN `protein_mpnn_run.py --num_seq_per_target 32 --batch_size 8 --sampling_temp 0.1`; LigandMPNN `run.py --model_type ligand_mpnn --batch_size 8 --number_of_batches 4 --temperature 0.1` |
+| Score | `design score STRUCT --checkpoint W --orders 500` | ProteinMPNN `protein_mpnn_run.py --score_only 1 --num_seq_per_target 500`; LigandMPNN `score.py --autoregressive_score 1 --batch_size 1 --number_of_batches 500` |
+| Train | `design mpnn-train CACHE OUT --model protein|ligand --max-steps N --log-every 25` | no released training command runs here (ProteinMPNN's `training/training.py` wants the `pdb_2021aug02` dataset, LigandMPNN ships no training script), so the comparison is one training step at matched shapes: `tools`-side `step10k.py` runs the released module's own forward + backward + Adam (fp16 autocast, upstream's gradient checkpointing) against the engine's bf16 graphed step |
+
+Both arms of every row run in one session on one card, 7 runs each (cold and 2nd dropped, n=5) except where the row says
+otherwise; `nvidia-smi --query-gpu=utilization.gpu` is sampled every 100 ms for the whole session and each run's window is cut
+out by its own start and end (`tools/design_measure/window.py` rule: a busy run is >= 5 consecutive samples >= 90 %, nothing
+trimmed inside).
+
+### Accuracy against a float64 reference (not bit identity)
+
+Per-residue log-probabilities of the engine's modules with the released weights, L = 640, B = 2, against the same modules'
+pytorch backend in float64 on the same inputs. `rms/ref` is the rms error over the rms of the reference (3.55 protein, 3.95
+ligand).
+
+| Card | Model | Arm | rms | max | rms/ref |
+|---|---|---|---:|---:|---:|
+| RTX 5090 | ProteinMPNN | pytorch fp32 | 1.11e-03 | 4.61e-02 | 3.14e-04 |
+| RTX 5090 | ProteinMPNN | pytorch bf16 | 8.61e-03 | 1.41e-01 | 2.43e-03 |
+| RTX 5090 | ProteinMPNN | **triton bf16 (shipped)** | **8.49e-03** | **1.44e-01** | **2.40e-03** |
+| RTX 5090 | LigandMPNN | pytorch fp32 | 8.74e-04 | 5.18e-02 | 2.21e-04 |
+| RTX 5090 | LigandMPNN | pytorch bf16 | 1.23e-02 | 2.68e-01 | 3.12e-03 |
+| RTX 5090 | LigandMPNN | **triton bf16 (shipped)** | **1.16e-02** | **1.22e-01** | **2.92e-03** |
+| A5000 | ProteinMPNN | pytorch bf16 | 9.57e-03 | 1.58e-01 | 2.70e-03 |
+| A5000 | ProteinMPNN | **triton bf16** | **8.41e-03** | **1.79e-01** | **2.37e-03** |
+| A5000 | LigandMPNN | pytorch bf16 | 1.44e-02 | 1.87e-01 | 3.64e-03 |
+| A5000 | LigandMPNN | **triton bf16** | **1.17e-02** | **1.13e-01** | **2.95e-03** |
+
+The Triton path is closer to float64 than the same model's pytorch bf16 path on both cards and both models. Against the
+released implementation itself: upstream's own `--score_only` over 200 orders of 4GYT reports mean 1.6753, `design score
+--orders 200` 1.6744.
+
+### What was fixed in this pass
+
+* `design score`: the decoding orders replayed one eager model call each (about twenty launches per pass), so the command's GPU
+  phase was mostly gaps -- 2GFB with 500 orders ran 9185 launches and 0.32 s of kernels inside a 0.70 s span (45 % busy,
+  nsys kernel union) and never reached a busy 100 ms run at all. The pass is now captured once and replayed per order
+  (`GRAPH_FROM_ORDERS = 16`, below which the capture costs more than it saves): 1242 launches, 0.575 s span, 55 % busy, and the
+  protein row's steady window appears (100 %, 0.5 s). Warm, per command on the 5090: 3.8x at 500 orders on a 354-residue
+  backbone (372 -> 97 ms), 1.14x on 2GFB (384 -> 336 ms: that one is kernel-bound). The log-probabilities are bit-identical to
+  the eager loop (max difference 0.0e+00 at 4, 10, 50, 200 and 500 orders, both models).
+* A5000 launch-config tables: every `design sample` / `design score` run on that card warned that a dozen ops fell back to their
+  decorator default (`mpnn_output`, `mpnn_transition`, `mpnn_decoder_preact`, `mpnn_node_message`, the three ligand families).
+  The pretuner, run on the card over both modules at the lengths of these configurations, added 46 keys and re-measured 327
+  (engine commit "MPNN launch-config tables of the A5000"). One miss is left: `mpnn_output_fwd_triton` float32 at the 384 bucket
+  with `LOG_PROB=1` -- a kernel of a few microseconds, which the pretuner's measurement cases do not reach. The 5090 tables had
+  no miss in any of the four paths.
+
+### Where the remaining idle is
+
+* Sample (both models, 5090): 97.2-97.3 % kernel-union busy inside the window. 1.0 % of it is 11-12 gaps of 1-5 ms, one pair per
+  sampling batch (the per-batch restart and the host copy of the finished batch's probabilities); 1.5 % is 13.8 k gaps under
+  5 us between the per-position graph replays -- the decode is one replay per decoded residue, so that share is the launch of a
+  replay and cannot go away without decoding several positions per launch. Not fixed (the measured steady util is already >= 98 %).
+* Train (both models, A5000): the whole-window figure is 85.5 % (protein) / 88.7 % (ligand) because a 600-step run captures 59
+  CUDA graphs, one per padded shape, each with a `torch.compile` of that shape; over the second half of the window, when the
+  shapes are mostly captured, the same runs are at 98.7 % / 97.5 %. A paper run is 150k steps, where the captures are noise.
+  The loader is not the cause (wait 0.9-1.5 % of the step).
+* Score: the FoldJet arm's whole GPU phase is 0.26-0.32 s, shorter than the busy-run rule's 0.5 s, so the LigandMPNN row has no
+  steady figure at all; what is left there is import and weight load, not GPU idle.
+
+### Logs
+
+| Row | Host | Logs |
+|---|---|---|
+| Sample (both models), Score at 200 orders | `cssb-rtx` | `~/mwe/design/mpnnu/logs/{psample,pscore,lsample,lscore}.{times,smi.csv}`, per-run `out_*.log` |
+| Score at 500 orders, before and after the capture | `cssb-rtx` | `~/mwe/design/mpnnu/logs/score500{,g}.{times,smi.csv}` |
+| nsys kernel-union analysis, GPU phases, accuracy, 5090 training step | `cssb-rtx` | `~/mwe/design/mpnnu/logs/{nsys,post5090,verify,verify2}.log`, reports `~/mwe/design/mpnnu/nsys/` |
+| Train rows (command) | `cssb` | `~/mpnn_train/mpnnu/logs/{trprot3,trlig}.{times,smi.csv}`, trainer logs `~/mpnn_train/mpnnu/work/out/tr_*/log.jsonl`, summaries `sum_19225{25,30,48}.log` |
+| Training step at matched shapes | `cssb` | `~/mpnn_train/mpnnu/logs/stepfull_1922516.log` (protein), `stepsmall_1922524.log` (ligand, batches that fit), `stepfull_1922517.log` (the 10k-token out-of-memory) |
+| Table coverage, before and after the pretune | `cssb` | `~/mpnn_train/mpnnu/logs/tables_1922403.log`, `misses_1922497.log`, pretune `pretune_1922412.log`, merge `merge_1922458.log` |
+
+Harness: `~/mwe/design/mpnnu/work/bench/` on the 5090 box and `~/mpnn_train/mpnnu/work/bench/` on cssb (`lib.sh`, `row_*.sh`,
+`summarise.py`, `step10k.py`, `acc_mpnn.py`, `gpuphase.py`, the `*.sbatch` jobs), with `tools/design_measure/window.py` and
+`util.py` copied in beside them.
