@@ -455,6 +455,44 @@ Correctness (`jobs 94561 / 94575 / 94579`, `accequiv_micro.py`, 3 micro-batches,
 7e-7 (the eager-vs-eager noise floor is 6e-9 / 7.7e-7), 1031 gradients in both arms (0 missing, 0 extra), 0 non-finite, after an in-place weight update the graph still matches eager (7.7e-9). `nanhunt_micro.py`
 (`94645`): 8 runs x 80 micro-batches, 0 micro-batches with a non-finite gradient, 0 `Grad is None`. 30-step loss means (480 micro-batches): new 0.3848 / 0.3854 / 0.3855, per-stack 0.3852 / 0.3853.
 
+### BoltzGen training: the prewarm and the start-up, cut (2026-12-21, H100 node01, `w-bgt`; logs `$HOME/fj-w-bgt4-logs/`)
+
+Same benchmark as the table above (`bgtrain/run_train.py`, small config, accumulate 16, 30 steps = 480 micro-batches, 3 workers, CUDA graph, TF32);
+7 runs per arm, drop cold + 2nd, median of 5 (range); `ab_96683` (this tree) and `ab_96684` (`design` 2be1d59) at the same time on node01;
+steady = `tools/design_measure/window.py` (first to last busy run), whole = process start to end, nvidia-smi 100 ms.
+
+| Arm | wall | steady window | whole | ms/mb (run medians) | prewarm | peak |
+|---|---|---|---|---|---|---|
+| `design` 2be1d59 | 118.6 s (117.9-119.2) | 99.72 % (86.1-99.99) | 65.3 % (65.1-65.9) | 143.4-144.5 | 29.0-30.5 s, two passes | 22.2-23.3 GiB |
+| this tree | **105.9 s** (104.9-106.4) | **99.56 %** (99.42-99.91) | **69.4 %** (68.3-70.0) | 143.4-145.2 | **19.7-20.9 s**, one pass | 22.2-22.3 GiB |
+
+Where the time of a warm `design` run went (timeline `tl_96544`, 117.7 s): 0.2 s imports of the runner, **11.3 s** task / model construction (5 s of it
+`scipy.stats.truncnorm.rvs` of upstream's weight init, about 5 s imports through Lightning / torchmetrics / transformers), 0.9 s loader start, 2.6 s first
+(eager, lazy initialisation) micro-batch, 1.9 s seven more eager micro-batches (the loss connection's host checks), **29.1 s prewarm** (48 graphs: probe
+13.1 s, capture recording 13.3 s, capture end + instantiation 2.5 s), 66.7 s steady, 4.2 s teardown / exit. The prewarm ran as two passes (one per
+`fake_atom_mask` dtype, int64 / float64: upstream's featuriser gives float64 when a token's atom list is empty); when the second dtype's first batch
+came after some replays, the second pass landed inside the steady window (86 % in 1 of 5 `design` runs here, 2 of 3 in `pr_96577`).
+
+Changes (all numerics-neutral, below):
+* one pass: both mask dtypes are captured at the first batch (cast 0/1 masks); the second dtype's probe draws are undone and made at its first batch;
+* one side stream for every probe (a new stream per probe could not reuse a cached block) and captures that keep the allocator cache
+  (`capture_graph(release_cache=False)`; `torch.cuda.graph` empties it at every entry, so every probe allocated its activations anew); one `empty_cache` after the prewarm;
+* the probe's backward only for the first draw of each batch shape (the other draws run the same backward kernels); its forward still for every key;
+* Python's cyclic GC held off during the prewarm (no measurable change);
+* `truncnorm` quantiles of the weight init on a thread pool (same uniforms from the global `RandomState`, elementwise `_ppf`, values bit-identical,
+  `tests/design/test_boltzgen_truncnorm_init.py`), `transformers` stubbed while Lightning is imported (BoltzGen never calls it), Lightning / hydra /
+  scipy.stats imported side by side: construction 11.3 -> 7.4-8.2 s.
+
+Prewarm phases now (median run): forward probes 5.3 s, backward probes 1.3 s, recording 10.8 s, end 2.6 s. The recording (host time of one
+training step per graph) and the forward probes (their CUDA generator draws are the run's) are what is left; 29-34 of the 48 graphs are replayed in a
+30-step run (one atom bucket never occurs in the smoke data), but which ones is a property of the data, not of the configuration.
+
+Numerics: under a seeded harness (`numpy.random.default_rng` seeded through `seeded_default_rng`, otherwise the featuriser draws from OS entropy)
+runs are reproducible (`pr_96577`: 480 of 480 losses equal). This tree against that reference: 480 of 480 losses bit-equal in `eq_96652` r2,
+`eq_96664` S, `eq_96679`; the Philox offset after the prewarm is the old one (11008, plus 7104 made at the float64 dtype's first batch; old: 21360
+after the second pass). Some runs of both trees split at micro-batch 112 by 4e-11 (0.38494044309 / 0.38494044313, seen in old-state runs too):
+run-to-run nondeterminism of the step, not the prewarm.
+
 ### BoltzGen Infer: pre-warmed stage workers, tried and not kept (2026-12-19, H100, `1g13prot`, N=8 = 10 designs, same-job alternating repeats, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi6-logs/`)
 
 Aim: hide the host stretches between the design sampler and the first folding kernel behind GPU work. Two changes were built on top of the 2-lane default and measured against it in the same job (`FOLDJET_OFF=lanewarm` / default arm), 3 repeats each:

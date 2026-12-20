@@ -166,3 +166,77 @@ def test_a_step_that_cannot_be_captured_runs_eagerly():
     assert runner.off  # said why
     assert runner.captures == 0
     assert float(runner(dict(batch), 0)) >= 0.0  # and the step still works eagerly
+
+
+class _Atoms(_Toy):
+    """A step over an atom axis with a 0/1 mask whose dtype follows the data (int64 or float64, as BoltzGen's ``fake_atom_mask``)."""
+
+    def training_step(self, batch, batch_idx):  # noqa: ANN001, ANN201, ARG002
+        x, pad = batch["x"], batch["atom_pad_mask"]
+        keep = torch.rand_like(x) > 0.25
+        h = self.net(torch.where(keep, x, torch.zeros_like(x)) + 0.1 * torch.randn_like(x))
+        weight = (1 - batch["fake_atom_mask"]) + batch["fake_atom_mask"] * 0.5  # float64 for a float64 mask, as upstream's loss
+        loss = ((h - batch["y"]).square().mean(-1) * weight * pad).sum() / pad.sum()
+        self.log("train/loss", loss)
+        return loss
+
+
+def _atom_batch(atoms: int, dtype: torch.dtype, seed: int):  # noqa: ANN202
+    g = torch.Generator(device="cuda")
+    g.manual_seed(seed)
+    return {
+        "x": torch.randn(1, atoms, 16, device="cuda", generator=g),
+        "y": torch.randn(1, atoms, 16, device="cuda", generator=g),
+        "atom_pad_mask": torch.ones(1, atoms, device="cuda"),
+        "fake_atom_mask": (torch.rand(1, atoms, device="cuda", generator=g) > 0.5).to(dtype),
+    }
+
+
+def _atoms_run(prewarm_dtypes):  # noqa: ANN001, ANN202
+    import contextlib
+
+    from foldjet.utils.seed import cuda_rng_offset
+
+    model = _Atoms()
+    runner = micrograph.MicroBatchGraph(
+        model,
+        t.OwnedGrads(),
+        draws=lambda _m: (0, 0),
+        prewarm_atoms=(32, 64),
+        draw_space=lambda _m: [(0, 0)],
+        force_draws=lambda _m, _d: contextlib.nullcontext(),
+        prewarm_dtypes=prewarm_dtypes,
+    )
+    torch.manual_seed(5)
+    losses = []
+    order = [torch.int64] * 4 + [torch.float64, torch.int64, torch.float64, torch.float64, torch.int64]
+    for i, dtype in enumerate(order):
+        loss = runner(_atom_batch(32 if i % 2 else 64, dtype, i), 0)
+        loss.backward()
+        losses.append(float(loss))
+    return losses, cuda_rng_offset(), runner
+
+
+def test_prewarming_every_dtype_at_once_keeps_the_random_stream():
+    """All dtype signatures captured at the first prewarm (another signature's probes undone, made again at its first batch) give the run the
+    random stream, and so the losses, of a prewarm per signature at that signature's first batch."""
+    at_once, offset_at_once, runner = _atoms_run({"fake_atom_mask": (torch.int64, torch.float64)})
+    each, offset_each, _ = _atoms_run(None)
+    assert not runner.off
+    assert runner.captures == 4  # 2 atom buckets x 2 mask dtypes, all at the first prewarm
+    assert not runner.pending_draws  # the float64 signature's draws were made at its first batch
+    assert at_once == each
+    assert offset_at_once == offset_each
+
+
+def test_advance_cuda_offset_is_the_state_after_the_draws():
+    from foldjet.utils.seed import advance_cuda_offset, cuda_rng_offset
+
+    torch.cuda.manual_seed(11)
+    start = cuda_rng_offset()
+    torch.rand(12345, device="cuda")
+    after = cuda_rng_offset()
+    drawn = torch.rand(77, device="cuda")
+    torch.cuda.manual_seed(11)
+    advance_cuda_offset(after - start)
+    assert torch.equal(torch.rand(77, device="cuda"), drawn)

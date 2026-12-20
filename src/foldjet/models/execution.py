@@ -76,6 +76,7 @@ def capture_graph(
     stream: torch.cuda.Stream | None = None,
     capture_error_mode: str = "thread_local",
     generator: torch.Generator | None = None,
+    release_cache: bool = True,
 ):
     """The one way FoldJet captures a CUDA graph: ``with capture_graph(pool=..., stream=...) as graph: out = fn(...)``.
 
@@ -90,16 +91,30 @@ def capture_graph(
     * DataLoader ``pin_memory`` must be off while a graph is captured in the same process (``cudaHostAlloc`` during a capture fails it): the
       BoltzGen training loader defaults to it.
 
-    ``generator`` registers a custom CUDA generator's state with the graph before the capture. Yields the graph (a new one unless given)."""
+    ``generator`` registers a custom CUDA generator's state with the graph before the capture. Yields the graph (a new one unless given).
+
+    ``release_cache=False`` skips the entry's ``torch.cuda.empty_cache`` (and the pinned host cache's): a caller that captures many graphs in a row
+    with eager work between them (a probe of each shape) keeps its cached blocks instead of handing gigabytes back to the driver and allocating
+    them again at every capture; it releases the cache itself, once, when the captures are done."""
     if graph is None:
         graph = torch.cuda.CUDAGraph()
     if generator is not None:
         graph.register_generator_state(generator)
+    entry = torch.cuda.graph if release_cache else _GraphKeepingCache
     with (
         own_cublas_workspace(),
-        torch.cuda.graph(graph, pool=pool, stream=stream, capture_error_mode=capture_error_mode),
+        entry(graph, pool=pool, stream=stream, capture_error_mode=capture_error_mode),
     ):
         yield graph
+
+
+class _GraphKeepingCache(torch.cuda.graph):
+    """``torch.cuda.graph`` whose entry keeps the allocator caches (the rest of the entry, and the exit, are torch's)."""
+
+    def __enter__(self) -> None:
+        torch.cuda.synchronize()
+        self.stream_ctx.__enter__()
+        self.cuda_graph.capture_begin(*self.pool, capture_error_mode=self.capture_error_mode)
 
 
 def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any) -> Any:

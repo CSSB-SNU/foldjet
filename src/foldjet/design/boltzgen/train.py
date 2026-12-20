@@ -898,6 +898,71 @@ def instantiate(cfg: Any) -> Any:  # noqa: ANN401
         annotations["filters"] = old
 
 
+#: Elements of one ``truncnorm`` quantile chunk (a thread's share of a weight's initial values).
+TRUNCNORM_CHUNK = 1 << 16
+
+
+class _ThreadedTruncnorm:
+    """``scipy.stats.truncnorm`` whose ``rvs`` computes the quantiles of its uniforms on several threads (same draws, same values).
+
+    Upstream initialises every linear weight with ``truncnorm.rvs(a=-2, b=2, loc=0, scale=std, size=n)``: ``n`` uniforms from the global
+    ``RandomState``, then ``truncnorm._ppf`` (``logsumexp``, ``ndtri_exp``) of each, which is 5 s of single-threaded host time for the 137 M
+    parameters of the small model. Here the uniforms are drawn exactly as ``rv_continuous.rvs`` draws them (one ``uniform(size=n)`` call on
+    the distribution's random state) and ``_ppf`` runs on chunks of them in a thread pool: ``_ppf`` is elementwise and the NumPy / SciPy
+    ufuncs release the GIL, so every value is the one the serial call gives (``tests/design/test_boltzgen_truncnorm_init.py``). Any other
+    call (a ``random_state`` argument, array shape parameters, a small size) is the real ``rvs``."""
+
+    def __init__(self, real: Any, workers: int, pool: Any = None) -> None:  # noqa: ANN401
+        self._real, self._workers, self._pool = real, workers, pool
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._real, name)
+
+    def rvs(self, *args: Any, **kwds: Any) -> Any:  # noqa: ANN401
+        import concurrent.futures  # noqa: PLC0415
+
+        import numpy as np  # noqa: PLC0415
+
+        real = self._real
+        size = kwds.get("size")
+        if args or "random_state" in kwds or not isinstance(size, int) or size < 2 * TRUNCNORM_CHUNK or self._workers < 2:  # noqa: PLR2004
+            return real.rvs(*args, **kwds)
+        shape_args, loc, scale, size = real._parse_args_rvs(**kwds)  # noqa: SLF001
+        if any(np.ndim(x) for x in (*shape_args, loc, scale)) or not np.all(real._argcheck(*shape_args)) or scale < 0 or scale == 0:  # noqa: SLF001
+            return real.rvs(*args, **kwds)
+        uniform = real._random_state.uniform(size=size)  # noqa: SLF001 - rv_continuous._rvs: the only draw of the call
+        flat = uniform.reshape(-1)
+        out = np.empty_like(flat)
+
+        def quantiles(lo: int) -> None:
+            out[lo : lo + TRUNCNORM_CHUNK] = real._ppf(flat[lo : lo + TRUNCNORM_CHUNK], *shape_args)  # noqa: SLF001
+
+        if self._pool is not None:
+            list(self._pool.map(quantiles, range(0, flat.size, TRUNCNORM_CHUNK)))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(self._workers) as pool:
+                list(pool.map(quantiles, range(0, flat.size, TRUNCNORM_CHUNK)))
+        return out.reshape(uniform.shape) * scale + loc
+
+
+@contextlib.contextmanager
+def _threaded_trunc_normal_init() -> Iterator[None]:
+    """Upstream's ``trunc_normal_init_`` draws through :class:`_ThreadedTruncnorm` for the duration (model construction)."""
+    import concurrent.futures  # noqa: PLC0415
+    import os  # noqa: PLC0415
+
+    from boltzgen.model.layers import initialize
+
+    real = initialize.truncnorm
+    workers = min(8, len(os.sched_getaffinity(0)))
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        initialize.truncnorm = _ThreadedTruncnorm(real, workers, pool)
+        try:
+            yield
+        finally:
+            initialize.truncnorm = real
+
+
 @contextlib.contextmanager
 def _fast_boltz_norms() -> Iterator[None]:
     """Replace ``Boltz.gradient_norm`` and ``parameter_norm`` with fused ``_foreach_norm``."""
@@ -1206,13 +1271,24 @@ def train(  # noqa: PLR0913
             outer.enter_context(_non_expandable_allocator())
         _seed.seed_everything(seed, deterministic=False)
         state: dict[str, Any] = {}
-        timer = step_timer(skip=timer_skip)
-        callbacks = [timer]
-        if engine or graph:
-            callbacks.append(
-                _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state, fast=fast)
-            )
-        task = instantiate(cfg)
+        with contextlib.ExitStack() as lean:
+            if fast and _enabled("lean_imports"):
+                from foldjet.design import lean_imports  # noqa: PLC0415
+
+                # torchmetrics (imported with Lightning, by the first callback) binds names of ``transformers`` for its text metrics, which
+                # loads transformers' model registry; BoltzGen training never calls them (upstream BoltzGen does not import transformers)
+                lean.enter_context(lean_imports.stubbed({"transformers": "*"}))
+                # most of an import is stat / read on the file system (the GIL released): the independent heavy packages load side by side
+                lean_imports.import_ahead("pytorch_lightning", "hydra", "scipy.stats")
+            timer = step_timer(skip=timer_skip)
+            callbacks = [timer]
+            if engine or graph:
+                callbacks.append(
+                    _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state, fast=fast)
+                )
+            if fast and _enabled("threaded_init"):
+                lean.enter_context(_threaded_trunc_normal_init())  # the model is built here (hydra instantiates the task's ``model``)
+            task = instantiate(cfg)
         trainer = dict(task.trainer or {})
         trainer["callbacks"] = [*(trainer.get("callbacks") or []), *callbacks]
         task.trainer = trainer

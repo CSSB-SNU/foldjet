@@ -455,6 +455,27 @@ def restore_cuda_rng_state(
     torch.cuda.set_rng_state(state, device if device is not None else "cuda")
 
 
+def cuda_rng_offset(device: int | str | torch.device | None = None) -> int:
+    """The Philox offset of one CUDA device's default generator (how far its stream has been drawn), read without advancing it."""
+    import torch  # noqa: PLC0415
+
+    state = cuda_rng_state(device)
+    return int(state.view(torch.int64)[1])
+
+
+def advance_cuda_offset(increment: int, device: int | str | torch.device | None = None) -> None:
+    """Move one CUDA device's default generator ``increment`` further along its stream (the seed is kept): the state it would be in
+    after draws of that size, without making them. Captured graphs registered with the generator read the new offset at their next replay."""
+    import torch  # noqa: PLC0415
+
+    state = cuda_rng_state(device).clone()
+    if state.numel() != 16:  # noqa: PLR2004 - seed (8 bytes) and offset (8 bytes)
+        msg = f"unexpected CUDA generator state of {state.numel()} bytes"
+        raise RuntimeError(msg)
+    state.view(torch.int64)[1] += int(increment)
+    restore_cuda_rng_state(state, device)
+
+
 def fork_torch_rng(devices: Sequence[int] = ()) -> Any:
     """``torch.random.fork_rng(devices=...)``: the block's torch draws (CPU and the listed CUDA devices) are undone on exit."""
     import torch  # noqa: PLC0415
