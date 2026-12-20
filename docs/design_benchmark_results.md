@@ -28,6 +28,11 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **BindCraft** | Infer | PDL1 5o45 chain A, binder 100, N=2, seed 0 | not measured (no JAX BindCraft baseline run) | 50.8 s (49.4-51.4), n=5 | not measured | 99.3 % (39 s) (98.9-100.0) | 78.5 % (77.6-79.4) | |
 | **AlphaProtein Novo** | Infer | `foldjet design generate apnovo`, random-initialised parameters (no real weights), 1000 steps, K = 8, B = 1, L = 128 / 512 | upstream JAX warm per design (jit scan, bf16, as-shipped padding to L = 512 / K = 128): L = 128 3.565 s, L = 512 5.776 s (7 warm runs, spread < 0.1 %); first call (jit + run) 73-90 s | command wall 12.2 s (11.7-13.8) at L = 128 and 13.3 s (13.2-13.5) at L = 512, n=5 each; warm 3.301 s / 4.613 s per design (head-major attention operands) | **1.08x / 1.25x** warm per design (6-7x on the command incl. upstream's jit) | 100 % (3-5 s) | 24-29 % / 34-36 % | jobs 96139, 96154; util of the FoldJet arm (`window.py`); upstream util not measured (a private JAX env, timed for the run time only); parameters random: speed does not depend on values |
 | **AlphaProtein Novo** | Infer | same, batched designs: B = 8 / 16 at L = 128, B = 8 at L = 512 | same upstream rows | command wall 14.1 s (13.7-14.3) / 16.0 s (15.9-16.9) / 25.6 s (25.2-26.2), n=5 each; warm per design 0.660 / 0.472 / 2.119 s | **5.4x / 7.6x / 2.7x** warm per design | 100 % (5-17 s) | 38 / 45-49 / 66-68 % | jobs 96139, 96154; the padding of upstream is 512 whatever the design length, FoldJet pads to a multiple of 64 |
+| **ESM3-open** | Infer (sequence from structure) | 1utn chain A (223 res), N=32, 20 steps, release defaults, batch 16 | 6.01 s (5.92-6.03), n=5, `batch_generate` 16, in-process generate | 2.59 s (2.58-2.62), n=5, in-process incl. graph capture | **2.32x** | 99.8 % (2.2 s) (98.6-99.9) | 21.9 % (21.0-24.5) | whole-command wall 11.8 s vs 12.3 s (1.04x: ~6 s weight load + imports are in both); details in the ESM3 section |
+| **ESM3-open** | Infer (sequence from structure) | same, batch 1 (sequential `generate`) | 21.90 s (21.10-22.21), n=5 | 5.14 s (5.14-5.15), n=5 | **4.26x** | 99.3 % (5.0 s) (99.0-99.5) | 37.1 % (36.8-37.6) | whole-command wall 13.8 s vs 29.1 s (2.1x) |
+| **ESM3-open** | Infer (structure from sequence) | same chain's sequence, N=32, 20 steps, batch 16, + structure decoder | 6.16 s (6.06-6.50), n=5 | 2.45 s (2.43-2.61), n=5 | **2.51x** | 99.9 % (1.6 s) (99.8-100.0) | 21.0 % (18.2-22.3) | whole-command wall 11.5 s vs 13.8 s (1.20x) |
+| **ESM3-open** | Infer (structure from sequence) | same, batch 1 | 21.35 s (21.13-22.33), n=5 | 5.02 s (5.01-5.03), n=5 | **4.25x** | 99.2 % (4.4 s) (99.2-99.4) | 34.8 % (34.5-35.1) | whole-command wall 13.8 s vs 28.6 s (2.1x) |
+| **ESM3-open** | Train | | not measured | not measured | not measured | not measured | not measured | no training code in the open release; none written |
 | **ProteinMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | MPNN runs on RTX 5090 / A5000 only; no such run in this pass, old numbers had no log |
 | **LigandMPNN** | Sample / Score / Train | | not measured | not measured | not measured | not measured | not measured | same |
 
@@ -68,6 +73,81 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | FOLDJET_* env switches on H100 | `fjf2_i2_93461.log` | |
 
 Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`); job scripts `*.sbatch` next to the logs.
+
+## ESM3-open Infer (2026-12-20, H100 node02, branch `w-esm3`; logs `$HOME/esm3-work/logs/esm3_bench_{95783,95812,95836,95837}.log`, per-run logs `$HOME/esm3-work/bench_*`)
+
+Three arms per mode, 7 repeats each, cold and 2nd dropped, n=5 warm: upstream sequential `generate` (batch 1), upstream
+`batch_generate` (batch 16), FoldJet (batch 16 and batch 1, same designs/steps/release-default sampler). Every repeat is a new
+process. "In-process" is the time of the generate call itself (upstream `generate` print; FoldJet `esm3: ... in X s`, which
+includes its graph capture), "wall" is the whole command (process start to end, 6 s of it weight load in both). Steady util =
+`tools/design_measure/window.py` `wsteady` (window of >= 5 consecutive >= 90 % samples, its length in brackets); the upstream
+steady numbers are the older `util.py` 1 s-bin metric, because no window of 5 consecutive 90 % samples exists in its runs.
+
+| mode, N=32 | arm | in-process (s) | wall (s) | steady util (%) | whole util (%) |
+|---|---|---:|---:|---:|---:|
+| sequence from structure | upstream `generate` | 21.90 (21.10-22.21) | 29.1 (27.8-30.5) | 48.1 (46.8-49.5) | 33.5 (32.2-35.5) |
+| | upstream `batch_generate` 16 | 6.01 (5.92-6.03) | 12.3 (12.1-12.5) | 55.3 (53.8-57.0) | 25.7 (25.1-26.3) |
+| | FoldJet batch 1 | 5.14 (5.14-5.15) | 13.8 (13.8-13.9) | 99.3 (99.0-99.5), 5.0 s | 37.1 (36.8-37.6) |
+| | FoldJet batch 16 | 2.59 (2.58-2.62) | 11.8 (10.9-12.3) | 99.8 (98.6-99.9), 2.2 s | 21.9 (21.0-24.5) |
+| structure from sequence | upstream `generate` | 21.35 (21.13-22.33) | 28.6 (28.0-30.1) | 50.0 (0-50.5) | 33.0 (32.0-34.3) |
+| | upstream `batch_generate` 16 | 6.16 (6.06-6.50) | 13.8 (13.2-16.0) | 49.4 (45.5-52.9) | 22.0 (18.3-22.3) |
+| | FoldJet batch 1 | 5.02 (5.01-5.03) | 13.8 (13.8-13.9) | 99.2 (99.2-99.4), 4.4 s | 34.8 (34.5-35.1) |
+| | FoldJet batch 16 | 2.45 (2.43-2.61) | 11.5 (10.7-12.8) | 99.9 (99.8-100.0), 1.6 s | 21.0 (18.2-22.3) |
+
+Equal-batch speedups (in-process): 16 vs 16 **2.32x** (sequence) / **2.51x** (structure); 1 vs 1 **4.26x** / **4.25x**. Wall: the
+~6 s weight load plus imports are common to both sides, so the whole-command ratio is 1.04x / 1.20x at batch 16 and 2.1x / 2.1x
+at batch 1; with N=32 the steady windows are only 1.6-5 s long and whole util is low because load and imports are 50 % of the
+command. A longer run (larger N) would raise whole util; not measured. Caveats: the in-process FoldJet time includes the
+graph capture (cold in every process); the upstream steady figure is not the window metric; upstream runs bf16 with its own
+sampler and RNG, so the designs are not the same samples (the check of the logits and of greedy decoding is in DESIGN.md).
+
+Defect found while measuring (fixed before the rows above): the first FoldJet version took 16.3 s for the same sequence run
+(batch 16) because `torch.cdist`'s direct kernel was 87 % of the step (88 ms per call, 4 calls per step); three coordinate-wise
+differences give the same direct distances.
+
+### More modes and larger N (same method; logs `$HOME/esm3-work/logs/esm3_bench_{95964,95995,95996,96005,...}.log`)
+
+Same designs/steps as above (1utn chain A, N=32, 20 steps for the prompt modes; `free` = length 150, sequence then structure; `func` = function
+annotation of the chain's sequence, 8 steps, plus the function decoder). n=5 warm medians. FoldJet steady = `wsteady`; upstream steady = `util.py`.
+
+| mode, N=32 | arm | in-process (s) | wall (s) | steady util (%) | whole util (%) |
+|---|---|---:|---:|---:|---:|
+| free generation | upstream `generate` | 38.33 (36.40-39.79) | 45.2 | 49.3 | 39.2 |
+| | upstream `batch_generate` 16 | 7.52 (7.47-8.19) | 14.6 | 54.3 | 27.7 |
+| | FoldJet batch 1 | 8.85 (8.65-9.12) | 17.6 | 98.4, 8.2 s | 47.2 |
+| | FoldJet batch 16 | 3.34 (3.32-3.64) | 12.2 | 98.1, 2.8 s | 25.5 |
+| SS8 prompt | upstream `generate` | 18.57 | 24.9 | 50.5 | 34.8 |
+| | upstream `batch_generate` 16 | 3.87 | 10.2 | 47.6 | 19.0 |
+| | FoldJet batch 1 | 4.43 | 9.7 | 99.2 | 43.2 |
+| | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.8 |
+| SASA prompt | upstream `generate` | 18.41 | 24.7 | 51.4 | 35.6 |
+| | upstream `batch_generate` 16 | 3.90 | 10.0 | 48.1 | 19.6 |
+| | FoldJet batch 1 | 4.44 | 9.8 | 99.25 | 42.6 |
+| | FoldJet batch 16 | 1.67 | 7.1 | 99.8 | 21.5 |
+| function annotation | upstream `generate` | 19.90 | 25.9 (25.8-26.6) | 51.1 (50.5-51.6) | 36.8 (35.8-37.2) |
+| | upstream `batch_generate` 16 | 6.12 | 12.2 (12.1-12.3) | 48.1 (46.7-50.5) | 24.3 (23.8-24.6) |
+| | FoldJet batch 1 | 6.30 (6.07-7.37) | 11.9 | 90.8 (79.8-95.7); wsteady **99.0** (81.9-99.4), 5.2 s | 46.7 |
+| | FoldJet batch 16 | 3.56 (3.56-3.80) | 9.3 | 92.1 (85.4-95.7); wsteady **99.2** (98.3-99.8), 2.8 s | 33.5 |
+
+N=128 (batch 16, in-process, n=5 median): sequence FoldJet 9.58 s vs upstream 19.55 s (**2.04x**), steady 99.7 % (9.4 s window) vs 61.7 %,
+whole 52.3 % vs 45.0 %, wall 18.5 vs 26.5 s; structure FoldJet 8.52 s vs 20.22 s (**2.37x**), steady 99.4 % (8.0 s) vs 56.3 %, whole 47.0 % vs
+39.9 %, wall 17.8 vs 28.8 s. Larger N raises whole util as expected (21 -> 47-52 %), but whole stays below 98 % because ~9 s of the command is
+process start, weight load and the CUDA-graph capture.
+
+Function annotation (job 96031, after the fix below; the earlier 4.01 s / 80.6 % and 6.43 s / 88.1 % rows are replaced): speedup at
+equal batch 1.72x (16 vs 16) and 3.16x (1 vs 1), wsteady 99.2 % / 99.0 %. What was idle: (1) the decoder was copied to the card and
+warmed after generation (0.3-1.5 s of idle at the hand-over); it is now read, copied (bf16 as stored, widened on the card; the unused TF-IDF
+head, a third of the checkpoint, is neither built nor copied), and run once on a full chunk from a thread on a side stream right after the
+first graph capture, under a lock that keeps later captures away from it, so it is ready before the last step; (2) the decode no longer
+waits on the host per chunk: the thresholded masks of 8192 rows are collected on the card and read with one `nonzero` per head. The
+logits head stays fp32 (the release runs it in bf16; no accuracy trade was needed). The merge of the hits into runs and the label
+lookup remain on the host after the last kernel (outside the steady window).
+
+Multi-chain complex (`--structure complex_1utn_AB.pdb --chain A,B --generate sequence`, 447 rows with the break, N=32, job 96032, FoldJet only,
+no upstream arm): batch 16 6.55 s (6.55-7.41) in-process, wall 16.0 s, wsteady 99.7 % (6.0 s window), whole 40.1 %; batch 1 8.70 s (8.39-8.71),
+wall 17.8 s, wsteady 99.6 % (8.4 s), whole 48.1 %. Chain-B placement (structure track) is not solved: for this synthetic complex (chain A plus a
+copy shifted 40 A) the greedy structure decode matches the release on chain A (CA RMSD 0.54 A) but not on the full complex (4.56 A, FoldJet pTM
+0.52); the encoder tokens and the break token are identical, the greedy sequence is 96.6 % identical. Not investigated further.
 
 ## Where the GPU idles (2026-12-18, H100, `tools/design_measure/stepsutil.py`; logs `$HOME/fj-w-util-logs/`)
 

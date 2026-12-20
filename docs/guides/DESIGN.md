@@ -2732,6 +2732,120 @@ command wall is 6x to 7x shorter at B = 1 and more with batching. Where the marg
 **Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
 depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
 
+## Generate by masked decoding (ESM3-open, `foldjet.design.esm3`)
+
+```bash
+foldjet design esm3 --weights ~/esm3-weights --structure 1utn.pdb --chain A --generate sequence --num 32 \
+    --steps 20 --seed 0 --out out/ --i-have-read-the-esm3-terms
+foldjet design esm3 --weights ~/esm3-weights --sequence MKT... --generate structure --num 8 --format both --out out/ --i-have-read-the-esm3-terms
+foldjet design esm3 --weights ~/esm3-weights --structure cplx.pdb --chain A,B --generate sequence --out out/ --i-have-read-the-esm3-terms
+foldjet design esm3 --weights ~/esm3-weights --length 150 --annotation 10-90=IPR000719 --generate sequence --out out/ --i-have-read-the-esm3-terms
+foldjet design esm3 --weights ~/esm3-weights --sequence MKT... --generate function --out out/ --i-have-read-the-esm3-terms
+```
+
+Open small ESM3 (`esm3-sm-open-v1`, 1.4 B parameters), written for FoldJet: the 48-block trunk (geometric attention in block 0
+only), the structure tokenizer (VQ-VAE encoder), the structure decoder (30 blocks, pLDDT / pTM / PAE heads), the function
+tokenizer and the function-token decoder. Parameter names and shapes equal the release's, all weight files load with
+`strict=True`. **No weights are shipped or redistributed**: download them yourself into a private directory (`--weights`, files
+`data/weights/esm3_sm_open_v1.pth`, `esm3_structure_encoder_v0.pth`, `esm3_structure_decoder_v0.pth`, `esm3_function_decoder_v0.pth`)
+and put the function tables next to them in `data/`: the four files of `esm/data` of the upstream code repository
+(`keyword_vocabulary_safety_filtered_58641.txt`, `keyword_idf_safety_filtered_58641.npy`, `interpro_29026_to_keywords_58641.csv`,
+`entry_list_safety_29026.list`) and, from the Hugging Face repository, `hyperplanes_8bit_58641.npz` and
+`uniref90_and_mgnify90_residue_annotations_gt_1k_proteins.csv`. They are plain text and `.npy` / `.npz`: nothing is pickled and
+no scikit-learn is involved (the release mimics `TfidfVectorizer` with numpy; so does FoldJet). Nothing in `src/`, `tools/` or
+`tests/` imports `esm`, `biotite`, `gemmi` or any other structure or sklearn library: structures are read and written by the
+repository's own readers.
+
+**Terms.** Every run prints the terms of the weights and refuses to go ahead unless `--i-have-read-the-esm3-terms` is given.
+FoldJet accepts nothing for you. The licence history of the weights found while writing this: the Hugging Face repository
+`biohub/esm3-sm-open-v1` was gated under the *Cambrian Non-Commercial License Agreement* (non-commercial use, by users at
+non-commercial organisations only; outputs not offered as a service; "Built with ESM" attribution) in the revisions of
+January 2025 and earlier; the current model card states MIT and the repository is not gated; the upstream code repository is MIT.
+Which of them governs the copy you downloaded is for you to check (when in doubt: non-commercial use at a non-commercial
+organisation only), plus the licensor's acceptable use policy (no viral / select-agent proteins).
+
+**Modes**
+
+| mode | command | status |
+|---|---|---|
+| sequence from structure (inverse folding) | `--structure F --generate sequence` | checked, timed |
+| structure from sequence (folding) | `--sequence S --generate structure` | checked, timed |
+| free generation: sequence, then its structure | `--length N --generate sequence --generate structure` | runs, timed |
+| secondary-structure / SASA prompts | `--length N --secondary-structure GHITEBSC.. / --sasa 12.5,_,40 --generate sequence` | checked (logits), timed |
+| function of a sequence (InterPro ids and keywords) | `--sequence S --generate function` | checked (tokens, decoder), timed |
+| a sequence for a function; residue annotations | `--annotation START-END=LABEL` (InterPro id, keyword or residue annotation; repeatable) | checked (tokens, logits to 1e-6 in fp32) |
+| complexes | `--structure F --chain A,B` or `all`; `--sequence "AAA\|BBB"`; any track | checked (encoder, greedy decoding), timed (sequence, 99.6 % steady); chain-B placement of the structure track is open (CA RMSD vs release 0.54 A on chain A, 4.56 A on both chains) |
+| structure output | `--format pdb\|cif\|both` (pLDDT x 100 as B-factor, one chain id per chain) | tested (round trip through the native reader) |
+| iterating residue annotations | refused | the release refuses it as well (`Iterative sampling residue_annotations is not supported`); they can be prompted only |
+
+Reading follows the release's `ProteinChain.from_pdb`: amino-acid residues that are not HETATM, every one kept in file order, an
+unresolved N / CA / C as NaN (a residue without CA stays as a row of NaN, as there); the first chain unless `--chain` says
+otherwise. A complex is one stream with `|` between the chains (NaN coordinates, sequence token 31, structure token 4100); a
+chain break is not decoded (no residue), the release's quirk of re-sampling those positions is not reproduced. Without a
+sequence prompt a complex gets masks and breaks. Sampling is the release's masked decoding (steps, cosine/linear schedule,
+random/entropy order, annealed temperature, top-p, `condition_on_coordinates_only`), with Gumbel-max draws from per-sample
+generators `derive(seed, "sample", index, "esm3", track)`: sample `i` does not depend on the batch it ran in, and no release
+RNG stream is mimicked. The function track is decoded as the release does: per depth the argmax of the annealed distribution,
+`<none>` where the mean `<none>` probability over the 8 depths is above 5 %, no draw (only the order of unmasking is random,
+or by entropy).
+
+**Annotations.** A prompt annotation is a 1-based inclusive range with an InterPro id, a function keyword (the 58,641 of the
+vocabulary) or a residue annotation (1,474 labels). Function tokens: the sublinear TF-IDF vector of the keywords (an InterPro id
+contributes the keywords of its entry; several labels at a position take the element-wise maximum), hashed by 8 tables of 8
+hyperplanes into 8 tokens of 8 bits; no annotation prompted = the track is all pad (not `<none>` everywhere). Function decoding:
+the three-block decoder gives InterPro and keyword logits per position, thresholded at 0.1 / 0.5, merged with gap 3 and
+minimum length 5, InterPro ids written as `name (IPRxxxxxx)`. The release's own residue-annotation encoder returns all-pad
+for the labels it accepts (its tokenizer asks for a `interpro_site_residues` field the SDK path never supplies); FoldJet encodes
+what was meant (a bag of label ids, `<none>` elsewhere) and the embedding is checked against the release by feeding the same ids
+to both (below).
+
+**Engine path.** bf16 trunk with fp32 rotary, geometry and softmax; residual add with `alpha`; the key mask of the 64-token
+bucket (padding changes no logit); sequence-only prompts skip the geometric attention (it is exactly zero without frames);
+only the head of the decoded track runs; structure tokenizer and decoder are loaded only when a structure is read or decoded;
+all LayerNorms are the engine's (`cuda` backend: 200 trunk, 4 encoder, 124 decoder, no Triton, printed per module at load; the
+function decoder's too). One CUDA graph per (batch, bucket, track), captured with `capture_graph`, replayed for the rounds; the
+per-round counts are computed on the host and the only device-to-host copy is the final tokens. The function decoder runs only
+at positions that carry function tokens, all designs together, with one host read-back of the thresholded predictions per chunk.
+
+### Checked (H100, node02; release = the `esm` package at 3.5.1 run in fp32 from the same bf16 weights, TF32 off)
+
+- weights: trunk 539 keys / 1,401,735,748 parameters, encoder 34, decoder 319, strict load, nothing missing or unexpected.
+- tokenizers (sequence, SS8, SASA) and the valid-id sets of the four tracks equal the release.
+- encoder tokens of 1utn chain A (223 residues): identical to the release, 100 %; of a two-chain complex (chain A and a displaced
+  copy, 447 rows with the break): identical, 100 %.
+- logits, rms / max-abs against the release fp32 reference (sequence head, sequence-only prompt): release bf16 0.0338 / 0.101,
+  FoldJet bf16 0.0323 / 0.105; coordinates prompt: release 0.0470 / 0.249, FoldJet 0.0536 / 0.264; the structure, SS8 and SASA
+  heads lie in the same range (`esm3_check_95849.log`). FoldJet bf16 is as close to fp32 as the release's own bf16.
+- **function / residue prompts**: FoldJet's trunk in fp32 against the release's in fp32 (same weights), prompt of InterPro, keyword
+  and residue annotations, with and without coordinates: sequence logits rms 2e-6 (max 3e-5), structure 7e-6, function 3-7e-5
+  (max 2.5e-4), residue head 5e-6 (`esm3_check2_95990.log`). The bf16 runs of both sides differ from fp32 by the usual bf16
+  amount (release 0.05-0.07 on the sequence head, FoldJet 0.05-0.07).
+- function tokens: the 1,474 residue labels in the release's order, the InterPro ids and the keyword vocabulary are equal; function
+  tokens equal the release's for all five prompt sets tried (one InterPro id; an id and a keyword; overlapping keywords; five ids;
+  an id with residue annotations); residue label ids lie in the release's vocabulary.
+- **decoders**: the release's structure decoder and function decoder are stored and run in **bf16**; FoldJet's run in fp32. Against
+  FoldJet's own decoder in fp64 the structure decoder's `bb_pred` is off by rms 3.1e-6 A (max 1.3e-5) in FoldJet's fp32 and by
+  rms 0.0575 A (max 0.271) in the release; that is the whole of the 0.0575 A (pLDDT 5.9e-4, pTM 3.2e-4, PAE 0.026) that was found
+  between the two fp32 runs. The function decoder: FoldJet's annotation sets equal those of its fp64 decoder in all three cases, the
+  release's differs by one annotation in one case; logits rms 0.03-0.06 between the two (bf16 against fp32). The fp64 comparison
+  needed the LayerNorm fallback fixed: the engine's pytorch fallback did not cast the fp32-pinned affine to a fp64 input
+  (fixed in `foldjet_engine.modules.norm`, test in `tests/cpu/test_modules_cpu.py`).
+- greedy sequence from structure: 97.8 % identical residues to the release (bf16 near-ties); greedy structure from sequence:
+  CA RMSD FoldJet-release 0.202 A, FoldJet-experiment 0.563 A, release-experiment 0.576 A; pTM 0.9115 vs release 0.9083; greedy
+  structure tokens identical 88.4 % (monomer) and 83.7 % (complex).
+- function generation (entropy order, T = 1, 8 steps) for 1utn: tokens identical to the release at 98.2 % of the positions, the same
+  221 positions carry a function.
+- complexes: greedy sequence design of the two-chain stream 96.6 % identical (447 positions, the break kept); greedy structure of
+  the complex: chain A against the release 0.54 A CA RMSD (the second chain's placement relative to the first is not determined
+  by the model: pTM 0.52, both-chain RMSD 4.6 A), the break token kept.
+- graph against eager: tokens identical (0 differing positions) for sequence and structure; logits replay = eager, max abs
+  0.0; sample 0 independent of batch size (`esm3_gcheck_95850.log`).
+- a first version used `torch.cdist` for the direct distances of the geometric attention: 87 % of the step. Replaced by three
+  coordinate-wise differences (same direct formula, no cancellation): 20 steps for 16 designs 7.7 s -> 1.18 s.
+
+The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
+`biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
+
 ## Looked at and not connected
 
 Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are

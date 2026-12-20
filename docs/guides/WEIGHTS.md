@@ -64,6 +64,16 @@ release cache and the separate language models.
 | `protenix1` | `protenix/protenix1.bin.zst` | 0.99 | yes | the v1.0.0 release; checked against FoldJet's spec, no JAX |
 | `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | local import | not a public download; import a converted file you may use with `--from-dir` |
 
+`foldjet design esm3` (ESM3-open) is not installed by `foldjet weights`: download `data/weights/esm3_sm_open_v1.pth`,
+`esm3_structure_encoder_v0.pth`, `esm3_structure_decoder_v0.pth` and `esm3_function_decoder_v0.pth` from
+[biohub/esm3-sm-open-v1](https://huggingface.co/biohub/esm3-sm-open-v1) into a private directory and pass it as `--weights`
+(2.8 GB trunk), together with its `data/hyperplanes_8bit_58641.npz` and the residue-annotation `.csv`. The function and
+keyword tables (`keyword_vocabulary_*.txt`, `keyword_idf_*.npy`, `interpro_*_to_keywords_*.csv`, `entry_list_*.list`) are the files
+of `esm/data` in the [upstream code repository](https://github.com/evolutionaryscale/esm); copy them to the `data/` of the same
+directory. The files are read as they are (bf16 trunk, fp32 tokenizer and decoders), nothing is converted or copied; all of them are
+plain text, `.npy` or `.npz` (no pickle). Read the
+licence first ([LICENSES.md](LICENSES.md#model-weights)); the command shows the terms and needs `--i-have-read-the-esm3-terms`.
+
 Conversion constraints and the manual conversion procedure: [CHECKPOINTS.md](CHECKPOINTS.md). That a release can be downloaded and
 that it is validated as a FoldJet checkpoint are two different facts. The command never changes a lock file and never installs a
 file that does not match.
