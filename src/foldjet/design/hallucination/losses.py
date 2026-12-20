@@ -127,6 +127,7 @@ def distogram_bins(
     device: torch.device | None = None,
     dtype: torch.dtype = torch.float32,
 ) -> Tensor:
+
     """ColabDesign's ``get_dgram_bins``: AlphaFold's bin edges, by bin count.
 
     This is AlphaFold's reading and no one else's -- Boltz-1 and ESMFold2 put their
@@ -151,6 +152,7 @@ def contact_map_loss(
     cutoff: float,
     binary: bool,
     bins: Tensor | None = None,
+    eps_inside: bool = True,
 ) -> Tensor:
     """Turn a distogram into the per-pair contact loss (``_get_con_loss``).
 
@@ -172,13 +174,18 @@ def contact_map_loss(
     below = (bins < cutoff).to(dgram_logits.dtype)
     if binary:
         px = F.softmax(dgram_logits, dim=-1)
-        return -torch.log((below * px + 1e-8).sum(-1))
+        if eps_inside:
+            return -torch.log((below * px + 1e-8).sum(-1))
+        # BindCraft2 adds the 1e-8 once, outside the sum
+        return -torch.log((below * px).sum(-1) + 1e-8)
     masked = dgram_logits - _MASKED_LOGIT * (1 - below)
     px_ = F.softmax(masked, dim=-1)
     return -(px_ * F.log_softmax(dgram_logits, dim=-1)).sum(-1)
 
 
-def min_k(x: Tensor, k: float, mask: Tensor | None = None) -> Tensor:
+def min_k(
+    x: Tensor, k: float, mask: Tensor | None = None, eps: float = 1e-8
+) -> Tensor:
     """Average the ``k`` smallest entries of the last axis, over ``mask`` only.
 
     ColabDesign's ``min_k``, which is also BoltzDesign1's and ef2inv's
@@ -193,7 +200,7 @@ def min_k(x: Tensor, k: float, mask: Tensor | None = None) -> Tensor:
         y, _ = torch.sort(torch.where(mask.to(torch.bool), x, nan), dim=-1)
     index = torch.arange(y.shape[-1], device=x.device)
     keep = (index < k) & ~torch.isnan(y)
-    return torch.where(keep, y, torch.zeros_like(y)).sum(-1) / (keep.sum(-1) + 1e-8)
+    return torch.where(keep, y, torch.zeros_like(y)).sum(-1) / (keep.sum(-1) + eps)
 
 
 def contact_loss(
@@ -205,6 +212,8 @@ def contact_loss(
     mask_1b: Tensor | None = None,
     mask_2d: Tensor | None = None,
     bins: Tensor | None = None,
+    eps: float = 1e-8,
+    eps_inside: bool = True,
 ) -> Tensor:
     """ColabDesign's ``get_con_loss`` for one contact block.
 
@@ -212,7 +221,11 @@ def contact_loss(
     rows enter the outer average.
     """
     p = contact_map_loss(
-        dgram_logits, cutoff=spec.cutoff, binary=spec.binary, bins=bins
+        dgram_logits,
+        cutoff=spec.cutoff,
+        binary=spec.binary,
+        bins=bins,
+        eps_inside=eps_inside,
     )
     if spec.seqsep is None:
         m = torch.ones_like(offset, dtype=torch.bool)
@@ -223,8 +236,8 @@ def contact_loss(
             m = m & mask_1b.to(torch.bool)
     else:
         m = m & mask_2d.to(torch.bool)
-    p = min_k(p, spec.num, m)
-    return min_k(p, spec.num_pos, mask_1d)
+    p = min_k(p, spec.num, m, eps)
+    return min_k(p, spec.num_pos, mask_1d, eps)
 
 
 def masked_mean(x: Tensor, mask: Tensor | None = None) -> Tensor:
@@ -278,6 +291,7 @@ def helix_loss(
     cutoff: float = 6.0,
     diagonal: int = 3,
     bins: Tensor | None = None,
+    eps_inside: bool = True,
 ) -> Tensor:
     """Compute the helicity term over the ``i - j == diagonal`` diagonal.
 
@@ -285,7 +299,9 @@ def helix_loss(
     block with a mask built from the target and binder lengths, and uses the *binary*
     contact loss at 6 angstrom; BoltzDesign1's ``_get_helix_loss`` is the same.
     """
-    x = contact_map_loss(dgram_logits, cutoff=cutoff, binary=True, bins=bins)
+    x = contact_map_loss(
+        dgram_logits, cutoff=cutoff, binary=True, bins=bins, eps_inside=eps_inside
+    )
     mask = offset == diagonal
     if mask_2d is not None:
         mask = mask & mask_2d.to(torch.bool)
@@ -436,6 +452,9 @@ def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
         device=dgram.device,
         dtype=dgram.dtype,
     )
+    # BindCraft2's interface_pae averages over the whole target even with a hotspot
+    target_all = torch.zeros_like(target_id)
+    target_all[: layout.target_len] = 1
     offset = layout.offset
     want = spec.weights
     losses: dict[str, Tensor] = {}
@@ -448,17 +467,25 @@ def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
         losses["pae"] = pae_loss(
             require(prediction, "pae", term="pae"),
             mask_1d=binder_id,
+            mask_1b=binder_id if spec.pae_columns == "binder" else None,
             scale=spec.pae_scale,
         )
     if "con" in want:
         losses["con"] = contact_loss(
-            dgram, offset, spec.con, mask_1d=binder_id, mask_1b=binder_id, bins=bins
+            dgram,
+            offset,
+            spec.con,
+            mask_1d=binder_id,
+            mask_1b=binder_id,
+            bins=bins,
+            eps=spec.contact_eps,
+            eps_inside=spec.binary_eps_inside,
         )
     if "i_pae" in want:
         losses["i_pae"] = pae_loss(
             require(prediction, "pae", term="i_pae"),
             mask_1d=binder_id,
-            mask_1b=target_id,
+            mask_1b=target_all if spec.i_pae_columns == "target" else target_id,
             scale=spec.pae_scale,
         )
     if "i_con" in want:
@@ -471,7 +498,14 @@ def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
         )
         mask_1d, mask_1b = _cross_chain_masks(rows, binder_id, target_id)
         losses["i_con"] = contact_loss(
-            dgram, offset, spec.i_con, mask_1d=mask_1d, mask_1b=mask_1b, bins=bins
+            dgram,
+            offset,
+            spec.i_con,
+            mask_1d=mask_1d,
+            mask_1b=mask_1b,
+            bins=bins,
+            eps=spec.contact_eps,
+            eps_inside=spec.binary_eps_inside,
         )
     if "exp_res" in want and exp_res_logits is not None:
         losses["exp_res"] = experimentally_resolved_loss(
@@ -490,11 +524,19 @@ def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
             cutoff=spec.helix_cutoff,
             diagonal=spec.helix_offset,
             bins=bins,
+            eps_inside=spec.binary_eps_inside,
         )
     if "epitope" in want and spec.epitope is not None and layout.hotspot is not None:
         mask_1d, mask_1b = _cross_chain_masks(spec.epitope.rows, binder_id, target_id)
         losses["epitope"] = contact_loss(
-            dgram, offset, spec.epitope, mask_1d=mask_1d, mask_1b=mask_1b, bins=bins
+            dgram,
+            offset,
+            spec.epitope,
+            mask_1d=mask_1d,
+            mask_1b=mask_1b,
+            bins=bins,
+            eps=spec.contact_eps,
+            eps_inside=spec.binary_eps_inside,
         )
     if "rg" in want:
         losses["rg"] = _radius_of_gyration(prediction, spec, layout, dgram, bins)

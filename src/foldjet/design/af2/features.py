@@ -416,3 +416,72 @@ def to_device(
             else tensor.to(device=device)
         )
     return out
+
+
+# --------------------------------------------------------------------------------
+# length bucketing
+# --------------------------------------------------------------------------------
+#: feature keys whose residue axis is the first one
+_RESIDUE_FIRST = (
+    "residue_index", "seq_mask", "asym_id", "sym_id", "entity_id", "aatype", "target_feat",
+    "atom14_atom_exists", "atom37_atom_exists", "residx_atom14_to_atom37",
+    "residx_atom37_to_atom14",
+)
+#: feature keys with a leading row axis (MSA rows, templates) and the residue axis second
+_RESIDUE_SECOND = (
+    "msa_mask", "msa_feat", "extra_msa", "extra_deletion_matrix", "extra_msa_mask",
+    "template_aatype", "template_all_atom_positions", "template_all_atom_mask",
+)
+#: chain-id features a pad residue copies from the last real residue
+_COPIED = ("asym_id", "sym_id", "entity_id")
+
+
+def padded_length(length: int, bucket: int) -> int:
+    """Round ``length`` up to a multiple of ``bucket`` (``bucket <= 1`` keeps it)."""
+    if bucket <= 1:
+        return length
+    return -(-length // bucket) * bucket
+
+
+def pad_rows(x: torch.Tensor, length: int) -> torch.Tensor:
+    """Append zero rows to a ``[L, ...]`` tensor up to ``length`` rows."""
+    extra = length - x.shape[0]
+    if extra <= 0:
+        return x
+    return torch.cat([x, x.new_zeros(extra, *x.shape[1:])], dim=0)
+
+
+def pad_features(feats: Mapping[str, torch.Tensor], length: int) -> dict[str, torch.Tensor]:
+    """Pad a multimer feature dict (no batch axis) to ``length`` residues.
+
+    The padding sits after the last real residue and is invisible to the network: its
+    ``seq_mask`` and ``msa_mask`` are zero, so no attention, triangle update, outer
+    product, structure-module frame or template reads it; it copies the last residue's
+    chain ids, continues ``residue_index`` and is otherwise zero (residue type 0, whose
+    atom tables the zero ``seq_mask`` empties). ``num_res`` of every real residue's
+    prediction is therefore the unpadded one, which
+    :meth:`~foldjet.design.af2.model.AF2Multimer.forward` cuts back out afterwards.
+    """
+    real = int(feats["seq_mask"].shape[-1])
+    extra = length - real
+    out = dict(feats)
+    if extra <= 0:
+        return out
+    for key in _RESIDUE_FIRST:
+        if key not in feats:
+            continue
+        x = feats[key]
+        if key in _COPIED:
+            tail = x[-1:].expand(extra, *x.shape[1:])
+            out[key] = torch.cat([x, tail], dim=0)
+        elif key == "residue_index":
+            tail = x[-1] + torch.arange(1, extra + 1, device=x.device, dtype=x.dtype)
+            out[key] = torch.cat([x, tail], dim=0)
+        else:
+            out[key] = pad_rows(x, length)
+    for key in _RESIDUE_SECOND:
+        if key not in feats:
+            continue
+        x = feats[key]
+        out[key] = torch.cat([x, x.new_zeros(x.shape[0], extra, *x.shape[2:])], dim=1)
+    return out

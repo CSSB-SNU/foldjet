@@ -51,7 +51,7 @@ __all__ = ["ALIASES", "CAPABILITIES", "design_v2", "main"]
 #: capability -> models. The first entry of each is the default of the old command.
 CAPABILITIES: dict[str, tuple[str, ...]] = {
     "generate": ("pxdesign", "boltzgen", "rfd4", "apnovo", "esm3"),
-    "hallucinate": ("bindcraft", "boltzdesign1", "ef2inv"),
+    "hallucinate": ("bindcraft", "bindcraft2", "boltzdesign1", "ef2inv"),
     "sequence": ("proteinmpnn", "ligandmpnn", "esmif1"),
 }
 
@@ -242,6 +242,7 @@ def build() -> click.Group:
 #: ``run(**options) -> int`` with ``options["seed"]`` the RUN seed (not a child).
 HALLUCINATION_HOOKS: dict[str, tuple[str, str]] = {
     "bindcraft": ("foldjet.design.hallucination.bindcraft", "run_from_cli"),
+    "bindcraft2": ("foldjet.design.hallucination.bindcraft2", "run_from_cli"),
     "boltzdesign1": ("foldjet.design.hallucination.boltzdesign", "run_from_cli"),
     "ef2inv": ("foldjet.design.hallucination.ef2inv", "run_from_cli"),
 }

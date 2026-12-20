@@ -80,14 +80,14 @@ def _mark(name: str) -> None:
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from torch import Tensor
 
     from foldjet.design.hallucination.loop import Hallucination, StepRecord
     from foldjet.design.hallucination.spec import Stage, StepValues
 
-__all__ = ["RAMPED", "CapturedStep", "capture_step"]
+__all__ = ["RAMPED", "CapturedPredict", "CapturedStep", "capture_step"]
 
 #: The options a stage ramps, and so the ones a replay has to be able to change.
 #: ``step`` is not here: it indexes the schedule and no tensor reads it.
@@ -152,20 +152,39 @@ class CapturedStep:
         self.parts: Any = {}
         self.graph: torch.cuda.CUDAGraph | None = None
         device = loop.params.device
-        self.params = loop.params.detach().clone().requires_grad_(requires_grad=True)
-        #: The parameters the replay's loss was computed from: the update is in place,
-        #: so the row would otherwise be filed against the next step's sequence.
-        self.snapshot = loop.params.detach().clone()
-        self.values = {
-            name: torch.full(
-                (), float(getattr(values, name)), device=device, dtype=loop.params.dtype
-            )
-            for name in RAMPED
-        }
+        #: A loop holds one capture per (shape, dropout); the second one shares the first's
+        #: parameter buffer, snapshot and ramped values, because the stages that run on
+        #: either graph update the same parameters.
+        sibling = next(
+            (c for c in loop.graphs.values() if c.params.shape == loop.params.shape),
+            None,
+        )
+        self.dropout = bool(loop.dropout)
+        if sibling is not None:
+            self.params = sibling.params
+            self.snapshot = sibling.snapshot
+            self.values = sibling.values
+        else:
+            self.params = loop.params.detach().clone().requires_grad_(requires_grad=True)
+            #: The parameters the replay's loss was computed from: the update is in place,
+            #: so the row would otherwise be filed against the next step's sequence.
+            self.snapshot = loop.params.detach().clone()
+            self.values = {
+                name: torch.full(
+                    (),
+                    float(getattr(values, name)),
+                    device=device,
+                    dtype=loop.params.dtype,
+                )
+                for name in RAMPED
+            }
         # the loop's own update, record and mutate all read `params`; from here on
         # they read the buffer the graph writes
         loop.params = self.params
+        if stream is None and sibling is not None:
+            stream = sibling.side
         side = stream if stream is not None else torch.cuda.Stream(device=device)
+        self.side = side
         side.wait_stream(torch.cuda.current_stream(device))
         # the warm-up steps and the captured one are real steps and they update the
         # parameters in place; none of them is a step of the trajectory, so the
@@ -176,7 +195,9 @@ class CapturedStep:
                 loop.select_models(loop.model_numbers())
             with torch.cuda.stream(side):
                 _mark("capture.start")
-                if connect is not None:
+                if sibling is not None:
+                    self.parts = sibling.parts
+                elif connect is not None:
                     # the connector's sliced views are created on this stream, so the
                     # backward's SliceBackward0 remembers it and not stream 0
                     self.parts = self.stack.enter_context(connect())
@@ -224,10 +245,16 @@ class CapturedStep:
         models = loop.model_numbers()
         # a swapping run selects its parameter set on the host, before the capture and before
         # each replay: the copy must not be captured, or every replay would load the capture's
-        output = loop.forward(seq["pseudo"], models=models, select=not loop.swap_models)
-        losses = loop.losses(output, seq, self.values["temp"])
-        total = weighted_total(losses, loop.spec.weights)
-        (grad,) = torch.autograd.grad(total, params)
+        with loop.grad_scope():
+            output = loop.forward(
+                seq["pseudo"],
+                models=models,
+                select=not loop.swap_models,
+                hard=seq["hard"],
+            )
+            losses = loop.losses(output, seq, self.values["temp"])
+            total = weighted_total(losses, loop.spec.weights)
+            (grad,) = torch.autograd.grad(total, params)
         normalise = norm_seq_grad if loop.spec.normalise_gradient else (lambda g: g)
         update = normalise(grad)
         if loop.extra_gradients is not None:
@@ -322,3 +349,68 @@ def capture_step(
     return CapturedStep(
         loop, stage, values, warmup=warmup, connect=connect, stream=stream
     )
+
+
+class CapturedPredict:
+    """:meth:`Hallucination.predict` (one forward of a discrete sequence, no grad) as a CUDA graph.
+
+    BindCraft2's point-mutation stage folds sixteen sequences one after another, and eagerly
+    each fold launches the whole trunk from the host. The capture shares the gradient step's
+    stream and connector (``sibling``); the sequence is a static index buffer the replay
+    reads, and the outputs are the graph's own memory, so a caller consumes them (``record``
+    clones what it keeps) before the next :meth:`run`.
+    """
+
+    def __init__(self, loop: Hallucination, sibling: CapturedStep, *, warmup: int = 2) -> None:
+        self.loop = loop
+        self.sibling = sibling
+        self.index = loop.current_index().detach().clone()
+        self.graph: torch.cuda.CUDAGraph | None = None
+        side = sibling.side
+        side.wait_stream(torch.cuda.current_stream(loop.params.device))
+        saved = loop.dropout
+        loop.dropout = False
+        try:
+            if loop.swap_models:
+                loop.select_models(loop.model_numbers())
+            with torch.cuda.stream(side):
+                for _ in range(warmup):
+                    self._run()
+            torch.cuda.current_stream(loop.params.device).wait_stream(side)
+            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+            weights = contextlib.nullcontext()
+            if loop.swap_models:
+                from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+
+                weights = mutable_weights()
+            with weights, capture_graph(stream=side) as graph:
+                self.body = self._run()
+            self.graph = graph
+        finally:
+            loop.dropout = saved
+
+    def _run(self) -> dict[str, Any]:
+        return self.loop._predict_eager(  # noqa: SLF001
+            self.index, select=not self.loop.swap_models
+        )
+
+    def run(self, index: Tensor, models: Sequence[int]) -> dict[str, Any]:
+        """Fold ``index`` with parameter set ``models``; the values are the graph's own buffers."""
+        if self.graph is None:
+            msg = "this capture has been closed"
+            raise RuntimeError(msg)
+        self.index.copy_(index)
+        if self.loop.swap_models:
+            self.loop.select_models(list(models))
+        with phase("predict.replay"):
+            self.graph.replay()
+        state = dict(self.body)
+        state["index"] = index
+        state["params"] = state["params"].clone()
+        return state
+
+    def close(self) -> None:
+        if self.graph is not None:
+            self.graph.reset()
+            self.graph = None

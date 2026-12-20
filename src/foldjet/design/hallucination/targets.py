@@ -28,6 +28,7 @@ import numpy as np
 import torch
 
 from foldjet.design.hallucination import bindcraft as bc
+from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 
@@ -45,7 +46,17 @@ def _mark(name: str) -> None:
     MARKS[name] = time.time()
 
 
-__all__ = ["Setup", "bindcraft_setup", "boltzdesign1_setup", "ef2inv_setup", "read_chain"]
+#: Complexes up to this many residues run without activation checkpointing (one lane).
+_NO_CHECKPOINT_RESIDUES = 320
+
+__all__ = [
+    "Setup",
+    "bindcraft2_setup",
+    "bindcraft_setup",
+    "boltzdesign1_setup",
+    "ef2inv_setup",
+    "read_chain",
+]
 
 
 @dataclass
@@ -127,6 +138,9 @@ def bindcraft_setup(
     seed: int,
     device: torch.device,
     graph: bool,
+    version: int = 1,
+    hotspots: str | None = None,
+    length_bucket: int = 0,
 ) -> Setup:
     """BindCraft over AlphaFold-Multimer on the engine, one or more parameter sets.
 
@@ -138,7 +152,11 @@ def bindcraft_setup(
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
 
     notes: list[str] = []
-    if settings is not None:
+    if version == 2:
+        loaded = bc2.load_settings(settings)
+        spec = bc2.spec_from_settings(loaded)
+        stages = bc2.schedule_from_settings(loaded)
+    elif settings is not None:
         loaded = json.loads(settings.read_text())
         spec = bc.spec_from_settings(loaded)
         stages = bc.four_stage_schedule(loaded, binder_length)
@@ -156,7 +174,17 @@ def bindcraft_setup(
 
     chain_data = read_chain(target, chain)
     _mark("bc.target_read")
-    model = AF2Multimer.from_released_params(params[0], _model_name(params[0])).to(device)
+    # BindCraft2 hands the template embedder intra-chain pairs only (its features carry
+    # ``mask_template_interchain = True``); BindCraft runs ColabDesign's unrestricted one
+    options = {
+        "mask_template_interchain": bool(
+            spec.predictor_gradient.get("mask_template_interchain", False)
+        ),
+        "stop_rot_gradient": bool(spec.predictor_gradient.get("stop_rot_gradient", False)),
+    }
+    model = AF2Multimer.from_released_params(
+        params[0], _model_name(params[0]), **options
+    ).to(device)
     sets = [model.af.state_dict()]
     sets = [{k: v.detach().clone() for k, v in sets[0].items()}]
     for extra in params[1:]:
@@ -181,12 +209,16 @@ def bindcraft_setup(
         device=device,
     )
     _mark("bc.features")
+    hotspot = _hotspot_mask(hotspots, chain_data["residue_index"], device)
+    if hotspot is not None:
+        notes.append(f"hotspot: {int(hotspot.numel())} target residue(s)")
     loop = Hallucination(
         model,
         feats,
         spec=spec,
         target_aatype=torch.as_tensor(chain_data["aatype"], device=device),
         binder_len=binder_length,
+        hotspot=hotspot,
         residue_index=feats["residue_index"],
         seed=seed,
         device=device,
@@ -194,24 +226,65 @@ def bindcraft_setup(
         select_models=select if many else None,
         swap_models=many,
     )
-    model.set_activation_checkpointing(1)  # the backward's memory plan the engine path uses
+    # activation checkpointing recomputes the trunk in the backward (about 11 % of a step); a
+    # complex up to ~320 residues fits one lane's whole backward in memory, so it is off there
+    import os  # noqa: PLC0415
 
+    keep = len(chain_data["aatype"]) + binder_length > _NO_CHECKPOINT_RESIDUES
+    if os.environ.get("FJ_CKPT"):
+        keep = True
+    model.set_activation_checkpointing(1 if keep else None)
+    model.length_bucket = int(length_bucket)  # pad the complex to a multiple of this (0 = exact)
+
+    judge = (
+        bc2.verdict
+        if version == 2
+        else (lambda t: bc.verdict(t, target_len=loop.target_len))
+    )
     if graph:
         def connect() -> Any:
             return af2_connect(model, backend="auto")
 
         return Setup(
-            loop, stages, connect,
-            lambda t: bc.verdict(t, target_len=loop.target_len),
-            str(chain_data["sequence"]), True, notes,
+            loop, stages, connect, judge, str(chain_data["sequence"]), True, notes,
         )
     ctx = af2_connect(model, backend="auto")
     ctx.__enter__()
     return Setup(
-        loop, stages, None,
-        lambda t: bc.verdict(t, target_len=loop.target_len),
-        str(chain_data["sequence"]), False, notes, keep=[ctx],
+        loop, stages, None, judge, str(chain_data["sequence"]), False, notes, keep=[ctx],
     )
+
+
+def bindcraft2_setup(**options: Any) -> Setup:
+    """BindCraft2 over AlphaFold-Multimer on the engine: :func:`bindcraft_setup` at version 2.
+
+    ``settings`` is a BindCraft2 campaign JSON (or ``None`` for its defaults), the
+    stages are the four gradient stages and the point-mutation polish of
+    :data:`~foldjet.design.hallucination.spec.BINDCRAFT2`, and ``hotspots`` names target
+    residues by the structure's own numbering (``54,56,66-70``).
+    """
+    return bindcraft_setup(version=2, **options)
+
+
+def _hotspot_mask(
+    hotspots: str | None, residue_index: Any, device: torch.device
+) -> torch.Tensor | None:
+    """The target positions named by ``54,56,66-70`` (the structure's numbering), or ``None``."""
+    if not hotspots:
+        return None
+    wanted: set[int] = set()
+    for part in hotspots.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        low, _, high = part.partition("-")
+        wanted.update(range(int(low), int(high or low) + 1))
+    index = torch.as_tensor(residue_index)
+    mask = torch.isin(index, torch.as_tensor(sorted(wanted), dtype=index.dtype))
+    if not bool(mask.any()):
+        message = f"hotspots {hotspots!r} match no residue of the target chain"
+        raise ValueError(message)
+    return torch.nonzero(mask).flatten().to(device)
 
 
 def _model_name(path: Path) -> str:
@@ -733,3 +806,75 @@ def _unwrap_checkpoints(model: torch.nn.Module) -> int:
             del module.__dict__["forward"]
             removed += 1
     return removed
+
+
+def bindcraft2_validator(
+    setup: Setup,
+    *,
+    mpnn: Path,
+    validation: list[Path],
+    settings: Path | None,
+    out: Path | None,
+    device: torch.device,
+    mpnn_backend: str | None = None,
+) -> Any:
+    """BindCraft2's validation stage for ``setup``'s target: ProteinMPNN redesign, held-out refolds, filters.
+
+    ``mpnn`` is one of BindCraft2's MPNN variants (``weights_negative/v_48_020.npz``),
+    ``validation`` the AlphaFold-Multimer parameter sets the design did not use. The
+    refolds run on a model of their own (the design's parameters live in the captured
+    step's storage and are not to be swapped), connected to the engine like the design's.
+    """
+    from foldjet.design.af2 import AF2Multimer, blank_features  # noqa: PLC0415
+    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
+    from foldjet.design.hallucination import validate  # noqa: PLC0415
+
+    loaded = bc2.load_settings(settings)
+    loop = setup.loop
+    backend = mpnn_backend or _mpnn_backend(device)
+    net = validate.load_mpnn(mpnn, backend=backend, device=device)
+    model = AF2Multimer.from_released_params(
+        validation[0], _model_name(validation[0]), mask_template_interchain=True, stop_rot_gradient=False
+    ).to(device)
+    sets = [{k: v.detach().clone() for k, v in model.af.state_dict().items()}]
+    for extra in validation[1:]:
+        other = AF2Multimer.from_released_params(extra, _model_name(extra))
+        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
+        del other
+    model.set_activation_checkpointing(None)
+    ctx = af2_connect(model, backend="auto")
+    ctx.__enter__()
+    setup.keep.append(ctx)
+    live = {"index": 0}
+    letters = loop.spec.alphabet
+    target_onehot = loop.target_onehot
+
+    def one_hot(sequence: str) -> torch.Tensor:
+        index = torch.tensor([letters.index(a) for a in sequence], device=device)
+        return torch.nn.functional.one_hot(index, loop.spec.width).float()
+
+    def fold(sequence: str, alone: bool, index: int, recycles: int) -> Any:
+        if index != live["index"]:
+            model.load_params(sets[index], model_name=_model_name(validation[index]))
+            live["index"] = index
+        with torch.no_grad():
+            if alone:
+                binder = one_hot(sequence)
+                out_ = model(blank_features([len(sequence)], device=device), soft_sequence=binder,
+                             hard_sequence=binder, num_recycles=recycles)
+                return validate.Prediction(out_.positions, out_.atom_mask.float(), out_.plddt, out_.pae, float(out_.ptm), float(out_.iptm))
+            binder = one_hot(sequence[target_onehot.shape[0]:])
+            full = torch.cat([target_onehot, binder])
+            out_ = model(loop.feats, soft_sequence=full, hard_sequence=full, num_recycles=recycles)
+        pae = (out_.pae + out_.pae.T) / 2  # upstream's metrics['pae'] is the symmetrised one
+        return validate.Prediction(out_.positions, out_.atom_mask.float(), out_.plddt, pae, float(out_.ptm), float(out_.iptm))
+
+    omit = "".join(a for a, w in (loaded.get("aa_bias") or {}).items() if float(w) <= 0)
+    return validate.Validator(net, fold, len(validation), loaded, out, omit="X" + omit)
+
+
+def _mpnn_backend(device: torch.device) -> str:
+    """The MPNN family's kernels are written for the 5090 (sm_120) and the A5000 (sm_86); anything else runs the reference."""
+    if device.type == "cuda" and torch.cuda.get_device_capability(device) in {(8, 6), (12, 0)}:
+        return "triton"
+    return "pytorch"
