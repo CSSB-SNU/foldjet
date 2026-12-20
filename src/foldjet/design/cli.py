@@ -107,7 +107,7 @@ _DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
 def design() -> None:
     """Design, by capability, with the model as a parameter.
 
-    ``score``/``sample``: sequence design (ProteinMPNN, LigandMPNN).
+    ``score``/``sample``: sequence design (ProteinMPNN, LigandMPNN); ``esmif1``: ESM-IF1.
     ``generate``: design by diffusion (pxdesign, boltzgen, rfd4).
     ``hallucinate``: design by gradient descent on a sequence (BindCraft,
     BoltzDesign1, ef2inv).
@@ -628,6 +628,56 @@ def sample_command(
             chain_id=parsed.chain_id,
             residue_index=parsed.residue_index,
         )
+    return 0
+
+
+@design.command("esmif1")
+@click.argument("structure", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--checkpoint",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its terms are shown on load).",
+)
+@click.option("--chain", required=True, help="The chain to design / score; the other chains of the file are context.")
+@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample.")
+@click.option("--temperature", default=1.0, show_default=True, type=click.FloatRange(min=0, min_open=True))
+@click.option(
+    "--sequence",
+    "sequences",
+    multiple=True,
+    help="Score this sequence (one letter per residue of CHAIN) instead of sampling; repeatable.",
+)
+@click.option("--seed", default=0, show_default=True, type=int)
+@click.option("--precision", type=click.Choice(["bf16", "fp32"]), default="bf16", show_default=True)
+@click.option("--device", default="cuda", show_default=True)
+def esmif1_command(
+    *, structure: Path, checkpoint: Path, chain: str, num: int, temperature: float, sequences: tuple[str, ...], seed: int, precision: str, device: str
+) -> int:
+    """ESM-IF1 inverse folding: sample sequences for a chain's backbone (N, CA, C), or score given sequences.
+
+    Prints JSON: per sequence its negative log-likelihood (and recovery when sampled). Multi-chain files: the other chains
+    are encoded as context, as in the original's ``multichain_util``.
+    """
+    from foldjet.design import esmif1
+
+    try:
+        model = esmif1.load_model(checkpoint, device=device)
+        backbone = esmif1.backbone_of(esmif1.read_chains(structure), chain, structure.stem)
+        if sequences:
+            rows = [
+                {"sequence": s, "ll_fullseq": r.ll_fullseq, "ll_withcoord": r.ll_withcoord}
+                for s, r in zip(sequences, esmif1.score(model, backbone, list(sequences), precision=precision), strict=True)
+            ]
+        else:
+            sampler = esmif1.Sampler(model, precision=precision)
+            designs = sampler.sample([backbone], num=num, temperature=temperature, seed=seed)[0]
+            rows = [
+                {"sequence": d.sequence, "negative_log_likelihood": d.negative_log_likelihood, "sequence_recovery": d.recovery} for d in designs
+            ]
+    except (ImportError, OSError, ValueError, RuntimeError, KeyError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(json.dumps({"model": "esm_if1_gvp4_t16_142M_UR50", "chain": chain, "residues": backbone.target_length, "results": rows}, indent=2))
     return 0
 
 

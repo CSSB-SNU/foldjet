@@ -3799,3 +3799,58 @@ It also puts the 10x norm in its place: the optimiser normalises a global scale 
 step (`_norm_seq_grad`), the direction is what survives, and the direction along a real
 trajectory agrees at 0.971. The section above shows the norm and the direction are one
 phenomenon -- bf16 error amplified through 52 pair blocks -- not a separate defect.
+
+## Sequence design (ESM-IF1)
+
+`foldjet design esmif1 STRUCTURE --checkpoint esm_if1_gvp4_t16_142M_UR50.pt --chain A [--num N --temperature T --seed S --precision bf16|fp32]`
+samples sequences for the backbone (N, CA, C) of one chain; `--sequence ...` scores given sequences instead (`ll_fullseq`,
+`ll_withcoord` of the original's `score_sequence`). The other chains of the file are encoded as context, the target chain first and
+10 NaN rows between chains, as `esm.inverse_folding.multichain_util` does. Python: `foldjet.design.esmif1` (`load_model`, `read_chains`,
+`backbone_of`, `Sampler.sample`, `score`).
+
+**The model** is `foldjet_engine.modules.esm_if1` (GVP-GNN encoder with the graph in dense `[B, L, 30]` layout, 16+16 layer Transformer,
+the released parameter names, so the released state dict loads after the same renaming `esm.pretrained` does). Only the `pytorch` backend
+exists: GEMMs are cuBLAS (bf16 under autocast, the GVP stack kept fp32), attention is `scaled_dot_product_attention`; there is no custom
+kernel, no `requirements_*.csv` row and no registry entry for it. This is not the MPNN family (no Triton-only / 5090+A5000 rule: it is a
+142M Transformer, ProteinMPNN's 1.7M message-passing net is another thing), so the first card is the H100; other cards are not measured.
+
+**Weights** are Meta's (`facebookresearch/esm`, MIT licence; <https://dl.fbaipublicfiles.com/fair-esm/models/esm_if1_gvp4_t16_142M_UR50.pt>),
+not redistributed: the user downloads the file and gives its path. The terms (licence, source, citation: Hsu et al., ICML 2022) are
+printed on the first load. The file is read with `weights_only=True` (its argparse namespace is the only non-tensor allowed).
+
+**Sampling** is the original's autoregressive decode, batched: the encoder runs once per backbone, the `R` samples of a backbone are the
+queries of one cross-attention (no copy of the encoder keys), the decoding step runs on a preallocated key/value cache and is one CUDA graph
+(`foldjet.models.execution.capture_graph`) replayed per position; the draw is `argmax(logits / T + gumbel)` on the card, the Gumbel noise
+from one CUDA generator per sample (`foldjet.utils.seed.sample_generator`), so sample `i` is a function of `(seed, i)` and not of the batch.
+The original's RNG stream is not reproduced. A complex decodes the target chain only (the original also runs the decoder over the other
+chains' padding tokens and discards it). Encoder rows are rounded up to the design bucket (64) with NaN rows, masked out of every key.
+Differences of the structure reader (the project's native one, not biotite): a residue without a CA atom is not a residue.
+
+Not supported: tied positions / symmetry, ligand context (the model has none), training, batches of backbones through the CLI (the
+Python `Sampler.sample` takes a list).
+
+### Checked (H100, released weights, reference scripts outside the repository, upstream imported unmodified; logs `$HOME/esmif1-logs/`)
+
+Only the upstream reference process uses biotite 1.0.1 and torch_geometric 2.8.1 (upstream `esm.inverse_folding` imports both; the renamed `filter_backbone` is aliased in the reference script); no foldjet code imports them. The coordinate comparison against biotite was a one-time check in that private reference environment. Chain A of 4UV3
+(248 residues) alone, and with chain B as context (`4uv3_AB.pdb`, 496 residues).
+
+| teacher-forced log-probabilities `[L, 35]` vs upstream fp64 on CPU | alone: rms / max | with chain B: rms / max |
+|---|---|---|
+| upstream fp32 (CPU) | 3.6e-5 / 3.4e-4 | 5.4e-5 / 4.4e-4 |
+| this port, fp64 (equivalence of the port) | 2.4e-6 / 1.2e-5 | 2.8e-6 / 1.1e-5 |
+| this port, fp32 (H100, TF32 off) | 3.1e-5 / 2.5e-4 | 5.0e-5 / 4.3e-4 |
+| this port, bf16 (GVP stack fp32, all other Linears bf16) | 4.2e-2 / 0.26 | 3.8e-2 / 0.21 |
+
+The coordinates read by the project's reader equal biotite's (max |diff| 0, same NaN pattern, same native sequence). With the same logits the
+same sequence: argmax decode instead of the draw, fp32, graph and eager: 248 / 248 positions identical (alone and with chain B). bf16
+agrees at 86 % (alone, first difference at position 5) / 96 % (with B): an argmax cascade, not a per-step error.
+
+Sampled sequences, 4UV3 A, upstream 64 draws, port 512 draws (mean, sd; recovery = fraction of the native residues; NLL = mean `-log p`
+of the sequence, both sets scored by this port's `score`):
+
+| T | recovery upstream | recovery port | NLL upstream | NLL port |
+|---|---|---|---|---|
+| 0.1 | 0.392 (sd 0.010) | 0.391 (sd 0.012) | 0.810 (0.010) | 0.813 (0.011) |
+| 1.0 | 0.319 (sd 0.024) | 0.320 (sd 0.022) | 1.594 (0.080) | 1.592 (0.075) |
+
+The log-probability the sampler reports for its own draw equals the rescored one (max difference 5e-7). No non-amino-acid token was drawn.
