@@ -94,6 +94,73 @@ def load_model(
     return model.to(device).eval()
 
 
+#: Decoding orders from which the capture pays for itself. Below it the capture (a few
+#: milliseconds: three warm-up passes and the record) costs more than the launches it
+#: saves; measured on an RTX 5090, break-even is near 10 orders for a 3464-residue
+#: backbone and below 10 for a 354-residue one.
+GRAPH_FROM_ORDERS = 16
+
+
+def _graphed(device: torch.device, orders: int) -> bool:
+    """Is one capture worth it? Only on CUDA, and only for enough orders to replay."""
+    return device.type == "cuda" and orders >= GRAPH_FROM_ORDERS
+
+
+class _Orders:
+    """One scoring pass as a CUDA graph, replayed once per decoding order.
+
+    A teacher-forced pass over one order is a few hundred microseconds of kernels behind
+    about twenty launches, so the eager loop of ``--orders`` spends most of its time
+    between kernels (measured on an RTX 5090, 3464 residues, 500 orders: 0.32 s of
+    kernels inside a 0.70 s GPU phase). The order the pass reads lives in a fixed
+    buffer, the sum of the passes in another, so one capture serves every order of every
+    sequence: the loop becomes a device-side copy and a replay.
+    """
+
+    def __init__(
+        self, model: torch.nn.Module, encoded: object, patch: torch.Tensor
+    ) -> None:
+        self.model, self.encoded, self.patch = model, encoded, patch
+        self.order: torch.Tensor | None = None
+        self.tokens: torch.Tensor | None = None
+        self.total: torch.Tensor | None = None
+        self.graph = None
+
+    def _capture(self, tokens: torch.Tensor, order: torch.Tensor) -> None:
+        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+
+        self.order = order[0:1].clone()
+        self.tokens = tokens.clone()
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            for _ in range(3):  # the kernels compile and their configs are read here
+                warm = log_probabilities(
+                    self.model, self.encoded, self.tokens, self.order, self.patch
+                )
+        torch.cuda.current_stream().wait_stream(stream)
+        torch.cuda.synchronize()
+        self.total = torch.zeros_like(warm)
+        with capture_graph() as graph:
+            self.total.add_(
+                log_probabilities(
+                    self.model, self.encoded, self.tokens, self.order, self.patch
+                )
+            )
+        self.graph = graph
+
+    def __call__(self, tokens: torch.Tensor, order: torch.Tensor) -> torch.Tensor:
+        """Sum the teacher-forced passes of ``tokens`` over every row of ``order``."""
+        if self.graph is None:
+            self._capture(tokens, order)
+        self.tokens.copy_(tokens)
+        self.total.zero_()
+        for k in range(order.shape[0]):
+            self.order.copy_(order[k : k + 1])
+            self.graph.replay()
+        return self.total.clone()
+
+
 @torch.no_grad()
 def score(
     model: torch.nn.Module,
@@ -134,14 +201,18 @@ def score(
         device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     ):
         encoded = encode(model, padded_structure, device)
+        replay = _Orders(model, encoded, patch) if _graphed(device, orders) else None
         for sequence in sequences or [structure.sequence]:
             tokens = encode_sequence(sequence + "X" * pad, padded).to(device)[None]
-            total = 0.0
-            for k in range(orders):
-                # one decoding order at a time, as the original averages them
-                total = total + log_probabilities(
-                    model, encoded, tokens, order[k : k + 1], patch
-                )
+            if replay is not None:
+                total = replay(tokens, order)
+            else:
+                total = 0.0
+                for k in range(orders):
+                    # one decoding order at a time, as the original averages them
+                    total = total + log_probabilities(
+                        model, encoded, tokens, order[k : k + 1], patch
+                    )
             scores = total / orders
             _, nll = negative_log_likelihood(scores, tokens, scored)
             results.append(
