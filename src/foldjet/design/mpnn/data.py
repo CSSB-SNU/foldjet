@@ -524,3 +524,36 @@ def fixed_batches(
             for shape, members in plan(split, group, tokens=tokens, step=step, rng=rng):
                 out.append((flag, collate(split, shape, members, rng, atoms)))
     return out
+
+
+def padded_shapes(*, tokens: int, step: int, max_length: int) -> list[Shape]:
+    """Every shape :func:`plan` can produce for units up to ``max_length``, longest first."""
+    lengths = range(step, -(-max_length // step) * step + 1, step)
+    return [Shape(max(1, tokens // length), length) for length in reversed(lengths)]
+
+
+def placeholder_batch(shape: Shape, *, seed: int, atoms: int = 0) -> dict[str, torch.Tensor]:
+    """A full batch of ``shape`` (random-walk backbones, every residue designed).
+
+    Only the shapes and dtypes of a real :func:`collate` batch matter: it warms up and
+    captures the step of a shape before the loader reaches it.
+    """
+    rng = seed_module.numpy_rng(seed, "placeholder", shape.batch, shape.length)
+    rows, length = shape.batch, shape.length
+    walk = np.cumsum(rng.standard_normal((rows, length, 1, 3), np.float32), axis=1) * 3.8
+    offsets = rng.standard_normal((1, 1, 4, 3), np.float32)
+    out = {
+        "backbone": walk + offsets,
+        "sequence": rng.integers(0, 20, (rows, length)).astype(np.int64),
+        "residue_mask": np.ones((rows, length), np.float32),
+        "residue_index": np.broadcast_to(np.arange(length), (rows, length)).copy(),
+        "chain_index": np.ones((rows, length), np.int64),
+        "loss_mask": np.ones((rows, length), np.float32),
+        "decoding_order": np.argsort(rng.random((rows, length)), axis=1),
+        "patch_index": np.broadcast_to(np.arange(length), (rows, length)).copy(),
+    }
+    if atoms:
+        out["ligand_coordinates"] = walk + rng.standard_normal((rows, length, atoms, 3), np.float32) * 2
+        out["ligand_types"] = rng.integers(1, 119, (rows, length, atoms)).astype(np.int64)
+        out["ligand_mask"] = np.ones((rows, length, atoms), np.float32)
+    return {name: torch.from_numpy(value) for name, value in out.items()}
