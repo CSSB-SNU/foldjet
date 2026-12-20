@@ -66,6 +66,9 @@ def main(ref_dir: str) -> None:
         out["bf16"] = mb(make_input(raw, dev, torch.float32))
         # batch independence: design 1 of a batch of 3 equals the single run
         three = mb(make_input(raw, dev, torch.float32, batch=3))
+        mf = build(flat, four, dev, torch.float32, True).prepare()
+        out["fast"] = mf(make_input(raw, dev, torch.float32))
+        fast3 = mf(make_input(raw, dev, torch.float32, batch=3))
     jax = {t: np.load(ref / f"den_{t}.npz") for t in ("bf16", "fp32")}
     names = (("coords", "coords", "coords"), ("aatype logits", "aatype_logits", "logits"), ("motif logits", "motif_logits", "motif"),
              ("coords unc", "coords_uncertainty", "cu"), ("seq unc", "seq_uncertainty", "su"))
@@ -80,6 +83,11 @@ def main(ref_dir: str) -> None:
             j = torch.as_tensor(jax[tag][key]).reshape(t.shape)
             row.append(stats(j, t))
         print(f"{label:14s} " + " ".join(f"{r:9.2e}/{mx:9.2e}" for r, mx in row) + f"   {float(t.abs().max()):.3g}")
+    print("PREPARED path (fused weights, SDPA, compiled regions), rms / max to OUR fp64:")
+    for label, attr, key in names:
+        r, mx = stats(getattr(out["fast"], attr)[0], getattr(truth, attr)[0])
+        print(f"  {label:14s} {r:9.2e}/{mx:9.2e}")
+    print("prepared batch independence (max |design i of 3 - single|):", max(float((getattr(fast3, a)[i] - getattr(out["fast"], a)[0]).abs().max()) for a in ("coords", "aatype_logits") for i in range(3)))
     print("direct JAX-vs-ours, same mode (rms/max):")
     for tag, arm in (("fp32", out["fp32"]), ("bf16", out["bf16"])):
         print(" ", tag, {lab: tuple(f"{v:.2e}" for v in stats(getattr(arm, attr)[0], torch.as_tensor(jax[tag][key]).reshape(getattr(arm, attr)[0].shape))) for lab, attr, key in names[:3]})

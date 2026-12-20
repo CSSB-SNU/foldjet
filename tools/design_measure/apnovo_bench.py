@@ -14,7 +14,7 @@ import torch
 
 from foldjet.design.apnovo.runner import Run
 from foldjet.design.apnovo.sampler import SamplingConfig, Static
-from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, compile_blocks, load_flax_params
+from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 
 
 def synthetic(b: int, length: int, k: int, real: int, device) -> tuple[Static, torch.Tensor]:
@@ -73,7 +73,7 @@ def main() -> None:
     for prm in model.parameters():
         prm.requires_grad_(False)
     if args.compile:
-        compile_blocks(model)
+        model.prepare()
     static, init = synthetic(args.batch, args.length, args.keys, args.length - 20, dev)
     torch.cuda.synchronize()
     build = time.time() - t0

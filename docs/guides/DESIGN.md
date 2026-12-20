@@ -2648,7 +2648,7 @@ backbone and sequence for de novo enzymes from a catalytic motif. It is the "Alp
 
 * `foldjet_engine.modules.apnovo`: the denoiser (conditioning embeddings, the 32-block transformer with self- and cross-attention over the unindexed motif, the output heads) in
   PyTorch, parameter names = upstream's Flax scope paths. `B` designs of one padded shape are one batch; padding rows are inert. bf16 queries/keys/values and pair logits with fp32
-  softmax as upstream; TF32 exactly where upstream runs at XLA's default precision, fp32 where it asks for `highest`; the transformer blocks are `torch.compile`d.
+  softmax as upstream; the generic path (`forward` before `prepare()`) uses TF32 exactly where upstream runs at XLA's default precision and fp32 where it asks for `highest`; the shipped path is described under "Inference path".
 * `foldjet.design.apnovo.checkpoint`: reads `generator.bin.zst` (zstd stream of `(scope, name, dtype, shape, bytes)` records) with `numpy` + `zstandard`. Verified against upstream's own
   encoder and decoder in both directions (1800 tensors, bit-equal).
 * `foldjet.design.apnovo.sampler` / `runner`: the 1000-step joint EDM + masked-discrete sampler, one captured CUDA graph (`foldjet.models.execution.capture_graph`) replayed per step,
@@ -2669,31 +2669,54 @@ Not yet ported (each raises `NotPorted`, nothing is guessed): fixed ligand chain
 matching, `reseq_residues`, partial diffusion, internal residue numbering; and the downstream stages: LigandMPNN resequencing is FoldJet's own `design sample ligandmpnn` on the written
 PDBs, folding/evaluation is FoldJet's own AlphaFold 3 architecture (`foldjet predict`, the user's AlphaFold 3 weights), the enzyme-specific metric suites are not ported.
 
+**Inference path.** `model.prepare()` (what `foldjet design generate apnovo` runs) turns the parameters into inference weights without touching them: the LayerNorm affine folded into the
+adaLN GEMMs, q/k/v/gate of an attention as one GEMM, the conditioning modulation of all 32 blocks as one batched GEMM per step, and the motif rows' keys/values of all 32 blocks in one
+batched pass (upstream hands the same `keys` to every block, so they do not depend on the activations). Attention is `scaled_dot_product_attention` (cuDNN / mem-efficient flash) over a bf16
+logit bias with the key mask folded in (a masked key takes the dtype minimum, as upstream's `where` does). The conditioning embeddings, the transformer body and the heads are three
+`torch.compile`d regions, and the TF32 switch is set around the body only (the conditioning embeddings and heads run in strict fp32, closer to fp64 than upstream's TF32 there). The whole
+step, sampler glue included, is one CUDA graph.
+
 **Accuracy** (random-initialised parameters, identical inputs and noise; rms / max against OUR fp64 network; `tools/design_measure/apnovo_parity.py`, `apnovo_sampler_parity.py`; the
-reference is upstream's JAX code run in a private environment, code only):
+reference is upstream's JAX code run in a private environment, code only). Denoiser, re-run on the final model code (job 96023):
 
-| quantity | ours fp32 | ours (shipped: bf16 attention) | JAX fp32 | JAX shipped |
+| quantity | ours generic (TF32 default layers, bf16 attention) | ours prepared (shipped) | JAX fp32 | JAX shipped |
 |---|---|---|---|---|
-| denoiser coordinates (max abs 15.3) | 2.6e-5 / 1.5e-4 | 5.7e-4 / 4.3e-3 | 5.7e-4 / 4.1e-3 | 8.2e-4 / 6.4e-3 |
-| aatype logits (max abs 4.0) | 3.2e-5 / 1.1e-4 | 7.3e-4 / 3.1e-3 | 7.7e-4 / 3.1e-3 | 1.1e-3 / 4.4e-3 |
+| denoiser coordinates (max abs 15.3) | 8.2e-4 / 5.9e-3 | 6.5e-4 / 4.1e-3 | 5.7e-4 / 4.1e-3 | 8.2e-4 / 6.4e-3 |
+| aatype logits (max abs 4.0) | 1.1e-3 / 4.4e-3 | 8.4e-4 / 4.1e-3 | 7.7e-4 / 3.1e-3 | 1.1e-3 / 4.4e-3 |
+| motif logits (max abs 3.1) | 1.5e-3 / 4.5e-3 | 9.3e-4 / 3.2e-3 | 8.7e-4 / 2.8e-3 | 1.3e-3 / 3.8e-3 |
 
-Our shipped path is as close to fp64 as upstream's own fp32 path (both use TF32 on the default-precision layers). One sampler step from the same state and noise (seven steps
-across the trajectory, t = 0..999): coordinates rms 3e-4 to 2e-3 against fp64 (upstream's: 3e-4 to 9e-3), the discrete tokens identical in every case.
+The shipped path sits between upstream's own fp32 and bf16 arms. One sampler step from the same state and noise, seven steps across the trajectory (t = 0..999), job 96027:
+coordinates rms 2.6e-4 to 1.5e-3 against fp64 for the prepared path (upstream's: 3e-4 to 9e-3), the discrete tokens identical in every case; schedule tables 2.5e-5 (timesteps), 1.3e-7 (alpha).
+Design `i` of a batch of 3 against the same design alone: max difference 2.5e-3 (bf16 rounding of attention, order of the GEMM tiles).
 
-**Speed** (H100, random-initialised parameters -- timing does not depend on the values; 1000 steps, CUDA graph via `capture_graph`, `compile_blocks`, K = 8 unindexed rows;
-`tools/design_measure/apnovo_bench.py`). FoldJet numbers are whole-command wall (process start to end: build, compile, graph capture, sampling), 7 repetitions, the first two
-dropped, median of the other five. Upstream (JAX jit scan, bf16, K = 128 as shipped, one design at a time) is the warm per-design time of 7 runs; its first call adds 73-90 s of jit.
+**Speed** (H100 node, random-initialised parameters -- timing does not depend on the values; 1000 steps; K = 8 motif rows; `tools/design_measure/apnovo_bench.py`, `apnovo_profile.py`).
+*Warm* = in-process time of the sampling loop (CUDA graph replays; 3 repeats after the capture run, spread below 0.5 %), the like-for-like of upstream's warm per-design time (JAX jit
+scan, bf16, one design at a time, padded to L = 512 and K = 128 as shipped, 7 warm runs: L = 128 3.565 s, L = 512 5.776 s, spread under 0.1 %). *Command* = whole `python` process start
+to end including build, compile and graph capture, 7 repetitions, the first two dropped, median of the other five (range). Upstream's first call alone is 73-90 s (jit).
 
-| case | FoldJet wall / designs | per design | upstream warm, same L | per design vs upstream | steady-window util | whole-command util |
+| case | FoldJet warm / design | upstream warm, same L | warm speedup | FoldJet command wall (designs) | steady-window util | whole-command util |
 |---|---|---|---|---|---|---|
-| B = 16, L = 128 | 27.5 s (27.4-27.6) / 16 | 1.72 s | 3.565 s | 2.07x | 100 % (99.99) | 71.5 % |
-| B = 8, L = 128 | 22.9 s (22.4-23.0) / 8 | 2.86 s | 3.565 s | 1.25x | 99.99-100 % | 62-66 % |
-| B = 1, L = 128 | 17.8 s (17.2-18.8) / 1 | 17.8 s | 3.565 s | 0.20x (slower; one design cannot amortise build + compile) | 100 % | 52-55 % |
-| B = 8, L = 512 | 58.8 s (58.7-59.2) / 8 | 7.35 s | 5.776 s | 0.79x (slower) | 99.97-99.99 % | 86.1-86.9 % |
+| B = 1, L = 128 | 3.347 s | 3.565 s | 1.07x | 12.3 s (12.1-12.5) (1) | 100 % | 26-28 % |
+| B = 1, L = 512 | 4.661 s | 5.776 s | 1.24x | 13.9 s (13.7-14.2) (1) | 100 % | 32-34 % |
+| B = 8, L = 128 | 0.666 s | 3.565 s | 5.4x | 14.7 s (14.5-15.8) (8) | 100 % | 33-38 % |
+| B = 16, L = 128 | 0.480 s | 3.565 s | 7.4x | 16.7 s (16.1-16.8) (16) | 100 % | 46 % |
+| B = 8, L = 512 | 2.11 s | 5.776 s | 2.7x | 26.5 s (26.1-29.5) (8) | 100 % | 58-66 % |
 
-Upstream pads every design to L = 512, so against that, L = 128 designs are 2.0x (B = 8) and 3.4x (B = 16) faster per design; with its jit included a JAX process
-spends about 75 s before the first design. At L = 512 FoldJet is slower than the JAX scan, and a single design is dominated by compile + graph capture: the speed claim holds only
-for batched, bucket-64 sized designs. Not done: fused q/k/v GEMMs, SDPA with bias, hoisted adaLN conditioning across blocks.
+Steady util is the steady window of `tools/design_measure/window.py` (>= 99.9 % in every row; its first column reads 83-100 % at B = 1 only because that window is 3-5 s long);
+whole-command util is low where the command is short, for the build, `torch.compile` and graph capture are most of it. Against upstream's command (jit 73-90 s plus the run), FoldJet's
+command wall is 6x to 7x shorter at B = 1 and more with batching. Where the 1.05x margin is thin (B = 1, L = 128: 1.07x) the step is bound by about 500 small kernels per step
+(no more fusion done: an SDPA-with-bias kernel that takes the head-major layout straight from the GEMM would remove the four layout/cast kernels per block).
+
+**Checking with the real weights** (FoldJet ships none; do this in a private environment, the parameter terms forbid sharing them). The JAX side is code only:
+
+1. a private venv with `jax`, `flax`, `tokamax`, `dm-haiku`, `chex`, `pydantic`, `dm-tree`, `zstandard` and a clone of `github.com/google-deepmind/alphaprotein-novo`;
+2. `APN_UPSTREAM=<clone> APN_WEIGHTS=<dir with generator.bin.zst> python tools/design_measure/apnovo_reference/gen_denoiser.py REFDIR` and `.../gen_sampler.py REFDIR` (writes the
+   parameters, inputs and upstream's outputs to `REFDIR`; without `APN_WEIGHTS` they are random-initialised, which is what the tables above used; `time_upstream.py REFDIR L K` times upstream);
+3. on a GPU node, with FoldJet's environment: `python tools/design_measure/apnovo_parity.py REFDIR` and `apnovo_sampler_parity.py REFDIR`, and compare with the tables above;
+4. the real run: `foldjet design generate apnovo --spec ... --weights <dir> --accept-apn-terms`.
+
+**Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
+depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
 
 ## Looked at and not connected
 

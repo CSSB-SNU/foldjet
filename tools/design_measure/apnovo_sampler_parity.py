@@ -36,7 +36,7 @@ def main(ref_dir: str) -> None:
     ts = lognormal_timesteps(cfg)
     print("timesteps  rms/max vs upstream:", st(ts, torch.as_tensor(sched["struct"])), " relative max:", float(((ts - torch.as_tensor(sched["struct"])).abs() / ts).max()))
     print("alpha(t)   rms/max vs upstream:", st(sequence_alpha(ts, cfg), torch.as_tensor(sched["alpha"])))
-    models = {"fp64": build(flat, four, dev, torch.float64, False), "fp32": build(flat, four, dev, torch.float32, False), "bf16": build(flat, four, dev, torch.float32, True)}
+    models = {"fp64": build(flat, four, dev, torch.float64, False), "fp32": build(flat, four, dev, torch.float32, False), "bf16": build(flat, four, dev, torch.float32, True), "fast": build(flat, four, dev, torch.float32, True).prepare()}
     print(f"{'step':>5s} {'quantity':10s} {'ours fp32':>20s} {'ours bf16':>20s} {'upstream(bf16)':>20s}   (to OUR fp64)")
     with torch.no_grad():
         for t in (0, 1, 2, 300, 700, 998, 999):
@@ -57,6 +57,7 @@ def main(ref_dir: str) -> None:
             for label, idx in (("xt", 0), ("self_cond", 2)):
                 tt = getattr(truth, "xt" if idx == 0 else "self_cond")
                 print(f"{t:5d} {label:10s} {st(getattr(results['fp32'], 'xt' if idx == 0 else 'self_cond'), tt):>20s} {st(getattr(results['bf16'], 'xt' if idx == 0 else 'self_cond'), tt):>20s} {st(jx[idx], tt):>20s}")
+            print(f"{t:5d} {'xt fast':10s} prepared path vs fp64: {st(results['fast'].xt, truth.xt)}; self_cond {st(results['fast'].self_cond, truth.self_cond)}; aatype differing {int((results['fast'].aatype != truth.aatype).sum())}")
             print(f"{t:5d} {'aatype':10s} differing residues vs fp64: fp32 {int((results['fp32'].aatype != truth.aatype).sum())}, bf16 {int((results['bf16'].aatype != truth.aatype).sum())}, upstream {int((jx[1] != truth.aatype).sum())}; vs upstream bf16: ours bf16 {int((results['bf16'].aatype != jx[1]).sum())}")
 
 

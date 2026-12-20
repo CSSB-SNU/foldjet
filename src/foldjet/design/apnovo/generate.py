@@ -17,7 +17,7 @@ from foldjet.design.apnovo.runner import Run
 from foldjet.design.apnovo.sampler import SamplingConfig
 from foldjet.design.apnovo.terms import check_acknowledged
 from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
-from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, compile_blocks, load_flax_params
+from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 
 
 def load_model(weights: str | Path, *, device: torch.device, compile_: bool = True) -> APNovoDenoiser:
@@ -30,7 +30,7 @@ def load_model(weights: str | Path, *, device: torch.device, compile_: bool = Tr
         print(f"apnovo: {len(unused)} checkpoint tensors are not used by the denoiser (e.g. {unused[:3]})", file=sys.stderr)
     for p in model.parameters():
         p.requires_grad_(False)
-    return compile_blocks(model) if compile_ else model
+    return model.prepare(compile=compile_)
 
 
 def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, compile_: bool = True) -> int:
