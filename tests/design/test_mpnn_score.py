@@ -93,3 +93,33 @@ def test_score_cpu(pdb, ligand):
     assert np.isfinite(other.negative_log_likelihood)
     with pytest.raises(ValueError, match="residues"):
         mpnn.score(model, s, ["AA"])
+
+
+def test_score_graph_equals_eager(pdb):
+    """From GRAPH_FROM_ORDERS on, the orders replay one capture: the same numbers."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("foldjet_engine.modules.mpnn")
+    if not torch.cuda.is_available():
+        pytest.skip("the capture needs a GPU")
+    from foldjet.design import mpnn
+    from foldjet.design.mpnn import core
+
+    torch.manual_seed(0)
+    model = mpnn.ProteinMPNN(
+        mpnn.ProteinMPNNConfig(k_neighbors=48, neighbor_scale=30)
+    ).cuda().eval()
+    s = read_structure(pdb)
+    orders = core.GRAPH_FROM_ORDERS
+    assert core._graphed(torch.device("cuda"), orders)
+    assert not core._graphed(torch.device("cuda"), orders - 1)
+    graphed = mpnn.score(model, s, orders=orders, seed=1)[0]
+    eager_switch = core._graphed
+    core._graphed = lambda device, n: False  # noqa: ARG005
+    try:
+        eager = mpnn.score(model, s, orders=orders, seed=1)[0]
+    finally:
+        core._graphed = eager_switch
+    np.testing.assert_allclose(
+        graphed.log_probabilities, eager.log_probabilities, rtol=0, atol=0
+    )
+    assert graphed.negative_log_likelihood == eager.negative_log_likelihood
