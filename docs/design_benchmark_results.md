@@ -565,6 +565,43 @@ trace code is not committed). Seconds from the sampler's last step (job 96856, r
   would go through inverse folding and refolding while the second five sample), which changes the bf16 roundings of the samples (`lanes.plan`: a batch of 5 draws other roundings than a batch of 10), so the files are no longer
   byte-identical to the unsplit run. Not done without the owner's decision.
 
+### BoltzGen Infer: the design batch in sampler sub-batches (2026-12-21, H100 node02, `w-bgi14`; logs `$HOME/fj-w-bgi14-logs/`, jobs 96868 N=8 / 96869 N=16 / 96870 N=32 A/B, 96863 / 96872 equivalence, 96865 timeline)
+
+`FOLDJET_SUBBATCHES=S` (`design.boltzgen.subbatches`, default 1 = off; `FOLDJET_OFF=subbatch` forces it off) cuts one design item of 10 designs into S sampler calls of 10/S designs
+(S must divide `diffusion_samples`; only where lane 1 is the idle inverse-folding lane, i.e. the layout of `FOLDJET_OFF=handoffif` absent). Lane 0 samples all sub-batches; lane 1 inverse-folds a
+sub-batch's designs as soon as its files exist (the inverse-folding group is one sub-batch, still padded to the 16-row decode graph) and a share that spans several sub-batches is read part by part
+(`lanes.segments`, `_Deferred`), so the first sub-batch is inverse-folded and its refold inputs made while the next one samples. Design `i` keeps its noise rows (`sample_generator(seed, i)`),
+its file number and its item seed; only the batch the kernels see changes (5 or 2 rows instead of 10), so the bf16 roundings differ.
+
+Same-job interleaved A/B (arms alternate per repeat in one job; cold and 2nd repeat dropped; median (min-max) of the kept repeats; steady = `window.py` rule, whole = whole command; the three jobs ran
+at the same time on one node, 16 CPUs each). `base` = `FOLDJET_SUBBATCHES=1` of the same tree (= the previous tree's path), `s2` = 5 + 5 designs, `s5` = 5 calls of 2 designs.
+
+| N | arm | repeats kept | steady | whole | wall (s) |
+|---|---|---|---|---|---|
+| 8 (10 designs) | base | 5 | 93.7 % (91.8-93.7) | 54.5 % (52.5-55.2) | 43.5 (42.9-44.6) |
+| 8 | s2 | 5 | 94.6 % (92.3-95.0) | 55.6 % (52.0-56.3) | 44.8 (44.5-47.7) |
+| 8 | s5 | 5 | **95.4 %** (92.2-96.1) | 59.7 % (57.1-60.1) | 48.4 (47.8-50.2) |
+| 16 (20 designs) | base | 5 | 94.0 % (89.2-94.2) | 68.6 % (65.6-68.9) | 67.8 (67.5-69.1) |
+| 16 | s5 | 5 | 94.1 % (92.3-95.4) | 71.7 % (70.5-72.7) | 77.4 (76.0-78.3) |
+| 32 (40 designs) | base | 3 (5 runs a job) | 96.1 % (95.6-96.2) | 78.9 % (77.0-80.0) | 112.6 (111.6-117.0) |
+| 32 | s5 | 3 | 96.6 % (95.0-96.8) | 81.5 % (81.3-83.4) | 132.8 (130.0-133.2) |
+
+Not kept as a default: **98 % is not reached** (N=8 best arm 95.4 %, N=16 no change, N=32 +0.5 within the spread), and the whole-command wall grows (+3 % at s2, +11 % at s5 for N=8; +14 % N=16; +18 % N=32)
+because sampler calls of 2 designs run less efficiently than one of 10 (their GPU time is longer, which is part of why the util share rises). It stays an opt-in flag.
+At N=16 / 32 the rule also changes the layout: with sub-batches lane 0 samples every design (items >= lanes no longer split the items over the lanes).
+
+Where the idle is with sub-batches (stack-sampled run, `prof_96865`, N=8, 100 ms bins, s5): the window is 28 s with ~1.5 s below 90 %: the sampler end -> first refold kernel stretch is 1.2 s (s2: ~2 s; unsplit ~1.7 s)
+and now holds only lane 0's step transition (dataloader reset, the analysis children's fork, `srun` validation: 0.5 s, 8.3 -> 8.8 s) followed by both lanes' first eager refold forward (8.8 -> 9.6 s at 17-35 %: `cast_weights` / Triton cache loads / first launches of the refold stacks, which
+each lane does once in its own process); the rest are the start of the design_folding step (0.3 s) and the tail (0.3-0.5 s). 98 % at 28 s needs <= 0.56 s of idle: these three ~1.2 + 0.3 + 0.4 s are what remains,
+and none of them is shortened by cutting the sampler batch further.
+Tried and not kept: forking the analysis children at the command's start instead of at lane 0's first generated step (`FOLDJET_OFF=earlywatch`, reverted): steady 96.0 % vs 95.8 % (n=5, s5, N=8), but the wall 69.8 s vs 48.6 s.
+
+Equivalence (not bit identity; design `i` is a different draw of the same sampler distribution once the batch changes): `tools/design_measure/subbatch_equiv.py`, same command and seed, unsplit vs split output directories, PYTHONHASHSEED=0.
+* N=8, S=2 (10 designs, `smoke_96863`): the 1 design whose residue types and atom count equal in both arms (file `i` in the design step's output) differs by 0.25 Å raw rms / 0.11 Å after a rigid fit (the spread between different designs of the same run: 11-15 Å); 9 of 10 designs have a different residue
+  composition (the design step writes the designed sequence), so atom counts differ and there is no coordinate comparison; per-design metrics agree in distribution (N=10 each arm: iptm 0.189 +- 0.069 vs 0.181 +- 0.065, complex pLDDT 0.669 +- 0.021 vs 0.663 +- 0.013, design ptm 0.749 +- 0.016 vs 0.751 +- 0.009, liability score 174 vs 171).
+* N=32, S=5 (40 designs, `smoke_96872`): the 4 designs with equal atom counts in the design step's output: raw rms median 0.43 Å (max 2.4), fitted rms median 0.12 Å (max 2.3), against 11.1 Å between different designs; inverse-folded sequence identity of the 2 designs with equal length 96 % / 98 %;
+  metric means (unsplit vs split, sd of the unsplit arm): iptm 0.285 vs 0.306 (0.176), ptm 0.527 vs 0.539 (0.078), complex pLDDT 0.661 vs 0.675 (0.031), complex ipde 9.27 vs 8.88 (3.9), bb_rmsd_design 1.46 vs 1.24 (1.1), interaction pae 20.7 vs 20.1 (5.2), design ptm 0.732 vs 0.740 (0.056) -- every mean within 0.7 sd of the other arm.
+* The fp64 reference check of the accuracy standard is not applicable to this change: the kernels and their numerics are unchanged, only the batch dimension of the sampler call differs (rows are independent), so the per-row error vs fp64 is the unsplit run's; the observable effect is the trajectory divergence above.
 ## ESM-IF1 sampling (2026-12-20, H100, 4UV3 chain A = 248 residues, T = 1, reference script outside the repository (upstream needs biotite for its structure loader); logs `$HOME/esmif1-logs/bench-*.out`)
 
 Upstream `GVPTransformerModel.sample`, one sequence per call (fp32, incremental decoding, no CUDA graph; it cannot batch draws), against the
