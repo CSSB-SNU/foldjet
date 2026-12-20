@@ -294,14 +294,16 @@ class CapturedStep:
         if self.graph is None:
             msg = "this capture has been closed"
             raise RuntimeError(msg)
-        for name, tensor in self.values.items():
-            tensor.fill_(float(getattr(values, name)))
+        with phase("step.fill"):
+            for name, tensor in self.values.items():
+                tensor.fill_(float(getattr(values, name)))
         models = self.body.models
         if self.loop.swap_models:
             # the graph reads the live parameter storage, so a parameter set drawn on the
             # host is a device-to-device copy into it before the replay
-            models = self.loop.model_numbers()
-            self.loop.select_models(models)
+            with phase("step.swap"):
+                models = self.loop.model_numbers()
+                self.loop.select_models(models)
         with phase("step.replay"):
             self.graph.replay()
         body = self.body

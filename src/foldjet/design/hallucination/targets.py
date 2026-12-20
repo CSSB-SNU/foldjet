@@ -148,7 +148,11 @@ def bindcraft_setup(
     model is built once, the sets are held on the device and copied into its live
     storage, so a captured step replays under whichever was drawn.
     """
-    from foldjet.design.af2 import AF2Multimer, binder_features  # noqa: PLC0415
+    from foldjet.design.af2 import (  # noqa: PLC0415
+        AF2FlatBank,
+        AF2Multimer,
+        binder_features,
+    )
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
 
     notes: list[str] = []
@@ -191,14 +195,18 @@ def bindcraft_setup(
         other = AF2Multimer.from_released_params(extra, _model_name(extra))
         sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
         del other
+    # One contiguous buffer per set, the module's parameters views into one more: the
+    # draw of a parameter set is then a single copy rather than a thousand of them
+    # (:class:`~foldjet.design.af2.model.AF2FlatBank`). It is built here, before
+    # ``connect`` takes its row views of the fused projections.
+    bank = (
+        AF2FlatBank(model, sets, [_model_name(p) for p in params]) if many else None
+    )
+    del sets
     _mark("bc.params_loaded")
-    live = {"index": 0}
 
     def select(models: list[int]) -> None:
-        index = models[0]
-        if index != live["index"]:
-            model.load_params(sets[index], model_name=_model_name(params[index]))
-            live["index"] = index
+        bank.activate(models[0])  # type: ignore[union-attr]
 
     feats = binder_features(
         target_aatype=torch.as_tensor(chain_data["aatype"]),
