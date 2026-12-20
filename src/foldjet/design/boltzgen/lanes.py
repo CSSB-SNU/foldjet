@@ -689,6 +689,8 @@ def patches() -> contextlib.AbstractContextManager:
     def _coordinate(inner: Any, args: Any, output: Path, base: Lane) -> None:  # noqa: ANN401
         global STATE  # noqa: PLW0603
 
+        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
         children: list[subprocess.Popen] = list(STANDBY.get("children", []))
         if not children:  # not started at the command's first line (an `execute` command): start them now
             children = _spawn(output, base.steps, base.count)
@@ -699,6 +701,12 @@ def patches() -> contextlib.AbstractContextManager:
             designs_only = STATE.first == STATE.last  # no designs of its own after the design step: the other lanes take them all
             if designs_only:
                 mine.steps = [s for s in base.steps if s == "design"]
+            elif STATE.split > 1 and not switched_off("earlywatch"):
+                # forked here, while the process is small and the card is not yet waiting on it (the fork was on the way from the last
+                # sampler call to the first refold kernel); the children list the refold directory until its archives appear
+                started = core.start_analysis_watch(output)
+                if started is not None:
+                    WATCH["watch"] = started
             try:
                 inner(mine)
             finally:
