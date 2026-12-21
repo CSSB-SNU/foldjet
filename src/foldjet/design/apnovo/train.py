@@ -104,6 +104,7 @@ class TrainConfig:
     attn_dtype: str = "fp32"  # "bf16": upstream's inference precision (opt-in)
     blocks: int = 32
     tf32_backward: bool = True  # backward GEMMs on TF32 tensor cores
+    grads_none: bool = True  # gradients are fresh tensors of each backward (autograd takes them over), not accumulated into zeroed buffers
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -308,6 +309,16 @@ class Stepper:
         self.opt.step()
         for state in self.opt.state.values():
             state["step"].zero_()
+        self._drop_grads()
+
+    def _drop_grads(self) -> None:
+        """Start the next backward from fresh gradients (``grads_none``: autograd takes the new gradient tensors over, no accumulate kernel per
+        parameter and no zeroing) or from zeroed buffers."""
+        if self.cfg.grads_none:
+            for p in self.params:
+                p.grad = None
+        else:
+            torch._foreach_zero_(self.grads)
 
     def _update(self, stats: torch.Tensor) -> torch.Tensor:
         norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.clip, foreach=True)
@@ -320,7 +331,7 @@ class Stepper:
         return torch.cat([stats[:-1], norm.detach().float().view(1)])
 
     def _body(self, *, sc: bool) -> torch.Tensor:
-        torch._foreach_zero_(self.grads)
+        self._drop_grads()
         loss, stats = forward_loss(self.model, self.buffers, self.cfg, self_cond=sc)
         loss.backward()
         return self._update(stats)
@@ -346,7 +357,7 @@ class Stepper:
         torch.cuda.synchronize()
         self.graphs[sc] = (graph, out)
         self.capture_seconds += time.time() - began
-        torch._foreach_zero_(self.grads)
+        self._drop_grads()
 
     def precapture(self, batch: dict[str, torch.Tensor]) -> None:
         """Capture both graphs and make the pinned staging sets."""

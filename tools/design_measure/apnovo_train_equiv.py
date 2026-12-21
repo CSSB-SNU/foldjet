@@ -28,7 +28,13 @@ from foldjet.design.apnovo import train_data as D
 HEADS = ("f_theta", "skip", "aatype_head", "motif_head", "coords_unc", "seq_unc")
 RESIDUALS = ("output_projection", "transition2")
 VARIANTS = {
-    "training default (fp32 attention, TF32 fwd+bwd, F.layer_norm)": (
+    "training default (fp32 attention, TF32 fwd+bwd, fused training ops)": (
+        "fp32",
+        True,
+        True,
+        True,
+    ),
+    "training default without the fused ops (F.layer_norm, autograd)": (
         "fp32",
         True,
         True,
@@ -113,6 +119,8 @@ def main() -> None:
                 m.tf32 = tf32
         torch.backends.cuda.matmul.allow_tf32 = backward
         engine_model._TORCH_LN_GRAD[0] = torch_ln  # noqa: SLF001
+        fused = name.startswith("training default (")  # the fused training ops: the default only
+        engine_model._TRAIN_FUSE.update(dict.fromkeys(engine_model._TRAIN_FUSE, fused))  # noqa: SLF001
         loss, gr = grads(model, batch, cfg, self_cond=args.self_cond)
         diff = torch.sqrt(sum(((gr[n] - ref_grads[n]) ** 2).sum() for n in ref_grads))
         worst = max(((gr[n] - ref_grads[n]).norm() / norm, n) for n in ref_grads)
