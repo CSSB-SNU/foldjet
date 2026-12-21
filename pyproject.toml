@@ -40,6 +40,8 @@ weights = [
   "huggingface-hub>=0.36,<1",
 ]
 language = ["transformers==4.57.6"]
+# AF2-based design (BindCraft, BindCraft2, hallucination): the vendored OpenFold config imports these.
+design-af2 = ["ml_collections>=1.0,<2", "absl-py>=2,<3", "dm-tree>=0.1.8,<0.2"]
 # Ampere/Ada (A100, A5000, A6000): FlashAttention-2 compiles against the installed torch.
 flash2 = ["flash-attn==2.8.3.post1"]
 
