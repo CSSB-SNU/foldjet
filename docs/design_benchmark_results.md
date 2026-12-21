@@ -821,3 +821,7 @@ cold and 2nd dropped (n=5), median (min-max):
 
 No gain (the node showed 1-2 stalled runs per arm); reverted. 98 % at N=8 is still out of reach by host-chain trimming: it needs <= 0.5 s of idle in 23 s, the stretch above holds ~1.4 s and its two halves
 (lane 0's captures, lane 1's step set-up) are each host-bound in a different process. N=32 not re-run (nothing kept).
+
+### MPNN fixed-length step rows: Score and Train at L = 256 / 384 / 512 (2026-12-21, `w-meas3`)
+
+`tools/design_measure/stepu.py` (FoldJet arm only, Triton, bf16 autocast, random-init weights, one CUDA graph replayed for 20 s; Train = forward + backward graph + fused Adam, Score = teacher-forced forward only), batches of ~10k tokens (39x256, 26x384, 20x512), 7 runs per cell, cold + 2nd dropped (n=5), `row_stepu.sh` + `window.py` / `util.py` via `summarise.py`. Whole = the whole process (import, build, warm-up, capture, 20 s loop), not the real `design` command (no fixed-length CLI mode exists). No launch-config fallback warning in any log (A5000 and 5090 tables cover 384 and 512). Logs: A5000 `cssb:~/mpnn_train/mpnnu/logs/su_*` (jobs 1924214-1924217), 5090 `cssb-rtx:~/mwe/design/mpnnu/logs/su_*`.
