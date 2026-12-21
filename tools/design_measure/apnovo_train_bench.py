@@ -21,6 +21,8 @@ from foldjet_engine.modules.apnovo import model as engine_model
 from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
+WARMUP = 2  # rounds dropped before the median (the cold one and the second)
+WARMUP = 2  # rounds dropped before the median (the cold one and the second)
 VARIANTS = {
     "default cuBLAS": ({"blas": "cublas"}, True),
     "preferred_blas_library cublaslt": ({"blas": "cublaslt"}, True),
@@ -67,25 +69,45 @@ def main() -> None:
     parser.add_argument("--blocks", type=int, default=32)
     parser.add_argument("--steps", type=int, default=20)
     parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument(
+        "--off",
+        default="",
+        help="A/B: _TRAIN_FUSE switch(es) (comma separated), off in A, on in B",
+    )
     args = parser.parse_args()
+    variants = VARIANTS
+    if args.off:
+        off = args.off.split(",")
+        variants = {
+            f"A: {args.off} off": ({"off": off}, True),
+            f"B: {args.off} on": ({}, True),
+        }
     cfg0 = T.TrainConfig(out="", batch=args.batch, blocks=args.blocks)
     maker = D.Batches(D.SyntheticSource(8, 128, 0), D.DataConfig(), args.batch, 0)
     batches = [maker.make(i) for i in range(4)]
-    best: dict[str, float] = {}
+    rounds: dict[str, list[float]] = {}
     for _ in range(args.rounds):
-        for name, (changes, torch_ln) in VARIANTS.items():
+        for name, (changes, torch_ln) in variants.items():
             engine_model._TORCH_LN_GRAD[0] = torch_ln  # noqa: SLF001
-            changes = dict(changes)
-            for key in ("qkvg", "attn"):
-                engine_model._TRAIN_FUSE[key] = changes.pop(key, True)  # noqa: SLF001
-            torch.backends.cuda.preferred_blas_library(changes.pop("blas", "cublas"))
-            cfg = dataclasses.replace(cfg0, **changes)
+            opts = dict(changes)
+            disabled = opts.pop("off", [])
+            for key in engine_model._TRAIN_FUSE:  # noqa: SLF001
+                engine_model._TRAIN_FUSE[key] = key not in disabled  # noqa: SLF001
+            torch.backends.cuda.preferred_blas_library(opts.pop("blas", "cublas"))
+            cfg = dataclasses.replace(cfg0, **opts)
             ms, peak = time_variant(cfg, batches, args.steps)
-            best[name] = min(best.get(name, 1e9), ms)
+            rounds.setdefault(name, []).append(ms)
             print(f"  {name}: {ms:.2f} ms  peak {peak:.1f} GB", flush=True)
-    base = best[next(iter(best))]
-    for name, ms in best.items():
-        print(f"BENCH {name}: ms_per_step={ms:.2f} speedup={base / ms:.3f}x")
+    # the cold and the second round are dropped; the median of the rest
+    kept = {n: r[WARMUP:] if len(r) > WARMUP + 1 else r for n, r in rounds.items()}
+    med = {n: sorted(r)[len(r) // 2] for n, r in kept.items()}
+    base = med[next(iter(med))]
+    for name, ms in med.items():
+        lo, hi = min(kept[name]), max(kept[name])
+        print(
+            f"BENCH {name}: ms_per_step={ms:.2f} (min {lo:.2f} max {hi:.2f}) "
+            f"speedup={base / ms:.3f}x"
+        )
 
 
 if __name__ == "__main__":
