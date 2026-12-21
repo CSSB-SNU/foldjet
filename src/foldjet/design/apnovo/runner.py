@@ -13,6 +13,7 @@ from foldjet.design.apnovo.sampler import (
     State,
     Static,
     Tables,
+    _model_input,
     draw_noise,
     final_denoise,
     make_tables,
@@ -52,6 +53,10 @@ class Run:
         self.nx = torch.zeros(b, steps, length, atoms, 3, **f32)
         self.nc = torch.zeros_like(self.nx)
         self.gu = torch.zeros(b, steps, length, 21, **f32)
+        # the motif rows do not change over the steps: their side of the forward is built once (engine ``bind_static``; models without it ignore this)
+        bind = getattr(model, "bind_static", None)
+        if bind is not None:
+            bind(_model_input(static, State(self.xt, self.aatype, self.self_cond), self.tab.struct_t[:1], self.tab.seq_t[:1]))
         self.loop = StepGraph(self._body, device=self.device, graph=graph)
 
     def _body(self) -> None:

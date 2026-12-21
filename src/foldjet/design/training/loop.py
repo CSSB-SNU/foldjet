@@ -93,9 +93,14 @@ class Trainer:
         """Return whether a log row is written after step ``step``."""
         raise NotImplementedError
 
-    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict:
-        """Return the window's log row (``steps`` steps) and reset the window."""
+    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict | None:
+        """Return the window's log row (``steps`` steps) and reset the window; ``None``: the row follows later (:meth:`flush`, or the next call), so the
+        device queue is not drained here."""
         raise NotImplementedError
+
+    def flush(self) -> list[dict]:
+        """Return the rows that :meth:`row` still owes at the end of the run."""
+        return []
 
     def after_step(self, step: int) -> float:  # noqa: ARG002
         """Do the periodic work after ``step``; return the seconds the window skips."""
@@ -147,9 +152,13 @@ class Trainer:
                 meter.steps += 1
                 if self.log_due(step):
                     row = self.row(step, meter.steps, meter.timing(self.captured()))
-                    history.append(row)
-                    self.record(row)
+                    if row is not None:
+                        history.append(row)
+                        self.record(row)
                     meter.reset(self.captured())
                 meter.skip(self.after_step(step))
+        for row in self.flush():
+            history.append(row)
+            self.record(row)
         self.history = history
         return step, history

@@ -51,7 +51,7 @@ from foldjet_engine.modules.apnovo import (
     DenoiserOutput,
     load_flax_params,
 )
-from foldjet_engine.modules.apnovo.model import Dense
+from foldjet_engine.modules.apnovo.model import Dense, training_forward
 
 from foldjet.design.apnovo import train_data as data_lib
 from foldjet.design.apnovo.checkpoint import read_checkpoint
@@ -103,6 +103,10 @@ class TrainConfig:
     attn_dtype: str = "fp32"  # "bf16": upstream's inference precision (opt-in)
     blocks: int = 32
     tf32_backward: bool = True  # backward GEMMs on TF32 tensor cores
+    fresh_grads: bool = True  # gradients are autograd's own tensors, not accumulated
+    fused_tail: bool = True  # clip + AdamW + EMA in one engine kernel pass
+    fused_first_pass: bool = True  # the self-conditioning pass without gradient runs the training kernels too
+    async_log: bool = True  # a log row is written one window late, so closing a window does not drain the device queue
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -253,7 +257,7 @@ def forward_loss(
     zeros = torch.zeros_like(b["x0"])
     sc = zeros
     if self_cond:
-        with torch.no_grad():
+        with torch.no_grad(), training_forward(cfg.fused_first_pass):
             first = model(make_input(b, zeros))
             sc = first.coords * b["atom_mask"][..., None]
     return loss_terms(model(make_input(b, sc)), b, cfg)
@@ -306,7 +310,39 @@ class Stepper:
         for state in self.opt.state.values():
             state["step"].zero_()
 
+    def _fused_tail(self) -> torch.Tensor | None:
+        """Clip + AdamW + EMA in one pass (engine ``train_ops.optimizer_tail``), or None where it does not apply."""
+        from foldjet_engine.kernels.apnovo_step import train_ops
+
+        grads = [p.grad for p in self.params]
+        if (
+            not self.cfg.fused_tail
+            or any(g is None or not g.is_contiguous() for g in grads)
+            or not train_ops.usable(*self.params, *grads, *self.ema)
+        ):
+            return None
+        states = [self.opt.state[p] for p in self.params]
+        steps = [s["step"] for s in states]
+        torch._foreach_add_(steps, 1.0)  # noqa: SLF001
+        return train_ops.optimizer_tail(
+            self.params,
+            grads,
+            [s["exp_avg"] for s in states],
+            [s["exp_avg_sq"] for s in states],
+            self.ema,
+            steps[0],
+            self.lr,
+            self.ema_w,
+            clip=self.cfg.clip,
+            betas=self.cfg.betas,
+            eps=1e-8,
+            weight_decay=self.cfg.weight_decay,
+        )
+
     def _update(self, stats: torch.Tensor) -> torch.Tensor:
+        norm = self._fused_tail()
+        if norm is not None:
+            return torch.cat([stats[:-1], norm.detach().float().view(1)])
         norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.clip, foreach=True)
         self.opt.step()
         diff = torch._foreach_sub(  # noqa: SLF001
@@ -317,7 +353,13 @@ class Stepper:
         return torch.cat([stats[:-1], norm.detach().float().view(1)])
 
     def _body(self, *, sc: bool) -> torch.Tensor:
-        torch._foreach_zero_(self.grads)
+        if self.cfg.fresh_grads:
+            # autograd hands its own gradient tensors over (no zero fill, no
+            # accumulate-into-zero add per parameter)
+            for p in self.params:
+                p.grad = None
+        else:
+            torch._foreach_zero_(self.grads)  # noqa: SLF001
         loss, stats = forward_loss(self.model, self.buffers, self.cfg, self_cond=sc)
         loss.backward()
         return self._update(stats)
@@ -453,6 +495,7 @@ class ApnovoTrainer(loop.Trainer):
         )
         self.stepper = Stepper(self.model, cfg)
         self.graphs = self.stepper.graphs
+        self._owed: tuple | None = None  # the window closed last, its row not yet written (async_log)
 
     def build_loader(self, step0: int) -> torch.utils.data.DataLoader:
         """Return the batch stream from batch ``step0``."""
@@ -475,16 +518,35 @@ class ApnovoTrainer(loop.Trainer):
         """Return whether a row is logged after ``step``."""
         return step % self.cfg.log_every == 0 or step == self.cfg.steps
 
-    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict:
-        """Return the window's log row and reset the window."""
-        values = self.stepper.window.tolist()
-        row = {
-            "step": step,
-            **{n: v / steps for n, v in zip(STATS, values, strict=True)},
-        }
-        logs.require_finite(step, row["loss"])
+    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict | None:
+        """Close the window without draining the device queue: the window sums are copied to pinned memory behind the queued steps, and the row of the
+        PREVIOUS window (whose copy is long done) is returned; the last one comes from :meth:`flush`. ``cfg.async_log`` False: the row now (a host sync)."""
+        if not self.cfg.async_log:
+            return self._close(step, steps, timing, self.stepper.window.tolist())
+        pinned = torch.empty(len(STATS), pin_memory=True)
+        pinned.copy_(self.stepper.window, non_blocking=True)
+        done = torch.cuda.Event()
+        done.record()
         self.stepper.window.zero_()
+        previous, self._owed = self._owed, (step, steps, timing, pinned, done)
+        return None if previous is None else self._close(*previous[:3], self._values(previous))
+
+    @staticmethod
+    def _values(owed: tuple) -> list[float]:
+        owed[4].synchronize()
+        return owed[3].tolist()
+
+    def _close(self, step: int, steps: int, timing: dict[str, float], values: list[float]) -> dict:
+        row = {"step": step, **{n: v / steps for n, v in zip(STATS, values, strict=True)}}
+        logs.require_finite(step, row["loss"])
+        if not self.cfg.async_log:
+            self.stepper.window.zero_()
         return row | {"lr": learning_rate(step, self.cfg)} | timing
+
+    def flush(self) -> list[dict]:
+        """Return the row still owed after the last step."""
+        owed, self._owed = self._owed, None
+        return [] if owed is None else [self._close(*owed[:3], self._values(owed))]
 
     def after_step(self, step: int) -> float:
         """Do the periodic work; return the seconds the window skips."""

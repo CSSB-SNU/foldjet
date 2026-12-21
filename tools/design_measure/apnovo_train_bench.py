@@ -22,6 +22,10 @@ from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
 VARIANTS = {
+    "default cuBLAS": ({"blas": "cublas"}, True),
+    "preferred_blas_library cublaslt": ({"blas": "cublaslt"}, True),
+}
+OLD_VARIANTS = {
     "base (fp32 attention, fp32 backward GEMMs, explicit LN)": (
         {"tf32_backward": False},
         False,
@@ -71,6 +75,10 @@ def main() -> None:
     for _ in range(args.rounds):
         for name, (changes, torch_ln) in VARIANTS.items():
             engine_model._TORCH_LN_GRAD[0] = torch_ln  # noqa: SLF001
+            changes = dict(changes)
+            for key in ("qkvg", "attn"):
+                engine_model._TRAIN_FUSE[key] = changes.pop(key, True)  # noqa: SLF001
+            torch.backends.cuda.preferred_blas_library(changes.pop("blas", "cublas"))
             cfg = dataclasses.replace(cfg0, **changes)
             ms, peak = time_variant(cfg, batches, args.steps)
             best[name] = min(best.get(name, 1e9), ms)
