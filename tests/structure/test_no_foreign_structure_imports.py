@@ -1,4 +1,4 @@
-"""The runtime does not import gemmi, biotite, atomworks, BioMol or DataCooker.
+"""The runtime does not import gemmi, biotite, atomworks, BioMol, DataCooker, Biopython or ProDy.
 
 FoldJet reads, writes and edits structures on its own native core (``foldjet.structure``). A module may import one of these packages
 only if it is listed in :data:`ALLOWED` with the reason; a new import anywhere else fails this test. The list is the debt: each line is
@@ -11,12 +11,13 @@ import ast
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "foldjet"
-FOREIGN = {"gemmi", "biotite", "atomworks", "biomol", "datacooker", "DataCooker", "BioMol"}
+FOREIGN = {"gemmi", "biotite", "atomworks", "biomol", "datacooker", "DataCooker", "BioMol", "Bio", "prody", "ProDy"}
 
 BUILD = "build tool: runs once to make a database / data set, not on a fold or design path"
 DEBUG = "FOLDJET_NATIVE_IO=0: upstream's own package, a debugging switch (no silent fall-back)"
 NAMED = "the stand-in modules that answer to the package's name, or a patch applied only when the real package is active"
 BIOMOL = "BioMol containers of the CCD / template featurisation: still the prediction data layer (no native replacement yet)"
+REFERENCE = "reference scorer: Biopython's own mmCIF parser is the independent check (tests and tools only, never a fold or design path)"
 
 #: path under src/foldjet -> why it may import one of the packages
 ALLOWED: dict[str, str] = {
@@ -25,6 +26,7 @@ ALLOWED: dict[str, str] = {
     "data/ccd/mol.py": BIOMOL,
     "data/ccd/fragmented_mol.py": BIOMOL,
     "data/inputs/template_mol.py": BIOMOL,
+    "eval/structure.py": REFERENCE,
 }
 
 
