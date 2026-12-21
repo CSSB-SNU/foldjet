@@ -52,7 +52,8 @@ def _install_plan(
     from foldjet.modules.engine.policy import apply_plan  # noqa: PLC0415
 
     if isinstance(model, torch.nn.Module):
-        apply_plan(model, BackendPlan.make() if plan is None else plan, device)
+        # what each module connected to, kept for a caller that prints the run's backend line
+        model.foldjet_engine_report = apply_plan(model, BackendPlan.make() if plan is None else plan, device)  # type: ignore[assignment]
     return model
 
 
@@ -130,6 +131,45 @@ def _shim_path(name: str, checkpoint: Path) -> Path:
     return shims[0]
 
 
+def pair_components(
+    name: str,
+    checkpoint: Path | str | None,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+    cache: dict[str, Any] | None = None,
+    plan: BackendPlan | None = None,
+) -> tuple[torch.nn.Module, torch.nn.Module]:
+    """The pair shim (beside ``checkpoint``) and the tower, loaded once into ``cache``.
+
+    What :func:`pair_representation` runs, for a caller that runs the same two modules inside its own
+    CUDA graph (``foldjet.design.hallucination.ef2inv_device``).
+    """
+    # The tower pulls in a pinned Transformers fork; import it only when a
+    # family actually asks for one.
+    from foldjet.models import checkpoints  # noqa: PLC0415
+    from foldjet.modules import language_model as tower  # noqa: PLC0415
+
+    if checkpoint is None:
+        message = f"{name}'s shim lives beside the model's weights; none were given"
+        raise ValueError(message)
+    shim = _component(
+        cache,
+        "shim",
+        lambda: lm.load_pair_shim(_shim_path(name, Path(checkpoint))).to(device),
+    )
+    model = _component(
+        cache,
+        "tower",
+        lambda: _install_plan(
+            tower.load_esmc(str(checkpoints.resolve("esmc-6b")), device=device, dtype=dtype),
+            plan,
+            device,
+        ),
+    )
+    return shim, model
+
+
 def pair_representation(
     name: str,
     checkpoint: Path | str | None,
@@ -150,31 +190,10 @@ def pair_representation(
     release another's reads correlation 0.03 against its native output, which
     is exactly the mistake one shared filename invites.
     """
-    # The tower pulls in a pinned Transformers fork; import it only when a
-    # family actually asks for one.
-    from foldjet.models import checkpoints  # noqa: PLC0415
     from foldjet.modules import language_model as tower  # noqa: PLC0415
 
-    if checkpoint is None:
-        message = f"{name}'s shim lives beside the model's weights; none were given"
-        raise ValueError(message)
-
-    shim = _component(
-        cache,
-        "shim",
-        lambda: lm.load_pair_shim(_shim_path(name, Path(checkpoint))).to(aatype.device),
-    )
-
-    model = _component(
-        cache,
-        "tower",
-        lambda: _install_plan(
-            tower.load_esmc(
-                str(checkpoints.resolve("esmc-6b")), device=aatype.device, dtype=dtype
-            ),
-            plan,
-            aatype.device,
-        ),
+    shim, model = pair_components(
+        name, checkpoint, device=aatype.device, dtype=dtype, cache=cache, plan=plan
     )
 
     # The tower is written for the sequence layout, which carries a leading

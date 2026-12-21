@@ -382,6 +382,7 @@ def _native_featurise_chains(
     device: torch.device,
     seed: int = 0,
     atom_keys_subset: int = 128,
+    spec: Any = None,
 ) -> dict[str, torch.Tensor]:
     """Featurise protein chains natively via ``foldjet.data.featurise`` (no boltz/esm)."""
     from foldjet.data.featurise.pipeline import featurise  # noqa: PLC0415
@@ -399,7 +400,14 @@ def _native_featurise_chains(
 
     total_toks = sum(len(s) for _, s in sequences)
     example = featurise(query, ccd, buckets=(design_token_bucket(total_toks),))[0].example
-    if atom_keys_subset != 128:
+    if spec is not None:
+        # the family's own input conventions, as a prediction applies them (``models/io/dense_atoms.py``): the release's reference
+        # conformers, no terminal OXT, the self-MSA once, the atom key window
+        from foldjet.data.features import dense_conventions  # noqa: PLC0415
+
+        example = dense_conventions.apply(example, spec)
+        example = dense_conventions.apply_after_bucketing(example, spec)
+    elif atom_keys_subset != 128:
         from foldjet.data.features.dense_conventions import widen_key_subset  # noqa: PLC0415
 
         widen_key_subset(example, atom_keys_subset)
@@ -410,11 +418,34 @@ def _native_featurise_chains(
     }
 
 
+def _ssm_state(model: torch.nn.Module, num_res: int, device: torch.device) -> torch.Tensor:
+    return model._ssm_state(num_res, device)  # noqa: SLF001
+
+
+def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.device) -> torch.Tensor:
+    """``AlphaFold3._ssm_state`` as a CUDA graph can run it: the same truncated normal, drawn by inverse CDF.
+
+    ``torch.nn.init.trunc_normal_`` resamples out-of-range entries in a loop that reads the device on the host
+    (``mask.any()``), which a capture refuses. One uniform draw through ``erfinv`` is the same distribution (what the
+    initialiser's first pass is); the replay draws fresh noise from the graph's Philox offset, as the eager step does.
+    """
+    spec = model.spec
+    shape = [num_res, num_res, model.evoformer_pair_channel]
+    if not (spec.ssm_random_init and not spec.trunk_single_track):
+        return torch.zeros(shape, device=device, dtype=torch.float32)
+    std = (2.0 / (5.0 * model.evoformer_pair_channel)) ** 0.5
+    low = 0.5 * (1.0 + torch.erf(torch.tensor(-3.0 / 2**0.5)).item())
+    high = 0.5 * (1.0 + torch.erf(torch.tensor(3.0 / 2**0.5)).item())
+    out = torch.empty(shape, device=device, dtype=torch.float32).uniform_(2 * low - 1, 2 * high - 1)
+    return out.erfinv_().mul_(std * 2**0.5).clamp_(-3 * std, 3 * std)
+
+
 def _native_af3_distogram_fold(
     model: torch.nn.Module,
     *,
     target_len: int,
     binder_len: int,
+    fresh_batches: bool = False,
 ) -> Callable[..., Any]:
     """Differentiable distogram predictor over FoldJet's native ``AlphaFold3``."""
     from foldjet.design.readout import Prediction  # noqa: PLC0415
@@ -429,13 +460,17 @@ def _native_af3_distogram_fold(
         soft_sequence: torch.Tensor,
         num_recycles: int = 0,
     ) -> Prediction:
-        fid = id(feats)
-        batch_data = cached_batch.get(fid)
-        if batch_data is None:
+        if fresh_batches:
+            # features built inside the step (a new dictionary per call): the batch is a view of them, not a cache entry
             batch_data = feat_batch.Batch.from_data_dict(feats)
-            if len(cached_batch) > 64:
-                cached_batch.clear()
-            cached_batch[fid] = batch_data
+        else:
+            fid = id(feats)
+            batch_data = cached_batch.get(fid)
+            if batch_data is None:
+                batch_data = feat_batch.Batch.from_data_dict(feats)
+                if len(cached_batch) > 64:
+                    cached_batch.clear()
+                cached_batch[fid] = batch_data
         # Inject differentiable soft_sequence into token target_feat via straight-through
         model.num_recycles = num_recycles + 1
         with torch.set_grad_enabled(True), torch.autocast("cuda", dtype=torch.bfloat16):
@@ -451,7 +486,7 @@ def _native_af3_distogram_fold(
                 )
             )
             embeddings = {
-                "pair": model._ssm_state(batch_data.num_res, seq_pad.device),  # noqa: SLF001
+                "pair": (_ssm_state_in_graph if fresh_batches else _ssm_state)(model, batch_data.num_res, seq_pad.device),
                 "single": torch.zeros(
                     [batch_data.num_res, model.evoformer_seq_channel],
                     dtype=torch.float32,
@@ -610,6 +645,8 @@ def ef2inv_setup(
     chain_data = read_chain(target, chain)
     target_sequence = str(chain_data["sequence"])
     target_len = len(target_sequence)
+    on_device = graph and len(models) == 1 and esmc is not None  # one CUDA graph over the whole step (ef2inv_device)
+    complex_ = None
 
     nets = []
     folds = []
@@ -631,7 +668,9 @@ def ef2inv_setup(
         net.eval().requires_grad_(False)
         nets.append(net)
         folds.append(
-            _native_af3_distogram_fold(net, target_len=target_len, binder_len=binder_length)
+            _native_af3_distogram_fold(
+                net, target_len=target_len, binder_len=binder_length, fresh_batches=on_device
+            )
         )
         _mark(f"ef2.model{len(nets)}_loaded")
 
@@ -643,12 +682,12 @@ def ef2inv_setup(
     def features(binder: str) -> dict[str, torch.Tensor]:
         got = cache.get(binder)
         if got is None:
-            keys_sub = getattr(getattr(nets[0], "spec", None), "atom_keys_subset", 128)
+            family = getattr(nets[0], "spec", None)
             got = _native_featurise_chains(
                 [("A", target_sequence), ("B", binder)],
                 device=device,
                 seed=seed,
-                atom_keys_subset=keys_sub,
+                spec=family,
             )
             # ESMFold2 folds from ESM-C's pair read through the release's shim (`<model>.lm.npz` beside the blob); a fold
             # without it is refused by the model. The pair is the one of the current (argmax) binder sequence.
@@ -678,6 +717,45 @@ def ef2inv_setup(
         return folds[state["model"]](
             features(binder), soft_sequence=soft_sequence, num_recycles=num_recycles
         )
+
+    if on_device:
+        # the binder's features and ESM-C pair from the device argmax: no host read, no host featurisation, one CUDA graph
+        from foldjet.design.hallucination.ef2inv_device import DeviceComplex  # noqa: PLC0415
+        from foldjet.models.io import language  # noqa: PLC0415
+
+        complex_ = DeviceComplex(  # noqa: F841
+            target_sequence=target_sequence,
+            binder_length=binder_length,
+            letters=AA_ALPHABET,
+            featurise=lambda chains: _native_featurise_chains(
+                chains,
+                device=device,
+                seed=seed,
+                spec=getattr(nets[0], "spec", None),
+            ),
+            device=device,
+        )
+        shim, tower = language.pair_components(
+            "esmc",
+            models[0],
+            device=device,
+            dtype=torch.bfloat16,
+            cache=lm_cache,
+            plan=getattr(nets[0], "foldjet_backend_plan", None),
+        )
+        _mark("ef2.device_features")
+
+        def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:  # noqa: F811
+            del feats
+            index = soft_sequence[target_len:].detach().argmax(-1)
+            on_device_feats = complex_.features(index)
+            on_device_feats["lm_pair"] = complex_.lm_pair(index, tower=tower, shim=shim, dtype=torch.bfloat16)
+            return folds[0](on_device_feats, soft_sequence=soft_sequence, num_recycles=num_recycles)
+
+        notes.append(
+            "whole step is one CUDA graph: binder features and ESM-C pair built on the device from the argmax (ef2inv_device)"
+        )
+    _say_ef2inv_backends(nets[0], lm_cache.get("tower"))
 
     def select(chosen: list[int]) -> None:
         state["model"] = chosen[0]
@@ -720,128 +798,28 @@ def ef2inv_setup(
         None,
         None,
         target_sequence,
-        False,  # eager: the step builds features and the binder's ESM-C pair on the host, which a graph cannot capture
+        on_device,  # the host-featurised step (--no-graph) builds features and the binder's ESM-C pair on the host: eager only
         notes,
-        keep=[nets, lm],
+        keep=[nets, lm, complex_] if on_device else [nets, lm],
     )
 
 
-def _ef2inv_graph_setup(
-    *,
-    nets: list[torch.nn.Module],
-    lm: torch.nn.Module,
-    target_sequence: str,
-    chain_data: dict[str, Any],
-    binder_length: int,
-    seed: int,
-    device: torch.device,
-    notes: list[str],
-    raw_features: Callable[[str, str], dict[str, torch.Tensor]],
-    features: Callable[[str], dict[str, torch.Tensor]],
-) -> Setup:
-    """ef2inv's whole step as one CUDA graph: features built on the device, distogram only.
+def _say_ef2inv_backends(net: torch.nn.Module, tower: torch.nn.Module | None) -> None:
+    """Print the unified backend line: the engine module classes of the folding network and of the ESM-C tower, by backend."""
+    from foldjet.design import report  # noqa: PLC0415
 
-    See :mod:`foldjet.design.hallucination.ef2inv_static`. The replicates share one live model: the
-    drawn replicate's weights are copied into the first one's storage before the replay
-    (``swap_models``), and the structure + confidences of the best step are produced once
-    per design, by upstream's whole forward, in ``judge``.
-    """
-    from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
-    from foldjet.design.hallucination.ef2inv_static import (  # noqa: PLC0415
-        StaticComplex,
-        deterministic_scatter,
-    )
-    from foldjet.design.hallucination.spec import AA_ALPHABET, StepValues  # noqa: PLC0415
-    from foldjet.design.readout import Prediction  # noqa: PLC0415
+    counts: dict[str, dict[str, int]] = {}
 
-    live_net = nets[0]
-    complex_ = StaticComplex(
-        live_net,
-        target_sequence=target_sequence,
-        binder_length=binder_length,
-        letters=AA_ALPHABET,
-        featurize=raw_features,
-        device=device,
-    )
-    _mark("ef2.static_tables")
+    def add(modules: Any) -> None:
+        for entry in modules.values():
+            per = counts.setdefault(str(entry["op"]), {})
+            per[str(entry["backend"])] = per.get(str(entry["backend"]), 0) + 1
 
-    # the replicates' weights, held next to the live model and copied into it
-    live_params = _own_tensors(live_net)
-    stash = [[tensors[name] for name in live_params] for tensors in map(_own_tensors, nets)]
-    live_list = [live_params[name] for name in live_params]
-    held = {"index": 0}
-
-    def select(chosen: list[int]) -> None:
-        index = chosen[0]
-        if index != held["index"]:
-            with torch.no_grad():
-                torch._foreach_copy_(live_list, stash[index])  # noqa: SLF001
-            held["index"] = index
-
-    def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:
-        del feats
-        logits = complex_.distogram(soft_sequence, num_recycles)
-        return Prediction(distogram_logits=logits[0].float())
-
-    spec = dataclasses.replace(
-        spec_for("ef2inv"), model_count=len(nets), num_models=1,
-        sample_models=len(nets) > 1,
-    )
-    loop = Hallucination(
-        fold, {}, spec=spec,
-        target_aatype=torch.as_tensor(chain_data["aatype"], device=device),
-        binder_len=binder_length, seed=seed, device=device, dtype=torch.float32,
-        extra_gradients=ef2inv.pseudo_perplexity_gradient(lm),
-        select_models=select if len(nets) > 1 else None,
-        swap_models=len(nets) > 1,
-    )
-    predictor = ef2inv.predictor(live_net, num_sampling_steps=1, seed=seed)
-
-    def judge(trajectory: Trajectory) -> Trajectory:
-        """The best step's structure and confidences: upstream's whole forward, once."""
-        best = loop.best or loop.last
-        step = int(best["step"])
-        row = trajectory.log[step]
-        select(row.models)
-        values = StepValues(step=float(step), soft=row.soft, temp=row.temp,
-                            hard=row.hard, lr_scale=1.0)
-        with torch.no_grad():
-            seq = loop.sequence(best["params"], values)
-            index = seq["pseudo"].argmax(-1)
-            binder = "".join(np.array(list(AA_ALPHABET))[index.cpu().numpy()])
-            with deterministic_scatter():
-                out = predictor(
-                    features(binder),
-                    soft_sequence=loop.full_sequence(seq["pseudo"]),
-                    num_recycles=loop.num_recycles,
-                )
-        trajectory.positions = out.positions
-        if out.plddt is not None:
-            trajectory.plddt = out.plddt
-            trajectory.final_plddt = round(float(out.plddt[-binder_length:].mean()), 2)
-        return trajectory
-
-    def connect() -> Any:
-        return ef2inv.connect(live_net, backend="auto")
-
-    notes.append(
-        "whole step is one CUDA graph: binder atoms and ESM-C input built on the device, "
-        "distogram only; structure + confidences of the best step once per design"
-    )
-    _mark("ef2.graph_ready")
-    return Setup(
-        loop, list(spec.stages), connect, judge, target_sequence, True, notes,
-        keep=[nets, lm, complex_],
-    )
-
-
-def _own_tensors(net: torch.nn.Module) -> dict[str, torch.Tensor]:
-    """A replicate's own parameters and buffers (the shared ESM-C is not one of them)."""
-    return {
-        name: tensor
-        for name, tensor in (*net.named_parameters(), *net.named_buffers())
-        if not name.startswith("esmc.")
-    }
+    add(getattr(net, "foldjet_load_report", {}).get("engine_backends", {}).get("modules", {}))
+    if tower is not None:
+        add(getattr(tower, "foldjet_engine_report", {}))
+    modules = {op: ", ".join(f"{b} x{n}" for b, n in sorted(per.items())) for op, per in sorted(counts.items())}
+    report.say_backends("ef2inv", modules, detail="ESMFold2 trunk and ESM-C tower on engine modules; no Triton kernel is connected")
 
 
 def _unwrap_checkpoints(model: torch.nn.Module) -> int:
