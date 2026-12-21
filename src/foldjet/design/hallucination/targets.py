@@ -31,6 +31,7 @@ from foldjet.design.hallucination import bindcraft as bc
 from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
+from foldjet.design.mpnn_backend import mpnn_backend
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -1098,7 +1099,5 @@ def bindcraft2_validator(
 
 
 def _mpnn_backend(device: torch.device) -> str:
-    """The MPNN family's kernels are written for the 5090 (sm_120) and the A5000 (sm_86); anything else runs the reference."""
-    if device.type == "cuda" and torch.cuda.get_device_capability(device) in {(8, 6), (12, 0)}:
-        return "triton"
-    return "pytorch"
+    """See :func:`foldjet.design.mpnn_backend.mpnn_backend`."""
+    return mpnn_backend(device)
