@@ -28,8 +28,8 @@ import numpy as np
 import torch
 
 from foldjet.design.esmif1.core import Backbone, bucket_length, pack
+from foldjet.design.generation.sequence_base import BUCKET, require_positive_temperature, round_up, sample_streams
 from foldjet.design.graphs import capture_step
-from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -37,9 +37,6 @@ if TYPE_CHECKING:
     from foldjet_engine.modules.esm_if1 import ESMIF1
 
 from foldjet_engine.modules.esm_if1.alphabet import AMINO_ACIDS, CATH, INDEX, PAD, TOKENS, decode, encode
-
-#: Decoder cache length granule (the design bucket).
-BUCKET = 64
 
 
 @dataclass(frozen=True)
@@ -82,10 +79,6 @@ def _upload(destination: torch.Tensor, host: torch.Tensor) -> None:
 
 
 _LETTERS = np.array([ord(t) if len(t) == 1 else 0 for t in TOKENS], dtype=np.uint8)
-
-
-def _round(length: int, multiple: int = BUCKET) -> int:
-    return -(-max(length, 1) // multiple) * multiple
 
 
 class _Run:
@@ -200,12 +193,10 @@ class Sampler:
         :meth:`Pending.result` waits for it and builds the designs. Calls run in submission order on the card, so the host work of one (noise, uploads, building the designs of the one before)
         happens while the card still replays the one before: submit call ``k + 1`` before asking for the result of call ``k``.
         """
-        if temperature <= 0:
-            message = "temperature must be positive"
-            raise ValueError(message)
+        require_positive_temperature(temperature)
         batch = len(backbones)
         steps = max(b.target_length for b in backbones)
-        cache = _round(steps + 1)
+        cache = round_up(steps + 1)
         fixed_host = torch.full((batch, cache), -1, dtype=torch.long)
         for b, spec in enumerate(fixed or []):
             if spec is None:
@@ -235,8 +226,8 @@ class Sampler:
             run.noise.zero_()
         else:
             indices = [first + j for _ in range(batch) for j in range(num)]  # sample index: ``first`` is the index of the call's first sample
-            for row, index in enumerate(indices):  # one private CUDA generator per sample: drawn on the card, no host read between calls
-                run.noise[row].uniform_(generator=seeding.sample_generator(seed, index, self.device, "draw"))
+            for row, stream in enumerate(sample_streams(seed, indices, self.device, "draw")):  # one private CUDA generator per sample: drawn on the card, no host read between calls
+                run.noise[row].uniform_(generator=stream)
             run.noise.clamp_(1e-12, 1 - 1e-7).log_().neg_().log_().neg_()
         if self.use_graph:
             for step in range(steps):

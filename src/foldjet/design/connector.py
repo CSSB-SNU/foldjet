@@ -364,6 +364,11 @@ def pad_to(length: int, multiple: int) -> int:
     return -length % multiple
 
 
+def round_up(length: int, multiple: int = BUCKET) -> int:
+    """``length`` rounded up to a whole ``multiple`` (the design bucket by default): the one rounding every design model pads to."""
+    return -(-length // multiple) * multiple
+
+
 class Padded(NamedTuple):
     """What :func:`cast_and_pad` gives back: the call, and the rows it grew by."""
 

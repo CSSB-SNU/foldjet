@@ -1,0 +1,260 @@
+"""The shared base of the diffusion / flow structure generators: RFD4-Proteina, PXDesign, BoltzGen and AlphaProtein Novo.
+
+What these models have in common is not their network but the statements around it, and those are written once here:
+
+* the **design bucket** (:data:`BUCKET`, :func:`round_up`) and the plan that groups designs of one padded length
+  (:func:`plan_designs`, :func:`group_by_bucket`);
+* the **per-sample seeded streams** (:func:`sample_streams`): sample ``i`` of a run draws from a stream that is a function
+  of ``(seed, i)`` and never of the batch it ran in (:mod:`foldjet.utils.seed`);
+* the **graph-captured step loop** (:class:`StepGraph`): one step body, warmed up and captured through
+  :func:`foldjet.design.graphs.capture_step` (which is :func:`foldjet.models.execution.capture_graph`), replayed once per
+  step, eager when there is no card;
+* **progress and timing** (:func:`timed`): one ``<model>: <what> in <s> s`` line on stderr;
+* **output writing** (:func:`write_design_cif`, :class:`DesignWriter`): the C-alpha mmCIF through :mod:`foldjet.structure`,
+  written by a pair of threads while the card samples the next design;
+* the **backend line** (:func:`announce_backends`, :func:`announced`): ``<model>: backends: ...; Triton: none`` before
+  anything is timed, for the models that connect the engine under an upstream program (PXDesign, BoltzGen, RFD4).
+
+What a model still supplies: its denoiser / network call and its conditioning (the ``body`` handed to :class:`StepGraph`,
+the noise tensors it draws from :func:`sample_streams`), its schedule, and its own output format.
+
+Adding a model to this family: build its step as a function of device buffers, wrap it in :class:`StepGraph`, draw its
+noise from :func:`sample_streams`, pad to :func:`round_up`, say its backends with :func:`announce_backends`, time its
+batches with :func:`timed`. A model that is run through an upstream program (a ``GenerationSpec``) gets the backend line
+from :func:`announced` around the connector's ``enter``.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import contextlib
+import sys
+import time
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+
+from foldjet.design import report
+from foldjet.design.connector import BUCKET, round_up
+from foldjet.utils import seed as seeding
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from pathlib import Path
+
+__all__ = [
+    "BUCKET",
+    "DesignWriter",
+    "StepGraph",
+    "announce_backends",
+    "announced",
+    "forget_announcements",
+    "group_by_bucket",
+    "plan_designs",
+    "round_up",
+    "sample_streams",
+    "timed",
+    "write_design_cif",
+]
+
+# ----------------------------------------------------------------------------------------------------------- streams
+
+
+def sample_streams(
+    seed: int, indices: Iterable[int], device: torch.device | str, stream: object
+) -> list[torch.Generator]:
+    """One generator per sample: sample ``i`` is a function of ``(seed, i, stream)`` only, never of its batch."""
+    return [seeding.sample_generator(seed, index, device, stream=stream) for index in indices]
+
+
+# --------------------------------------------------------------------------------------------------------- step graph
+
+
+class StepGraph:
+    """One step body replayed from a captured CUDA graph, or called eagerly (no card, or ``graph=False``).
+
+    ``body`` reads and writes the model's static buffers (the state, the step counter, this step's noise row) and takes
+    no arguments, so a replay is the step. :meth:`prepare` warms it up on a side stream and captures it
+    (:func:`foldjet.design.graphs.capture_step`); :meth:`run` replays it ``steps`` times.
+    """
+
+    def __init__(self, body: Callable[[], Any], *, device: torch.device, graph: bool = True) -> None:
+        self.body = body
+        self.enabled = graph and device.type == "cuda"
+        self.graph: torch.cuda.CUDAGraph | None = None
+
+    @property
+    def captured(self) -> bool:
+        return self.graph is not None
+
+    def prepare(self) -> None:
+        """Warm the step up eagerly (cuBLAS handles, lazy kernels) and capture it; the caller restores its buffers after."""
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415 -- the models.execution import waits for the first capture
+
+        with torch.no_grad():
+            self.graph, _ = capture_step(self.body)
+
+    def run(self, steps: int) -> None:
+        """``steps`` steps: a replay each when captured, the eager body otherwise."""
+        for _ in range(steps):
+            if self.graph is not None:
+                self.graph.replay()
+            else:
+                self.body()
+
+
+# ---------------------------------------------------------------------------------------------------- progress / timing
+
+
+@contextlib.contextmanager
+def timed(model: str, what: str) -> Iterator[None]:
+    """``<model>: <what> in <s> s`` on stderr when the block ends."""
+    start = time.time()
+    yield
+    report.say(model, f"{what} in {time.time() - start:.1f} s")
+
+
+# ------------------------------------------------------------------------------------------------------------- buckets
+
+
+def plan_designs(
+    *,
+    num_designs: int,
+    seed: int,
+    binder_min_len: int,
+    binder_max_len: int,
+    target_len: int,
+    bucket_size: int = BUCKET,
+) -> list[tuple[int, int, int]]:
+    """``(bucket_len, design_idx, binder_len)`` for every design, sorted by bucket so one graph serves it back to back.
+
+    The binder length of design ``i`` is drawn from ``sample_seed(seed, i)``, so it does not depend on the other designs.
+    """
+    plan: list[tuple[int, int, int]] = []
+    for index in range(num_designs):
+        rng = seeding.numpy_generator(seeding.sample_seed(seed, index))
+        binder_len = (
+            binder_min_len
+            if binder_min_len == binder_max_len
+            else int(rng.integers(binder_min_len, binder_max_len + 1))
+        )
+        plan.append((round_up(target_len + binder_len, bucket_size), index, binder_len))
+    plan.sort(key=lambda item: (item[0], item[1]))
+    return plan
+
+
+def group_by_bucket(plan: Sequence[tuple[int, int, int]]) -> dict[tuple[int, int], list[int]]:
+    """``{(bucket_len, binder_len): [design_idx, ...]}`` in plan order, for a backend that samples a group as one batch."""
+    groups: dict[tuple[int, int], list[int]] = {}
+    for bucket_len, design_idx, binder_len in plan:
+        groups.setdefault((bucket_len, binder_len), []).append(design_idx)
+    return groups
+
+
+# ------------------------------------------------------------------------------------------------------ output writing
+
+_AA1_TO_AA3 = {
+    "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
+    "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
+    "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
+    "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
+}  # fmt: skip
+
+
+def write_design_cif(design: Any, path: Path) -> Path:  # noqa: ANN401 - a ``GeneratedDesign``
+    """Write the design's C-alpha trace as mmCIF through FoldJet's own writer (:func:`foldjet.structure.write_cif`)."""
+    from foldjet.structure import build_atom_table, write_cif  # noqa: PLC0415
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    coords = design.coords_ca
+    n_res = coords.shape[0]
+    seq = design.sequence if len(design.sequence) == n_res else ("G" * n_res)
+    chains = design.chain_ids if design.chain_ids and len(design.chain_ids) == n_res else ["A"] * n_res
+    res_ids = (
+        design.residue_indices
+        if design.residue_indices is not None and len(design.residue_indices) == n_res
+        else np.arange(1, n_res + 1, dtype=np.int32)
+    )
+    bfactors = (
+        design.plddt
+        if design.plddt is not None and len(design.plddt) == n_res
+        else np.full(n_res, 100.0, dtype=np.float32)
+    )
+    table = build_atom_table(
+        coord=np.asarray(coords, np.float32).reshape(-1, 3),
+        chain_id=np.asarray(chains),
+        res_id=np.asarray(res_ids, np.int32),
+        res_name=np.array([_AA1_TO_AA3.get(letter, "GLY") for letter in seq]),
+        atom_name="CA",
+        element="C",
+        b_factor=np.asarray(bfactors, np.float64),
+    )
+    return write_cif(path, table, block=str(design.design_id))
+
+
+class DesignWriter:
+    """Two threads that write designs to disk while the card samples the next ones; :meth:`paths` waits for all."""
+
+    def __init__(self, write: Callable[[Any, Path], Path] = write_design_cif) -> None:
+        self._write = write
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="foldjet-cif")
+        self._futures: list[concurrent.futures.Future[Path]] = []
+
+    def __enter__(self) -> DesignWriter:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._pool.shutdown(wait=True)
+
+    def submit(self, design: Any, path: Path) -> None:  # noqa: ANN401
+        self._futures.append(self._pool.submit(self._write, design, path))
+
+    def paths(self) -> list[Path]:
+        return [future.result() for future in self._futures]
+
+
+# ---------------------------------------------------------------------------------------------------------- backend line
+
+_SAID: set[str] = set()
+
+
+def forget_announcements() -> None:
+    """A new command: its backend lines are printed again (:func:`announce_backends` prints each line once per command)."""
+    _SAID.clear()
+
+
+def announce_backends(
+    model: str,
+    parts: Mapping[str, str] | Iterable[str],
+    backend: str | None = None,
+    *,
+    detail: str,
+    triton_detail: str | None = None,
+) -> None:
+    """``<model>: backends: part=backend, ... (<detail>; Triton: none)``, once per command.
+
+    ``parts``: the engine parts that connected, ``{part: backend}`` or names that all connected to ``backend``. A ``triton`` backend (the RTX 5090's) says so in the ``Triton:`` field
+    (``triton_detail``) instead of ``none``: a Triton kernel in a run is never silent.
+    """
+    modules = dict(parts) if isinstance(parts, Mapping) else dict.fromkeys(parts, backend or "none")
+    triton = (triton_detail or "engine blocks of this card's measured backend") if "triton" in modules.values() else "none"
+    line = report.backends_line(model, modules, detail=detail, triton=triton)
+    if line not in _SAID:
+        _SAID.add(line)
+        sys.stderr.write(line + "\n")
+
+
+@contextlib.contextmanager
+def announced(
+    model: str,
+    entered: contextlib.AbstractContextManager[Mapping[str, int]],
+    backend: Callable[[], str],
+    *,
+    detail: str,
+) -> Iterator[Mapping[str, int]]:
+    """Enter a connector's context, then say which backend its parts connected to (``backend`` is read after the connection)."""
+    with entered as moved:
+        announce_backends(model, list(moved), backend(), detail=detail)
+        yield moved

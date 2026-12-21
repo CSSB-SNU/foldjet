@@ -14,7 +14,6 @@ One pipeline for RFD4-Proteina, PXDesign, and BoltzGen:
 
 from __future__ import annotations
 
-import concurrent.futures
 import dataclasses
 import json
 from pathlib import Path
@@ -24,8 +23,9 @@ import numpy as np
 import torch
 import yaml
 
+from foldjet.design.generation.sampler_base import DesignWriter, group_by_bucket, plan_designs, write_design_cif
 from foldjet.models.bucketing import DESIGN_TOKEN_BUCKET_SIZE
-from foldjet.utils.seed import numpy_generator, sample_seed, seed_all
+from foldjet.utils.seed import sample_seed, seed_all
 
 __all__ = [
     "NATIVE_MODELS",
@@ -37,6 +37,7 @@ __all__ = [
     "parse_design_spec",
     "register_backend",
     "run_native_generation",
+    "write_design_cif",
 ]
 
 
@@ -247,45 +248,6 @@ def parse_design_spec(
     )
 
 
-_AA1_TO_AA3 = {
-    "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
-    "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
-    "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
-    "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
-}
-
-
-def write_design_cif(design: GeneratedDesign, path: Path) -> Path:
-    """Write the design's C-alpha trace as mmCIF through FoldJet's own writer (:func:`foldjet.structure.write_cif`)."""
-    from foldjet.structure import build_atom_table, write_cif  # noqa: PLC0415
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    coords = design.coords_ca
-    n_res = coords.shape[0]
-    seq = design.sequence if len(design.sequence) == n_res else ("G" * n_res)
-    chains = design.chain_ids if design.chain_ids and len(design.chain_ids) == n_res else ["A"] * n_res
-    res_ids = (
-        design.residue_indices
-        if design.residue_indices is not None and len(design.residue_indices) == n_res
-        else np.arange(1, n_res + 1, dtype=np.int32)
-    )
-    bfactors = (
-        design.plddt
-        if design.plddt is not None and len(design.plddt) == n_res
-        else np.full(n_res, 100.0, dtype=np.float32)
-    )
-    table = build_atom_table(
-        coord=np.asarray(coords, np.float32).reshape(-1, 3),
-        chain_id=np.asarray(chains),
-        res_id=np.asarray(res_ids, np.int32),
-        res_name=np.array([_AA1_TO_AA3.get(letter, "GLY") for letter in seq]),
-        atom_name="CA",
-        element="C",
-        b_factor=np.asarray(bfactors, np.float64),
-    )
-    return write_cif(path, table, block=str(design.design_id))
-
-
 def run_native_generation(
     task: DesignTask,
     *,
@@ -297,36 +259,22 @@ def run_native_generation(
     backend.load(task.weights, dev)
     target_len = backend.target_length(task)
 
-    # Deterministic per-design binder lengths and design 64-token bucketing
-    plan: list[tuple[int, int, int]] = []  # (bucket_len, design_idx, binder_len)
-    for i in range(task.num_designs):
-        rng = numpy_generator(sample_seed(task.seed, i))
-        b_len = (
-            task.binder_min_len
-            if task.binder_min_len == task.binder_max_len
-            else int(rng.integers(task.binder_min_len, task.binder_max_len + 1))
-        )
-        total_len = target_len + b_len
-        b_size = ((total_len + task.bucket_size - 1) // task.bucket_size) * task.bucket_size
-        plan.append((b_size, i, b_len))
-
-    # Group by bucket so one CUDA graph serves the entire bucket back-to-back
-    plan.sort(key=lambda item: (item[0], item[1]))
+    # per-design binder lengths and the design bucket, sorted by bucket so one CUDA graph serves it back to back
+    plan = plan_designs(
+        num_designs=task.num_designs,
+        seed=task.seed,
+        binder_min_len=task.binder_min_len,
+        binder_max_len=task.binder_max_len,
+        target_len=target_len,
+        bucket_size=task.bucket_size,
+    )
     task.out_dir.mkdir(parents=True, exist_ok=True)
 
-    written: list[concurrent.futures.Future[Path]] = []
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=2, thread_name_prefix="foldjet-cif"
-    ) as writer:
+    with DesignWriter() as writer:
         if hasattr(backend, "sample_batch"):
-            # Group identical (bucket_len, binder_len) into batched GPU diffusion chunks
-            from collections import defaultdict  # noqa: PLC0415
-
-            groups: dict[tuple[int, int], list[int]] = defaultdict(list)
-            for bucket_len, design_idx, binder_len in plan:
-                groups[(bucket_len, binder_len)].append(design_idx)
+            # identical (bucket_len, binder_len) form batched GPU diffusion chunks
             chunk_size = int(task.extra.get("batch_size", 64))
-            for (bucket_len, binder_len), idxs in groups.items():
+            for (bucket_len, binder_len), idxs in group_by_bucket(plan).items():
                 for start in range(0, len(idxs), chunk_size):
                     sub = idxs[start : start + chunk_size]
                     seed_all(sample_seed(task.seed, sub[0]))
@@ -338,8 +286,7 @@ def run_native_generation(
                         device=dev,
                     )
                     for design in designs:
-                        out_path = task.out_dir / f"{design.design_id}.cif"
-                        written.append(writer.submit(write_design_cif, design, out_path))
+                        writer.submit(design, task.out_dir / f"{design.design_id}.cif")
         else:
             for bucket_len, design_idx, binder_len in plan:
                 seed_all(sample_seed(task.seed, design_idx))
@@ -350,6 +297,5 @@ def run_native_generation(
                     bucket_len=bucket_len,
                     device=dev,
                 )
-                out_path = task.out_dir / f"{design.design_id}.cif"
-                written.append(writer.submit(write_design_cif, design, out_path))
-        return [fut.result() for fut in written]
+                writer.submit(design, task.out_dir / f"{design.design_id}.cif")
+        return writer.paths()

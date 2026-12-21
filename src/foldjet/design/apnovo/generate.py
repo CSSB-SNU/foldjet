@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +13,7 @@ from foldjet.design.apnovo import features, ligand, postprocess
 from foldjet.design.apnovo.checkpoint import read_checkpoint
 from foldjet.design.apnovo.runner import Run
 from foldjet.design.apnovo.sampler import SamplingConfig
+from foldjet.design.generation.sampler_base import timed
 from foldjet.design import report, terms
 from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
 from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
@@ -64,25 +64,24 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
             seeds = [job.seed_for(i) for i in idx]
             prepared = [features.prepare(job, i, structure, seed, partial) for i in idx]
             static, init, init_aatype, _ = features.batch(prepared, device)
-            t0 = time.time()
-            res = Run(model, cfg, static).sample(seed, seeds, init, init_aatype)
-            coords, aatype = (x.float().cpu().numpy() if x.is_floating_point() else x.cpu().numpy() for x in (res.coords, res.aatype))
-            for j, i in enumerate(idx):
-                d, raw = prepared[j], prepared[j].raw
-                n = d.length
-                lig = raw.is_ligand.astype(bool)
-                p = postprocess.parse(coords[j, :n][~lig], d.atom_mask[~lig], aatype[j, :n][~lig], np.ones(int((~lig).sum())), raw.fixed_seq_mask[~lig], d.crop_aatype[~lig])
-                positions, atom_mask, residues = coords[j, :n].copy(), d.atom_mask.copy(), raw.aatype.copy()
-                positions[~lig], atom_mask[~lig], residues[~lig] = p["positions"], p["atom_mask"], p["aatype"]
-                atom_mask[lig] = raw.atom_mask[lig]
-                world = (positions @ d.rotation.T + d.center) * atom_mask[..., None]  # back to the input frame
-                names = {int(raw.chain_index[k]): structure.chain_residues(t.source[0])[0].name for k, t in enumerate(raw.tokens) if t.ligand_atom is not None}
-                name = f"{job.name}_{seeds[j]:04d}"
-                postprocess.write_complex(out / f"{name}.pdb", positions=world, atom_mask=atom_mask, aatype=residues, residue_index=raw.residue_index, chain_index=raw.chain_index,
-                                          is_ligand=raw.is_ligand, ligand_atom=raw.ligand_atom, ligand_name=names)
-                designed = ~lig & (raw.chain_index == 1)
-                (out / f"{name}.json").write_text(json.dumps({"job": job.name, "design": i, "seed": seed, "design_seed": seeds[j], "sequence": postprocess.sequence(residues[designed], np.ones(int(designed.sum()))),
-                                                              "length": int(designed.sum()), "ligand_atoms": int(lig.sum()), "motif": d.sampled_motif, "unsupported_atoms": int(p["unsupported"].sum())}))
-            report.say("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]} in {time.time() - t0:.1f} s")
+            with timed("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]}"):
+                res = Run(model, cfg, static).sample(seed, seeds, init, init_aatype)
+                coords, aatype = (x.float().cpu().numpy() if x.is_floating_point() else x.cpu().numpy() for x in (res.coords, res.aatype))
+                for j, i in enumerate(idx):
+                    d, raw = prepared[j], prepared[j].raw
+                    n = d.length
+                    lig = raw.is_ligand.astype(bool)
+                    p = postprocess.parse(coords[j, :n][~lig], d.atom_mask[~lig], aatype[j, :n][~lig], np.ones(int((~lig).sum())), raw.fixed_seq_mask[~lig], d.crop_aatype[~lig])
+                    positions, atom_mask, residues = coords[j, :n].copy(), d.atom_mask.copy(), raw.aatype.copy()
+                    positions[~lig], atom_mask[~lig], residues[~lig] = p["positions"], p["atom_mask"], p["aatype"]
+                    atom_mask[lig] = raw.atom_mask[lig]
+                    world = (positions @ d.rotation.T + d.center) * atom_mask[..., None]  # back to the input frame
+                    names = {int(raw.chain_index[k]): structure.chain_residues(t.source[0])[0].name for k, t in enumerate(raw.tokens) if t.ligand_atom is not None}
+                    name = f"{job.name}_{seeds[j]:04d}"
+                    postprocess.write_complex(out / f"{name}.pdb", positions=world, atom_mask=atom_mask, aatype=residues, residue_index=raw.residue_index, chain_index=raw.chain_index,
+                                              is_ligand=raw.is_ligand, ligand_atom=raw.ligand_atom, ligand_name=names)
+                    designed = ~lig & (raw.chain_index == 1)
+                    (out / f"{name}.json").write_text(json.dumps({"job": job.name, "design": i, "seed": seed, "design_seed": seeds[j], "sequence": postprocess.sequence(residues[designed], np.ones(int(designed.sum()))),
+                                                                  "length": int(designed.sum()), "ligand_atoms": int(lig.sum()), "motif": d.sampled_motif, "unsupported_atoms": int(p["unsupported"].sum())}))
             done += len(idx)
     return 0

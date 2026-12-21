@@ -16,6 +16,7 @@ import numpy as np
 import torch
 
 from foldjet.design import report, terms
+from foldjet.design.generation.sequence_base import round_up
 from foldjet.design.structure import (
     BUCKET,
     _backbone_atoms,
@@ -142,7 +143,7 @@ def backbone_of(chains: dict[str, tuple[np.ndarray, str]], target: str, name: st
 
 def bucket_length(length: int, multiple: int = BUCKET) -> int:
     """Encoder rows of a backbone of ``length`` residues: the two legacy rows added, then up to a whole bucket."""
-    return -(-(length + 2) // multiple) * multiple
+    return round_up(length + 2, multiple)
 
 
 def pack(backbones: list[Backbone], device: str | torch.device, length: int | None = None):

@@ -32,6 +32,7 @@ import torch
 from foldjet.design.prefetch import ReadError, read_backbone
 from foldjet.design.inputs import backbone_seed
 from foldjet.design.sequence.core import counted_positions, decoding_orders, encode_sequence
+from foldjet.design.generation.sequence_base import round_up
 from foldjet.design.structure import BUCKET, bucketed, nearest_ligand_atoms
 
 if TYPE_CHECKING:
@@ -261,7 +262,7 @@ class FastReader:
                     yield index, read_backbone(path)
                 else:
                     length, seed, atoms, scored = (int(v) for v in fields[slot])
-                    padded = -(-length // BUCKET) * BUCKET
+                    padded = round_up(length)
                     yield index, FastRef(slot, length, padded, seed, atoms, scored)
         finally:
             self.close()

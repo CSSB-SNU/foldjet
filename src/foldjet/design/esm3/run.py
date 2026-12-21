@@ -14,6 +14,7 @@ from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3 import tokens as T
 from foldjet.design.esm3.generate import TRACKS, Design, Esm3, GenerationConfig
 from foldjet.design.esm3.io import BREAK, cif_text, pdb_text, read_complex
+from foldjet.design.generation.sequence_base import fasta_text
 
 
 @dataclass
@@ -140,13 +141,13 @@ def write(request: Request, designs: list[Design]) -> None:
     out = request.out
     out.mkdir(parents=True, exist_ok=True)
     rows = []
-    fasta = []
+    fasta = []  # (header, sequence)
     chain_ids = (request.log or {}).get("chains") if isinstance(request.log, dict) else None
     for index, design in enumerate(designs):
         sequence = T.decode_sequence(design.sequence) if design.sequence is not None else ""
         name = f"esm3_{index:03d}"
         if sequence:
-            fasta.append(f">{name}\n{sequence}\n")
+            fasta.append((name, sequence))
         if design.backbone is not None:
             letters = sequence if sequence else "X" * design.length
             ids = chain_ids if chain_ids and len(chain_ids) == letters.count(BREAK) + 1 else None
@@ -165,7 +166,7 @@ def write(request: Request, designs: list[Design]) -> None:
                 "function": _annotation_text(design.annotations) if "function" in request.generate else "",
             }
         )
-    (out / "designs.fasta").write_text("".join(fasta))
+    (out / "designs.fasta").write_text(fasta_text(fasta))
     with (out / "designs.csv").open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()

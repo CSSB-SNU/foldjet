@@ -31,12 +31,11 @@ import torch
 
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk
-from foldjet.utils import seed as seeding
+from foldjet.design.generation.sequence_base import round_up, sample_streams
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-BUCKET = 64
 #: The four tracks of one token per residue and the function track (8 tokens per residue). The residue-annotation
 #: track can be prompted but not decoded: the release refuses to iterate it as well.
 TRACKS = ("sequence", "structure", "secondary_structure", "sasa", "function")
@@ -131,10 +130,6 @@ class Design:
         out = np.full((self.length + 2, *([_DEPTH[name]] if name in _DEPTH else [])), _MASK[name], np.int64)
         out[0], out[-1] = _BOS[name], _EOS[name]
         return out
-
-
-def bucket(length: int, multiple: int = BUCKET) -> int:
-    return -(-length // multiple) * multiple
 
 
 def top_p_filter(logits: torch.Tensor, top_p: float) -> torch.Tensor:
@@ -421,7 +416,7 @@ class Esm3:
         """
         keyed: dict[tuple, list[int]] = {}
         for i, design in enumerate(designs):
-            keyed.setdefault((bucket(design.length + 2), design.coordinates is None, design.function is None, design.residue is None), []).append(i)
+            keyed.setdefault((round_up(design.length + 2), design.coordinates is None, design.function is None, design.residue is None), []).append(i)
         out: list[Design | None] = [None] * len(designs)
         for members in keyed.values():
             for lo in range(0, len(members), batch_size):
@@ -436,7 +431,7 @@ class Esm3:
         device, track = self.device, config.track
         batch = len(designs)
         lengths = [d.length + 2 for d in designs]
-        width = bucket(max(lengths))
+        width = round_up(max(lengths))
         padded = any(n != width for n in lengths)
 
         def stack(name: str, depth: int | None = None, source: str | None = None) -> torch.Tensor:
@@ -493,7 +488,7 @@ class Esm3:
         if track == "structure" and bool(chain_break.any()):
             step.set_track(track, tokens)
 
-        generators = [seeding.sample_generator(seed, index, device, stream=("esm3", track)) for index in indices]
+        generators = sample_streams(seed, indices, device, ("esm3", track))
         if track not in _DEPTH:
             valid = torch.zeros(_head_size(track), dtype=torch.bool, device=device)
             valid[list(_VALID[track])] = True

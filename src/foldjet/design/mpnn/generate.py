@@ -35,6 +35,7 @@ import numpy as np
 import torch
 
 from foldjet.utils import seed as seeding
+from foldjet.design.generation.sequence_base import fasta_text, require_positive_temperature
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -505,11 +506,7 @@ def generate(
     if precision not in {"bf16", "fp32"}:
         message = f"precision {precision!r}: 'bf16' or 'fp32'"
         raise ValueError(message)
-    if temperature <= 0:
-        message = (
-            f"temperature {temperature}: the original's sampling needs a positive one"
-        )
-        raise ValueError(message)
+    require_positive_temperature(temperature)
     batch = batch or sequences
     designable = _designable_positions(structure, designed_chains, fixed)
     if orders is not None and orders.shape != (sequences, length):
@@ -602,12 +599,14 @@ def fasta(
             start = stop
         return "/".join(parts)
 
-    lines = [f">{name}, T={temperature}, native", chained(structure.sequence)]
-    for index, design in enumerate(designs, start=1):
-        lines.append(
-            f">{name}, T={temperature}, sample={index}, "
+    records = [(f"{name}, T={temperature}, native", chained(structure.sequence))]
+    records.extend(
+        (
+            f"{name}, T={temperature}, sample={index}, "
             f"score={design.negative_log_likelihood:.4f}, "
-            f"seq_recovery={design.recovery:.4f}"
+            f"seq_recovery={design.recovery:.4f}",
+            chained(design.sequence),
         )
-        lines.append(chained(design.sequence))
-    return "\n".join(lines) + "\n"
+        for index, design in enumerate(designs, start=1)
+    )
+    return fasta_text(records)

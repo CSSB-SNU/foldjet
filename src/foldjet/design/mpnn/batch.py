@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from foldjet.design.generation.sequence_base import require_positive_temperature
 from foldjet.design.mpnn import generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
 from foldjet.design.mpnn.fast import FastRef, Shape, gather
@@ -589,9 +590,7 @@ def sample_many(  # noqa: PLR0913, PLR0915
         if num < 1:
             message = f"{name}: num {num}"
             raise ValueError(message)
-        if temp <= 0:
-            message = f"{name}: temperature {temp}: the original's sampling needs a positive one"
-            raise ValueError(message)
+        require_positive_temperature(temp, name=name)
         _generate.omission(letters)
         item_seed = given.seed if given.seed is not None else item_seed
         designable = _designable(

@@ -19,6 +19,7 @@ import importlib
 import sys
 from typing import TYPE_CHECKING, Any
 
+from foldjet.design.generation import sampler_base
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -199,6 +200,7 @@ def generate(
         raise ValueError(msg)
     command = spec.arguments(argv, **(arguments or {}))
     CALL.clear()
+    sampler_base.forget_announcements()
     CALL.update(model=spec.model, argv=list(argv), arguments=arguments, seed=seed, deterministic=deterministic, options=options)
     start_cuda()
     if seed is not None:

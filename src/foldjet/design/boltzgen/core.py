@@ -58,6 +58,7 @@ import torch
 
 from foldjet.config import get_config
 from foldjet.design import connector
+from foldjet.design.generation import sampler_base
 from foldjet.models.execution import capture_graph
 from foldjet.utils import seed as seeding
 from foldjet.utils.seed import RNGState, seed_context
@@ -4109,7 +4110,12 @@ def connected_models(
         batched_inverse_folding(),
         connector.on_first_use(
             released.Boltz,
-            lambda model: connect(model, backend=backend, parts=parts, graphs=graphs),
+            lambda model: sampler_base.announced(
+                "boltzgen",
+                connect(model, backend=backend, parts=parts, graphs=graphs),
+                lambda: backend_for_this_gpu() if backend == "auto" else backend,
+                detail="engine Pairformer blocks",
+            ),
         ) as moved,
     ):
         try:
