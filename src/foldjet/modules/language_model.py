@@ -664,7 +664,7 @@ def _prepare_esmc_norms(model: torch.nn.Module) -> None:
             _prepare_esmc_norms(child)
 
 
-def _esmc_from_port(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+def _esmc_from_port(state: dict[str, torch.Tensor], *, head: bool = False) -> dict[str, torch.Tensor]:
     """The Transformers-port layout (``esmc.layers.{i}.self_attn.q_proj`` ...: the ``biohub/ESMC-*`` repos since transformers 5.x) in the
     vendored model's names (``transformer.blocks.{i}.attn.layernorm_qkv`` ...): q / k / v stack into the fused qkv projection and
     gate / up into ``fc1`` (the order the model's ``chunk`` reads them back). Other entries (the masked-LM head) are dropped."""
@@ -696,10 +696,16 @@ def _esmc_from_port(state: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         )
         out[dst + "ffn.fc2_weight"] = state[src + "mlp.down_proj.weight"]
         i += 1
+    if head:
+        # the masked-LM head: dense / layer_norm / decoder are the Sequential's Linear, LayerNorm, Linear (indices 0, 2, 3)
+        for port, ours in (("dense", "0"), ("layer_norm", "2"), ("decoder", "3")):
+            for kind in ("weight", "bias"):
+                out[f"lm_head.{ours}.{kind}"] = state[f"lm_head.{port}.{kind}"]
+        out = {(k if k.startswith("lm_head.") else "esmc." + k): v for k, v in out.items()}
     return out
 
 
-def _load_esmc_weights(model_class: type, path: str) -> nn.Module:
+def _load_esmc_weights(model_class: type, path: str, *, head: bool = False) -> nn.Module:
     """``model_class`` with the released weights of ``path`` (a local checkpoint directory), whichever layout its safetensors carry.
 
     The vendored model reads the layout of the retired Biohub Transformers fork; the published repos now carry the Transformers port's,
@@ -716,8 +722,8 @@ def _load_esmc_weights(model_class: type, path: str) -> nn.Module:
     for shard in shards:
         state.update(load_file(str(shard)))
     if "esmc.embed_tokens.weight" in state:
-        state = _esmc_from_port(state)
-    else:
+        state = _esmc_from_port(state, head=head)
+    elif not head:
         prefix = model_class.base_model_prefix + "."
         state = {
             k.removeprefix(prefix): v
@@ -736,6 +742,15 @@ def _load_esmc_weights(model_class: type, path: str) -> nn.Module:
         )
         raise ValueError(message)
     return model.eval()
+
+
+def load_esmc_masked_lm(path: str, device: torch.device | None = None, dtype: torch.dtype = torch.bfloat16) -> nn.Module:
+    """The vendored ``ESMCForMaskedLM`` with the released weights of ``path`` (tower and masked-LM head, strict), eval mode."""
+    from foldjet.modules.esmc.modeling import ESMCForMaskedLM
+
+    model = _load_esmc_weights(ESMCForMaskedLM, path, head=True)
+    model = model.to(device=device, dtype=dtype) if device is not None else model.to(dtype)
+    return model.eval().requires_grad_(False)
 
 
 def load_esmc(
