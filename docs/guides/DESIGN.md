@@ -2642,6 +2642,20 @@ sampler is in the step. It is no-grad and its outputs are detached, so what a gr
 ef2inv step would actually hold is the trunk's forward and backward, which is what the
 table above measures.
 
+**The whole ef2inv step is one graph now (`foldjet design hallucinate ef2inv`, native ESMFold2).** The paragraph above is about
+upstream's sampler, which the distogram-only step does not run. What kept the native step eager was the host: every new argmax
+binder went through `foldjet.data.featurise` (about 1 s) and a host-positioned ESM-C pass, with a `.cpu()` read of the argmax, so
+the card idled between steps (whole util 34 %, no 1-s window above 58 %). `foldjet.design.hallucination.ef2inv_device.DeviceComplex`
+builds the same tensors from the device argmax: one table row per amino acid (taken from the featuriser itself, after the family's
+conventions: the release's reference conformers, no terminal OXT), the atom-attention gathers (`token_atoms_to_queries`,
+`tokens_to_queries`, `queries_to_token_atoms`, the 192-key windows) as scatters by atom rank with the atom count a device scalar and
+the padding masked as the featuriser pads it, and the ESM-C input `[BOS] target [EOS BOS] binder [EOS]` at static positions
+(`language.pair_components` gives the same tower and shim `pair_representation` runs). `tests/design/test_ef2inv_device.py` compares
+every tensor with the featuriser for random binders, every amino acid in the interior and at the C-terminus, and the ESM-C pair bit for
+bit; the one other change a capture needed is `targets._ssm_state_in_graph` (the SSM state's truncated normal by inverse CDF:
+`trunc_normal_` reads the device in its rejection loop). `design hallucinate ef2inv --no-graph` runs the previous host-featurised
+eager step, with the same input conventions. A run with several `--weights` replicates, or without `--esmc`, stays on that path.
+
 `backend="auto"` picks `cuda` on sm_90 and `triton` on sm_120 and raises on anything else; the per-module backend was
 printed on every run above and was `cuda` for both triangle multiplications and the transition in all of them.
 
