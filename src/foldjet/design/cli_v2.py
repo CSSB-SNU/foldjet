@@ -1,11 +1,9 @@
 # ruff: noqa: E501, D401
-"""``foldjet design <capability> <model>``: the target command line, as a working skeleton.
+"""``foldjet design <capability> <model>``: the command line of ``foldjet design``.
 
-The proposal is ``docs/guides/DESIGN_SEED.md`` section 5; this file is the part of it
-that already runs, and it replaces nothing. ``foldjet.design.cli`` is untouched: every
-command here is either a wrapper around the command of the same behaviour that is
-there today (so its options, defaults and output are the existing ones) or a new
-command whose body is a hook its owner fills in.
+The shape is ``docs/guides/DESIGN_SEED.md`` section 5. ``foldjet.design.cli`` holds the commands; every
+command here is a wrapper around the command of the same behaviour there (so its options, defaults and
+output are the existing ones), or the ``hallucinate`` command that dispatches to the hallucination models.
 
 ::
 
@@ -29,9 +27,8 @@ model allows (``docs/guides/DESIGN_SEED.md`` section 2). What a wrapper does wit
   ``mpnn-train``) gets the user's value unchanged, and the process is seeded as well, so
   an unseeded generator behind it is still covered.
 
-It is wired to the console by one line a maintainer adds to ``foldjet.cli`` once the
-owners of ``cli.py`` are done: ``app.add_command(design_v2)`` in place of
-``app.add_command(design)``. Until then ``python -m foldjet.design.cli_v2`` runs it.
+It is the ``foldjet design`` of the console (``foldjet.cli`` adds ``design_v2``); ``python -m foldjet.design.cli_v2``
+runs it without the rest of the CLI.
 """
 
 # ruff: noqa: PLC0415 - optional commands remain lazy

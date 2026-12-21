@@ -1,7 +1,7 @@
 # One seed contract for `foldjet design`
 
 Status: proposal plus measurements (2026-12-14). Code: `src/foldjet/utils/seed.py` (the one seed module, prediction and design; tested in
-`tests/design/test_seeding.py`) and `src/foldjet/design/cli_v2.py` (new, a working skeleton). Nothing in an
+`tests/design/test_seeding.py`) and `src/foldjet/design/cli_v2.py` (the `foldjet design` group of the console). Nothing in an
 existing design file has been changed; section 8 lists the patches, one per owner file, that apply it.
 
 The folding side already has the shape this document asks for: one `DenseSpec`, models as data, `foldjet fold <model>`,
@@ -142,8 +142,8 @@ All of them take `--seed N` (default 0), with the one meaning above. A command f
 | `design mpnn-prepare` | `design sequence prepare` (proposal) | deterministic data preparation: no `--seed` |
 | *(none)* | `design hallucinate MODEL` | new; a skeleton whose body is the model owner's `run_from_cli` |
 
-`cli_v2.py` builds this group from the commands of `cli.py` as they are, so it cannot drift from them; wiring it in is
-one line in `foldjet.cli` (`app.add_command(design_v2)` in place of `design`) once the owners of `cli.py` are finished.
+`cli_v2.py` builds this group from the commands of `cli.py` as they are, so it cannot drift from them; `foldjet.cli` adds it
+(`app.add_command(design_v2)`) as the `foldjet design` of the console, and the old command names stay as hidden aliases.
 
 ## 6. What the code did before the contract (measured 2026-12-14/15)
 
