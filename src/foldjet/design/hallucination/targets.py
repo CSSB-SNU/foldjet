@@ -638,7 +638,6 @@ def ef2inv_setup(
     from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
     from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
     from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
-    from foldjet.modules.esmc.modeling import ESMCForMaskedLM  # noqa: PLC0415
 
     del ccd
     notes = [f"{len(models)} native FoldJet ESMFold2 replicate(s), engine trunk (zero esm pkg)"]
@@ -652,8 +651,10 @@ def ef2inv_setup(
     folds = []
     lm = None
     if esmc is not None:
-        lm = ESMCForMaskedLM.from_pretrained(str(esmc), torch_dtype=torch.bfloat16)
-        lm = lm.to(device).eval().requires_grad_(False)
+        # the released weights through the native loader (`from_pretrained(path)` leaves every `esmc.*` key at random init)
+        from foldjet.modules.language_model import load_esmc_masked_lm  # noqa: PLC0415
+
+        lm = load_esmc_masked_lm(str(esmc), device=device, dtype=torch.bfloat16)
         _mark("ef2.esmc_loaded")
 
     for path in models:
