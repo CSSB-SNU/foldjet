@@ -3452,16 +3452,15 @@ raises rather than falling back). Which operation takes it is `PAIR_KERNEL_WIDTH
 
 | operation | Evoformer (c_z 128) | extra-MSA (128) | template (c_z 64) |
 |---|---|---|---|
-| `tri_mul_out` / `tri_mul_in` | `cuda` | `cuda` | **`pytorch`** |
+| `tri_mul_out` / `tri_mul_in` | `cuda` | `cuda` | `cuda` |
 | `tri_att_start` / `tri_att_end` | `cuda` | `cuda` | `cuda` |
 | `pair_transition` | `cuda` | `cuda` | `cuda` |
 | `msa_att_row` / `msa_att_col` | `pytorch` | `pytorch` | -- |
 | IPA | `cuda` (fp32 geometry) | | |
 
-The template stack's triangle multiplication is the one hole, and it is a width: the H100 bias kernels are built for
-`d_pair = d_hidden = 128` (`trimul_h100.AF2_WIDTHS`) and the template stack runs 64. Adding `64` to
-`PAIR_KERNEL_WIDTHS["tri_mul_out"]` is the whole change when a 64-wide biased TriMul lands; the MSA attentions flip by
-themselves, from the depth, the day a run has a real MSA.
+The template stack's triangle multiplication was the one hole and it was a stale table, not a missing kernel: the engine's H100 bias
+kernels serve `d_pair = d_hidden = 64` as well as 128 (`trimul_h100.AF2_WIDTHS`), so `PAIR_KERNEL_WIDTHS["tri_mul_out"]`
+is `(64, 128)`. The MSA attentions flip by themselves, from the depth, the day a run has a real MSA.
 
 #### Checked: the seam is exact, the dtype is what moves
 

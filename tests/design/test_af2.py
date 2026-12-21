@@ -484,12 +484,11 @@ def test_the_pair_backends_follow_the_width_not_the_card():
     # d_pair 128: the Evoformer and the extra-MSA stack, every operation on a kernel
     assert set(pair_backends(128, "cuda").values()) == {"cuda"}
     # d_pair 64: the template stack. The triangle multiplication's H100 bias kernels
-    # are built for 128 only, so it is the one operation left on the reference.
-    template = pair_backends(64, "cuda")
-    assert template["tri_mul_out"] == template["tri_mul_in"] == "pytorch"
-    assert template["tri_att_start"] == template["pair_transition"] == "cuda"
+    # serve 64 as well (trimul_h100.AF2_WIDTHS), so every operation is on a kernel.
+    assert set(pair_backends(64, "cuda").values()) == {"cuda"}
     # and the widths are the one place a kernel's arrival changes
-    assert PAIR_KERNEL_WIDTHS["tri_mul_out"] == (128,)
+    assert PAIR_KERNEL_WIDTHS["tri_mul_out"] == (64, 128)
+    assert PAIR_KERNEL_WIDTHS["tri_mul_in"] == PAIR_KERNEL_WIDTHS["tri_mul_out"]
     assert set(pair_backends(64, "pytorch").values()) == {"pytorch"}
 
 

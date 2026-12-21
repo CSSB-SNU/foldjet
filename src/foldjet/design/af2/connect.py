@@ -43,7 +43,7 @@ answers ``"pytorch"`` at a design run's two rows whatever the card is. Today:
 =================  ==========  ==========  ==========
 operation          Evoformer   extra-MSA   template
 =================  ==========  ==========  ==========
-tri_mul_out / in   cuda        cuda        **pytorch**
+tri_mul_out / in   cuda        cuda        cuda
 tri_att_start/end  cuda        cuda        cuda
 pair_transition    cuda        cuda        cuda
 outer_product_mean pytorch     pytorch     --
@@ -56,12 +56,12 @@ kernel is reachable, and the engine's reference measures slower than OpenFold's 
 (:func:`_move_msa`). An explicit ``backend="pytorch"`` connect moves them anyway -- that
 is the verification mode.
 
-The template stack's ``pytorch`` triangle multiplication is the one hole left, and it
-is a width: the H100 bias kernels are built for ``d_pair = d_hidden = 128`` only
-(``trimul_h100.AF2_WIDTHS``) and the template stack runs 64. When a 64-wide biased
-TriMul lands, adding ``64`` to :data:`PAIR_KERNEL_WIDTHS` ``["tri_mul_out"]`` is the
-whole change. The MSA attentions flip by themselves, from the depth, the day a design
-run has one.
+The template stack's triangle multiplication used to be the one hole: the engine's H100
+bias kernels already serve ``d_pair = d_hidden = 64`` as well as 128
+(``trimul_h100.AF2_WIDTHS``) and only this table said 128. Where a call falls outside
+a kernel's contract (e.g. a 64-wide training call with more than one template) the
+engine module routes it to its reference itself. The MSA attentions flip by themselves,
+from the depth, the day a design run has one.
 
 A kernel backend computes in bfloat16, so a connected pair stack casts its block to
 bf16 once, runs the five operations there and casts the result back to the dtype
@@ -107,14 +107,14 @@ __all__ = [
 _BACKENDS = {(9, 0): "cuda"}
 
 #: The pair widths each operation's engine kernels serve. **This is the one place a
-#: kernel's arrival changes.** ``tri_mul_*`` is 128 only -- the H100 bias kernels are
-#: built for ``d_pair = d_hidden = 128`` (``trimul_h100.AF2_WIDTHS``), which is the
-#: Evoformer's and the extra-MSA stack's width but not the template stack's 64 -- while
-#: the triangle attention (heads of 16 and of 32) and the AF2 pair transition (any
-#: ``d`` a multiple of 64) serve both widths.
+#: kernel's arrival changes.** ``tri_mul_*`` serves 128 and 64: the H100 bias kernels
+#: carry AlphaFold 2's four bias vectors at ``d_pair = d_hidden = 128`` (the Evoformer's
+#: and the extra-MSA stack's width) and at 64 (the template pair stack's;
+#: ``trimul_h100.AF2_WIDTHS``). The triangle attention (heads of 16 and of 32) and the
+#: AF2 pair transition (any ``d`` a multiple of 64) serve both widths too.
 PAIR_KERNEL_WIDTHS: dict[str, tuple[int, ...]] = {
-    "tri_mul_out": (128,),
-    "tri_mul_in": (128,),
+    "tri_mul_out": (64, 128),
+    "tri_mul_in": (64, 128),
     "tri_att_start": (64, 128),
     "tri_att_end": (64, 128),
     "pair_transition": (64, 128),
