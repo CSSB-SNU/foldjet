@@ -643,10 +643,10 @@ class _FP32NormMLP(torch.nn.Module):
             self.layer_norm_bias,
             self.eps,
         ).to(x.dtype)
-        a, b = torch.nn.functional.linear(normalized, self.fc1_weight).chunk(2, dim=-1)
-        return torch.nn.functional.linear(
-            torch.nn.functional.silu(a) * b, self.fc2_weight
-        )
+        from foldjet.modules.esmc.modeling import swiglu_halves
+
+        hidden = swiglu_halves(torch.nn.functional.linear(normalized, self.fc1_weight))
+        return torch.nn.functional.linear(hidden, self.fc2_weight)
 
 
 def _prepare_esmc_norms(model: torch.nn.Module) -> None:
@@ -744,11 +744,64 @@ def _load_esmc_weights(model_class: type, path: str, *, head: bool = False) -> n
     return model.eval()
 
 
+def _load_esmc_weights_on(
+    model_class: type, path: str, device: torch.device, dtype: torch.dtype, *, head: bool = False
+) -> nn.Module | None:
+    """:func:`_load_esmc_weights` straight onto ``device`` in ``dtype``: the shards are read to the card, the fused projections are stacked there,
+    and the model is built on the meta device with those tensors assigned (no random initialisation of 6 B parameters, no host copy).
+    ``None`` when the checkpoint is not the Transformers-port layout (the caller takes the host path)."""
+    from pathlib import Path
+
+    from safetensors import safe_open
+
+    shards = sorted(Path(path).glob("*.safetensors"))
+    if not shards:
+        return None
+
+    class _Lazy:
+        """The shards' tensors read to the card one by one when asked for (so the stacked projections never coexist with all their sources)."""
+
+        def __init__(self) -> None:
+            self.handles = [safe_open(str(s), framework="pt", device=str(device)) for s in shards]
+            self.where = {k: h for h in self.handles for k in h.keys()}  # noqa: SIM118
+
+        def __contains__(self, key: str) -> bool:
+            return key in self.where
+
+        def __getitem__(self, key: str) -> torch.Tensor:
+            value = self.where[key].get_tensor(key)
+            return value.to(dtype) if value.is_floating_point() else value
+
+    state = _Lazy()
+    if "esmc.embed_tokens.weight" not in state:
+        return None
+    state = _esmc_from_port(state, head=head)
+    config = model_class.config_class.from_pretrained(path)
+    with torch.device("meta"):
+        model = model_class(config)
+    result = model.load_state_dict(state, strict=False, assign=True)
+    missing = [k for k in result.missing_keys if not k.endswith("inv_freq")]
+    if missing or result.unexpected_keys:
+        message = f"ESM-C weights at {path} do not match the model: missing {missing[:5]}, unexpected {result.unexpected_keys[:5]}"
+        raise ValueError(message)
+    from foldjet.modules.esmc.modeling import RotaryEmbedding
+
+    for module in model.modules():
+        if isinstance(module, RotaryEmbedding):
+            module.reset_parameters(device=device)
+    return model.eval()
+
+
 def load_esmc_masked_lm(path: str, device: torch.device | None = None, dtype: torch.dtype = torch.bfloat16) -> nn.Module:
     """The vendored ``ESMCForMaskedLM`` with the released weights of ``path`` (tower and masked-LM head, strict), eval mode."""
     from foldjet.modules.esmc.modeling import ESMCForMaskedLM
 
-    model = _load_esmc_weights(ESMCForMaskedLM, path, head=True)
+    model = None
+    if device is not None and torch.device(device).type == "cuda":
+        model = _load_esmc_weights_on(ESMCForMaskedLM, path, torch.device(device), dtype, head=True)
+        torch.cuda.empty_cache()  # the shards and the stacked copies were transient: hand their blocks back before the first fold
+    if model is None:
+        model = _load_esmc_weights(ESMCForMaskedLM, path, head=True)
     model = model.to(device=device, dtype=dtype) if device is not None else model.to(dtype)
     return model.eval().requires_grad_(False)
 
@@ -820,3 +873,77 @@ def inference_precision(
             getattr(module, name).data = value.to(device=device)
     model.requires_grad_(requires_grad=False)
     return model.eval()
+
+
+def _esmc_norm_values(path: str | Path) -> dict[str, torch.Tensor]:
+    """The LayerNorm tensors of the checkpoint at ``path`` under the vendored model's names, read from the safetensors as stored (the shards are
+    opened lazily: only these few small tensors are read, never the weight matrices)."""
+    from pathlib import Path
+
+    from safetensors import safe_open
+
+    wanted = {"esmc.norm.weight": "transformer.norm.weight"}
+    out: dict[str, torch.Tensor] = {}
+    legacy = {}
+    for shard in sorted(Path(path).glob("*.safetensors")):
+        with safe_open(str(shard), framework="pt") as handle:
+            for key in handle.keys():  # noqa: SIM118
+                if key.startswith("transformer.") and ("norm" in key or "_ln" in key or "layer_norm" in key):
+                    legacy[key] = handle.get_tensor(key)
+                    continue
+                name = wanted.get(key)
+                if name is None and key.startswith("esmc.layers."):
+                    _, _, i, rest = key.split(".", 3)
+                    dst = f"transformer.blocks.{i}."
+                    name = {
+                        "input_layernorm.weight": "attn.layernorm_qkv.layer_norm_weight",
+                        "input_layernorm.bias": "attn.layernorm_qkv.layer_norm_bias",
+                        "self_attn.q_norm.weight": "attn.q_ln.weight",
+                        "self_attn.k_norm.weight": "attn.k_ln.weight",
+                        "post_attention_layernorm.weight": "ffn.layer_norm_weight",
+                        "post_attention_layernorm.bias": "ffn.layer_norm_bias",
+                    }.get(rest)
+                    name = None if name is None else dst + name
+                if name is not None:
+                    out[name] = handle.get_tensor(key)
+    return out or legacy
+
+
+def same_esmc_weights(left: str | Path, right: str | Path) -> bool:
+    """Whether two ESM-C checkpoint directories hold the same weight files (names and sizes of their safetensors shards)."""
+    from pathlib import Path
+
+    def shards(path: str | Path) -> list[tuple[str, int]]:
+        return [(p.name, p.stat().st_size) for p in sorted(Path(path).glob("*.safetensors"))]
+
+    one = shards(left)
+    return bool(one) and one == shards(right)
+
+
+def load_esmc_sharing(
+    masked_lm: nn.Module, path: str | Path, device: torch.device, dtype: torch.dtype = torch.bfloat16
+) -> LanguageModel:
+    """The folding tower (:func:`load_esmc`) built on the weights of an already loaded masked LM (:func:`load_esmc_masked_lm`).
+
+    Every parameter of the tower is a new ``Parameter`` over the *same storage* as the LM's (the checkpoint is read and held once, 12.7 GB less);
+    the LayerNorm values the tower keeps in fp32 (:func:`inference_precision`) are replaced by tensors of the tower's own, so the LM's bf16
+    norms are untouched.
+    """
+    from foldjet.modules.esmc.modeling import ESMCModel, RotaryEmbedding
+
+    core = masked_lm.esmc
+    with torch.device("meta"):
+        model = ESMCModel(core.config)
+    state = {key: value.detach() for key, value in core.state_dict().items()}
+    model.load_state_dict(state, assign=True)
+    for module in model.modules():
+        if isinstance(module, RotaryEmbedding):
+            module.reset_parameters(device=device)
+    # the tower's own LayerNorm values, as the checkpoint stores them (the LM's were rounded to ``dtype``)
+    for name, value in _esmc_norm_values(path).items():
+        model.get_parameter(name).data = value.to(device)
+    _prepare_esmc_norms(model)
+    inference_precision(model, device, dtype)
+    for parameter in model.parameters():
+        parameter.requires_grad_(requires_grad=False)
+    return model
