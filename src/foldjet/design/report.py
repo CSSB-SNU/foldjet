@@ -31,6 +31,10 @@ def backends_line(model: str, modules: Mapping[str, str], *, detail: str | None 
     for a run without any (the ``torch.compile`` of an experiment is named here too).
     """
     chosen = ", ".join(f"{name}={backend}" for name, backend in modules.items()) or "none"
+    reported = any("triton" in str(backend) for backend in modules.values())
+    if triton == "none" and reported:
+        # never "Triton: none" over a module that reports a Triton backend
+        triton = "a module reports a triton backend (see the list)"
     tail = f"{detail}; Triton: {triton}" if detail else f"Triton: {triton}"
     return f"{model}: backends: {chosen} ({tail})"
 
