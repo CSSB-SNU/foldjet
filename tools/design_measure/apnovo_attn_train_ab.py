@@ -14,11 +14,15 @@ from foldjet_engine.modules.apnovo import model as M
 CASES = {"self128": (128, 128, True), "keys32": (32, 32, True), "cross128x32": (128, 32, False)}
 
 
-def inputs(lq: int, lk: int, has_bias: bool, dtype=torch.float32):
+def inputs(lq: int, lk: int, has_bias: bool, dtype=torch.float32, perm: bool = True):
     g = torch.Generator(device="cuda").manual_seed(0)
     r = lambda *s: torch.randn(*s, device="cuda", dtype=dtype, generator=g, requires_grad=True)  # noqa: E731
     q, k, v = r(16, lq, 8, 32), r(16, lk, 8, 32), r(16, lk, 8, 32)
-    bias = r(16, 8, lq, lk) if has_bias else None
+    bias = None
+    if has_bias:
+        # the pair logits of the model: [B, Lq, Lk, H] permuted to [B, H, Lq, Lk] (perm), or contiguous
+        bias = r(16, lq, lk, 8).permute(0, 3, 1, 2) if perm else r(16, 8, lq, lk)
+        bias.retain_grad()
     mask = (torch.rand(16, lk, device="cuda", generator=g) > 0.2).to(dtype)
     mask[:, 0] = 1
     return q, k, v, bias, mask
@@ -42,17 +46,25 @@ def main() -> None:
     torch.autograd.graph.set_override_stale_capture_stream(True)
     from foldjet_engine.kernels.apnovo_step import train_ops  # noqa: PLC0415
 
-    variants = {"torch": M.attention}
+    def torch_path(*a):
+        M._TRAIN_FUSE["attn"] = False  # noqa: SLF001
+        try:
+            return M.attention(*a)
+        finally:
+            M._TRAIN_FUSE["attn"] = True  # noqa: SLF001
+
+    variants = {"torch": torch_path}
     if hasattr(train_ops, "attention"):
         variants["engine kernel"] = lambda q, k, v, b, m, s, t: train_ops.attention(q, k, v, b, m, s)  # noqa: E731
-    for case, (lq, lk, hb) in CASES.items():
-        a = inputs(lq, lk, hb)
+    for case, (lq, lk, hb), perm in [(c, v, p) for c, v in CASES.items() for p in ((True, False) if v[2] else (True,))]:
+        case = f"{case}{'/perm' if perm else '/contig'}"
+        a = inputs(lq, lk, hb, perm=perm)
         dy = torch.randn(16, lq, 8, 32, device="cuda")
-        ref = inputs(lq, lk, hb, torch.float64)
+        ref = inputs(lq, lk, hb, torch.float64, perm=perm)
         for t, t64 in zip(a, ref, strict=True):
             if t is not None:
                 t64.data.copy_(t.data)
-        o64 = fwd_bwd(M.attention, ref, dy.double())
+        o64 = fwd_bwd(torch_path, ref, dy.double())
         graphs = {}
         for name, fn in variants.items():
             fwd_bwd(fn, a, dy)
