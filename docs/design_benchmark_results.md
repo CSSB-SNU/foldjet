@@ -25,7 +25,7 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **RFD4-Proteina** | Train (AE) | batch 4, test dataset, 7 loader workers | 158 ms/step (derived) | 25 ms/step (derived) | **6.3x** per step; 3.08x whole 320-step command | 90.3 % (7-8 s) (74.6-93.1) | 27.0 % (24.2-29.5) | step time = (wall of 320 steps - wall of 80 steps)/240 from arm medians (UP 86.9 / 49.0 s; FoldJet 28.2 / 22.2 s), n=5 warm each; upstream steady util 47.1 % (windows of 0-24 s; loader-bound) |
 | **RFD4-Proteina** | Train (Flow) | | not measured | not measured | not measured | not measured | not measured | no harness run in this pass |
 | **BoltzGen** | Infer | `1g13prot.yaml`, N=8, 5 pipeline steps, `--budget 8` | 79.9 s (72.7-88.2), n=5 | 51.1 s (50.7-53.2), n=5 | **1.56x** | 58.3 % (36 s) (54.9-58.9) | 41.9 % (40.4-42.9) | upstream util: steady 42.7 / whole 30.4; 41 valid CIFs, same file list for upstream, FoldJet and the pre-c385840 tree |
-| **BoltzGen** | Train | small config, accumulate 16; 160 micro-batches/run in the upstream pair, 480 (30 steps) in the 2026-12-21 re-measure | 426.8 / 425.0 ms/mb (plain fp32; TF32 upstream 433.1 / 423.7), `fjf2_bgt_93460` | 143.4-145.2 ms/mb (30-step run, 7 runs, cold + 2nd dropped); command wall 105.9 s (104.9-106.4) | **2.95x** (2.93-2.98x) | **99.56 %** (99.42-99.91) | **69.4 %** (68.3-70.0) | jobs 96683 / 96684 (branch `w-bgt`), 30 steps = 480 micro-batches, `window.py`; the prewarm of the 48 graphs is one pass now (29.8 -> 20.5 s) and construction 11.3 -> ~7.6 s, so the wall fell 118.6 -> 105.9 s and the second prewarm pass no longer lands inside the window (it made 86.1 % in 1 of 5 runs of the old tree). 480 of 480 losses bit-equal against the seeded reference. The earlier two-job figure at 160 micro-batches per run was 166.9 / 165.9 ms/mb at 85.9 / 87.1 % steady. `nvidia-smi` 100 ms; trunk and structure gradients both flow (the earlier 126.0 / 139.8 ms/mb, 3.2x, came from runs whose Pairformer received no gradient, see "BoltzGen Train: what the old 126 ms was"); no NaN loss in the 35 runs of the two jobs, per-run micro-batch max 423-609 ms (graph capture) |
+| **BoltzGen** | Train | small config, accumulate 16; 160 micro-batches/run in the upstream pair, 480 (30 steps) in the 2026-12-21 re-measure | 426.8 / 425.0 ms/mb (plain fp32; TF32 upstream 433.1 / 423.7), `fjf2_bgt_93460` | 149.6-151.0 ms/mb (30-step run, median of 6 runs 150.5, cold + 2nd dropped); command wall 89.5 s (88.7-104.0, n=6) | **2.83x** (2.82-2.85x) | **99.85 %** (99.69-99.98) | **80.2 %** (69.4-81.2) | jobs 97329 / 97330 (branch `w-bgt2`), 30 steps = 480 micro-batches, `window.py`, same-job A/B against the same tree with `FOLDJET_OFF=micro_split,micro_dtype` (the 48-graph path: 143.2-144.9 ms/mb, wall 109.0 s (100.6-125.8, n=9), steady 99.86 % (99.45-100.0), whole 66.5 % (57.8-72.6)); three H100 jobs ran side by side on node02, which is why both arms' walls spread more than in the single-job 105.9 s of the row it replaces. The 48 recycle / bucket / mask-dtype graphs are 6 micro-batch graphs + 6 embedder graphs + 1 recycle graph (prewarm 18.7-20.8 s -> 2.7-2.9 s), the price is +4.7 % GPU time per micro-batch (the embedder runs twice when r > 0). Loss bit-equal and gradients at the eager noise floor against the whole-micro-batch graph under one seed, see "BoltzGen training: the recycling passes as graphs of their own". `nvidia-smi` 100 ms; trunk and structure gradients both flow; no NaN loss, `Grad is None` 0 |
 | **BoltzDesign1** | Infer | PDL1 (`pdl1.yaml`), binder 100, 155 steps (30/75/45/5), 3 recycles, native Boltz-2 weights (`foldjet weights` cache `boltz2.miniworld.pt`) | 642 s wall for 1 design, n=1: the run crashed in the semi-greedy step after the 155 epochs (upstream Boltz-1 `boltzdesign.py`, `--run_ligandmpnn/--run_alphafold/--run_rosetta False`) | 112.1-113.5 s per design (design loop, 2 designs), 246.6 s command wall for 2, n=1 | not measured (n=1 each, different model: Boltz-1 vs Boltz-2) | 100.0 % (225 s) (n=1) | 91.9 % (n=1) | rc 0, 2 designs written; upstream util: steady 99.6 / whole 92.5; the 7-repeat job (FoldJet) and 3 x 2-repeat jobs (upstream) sat in the queue for 60 min with a start estimate of 8 h and were cancelled |
 | **ef2inv** | Infer | 5o45 chain A, binder 60, 150 steps, native `esmfold2-fast` (converted, 64-bin head), 1 replicate, eager | not measured | 78.8-88.7 s per design (2 designs), 178.5 s command wall for 2, n=1 | not measured | not measured (eager step; the smoke window never reaches 50 %) | 36.7 % (n=1) | rc 0, 2 designs written, no NaN loss; upstream = ESM cookbook `binder_design.py` on ESMFold2-Experimental-Fast (128-bin head), a different checkpoint from the registry's ESMFold2-Fast, so there is no like-for-like baseline; whole-step CUDA graph not wired (host-side features + ESM-C pair) |
 | **BindCraft** | Infer | PDL1 5o45 chain A, binder 100, N=2, seed 0 | not measured (no JAX BindCraft baseline run) | 50.8 s (49.4-51.4), n=5 | not measured | 99.3 % (39 s) (98.9-100.0) | 78.5 % (77.6-79.4) | |
@@ -505,6 +505,41 @@ runs are reproducible (`pr_96577`: 480 of 480 losses equal). This tree against t
 `eq_96664` S, `eq_96679`; the Philox offset after the prewarm is the old one (11008, plus 7104 made at the float64 dtype's first batch; old: 21360
 after the second pass). Some runs of both trees split at micro-batch 112 by 4e-11 (0.38494044309 / 0.38494044313, seen in old-state runs too):
 run-to-run nondeterminism of the step, not the prewarm.
+
+### BoltzGen training: the recycling passes as graphs of their own (2026-12-21, H100 node02, `w-bgt2`; logs `$HOME/fj-w-bgt5-logs/`)
+
+48 captured graphs (4 recycling draws x 6 atom buckets x 2 `fake_atom_mask` dtypes) were most of the 20 s prewarm. The recycling count only repeats a no-gradient
+pass, so it is no longer part of a graph's name (`foldjet.design.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `FOLDJET_OFF=micro_split` selects the
+48-graph path, `FOLDJET_OFF=micro_dtype` keeps the two mask dtypes apart):
+
+* micro-batch graph (per atom bucket): `Boltz.training_step` with `recycling_steps = 0` and its backward, whose single (differentiated) pass reads the previous
+  pass's `s` / `z` from two static buffers (`s_norm` / `z_norm` read the buffers; zeros when r = 0);
+* embedder graph (per atom bucket, replayed when r > 0): masker, input embedder, initial embeddings and the recycle-invariant token-distance / template / MSA features,
+  made with gradients enabled (with `no_grad` the engine picks other kernels and the loss moved by 1.3e-5, gradients by 3e-2 relative) and copied into the recycle graph's buffers;
+* recycle graph (one for the run, replayed r times): one no-gradient pass over those buffers, writing `s` / `z` back; every replay advances the CUDA generator, as every eager pass does.
+* `fake_atom_mask` is cast to float64 before it names a graph (the loss computes that part in fp64 for every batch, as it did for the batches that arrived as float64): 12 -> 6 micro-batch graphs.
+
+Same-job A/B (`ab.sbatch`, 30 steps = 480 micro-batches, 3 workers, TF32, accumulate 16; 5 runs per arm per job, cold + 2nd dropped; pooled over the jobs; steady = `window.py`,
+whole = process start to end, `nvidia-smi` 100 ms):
+
+| Arm | n | wall | steady window | whole | ms/mb | prewarm | captured micro-batch graphs | peak |
+|---|---|---|---|---|---|---|---|---|
+| 48 graphs (`FOLDJET_OFF=micro_split,micro_dtype`) | 9 | 109.0 s (100.6-125.8) | 99.86 % (99.45-100.0) | 66.5 % (57.8-72.6) | 143.2-144.9 | 18.7-20.8 s | 48 | 22.2-22.3 GiB |
+| split, mask dtypes apart (`micro_dtype` off) | 3 (+2 in the first job) | 92.3 s (90.3-103.2) | 99.86 % (99.59-99.93) | 78.5 % (70.7-80.5) | 149.9-150.5 | 4.8-4.9 s | 12 + 6 + 1 | 20.9-21.0 GiB |
+| **split + one mask dtype (default)** | 6 | **89.5 s** (88.7-104.0) | **99.85 %** (99.69-99.98) | **80.2 %** (69.4-81.2) | 149.6-151.0 | **2.7-2.9 s** | 6 + 6 + 1 | 20.7 GiB |
+
+The ms/mb is 4.7 % higher (the embedder part of a micro-batch runs once more when r > 0, 75 % of the micro-batches, and the graphs are 2-3 launches instead of one); the saved
+17-18 s of prewarm and the shorter start of the first micro-batch are worth more than the 480 x 6.7 ms. The steady window stays at 99.7-100 %. The last run of each job is
+slower (wall 100-104 s in the 5th run of both arms, three jobs sharing the node), which is the spread in the wall column.
+
+Numerics (`tools/design_measure/accequiv_split.py`, one fixed batch (seeded featuriser), 2 micro-batches per recycling count r = 0..3, dropout off, TF32, jobs 97283 / 97292 / 97328):
+under one seed the split micro-batch is the whole-micro-batch graph's and eager's: loss bit-equal in all 8 (r, arm) cases, accumulated gradients global rel_rms 2.7e-9 - 6.8e-9
+against eager (eager-vs-eager floor 3e-9 - 7e-9, worst single parameter 5e-7 - 8e-7), the Philox offset after each step equal to eager's (96, 176, 256, 336), 1031 of 1031 gradients, replay twice equal.
+The mask dtype cast: on a float64 batch bit-equal as above; on an int64 batch the loss moves by 1e-8 relative and the gradients by 1.7e-4 - 3.1e-4 global rel_rms (the part of the loss that
+sees the mask is now computed in fp64; the worst single parameter, `atom_feat_to_atom_pos_update.0.bias`, 3.9e-3 - 3.7e-2, is the near-zero-gradient bias). A fp64 whole-model reference was
+not possible: the upstream step hard-codes fp32 casts (`bmm` mixed Float / Double fails), so there is no fp64 number for the full step; the recycle split itself changes no module, only the order
+and the capture of the same kernels, and the one dtype change goes toward fp64. Unit test `tests/design/test_boltzgen_micrograph.py::test_split_recycle_graphs_equal_eager_for_every_recycling_count`
+(toy step: loss, gradients and the generator offset equal to eager for r = 0..3 from 1 + 1 + 1 graphs).
 
 ### BoltzGen Infer: pre-warmed stage workers, tried and not kept (2026-12-19, H100, `1g13prot`, N=8 = 10 designs, same-job alternating repeats, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi6-logs/`)
 
