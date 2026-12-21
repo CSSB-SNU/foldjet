@@ -1,4 +1,4 @@
-# ruff: noqa: T201 - the printed lines are the record
+# ruff: noqa: T201, E501, SLF001, PLC0415 - the printed lines are the record
 """The training attention of the AlphaProtein Novo denoiser, forward + backward, per case (B=16, 8 heads, d=32): the torch path against the engine kernel.
 
 usage: apnovo_attn_train_ab.py [--rounds N]. ``ATTN <case> <variant>: ms`` (32 blocks' worth, one CUDA graph of forward + backward) and the error against fp64.

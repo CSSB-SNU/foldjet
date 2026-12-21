@@ -1,4 +1,4 @@
-# ruff: noqa: T201 - the printed lines are the record
+# ruff: noqa: T201, E501, SLF001, PLC0415 - the printed lines are the record
 """Eager profile of the AlphaProtein Novo training step by aten op and input shapes (random init)."""
 
 from __future__ import annotations

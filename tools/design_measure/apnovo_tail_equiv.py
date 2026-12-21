@@ -1,4 +1,4 @@
-# ruff: noqa: T201 - the printed lines are the record
+# ruff: noqa: T201, E501, SLF001, PLC0415 - the printed lines are the record
 """The fused optimiser tail (clip + AdamW + EMA, one engine kernel) against the torch path: same init, the SAME random gradients, N steps (eager and captured).
 
 usage: apnovo_tail_equiv.py [--steps N] [--blocks N]. Prints ``TAIL`` lines: max relative difference (to the largest |value| of the tensor) of the

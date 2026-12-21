@@ -1,4 +1,4 @@
-# ruff: noqa: T201 - the printed lines are the record
+# ruff: noqa: T201, E501, SLF001, PLC0415 - the printed lines are the record
 """The motif-rows side built once (``bind_static``) against built every step: same sampler run, coordinates and logits compared.
 
 usage: apnovo_static_equiv.py PARAMS.npz L [--steps N]   (random-initialised or converted parameters, B=1, K=8)

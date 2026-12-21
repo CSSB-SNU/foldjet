@@ -1,4 +1,4 @@
-# ruff: noqa: T201 - the printed lines are the record
+# ruff: noqa: T201, E501, SLF001, PLC0415 - the printed lines are the record
 """Kernel profile of the captured AlphaProtein Novo training step (random init, synthetic batches).
 
 usage: apnovo_train_profile.py [--batch B] [--blocks N] [--steps N] [--sc 0|1]
