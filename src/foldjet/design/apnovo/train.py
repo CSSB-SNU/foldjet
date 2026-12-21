@@ -38,10 +38,9 @@ stay fp32 in training); ``attn_dtype="bf16"`` is upstream's inference precision.
 
 from __future__ import annotations
 
-import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -54,11 +53,11 @@ from foldjet_engine.modules.apnovo import (
 )
 from foldjet_engine.modules.apnovo.model import Dense
 
-from foldjet.design import dataloader as dl
 from foldjet.design.apnovo import train_data as data_lib
 from foldjet.design.apnovo.checkpoint import read_checkpoint
 from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
-from foldjet.models.execution import capture_graph
+from foldjet.design.training import checkpoint, logs, loop
+from foldjet.design.training.graphs import GraphCache
 from foldjet.utils import seed as seeding
 
 STATS = (
@@ -297,11 +296,9 @@ class Stepper:
         self.ema_w = torch.zeros((), device=dev)
         self.window = torch.zeros(len(STATS), device=dev)
         self.buffers: dict[str, torch.Tensor] | None = None
-        self.graphs: dict[bool, tuple[torch.cuda.CUDAGraph, torch.Tensor]] = {}
-        self.pool = torch.cuda.graph_pool_handle() if cfg.graph else None
+        self.graphs = GraphCache(enabled=cfg.graph)
         self.step = 0
         self.ring: list[tuple[dict[str, torch.Tensor], torch.cuda.Event]] = []
-        self.capture_seconds = 0.0
 
     def _init_optimizer(self) -> None:
         """Create the AdamW state (one step with lr 0 and zero gradients)."""
@@ -326,26 +323,27 @@ class Stepper:
         return self._update(stats)
 
     def _capture(self, batch: dict[str, torch.Tensor], *, sc: bool) -> None:
-        torch.cuda.synchronize()
-        began = time.time()
-        if self.buffers is None:
-            self.buffers = {k: v.cuda() for k, v in batch.items() if k != "self_cond"}
-            self._init_optimizer()
-        side = torch.cuda.Stream()
-        side.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(side):
+        def prepare() -> None:
+            if self.buffers is None:
+                self.buffers = {
+                    k: v.cuda() for k, v in batch.items() if k != "self_cond"
+                }
+                self._init_optimizer()
+
+        def warmup() -> None:
             # cuBLAS handles and lazy kernels; the optimiser is not part of the
             # warm-up: nothing trains
-            for _ in range(2):
-                loss, _ = forward_loss(self.model, self.buffers, self.cfg, self_cond=sc)
-                loss.backward()
-        torch.cuda.current_stream().wait_stream(side)
-        torch.cuda.synchronize()
-        with capture_graph(pool=self.pool, release_cache=False) as graph:
-            out = self._body(sc=sc)
-        torch.cuda.synchronize()
-        self.graphs[sc] = (graph, out)
-        self.capture_seconds += time.time() - began
+            loss, _ = forward_loss(self.model, self.buffers, self.cfg, self_cond=sc)
+            loss.backward()
+
+        self.graphs.capture(
+            sc,
+            lambda: self._body(sc=sc),
+            warmup,
+            warm=2,
+            release_cache=False,
+            prepare=prepare,
+        )
         torch._foreach_zero_(self.grads)
 
     def precapture(self, batch: dict[str, torch.Tensor]) -> None:
@@ -386,9 +384,7 @@ class Stepper:
         event.record()
         self.lr.fill_(learning_rate(self.step, cfg))
         self.ema_w.fill_(ema_weight(self.step, cfg.ema))
-        graph, out = self.graphs[sc]
-        graph.replay()
-        self.window.add_(out)
+        self.window.add_(self.graphs.replay(sc))
 
     def _eager(self, batch: dict[str, torch.Tensor], *, sc: bool) -> None:
         if self.buffers is None:
@@ -419,13 +415,7 @@ def load_init(model: APNovoDenoiser, init: str) -> None:
 
 def save(stepper: Stepper, step: int, path: Path) -> None:
     """Write model, EMA, step and configuration."""
-    state = {
-        "model": stepper.model.state_dict(),
-        "ema": stepper.ema_state(),
-        "step": step,
-        "config": asdict(stepper.cfg),
-    }
-    torch.save(state, path)
+    checkpoint.save(path, stepper.model, step, stepper.cfg, ema=stepper.ema_state())
 
 
 def make_loader(cfg: TrainConfig, start: int) -> torch.utils.data.DataLoader:
@@ -438,101 +428,93 @@ def make_loader(cfg: TrainConfig, start: int) -> torch.utils.data.DataLoader:
     else:
         source = data_lib.SyntheticSource(cfg.synthetic, cfg.length, cfg.seed)
     stream = data_lib.Batches(source, dcfg, cfg.batch, cfg.seed, start=start)
-    loader = torch.utils.data.DataLoader(
-        stream,
-        batch_size=None,
-        num_workers=cfg.workers,
-        pin_memory=False,
-        prefetch_factor=4 if cfg.workers else None,
-    )
-    dl.configure_loader(loader, fork=True, unpinned=True)
-    return loader
+    return loop.make_loader(stream, workers=cfg.workers, prefetch=4)
 
 
-def log_row(
-    stepper: Stepper, step: int, count: int, elapsed: float, wait: float
-) -> dict:
-    """Return the window's mean statistics (the one host sync of the window)."""
-    values = stepper.window.tolist()
-    row = {
-        "step": step,
-        **{n: v / count for n, v in zip(STATS, values, strict=True)},
-    }
-    if not math.isfinite(row["loss"]):
-        message = f"step {step}: the loss is {row['loss']}"
-        raise FloatingPointError(message)
-    return row | {
-        "lr": learning_rate(step, stepper.cfg),
-        "ms_per_step": 1000 * elapsed / count,
-        "data_wait_fraction": wait / elapsed,
-    }
+class ApnovoTrainer(loop.Trainer):
+    """The AP-novo run: the shared loop with this model's hooks."""
 
+    def __init__(self, cfg: TrainConfig) -> None:
+        self.config = self.cfg = cfg
+        self.out = Path(cfg.out)
+        self.workers = cfg.workers
+        self.prepare_run()
+        loop.seed_process(cfg.seed)
+        self.model = build_model(cfg)
+        if cfg.init:
+            load_init(self.model, cfg.init)
+        millions = sum(p.numel() for p in self.model.parameters()) / 1e6
+        loop.announce(
+            "apnovo",
+            {"APNovoDenoiser": self.model.backend_name},
+            detail=f"training, {millions:.1f} M parameters, "
+            f"attention {cfg.attn_dtype}, batch {cfg.batch} x {cfg.length}, "
+            f"motif rows {cfg.rows}, init {cfg.init or 'random'}",
+        )
+        self.stepper = Stepper(self.model, cfg)
+        self.graphs = self.stepper.graphs
 
-def format_row(row: dict) -> str:
-    """One progress line."""
-    return " ".join(
-        f"{k}={v:.5g}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()
-    )
+    def build_loader(self, step0: int) -> torch.utils.data.DataLoader:
+        """Return the batch stream from batch ``step0``."""
+        return make_loader(self.cfg, step0)
+
+    def precapture(self, first: dict | None) -> None:
+        """Capture the graphs before the first step."""
+        if self.cfg.graph:
+            self.stepper.precapture(first)
+
+    def continues(self, step: int) -> bool:
+        """Return whether another step runs."""
+        return step < self.cfg.steps
+
+    def step(self, batch: dict, step: int) -> None:  # noqa: ARG002
+        """Run one optimiser step."""
+        self.stepper(batch)
+
+    def log_due(self, step: int) -> bool:
+        """Return whether a row is logged after ``step``."""
+        return step % self.cfg.log_every == 0 or step == self.cfg.steps
+
+    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict:
+        """Return the window's log row and reset the window."""
+        values = self.stepper.window.tolist()
+        row = {
+            "step": step,
+            **{n: v / steps for n, v in zip(STATS, values, strict=True)},
+        }
+        logs.require_finite(step, row["loss"])
+        self.stepper.window.zero_()
+        return row | {"lr": learning_rate(step, self.cfg)} | timing
+
+    def after_step(self, step: int) -> float:
+        """Do the periodic work; return the seconds the window skips."""
+        if self.cfg.save_every and step % self.cfg.save_every == 0:
+            self.save(self.out / "last.pt", step)
+        return 0.0
+
+    def save(self, path: Path, step: int) -> None:
+        """Write the checkpoint ``path``."""
+        save(self.stepper, step, path)
+
+    def finish(self, step: int) -> dict:  # noqa: ARG002
+        """Write the final checkpoint."""
+        torch.cuda.synchronize()
+        self.save(self.out / "last.pt", self.cfg.steps)
+        return {}
 
 
 def train(cfg: TrainConfig) -> dict:
     """Train for ``cfg.steps`` steps; logs to ``out/log.jsonl``, ``out/last.pt``."""
     started = time.time()
-    out = Path(cfg.out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
-    seeding.seed_all(seeding.derive(cfg.seed, "process"))
-    model = build_model(cfg)
-    if cfg.init:
-        load_init(model, cfg.init)
-    millions = sum(p.numel() for p in model.parameters()) / 1e6
-    print(
-        f"apnovo train: {millions:.1f} M parameters, backend {model.backend_name}, "
-        f"attention materialised {cfg.attn_dtype}, batch {cfg.batch} x "
-        f"{cfg.length}, motif rows {cfg.rows}, init {cfg.init or 'random'}",
-        flush=True,
-    )
-    stepper = Stepper(model, cfg)
-    step0 = 0
-    last = out / "last.pt"
-    if cfg.resume and last.is_file():
-        state = torch.load(last, map_location="cpu", weights_only=True)
-        model.load_state_dict(state["model"])
-        step0 = state["step"]
+    trainer = ApnovoTrainer(cfg)
+    step0, _ = trainer.resume(enabled=cfg.resume)
+    if step0:
         print(f"resumed at step {step0} (the optimiser moments restart)", flush=True)
-    stepper.step = step0
-
-    loader = make_loader(cfg, step0)
-    history: list[dict] = []
-    log = (out / "log.jsonl").open("a")
-    mark, in_window, wait = time.time(), 0, 0.0
-    with dl.file_system_sharing():
-        iterator = iter(loader)
-        pending = next(iterator)
-        if cfg.graph:
-            stepper.precapture(pending)
-            mark = time.time()
-        for step in range(step0 + 1, cfg.steps + 1):
-            before = time.time()
-            batch = pending if pending is not None else next(iterator)
-            pending = None
-            wait += time.time() - before
-            stepper(batch)
-            in_window += 1
-            if step % cfg.log_every == 0 or step == cfg.steps:
-                row = log_row(stepper, step, in_window, time.time() - mark, wait)
-                history.append(row)
-                log.write(json.dumps(row) + "\n")
-                log.flush()
-                print(format_row(row), flush=True)
-                stepper.window.zero_()
-                mark, in_window, wait = time.time(), 0, 0.0
-            if cfg.save_every and step % cfg.save_every == 0:
-                save(stepper, step, last)
-    torch.cuda.synchronize()
-    save(stepper, cfg.steps, last)
+    trainer.stepper.step = step0
+    _, history = trainer.fit(step0)
+    trainer.finish(cfg.steps)
     return {
         "history": history,
         "seconds": time.time() - started,
-        "capture_seconds": stepper.capture_seconds,
+        "capture_seconds": trainer.stepper.graphs.capture_seconds,
     }

@@ -62,7 +62,7 @@ ALIASES: dict[str, str] = {
     "esm3": "generate esm3",
     "esmif1": "sequence sample|score esmif1",
     "train": "train",
-    "mpnn-train": "train --model proteinmpnn|ligandmpnn   (proposal; `mpnn-train` stays)",
+    "mpnn-train": "train --model proteinmpnn|ligandmpnn   (`mpnn-train` stays as a hidden alias)",
     "mpnn-prepare": "sequence prepare   (proposal; `mpnn-prepare` stays)",
     "train-smoke-data": "train-smoke-data   (BoltzGen smoke training set; no random draw)",
     "pxdesign-build-data": "pxdesign-build-data   (PXDesign training shards from raw CIFs; no random draw)",

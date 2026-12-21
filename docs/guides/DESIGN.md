@@ -2664,6 +2664,29 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
+## Training: one shared loop (`foldjet.design.training`)
+
+Every trainer is reached through one command, `foldjet design train --model flow|autoencoder|boltzgen|pxdesign|apnovo|proteinmpnn|ligandmpnn`
+(the old `mpnn-train` stays as a hidden alias). `foldjet/design/training/cli.py` holds the one dispatch: each model registers one
+function `(Request) -> int` with `@trainer("name")`; `design train` only builds the `Request`. What the trainers share lives once:
+
+| piece | file | used by |
+|---|---|---|
+| `--set KEY=VALUE` onto the model's config dataclass (typed by the field's default; unknown / reserved names refused) | `config.py` | AP-novo, MPNN, PXDesign (RFD4 / BoltzGen take upstream's OmegaConf dotlist, which is their configuration) |
+| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape) |
+| log row `step=.. loss=.. ms_per_step=.. data_wait_fraction=..` (stdout + `log.jsonl`), steady-window meter, finite check, summary JSON | `logs.py` | AP-novo, MPNN, PXDesign / BoltzGen summaries |
+| `last.pt` write / resume | `checkpoint.py` | AP-novo, MPNN |
+| the loop itself (`Trainer`): process seed, `config.json`, resume, loader, precapture, window, rows, periodic hook, final checkpoint; `make_loader`; the backend line | `loop.py` | AP-novo, MPNN; every trainer's backend line (`<model>: backends: ...`, via `design/report.py`) |
+
+RFD4-Proteina (flow, autoencoder), BoltzGen and PXDesign run *upstream's* training loop (Lightning, or Protenix's step) with the engine's
+step plugged in, so they keep that loop and share the dispatch, the backend line, the summary writer and (PXDesign) `--set`.
+
+**Adding a model that owns its loop:** write a config dataclass (`out`, `seed`, `steps`, `log_every`, `graph`, ...), a `Trainer` subclass
+supplying `build_loader`, `precapture`, `continues`, `step`, `log_due`, `row`, `save` (and `after_step` / `finish`), capture the step with
+`GraphCache.capture`, call `loop.announce(...)` once, and register `@trainer("model")` in `training/cli.py`. The loop, the row format, the
+checkpoint and the `--set` parser are then the shared ones. Equality of a refactor is checked with
+`tools/design_measure/train_run_compare.py DIR_A DIR_B` (log rows without timing columns, every tensor of `last.pt`).
+
 ## What every design model shares
 
 One shape for all of them, so a reader of one model's code has read the others' (the models added in this round --
