@@ -439,3 +439,38 @@ def test_a_replay_does_not_hand_back_the_previous_candidates_buffers():
     second = fold("WYACDEFGHIK", bound, 0, 1)
     assert not torch.equal(second.plddt, kept), "both candidates fold the same"
     assert torch.equal(first.plddt, kept), "the first prediction was overwritten"
+
+
+@needs_af2
+def test_backend_line_counts_engine_modules_in_the_one_format():
+    from foldjet.design import report
+    from foldjet.design.af2.connect import backend_modules
+
+    taken = {}
+    for block in range(2):  # a pair stack's five operations, then the MSA side
+        for op in ("tri_mul_out", "tri_mul_in"):
+            taken[f"evoformer.{block}.{op}"] = "cuda/residual"
+        for op in ("tri_att_start", "tri_att_end", "pair_transition"):
+            taken[f"evoformer.{block}.{op}"] = "cuda/residual"
+        taken[f"opm.evoformer.{block}"] = "pytorch"
+        taken[f"msa.evoformer.{block}.msa_att_row"] = "upstream"
+    taken["ipa"] = "cuda"
+    modules = backend_modules(taken)
+    assert modules["TriangleMultiplicationAF2"] == "cuda x4"
+    assert modules["OuterProductMean"] == "pytorch x2"
+    assert modules["MSARowAttentionWithPairBias"] == "upstream x2"
+    assert modules["IPA"] == "cuda x1"
+    line = report.backends_line("bindcraft2", modules, detail="AlphaFold 2 pair stack on engine kernels")
+    assert line.startswith("bindcraft2: backends: TriangleMultiplicationAF2=cuda x4, ")
+    assert line.endswith("(AlphaFold 2 pair stack on engine kernels; Triton: none)")
+
+
+def test_announce_says_once_after_entering():
+    from contextlib import nullcontext
+
+    from foldjet.design.hallucination.targets import _Announce
+
+    calls = []
+    with _Announce(nullcontext({"evoformer": 48}), lambda: calls.append(1)) as parts:
+        assert parts == {"evoformer": 48}
+        assert calls == [1]

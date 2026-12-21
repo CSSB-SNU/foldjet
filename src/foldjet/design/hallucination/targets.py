@@ -177,6 +177,8 @@ def bindcraft_setup(
         binder_features,
     )
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
+    from foldjet.design.af2.connect import backend_modules as af2_connect_modules  # noqa: PLC0415
+    from foldjet.design import report  # noqa: PLC0415
 
     notes: list[str] = []
     if version == 2:
@@ -281,15 +283,33 @@ def bindcraft_setup(
         if version == 2
         else (lambda t: bc.verdict(t, target_len=loop.target_len))
     )
+    label = "bindcraft2" if version == 2 else "bindcraft"
+    taken: dict[str, str] = {}
+    said = False
+
+    def say_backends() -> None:
+        # once per run, before anything is timed: what each engine module connected to
+        nonlocal said
+        if said:
+            return
+        said = True
+        report.say_backends(
+            label,
+            af2_connect_modules(taken),
+            detail="AlphaFold 2 pair stack on engine kernels; OuterProductMean and MSA attention by design on the reference / upstream",
+        )
+
     if graph:
         def connect() -> Any:
-            return af2_connect(model, backend="auto")
+            ctx = af2_connect(model, backend="auto", report=taken)
+            return _Announce(ctx, say_backends)
 
         return Setup(
             loop, stages, connect, judge, str(chain_data["sequence"]), True, notes,
         )
-    ctx = af2_connect(model, backend="auto")
+    ctx = af2_connect(model, backend="auto", report=taken)
     ctx.__enter__()
+    say_backends()
     return Setup(
         loop, stages, None, judge, str(chain_data["sequence"]), False, notes, keep=[ctx],
     )
@@ -1103,3 +1123,19 @@ def bindcraft2_validator(
 def _mpnn_backend(device: torch.device) -> str:
     """See :func:`foldjet.design.mpnn_backend.mpnn_backend`."""
     return mpnn_backend(device)
+
+
+class _Announce:
+    """A connector context that says what was connected once it has been entered."""
+
+    def __init__(self, ctx: Any, announce: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._announce = announce
+
+    def __enter__(self) -> Any:
+        parts = self._ctx.__enter__()
+        self._announce()
+        return parts
+
+    def __exit__(self, *exc: object) -> Any:
+        return self._ctx.__exit__(*exc)

@@ -87,12 +87,13 @@ from .msa_ops import OPM_OP, iter_msa_ops, iter_opms, msa_backend_for
 from .pair_ops import PAIR_OPS, iter_pair_owners
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, MutableMapping, Sequence
+    from collections.abc import Iterator, Mapping, MutableMapping, Sequence
 
 __all__ = [
     "PAIR_KERNEL_WIDTHS",
     "PARTS",
     "backend_for_this_gpu",
+    "backend_modules",
     "connect",
     "opm_backend_for",
 ]
@@ -1034,6 +1035,38 @@ def _ipa_forward(engine: nn.Module):  # noqa: ANN202
 
 
 # ------------------------------------------------------------------------ the context
+
+
+#: ``connect``'s report key (its last dotted part, or its first for ``opm.*`` / ``ipa``) -> the engine module it describes.
+_REPORT_MODULES = {
+    "tri_mul_out": "TriangleMultiplicationAF2",
+    "tri_mul_in": "TriangleMultiplicationAF2",
+    "tri_att_start": "TriangleAttentionAF2",
+    "tri_att_end": "TriangleAttentionAF2",
+    "pair_transition": "TransitionAF2",
+    "stream": "StreamAddCast",
+    "msa_att_row": "MSARowAttentionWithPairBias",
+    "msa_att_col": "MSAColumnAttention",
+    "opm": "OuterProductMean",
+    "ipa": "IPA",
+}
+
+
+def backend_modules(report: Mapping[str, str]) -> dict[str, str]:
+    """``connect``'s ``report`` -> ``{engine module: "cuda x108, pytorch x2"}``, for :func:`foldjet.design.report.backends_line`.
+
+    The ``/residual`` / ``/update`` suffix of a pair operation is dropped: the backend is what is reported.
+    """
+    counts: dict[str, dict[str, int]] = {}
+    for key, value in report.items():
+        parts = key.split(".")
+        name = _REPORT_MODULES.get(parts[0] if parts[0] in {"opm", "ipa"} else parts[-1], parts[-1])
+        backend = value.split("/")[0]
+        counts.setdefault(name, {})
+        counts[name][backend] = counts[name].get(backend, 0) + 1
+    return {
+        name: ", ".join(f"{b} x{n}" for b, n in sorted(per.items())) for name, per in counts.items()
+    }
 
 
 @dataclasses.dataclass
