@@ -2943,12 +2943,13 @@ def engine_mpnn(model: Any) -> Any:  # noqa: ANN401
         cached = False
         if getattr(model, "model_type", None) in ("protein_mpnn", "soluble_mpnn", None):
             try:
+                from foldjet.design.mpnn_backend import mpnn_backend  # noqa: PLC0415
                 from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig  # noqa: PLC0415
                 from foldjet_engine.modules.mpnn.dauparas import load_dauparas_state_dict  # noqa: PLC0415
 
                 k_neighbors = int(getattr(getattr(model, "features", None), "top_k", 48))
                 dev = next(model.parameters()).device
-                backend = "triton" if dev.type == "cuda" else "pytorch"
+                backend = mpnn_backend(dev)
                 eng = ProteinMPNN(
                     ProteinMPNNConfig(
                         k_neighbors=k_neighbors,
