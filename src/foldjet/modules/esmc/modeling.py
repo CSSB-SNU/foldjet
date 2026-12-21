@@ -18,6 +18,7 @@
 """PyTorch ESMC model."""
 
 import math
+import os
 import re
 from dataclasses import dataclass
 from typing import Optional, cast
@@ -289,6 +290,23 @@ def _apply_rotary_emb_torch(
     )
 
 
+#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal).
+FUSED_ROPE = not os.environ.get("FOLDJET_ESMC_ROPE_TORCH")
+
+
+def _fused_rope_serves(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, interleaved: bool) -> bool:
+    """Whether the engine's one-launch rotary serves this call: bf16 CUDA q / k of the full head width, half-split layout, the engine importable."""
+    if not FUSED_ROPE or interleaved or q.dtype != torch.bfloat16 or k.dtype != torch.bfloat16 or cos.dtype != torch.bfloat16:
+        return False
+    if q.dim() != 4 or q.shape != k.shape or cos.shape[-1] * 2 != q.shape[-1] or not q.is_cuda:
+        return False
+    try:
+        from foldjet_engine.kernels import design_glue
+    except ImportError:
+        return False
+    return design_glue.supported(q) and design_glue.supported(k)
+
+
 class RotaryEmbedding(nn.Module):
     """Rotary position embeddings (RoPE) as described in `RoFormer`_.
 
@@ -438,6 +456,11 @@ class RotaryEmbedding(nn.Module):
         if _flash_attn_rotary_available and q.device.type == "cuda":
             q_rot = apply_triton_rotary(q, cos, sin, interleaved=self.interleaved)  # type: ignore[misc]
             k_rot = apply_triton_rotary(k, cos, sin, interleaved=self.interleaved)  # type: ignore[misc]
+        elif _fused_rope_serves(q, k, cos, self.interleaved):
+            # one launch for q and k, forward and backward, bit-equal to the torch statements below
+            from foldjet_engine.kernels import design_glue
+
+            q_rot, k_rot = design_glue.esmc_rope(q, k, cos[: q.shape[1]], sin[: q.shape[1]])
         else:
             q_rot = _apply_rotary_emb_torch(q, cos, sin, self.interleaved)
             k_rot = _apply_rotary_emb_torch(k, cos, sin, self.interleaved)
@@ -489,12 +512,25 @@ def _swiglu_hidden_dim(expansion_ratio: float, d_model: int) -> int:
     return int(((expansion_ratio * d_model) + 255) // 256 * 256)
 
 
+def swiglu_halves(x: torch.Tensor) -> torch.Tensor:
+    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves: the engine's one launch (forward and backward, bit-equal to the torch ops) for bf16 CUDA,
+    else the torch statements."""
+    if FUSED_ROPE and not os.environ.get("FOLDJET_ESMC_SWIGLU_TORCH") and x.dtype == torch.bfloat16 and x.is_cuda and x.dim() >= 2:
+        try:
+            from foldjet_engine.kernels import design_glue
+        except ImportError:
+            design_glue = None
+        if design_glue is not None and design_glue.supported(x.reshape(-1, 1, 1, x.shape[-1])):
+            return design_glue.swiglu(x)
+    x1, x2 = x.chunk(2, dim=-1)
+    return F.silu(x1) * x2
+
+
 class _SwiGLU(nn.Module):
     """SwiGLU activation: ``silu(x1) * x2`` where ``x`` is split along the last dim."""
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x1, x2 = x.chunk(2, dim=-1)
-        return F.silu(x1) * x2
+        return swiglu_halves(x)
 
 
 class _PyTorchLayerNormLinear(nn.Module):
@@ -549,8 +585,7 @@ class _PyTorchLayerNormMLP(nn.Module):
             self.eps,
         )
         x = F.linear(x, self.fc1_weight)
-        x1, x2 = x.chunk(2, dim=-1)
-        x = F.silu(x1) * x2
+        x = swiglu_halves(x)
         return F.linear(x, self.fc2_weight)
 
 
