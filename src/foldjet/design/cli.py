@@ -1606,6 +1606,13 @@ def mpnn_prepare_command(
 @click.option("--tokens", default=10_000, show_default=True, type=int)
 @click.option("--max-length", default=4096, show_default=True, type=int)
 @click.option(
+    "--length-step",
+    default=128,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Padding multiple of a training batch (the bucket; one CUDA graph per shape).",
+)
+@click.option(
     "--model",
     "model",
     type=click.Choice(["protein", "ligand"]),
@@ -1623,8 +1630,14 @@ def mpnn_prepare_command(
     "--noise", type=float, help="Backbone noise in A [default: 0.2; ligand 0.1]."
 )
 @click.option("--dropout", default=0.1, show_default=True, type=float)
-@click.option("--compile/--no-compile", "compile_", default=True, show_default=True)
+@click.option("--compile/--no-compile", "compile_", default=False, show_default=True)
 @click.option("--graph/--no-graph", default=True, show_default=True)
+@click.option(
+    "--precapture/--no-precapture",
+    default=True,
+    show_default=True,
+    help="Capture the graph of every padded shape before the first step.",
+)
 @click.option("--workers", default=6, show_default=True, type=int)
 @click.option("--seed", default=0, show_default=True, type=int)
 @click.option("--log-every", default=500, show_default=True, type=int)

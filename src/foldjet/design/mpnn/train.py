@@ -6,7 +6,8 @@ Adam under the Noam schedule (factor 2, 4000 warmup steps), 10000-token batches,
 teacher forcing. Mixed precision is bf16 (the original: fp16).
 
 Every padded shape gets one CUDA graph of forward + backward; the optimizer step runs
-outside it. ``torch.compile`` is on by default (``--no-compile`` disables it).
+outside it. ``--compile`` turns on ``torch.compile`` (off by default: it retraces every
+padded shape, which the precapture would pay at start-up for 8 of the 32 shapes only).
 """
 # ruff: noqa: T201 - progress lines of a long command
 
@@ -20,7 +21,13 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.mpnn.data import Batches, Split, fixed_batches
+from foldjet.design.mpnn.data import (
+    Batches,
+    Split,
+    fixed_batches,
+    padded_shapes,
+    placeholder_batch,
+)
 from foldjet.utils import seed
 
 try:
@@ -54,7 +61,7 @@ class TrainConfig:
     hours: float = 2.0
     max_steps: int = 1_000_000
     tokens: int = 10_000
-    length_step: int = 64
+    length_step: int = 128  # the training bucket: token-count padding multiple
     max_length: int = 4096
     neighbors: int = 48
     noise: float = 0.2
@@ -63,8 +70,9 @@ class TrainConfig:
     warmup: int = 4000
     factor: float = 2.0
     backend: str = "triton"
-    compile: bool = True
+    compile: bool = False  # torch.compile retraces per padded shape (14 s for the first, then 1.5 s each, eager past dynamo's 8-entry cache)
     graph: bool = True
+    precapture: bool = True  # capture every padded shape before the first step
     workers: int = 6
     seed: int = 0
     log_every: int = 500
@@ -205,14 +213,30 @@ class Stepper:
         graph.replay()
         return out.clone()
 
-    def _capture(self, key: tuple[int, int], batch: dict) -> None:
+    def precapture(self) -> int:
+        """Capture every padded shape the loader can reach (longest first); returns the count."""
+        config = self.config
+        atoms = config.atoms if config.model == "ligand" else 0
+        shapes = padded_shapes(
+            tokens=config.tokens, step=config.length_step, max_length=config.max_length
+        )
+        for shape in shapes:
+            key = (shape.batch, shape.length)
+            if key not in self.graphs:
+                batch = placeholder_batch(shape, seed=config.seed, atoms=atoms)
+                self._capture(key, batch, warmup=1)
+                self.graphs[key][0].replay()  # a graph's first launch uploads it: not in a step
+        torch.cuda.synchronize()
+        return len(shapes)
+
+    def _capture(self, key: tuple[int, int], batch: dict, warmup: int = 3) -> None:
         torch.cuda.synchronize()  # queued steps are not capture time
         start = time.time()
         buffers = {k: v.cuda() for k, v in batch.items() if v.dim()}
         torch.cuda.synchronize()
         self.stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(self.stream):
-            for _ in range(3):
+            for _ in range(warmup):
                 self._run(buffers)
         torch.cuda.synchronize()
         from foldjet.models.execution import capture_graph  # noqa: PLC0415
@@ -363,6 +387,11 @@ def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
     mark, waited, seen, steps_in_window, captured = time.time(), 0.0, 0, 0, 0.0
     with _dl.file_system_sharing():
         iterator = iter(loader)
+        if config.graph and config.precapture:
+            began = time.time()
+            count = stepper.precapture()
+            print(f"precapture: {count} graphs in {time.time() - began:.1f} s", flush=True)
+            mark, captured = time.time(), stepper.capture_seconds
         while step < config.max_steps and time.time() < deadline:
             before = time.time()
             batch = next(iterator)
