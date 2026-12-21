@@ -36,7 +36,7 @@ def main(ref_dir: str) -> None:
     ts = lognormal_timesteps(cfg)
     print("timesteps  rms/max vs upstream:", st(ts, torch.as_tensor(sched["struct"])), " relative max:", float(((ts - torch.as_tensor(sched["struct"])).abs() / ts).max()))
     print("alpha(t)   rms/max vs upstream:", st(sequence_alpha(ts, cfg), torch.as_tensor(sched["alpha"])))
-    models = {"fp64": build(flat, four, dev, torch.float64, False), "fp32": build(flat, four, dev, torch.float32, False), "bf16": build(flat, four, dev, torch.float32, True), "fast": build(flat, four, dev, torch.float32, True).prepare()}
+    models = {"fp64": build(flat, four, dev, torch.float64, False), "fp32": build(flat, four, dev, torch.float32, False), "bf16": build(flat, four, dev, torch.float32, True), "fast": build(flat, four, dev, torch.float32, True).prepare(backend="cuda")}
     print(f"{'step':>5s} {'quantity':10s} {'ours fp32':>20s} {'ours bf16':>20s} {'upstream(bf16)':>20s}   (to OUR fp64)")
     with torch.no_grad():
         for t in (0, 1, 2, 300, 700, 998, 999):

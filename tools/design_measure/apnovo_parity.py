@@ -66,7 +66,7 @@ def main(ref_dir: str) -> None:
         out["bf16"] = mb(make_input(raw, dev, torch.float32))
         # batch independence: design 1 of a batch of 3 equals the single run
         three = mb(make_input(raw, dev, torch.float32, batch=3))
-        mf = build(flat, four, dev, torch.float32, True).prepare()
+        mf = build(flat, four, dev, torch.float32, True).prepare(backend="cuda")
         out["fast"] = mf(make_input(raw, dev, torch.float32))
         fast3 = mf(make_input(raw, dev, torch.float32, batch=3))
     jax = {t: np.load(ref / f"den_{t}.npz") for t in ("bf16", "fp32")}
@@ -83,7 +83,7 @@ def main(ref_dir: str) -> None:
             j = torch.as_tensor(jax[tag][key]).reshape(t.shape)
             row.append(stats(j, t))
         print(f"{label:14s} " + " ".join(f"{r:9.2e}/{mx:9.2e}" for r, mx in row) + f"   {float(t.abs().max()):.3g}")
-    print("PREPARED path (fused weights, SDPA, compiled regions), rms / max to OUR fp64:")
+    print("PREPARED path (fused weights, the engine cuda backend), rms / max to OUR fp64:")
     for label, attr, key in names:
         r, mx = stats(getattr(out["fast"], attr)[0], getattr(truth, attr)[0])
         print(f"  {label:14s} {r:9.2e}/{mx:9.2e}")

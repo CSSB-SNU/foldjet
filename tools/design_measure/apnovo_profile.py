@@ -33,7 +33,7 @@ def main() -> None:
     for prm in model.parameters():
         prm.requires_grad_(False)
     if a.compile:
-        model.prepare()
+        model.prepare(backend="cuda")
     static, init = synthetic(a.batch, a.length, a.keys, a.length - 20, dev)
     run = Run(model, SamplingConfig(num_timesteps=a.steps), static, graph=True)
     kw = dict(seed=0, indices=list(range(a.batch)), initial_positions=init, initial_aatype=torch.zeros_like(static.crop_cond_aatype))

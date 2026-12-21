@@ -20,8 +20,10 @@ from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
 from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 
 
-def load_model(weights: str | Path, *, device: torch.device, compile_: bool = True) -> APNovoDenoiser:
-    """The user's own ``generator.bin.zst`` (a directory holding it, or the file's directory) read without JAX/Flax."""
+def load_model(weights: str | Path, *, device: torch.device, backend: str = "cuda", compile_: bool = False) -> APNovoDenoiser:
+    """The user's own ``generator.bin.zst`` (a directory holding it, or the file's directory) read without JAX/Flax. ``backend`` ``cuda``: the engine's step
+    kernels (``kernels/apnovo_step``, prebuilt per arch; cuBLASLt GEMMs), never a compiled Inductor-Triton region; ``pytorch``: the reference ops (``compile_``: the
+    old ``torch.compile`` path, an experiment)."""
     root = Path(weights)
     flat = read_checkpoint(root if root.is_dir() else root.parent)
     model = APNovoDenoiser(APNovoConfig(fourier_weight=FOURIER_WEIGHT, fourier_bias=FOURIER_BIAS)).to(device).eval()
@@ -30,17 +32,22 @@ def load_model(weights: str | Path, *, device: torch.device, compile_: bool = Tr
         print(f"apnovo: {len(unused)} checkpoint tensors are not used by the denoiser (e.g. {unused[:3]})", file=sys.stderr)
     for p in model.parameters():
         p.requires_grad_(False)
-    return model.prepare(compile=compile_)
+    if backend == "cuda" and (device.type != "cuda" or torch.cuda.get_device_capability(device)[0] not in (8, 9, 10)):
+        print("apnovo: the cuda step kernels need an sm80 / sm90 / sm100 card; running the pytorch backend", file=sys.stderr)
+        backend = "pytorch"
+    model.prepare(compile=compile_ and backend == "pytorch", backend=backend)
+    print(f"apnovo: backends: APNovoDenoiser={model.backend_name} (blocks: {'engine apnovo_step kernels + cuBLASLt GEMMs' if backend == 'cuda' else 'torch ops'}; Triton: {'torch.compile' if compile_ and backend == 'pytorch' else 'none'})", file=sys.stderr)
+    return model
 
 
-def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, compile_: bool = True, ccd: Path | None = None) -> int:
+def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, backend: str = "cuda", compile_: bool = False, ccd: Path | None = None) -> int:
     """Design every job of the manifest, ``batch`` designs at a time (each batch is one padded shape, one captured graph).
 
     ``ccd``: the wwPDB ``components.cif[.gz]`` for fixed ligands that are wwPDB components (a ligand the input file describes by SMILES needs nothing)."""
     terms.require("apnovo", accepted=accepted, weights=weights)
     jobs, _ = features.read_manifest(manifest)
     device = torch.device("cuda")
-    model = load_model(weights, device=device, compile_=compile_)
+    model = load_model(weights, device=device, backend=backend, compile_=compile_)
     out.mkdir(parents=True, exist_ok=True)
     components = ligand.ComponentSource({}, components=ccd) if ccd else None
     for job in jobs:
