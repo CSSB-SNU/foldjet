@@ -167,6 +167,7 @@ class Sampler:
             raise ValueError(message)
         self.model, self.precision, self.use_graph = (half_linears(model) if precision == "bf16" else model), precision, graph
         self.device = next(model.parameters()).device
+        self.step_backend = self.model.connect(self.device)  # engine kernels of the decoding step where the card has them (ESMIF1DecoderStep)
         self._runs: dict[tuple[int, int, int, int], _Run] = {}
 
     def run_for(self, batch: int, rows: int, cache: int, encoder: int) -> _Run:

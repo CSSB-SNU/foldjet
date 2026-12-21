@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
-from foldjet_engine.modules import LayerNorm
+from foldjet_engine.modules import LayerNorm, SwiGLUGate
 from torch import nn
 
 from foldjet.design.esm3 import constants as C
@@ -26,12 +26,11 @@ class _GeometricBlock(nn.Module):
         super().__init__()
         self.geom_attn = GeometricReasoning(d_model, v_heads, bias=True)
         hidden = swiglu_hidden(4, d_model)
-        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=True), nn.Identity(), nn.Linear(hidden, d_model, bias=True))
+        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=True), SwiGLUGate(hidden), nn.Linear(hidden, d_model, bias=True))
 
     def forward(self, x: torch.Tensor, frames) -> torch.Tensor:
         x = x + self.geom_attn(x, *frames)
-        gate, up = self.ffn[1](self.ffn[0](x)).chunk(2, dim=-1)
-        return x + self.ffn[3](F.silu(gate) * up)
+        return x + self.ffn(x)
 
 
 class _GeometricStack(nn.Module):

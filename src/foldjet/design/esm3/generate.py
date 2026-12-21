@@ -230,6 +230,30 @@ class _StepGraph:
         return self.out
 
 
+
+def connect_trunk_ops(net: torch.nn.Module, plan, device) -> dict[str, dict]:  # noqa: ANN001
+    """Backends of the engine's ESM3 ops (``RotaryQK``, ``SwiGLUGate``, ``GeometricAttentionCore``: ``kernels/esm3_trunk``) of ``net``, by the plan's policy.
+
+    The kernels take bf16 activations; a network held in fp32 (the VQ-VAE encoder) runs them on the engine's reference backend without a refusal.
+    Reported like ``apply_plan`` does: ``{module name: {"op", "backend", "requested", "reason"}}``.
+    """
+    from foldjet_engine.modules import GeometricAttentionCore, RotaryQK, SwiGLUGate  # noqa: PLC0415
+
+    from foldjet.modules.engine.backends import choose_backend  # noqa: PLC0415
+    from foldjet.modules.engine.policy import guard  # noqa: PLC0415
+
+    first = next(iter(net.parameters()), None)
+    half = first is not None and first.dtype == torch.bfloat16
+    report = {}
+    for name, module in net.named_modules():
+        if isinstance(module, (RotaryQK, SwiGLUGate, GeometricAttentionCore)):
+            eligible = half or isinstance(module, GeometricAttentionCore)  # the geometric core is fp32 whatever the network dtype
+            backend, reason = choose_backend(plan.backend, type(module), device) if eligible else ("pytorch", None)
+            module.set_backend(backend)
+            guard(module, plan.unsupported)
+            report[name] = {"op": "esm3_trunk", "backend": backend, "requested": plan.backend, "reason": reason}
+    return report
+
 class Esm3:
     """The open small model with its structure tokenizer, ready to decode tracks."""
 
@@ -250,7 +274,7 @@ class Esm3:
         report = {}
         for name, net in (("trunk", self.trunk), ("encoder", self.encoder), ("decoder", self.decoder)):
             if net is not None:
-                report[name] = apply_plan(net, plan, self.device)
+                report[name] = {**apply_plan(net, plan, self.device), **{f"{k} (esm3 op)": v for k, v in connect_trunk_ops(net, plan, self.device).items()}}
         return report
 
     @classmethod
@@ -322,7 +346,8 @@ class Esm3:
                 raise RuntimeError(message)
             net = load_decoder(self.root, self.device, self._function_state)
             self._function_state = None
-            self.backends["function_decoder"] = apply_plan(net, BackendPlan.make(), self.device)
+            plan = BackendPlan.make()
+            self.backends["function_decoder"] = {**apply_plan(net, plan, self.device), **{f"{k} (esm3 op)": v for k, v in connect_trunk_ops(net, plan, self.device).items()}}
             self._function_decoder = net
         return self._function_decoder
 

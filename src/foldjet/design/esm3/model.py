@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
-from foldjet_engine.modules import LayerNorm
+from foldjet_engine.modules import GeometricAttentionCore, LayerNorm, RotaryQK, SwiGLUGate
 from torch import nn
 
 from foldjet.design.esm3 import constants as C
@@ -79,6 +79,7 @@ class Attention(nn.Module):
         super().__init__()
         self.d_model, self.n_heads = d_model, n_heads
         self.d_head = d_model // n_heads
+        self.rotary = RotaryQK(n_heads, self.d_head)  # no parameters: the rotary embedding of q and k as one engine op
         self.layernorm_qkv = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, d_model * 3, bias=bias))
         self.out_proj = nn.Linear(d_model, d_model, bias=bias)
         if qk_layernorm:
@@ -93,8 +94,7 @@ class Attention(nn.Module):
         query, key, value = self.layernorm_qkv(x).chunk(3, dim=-1)
         query, key = self.q_ln(query), self.k_ln(key)
         shape = (batch, length, self.n_heads, self.d_head)
-        query = apply_rotary(query.reshape(shape), *rope)
-        key = apply_rotary(key.reshape(shape), *rope)
+        query, key = self.rotary(query, key, *rope)  # engine RotaryQK: [B, L, H, D] (cuda: both in one launch)
         context = F.scaled_dot_product_attention(
             query.transpose(1, 2),
             key.transpose(1, 2),
@@ -115,6 +115,7 @@ class GeometricReasoning(nn.Module):
     def __init__(self, c_s: int, v_heads: int, bias: bool = False, head_chunk: int = 64) -> None:
         super().__init__()
         self.c_s, self.v_heads, self.head_chunk = c_s, v_heads, head_chunk
+        self.core = GeometricAttentionCore(v_heads, head_chunk)  # no parameters: the score / softmax / value core as one engine op
         self.s_norm = LayerNorm(c_s, bias=bias)
         self.proj = nn.Linear(c_s, 4 * v_heads * 3 + v_heads * 3, bias=bias)
         self.out_proj = nn.Linear(v_heads * 3, c_s, bias=bias)
@@ -132,28 +133,7 @@ class GeometricReasoning(nn.Module):
 
         rotation_weight = F.softplus(self.rotation_scale_per_head.float())
         distance_weight = F.softplus(self.distance_scale_per_head.float())
-        masked = torch.finfo(torch.float32).min
-        outputs = []
-        for lo in range(0, v, self.head_chunk):
-            hi = min(lo + self.head_chunk, v)
-            n = hi - lo
-
-            def heads(t: torch.Tensor, lo: int = lo, hi: int = hi) -> torch.Tensor:
-                return t[:, :, lo:hi].permute(0, 2, 1, 3).contiguous()  # [B, n, L, 3]
-
-            q_d, k_d, q_r, k_r, val = heads(query_dist), heads(key_dist), heads(query_rot), heads(key_rot), heads(value)
-            # direct distances (as the release: no |a|^2 + |b|^2 - 2ab cancellation), one coordinate at a time
-            # so that nothing larger than [B, n, L, L] is written (torch.cdist's direct kernel is ~50x slower)
-            squares = None
-            for axis in range(3):
-                delta = q_d[..., axis, None] - k_d[..., axis][:, :, None, :]
-                squares = delta * delta if squares is None else torch.addcmul(squares, delta, delta)
-            distance = squares.sqrt_() / math.sqrt(3)
-            rotation = (q_r @ k_r.transpose(-1, -2)) / math.sqrt(3)
-            weight = rotation * rotation_weight[lo:hi, None, None] - distance * distance_weight[lo:hi, None, None]
-            weight = weight.masked_fill(~valid[:, None, None, :], masked)
-            outputs.append(torch.softmax(weight, dim=-1) @ val)  # [B, n, L, 3]
-        out = torch.cat(outputs, dim=1).permute(0, 2, 1, 3)  # [B, L, v, 3]
+        out = self.core(query_dist, key_dist, query_rot, key_rot, value, rotation_weight, distance_weight, valid.contiguous())  # [B, L, v, 3], engine op
         out = torch.einsum("bsji,bshj->bshi", rot, out)  # back into each residue's own frame
         out = out.reshape(batch, length, 3 * v).masked_fill(~valid[..., None], 0.0)
         return self.out_proj(out.to(s.dtype))
@@ -179,12 +159,11 @@ class Block(nn.Module):
         if use_geom_attn:
             self.geom_attn = GeometricReasoning(d_model, v_heads or 0, bias)
         hidden = swiglu_hidden(expansion_ratio, d_model)
-        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=bias), nn.Identity(), nn.Linear(hidden, d_model, bias=bias))
+        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=bias), SwiGLUGate(hidden), nn.Linear(hidden, d_model, bias=bias))
         self.alpha = 1.0 / scaling
 
     def feed_forward(self, x: torch.Tensor) -> torch.Tensor:
-        gate, up = self.ffn[1](self.ffn[0](x)).chunk(2, dim=-1)
-        return self.ffn[3](F.silu(gate) * up)
+        return self.ffn(x)
 
     def forward(self, x, rope, key_mask, frames):
         x = torch.add(x, self.attn(x, rope, key_mask), alpha=self.alpha)
