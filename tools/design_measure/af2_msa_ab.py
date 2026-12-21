@@ -50,6 +50,7 @@ for dm in a.dm:
             z = (torch.randn(1, L, L, 128, device=dev) * 2 + 0.5).requires_grad_(True)
             mask = torch.ones(1, S, L, device=dev); mask[:, :, L - 7:] = 0
             ct = torch.randn(1, S, L, dm, device=dev)
+            for q in up.parameters(): q.requires_grad_(False)   # a design run descends the sequence only
             ref = OFRow(dm, 128, chid, heads).to(dev).double(); ref.load_state_dict({k: v.double() for k, v in up.state_dict().items()})
             m64, z64 = m.detach().double().requires_grad_(True), z.detach().double().requires_grad_(True)
             o64 = ref(m64, z64, mask.double()); g64 = torch.autograd.grad(o64, [m64, z64], ct.double())

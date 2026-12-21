@@ -56,7 +56,7 @@ for dm in a.dm:
             runs = {}
             for be in a.backends:
                 orig = connect.opm_backend_for
-                connect.opm_backend_for = lambda d, b, rows=1, be=be: be
+                connect.opm_backend_for = lambda d, b, rows=1, be=be: be.split(":")[0]
                 try:
                     mod = OFOPM(dm, 128, 32, eps=1e-3).to(dev); mod.load_state_dict(opm.state_dict())
                     engine, taken = connect._engine_opm(mod, "cuda")
@@ -69,12 +69,16 @@ for dm in a.dm:
                     gr = torch.autograd.grad(out, [mm, *mod.parameters()], ct)
                 except Exception as exc:
                     print(f"  {be:8s} FAILED {type(exc).__name__}: {str(exc)[:200]}", flush=True); continue
+                mod.requires_grad_(False)   # a design run descends the sequence only: timing without weight gradients
                 print(f"  {be:8s} (took {taken}) out {out.dtype} {stats(out, o64)}")
                 print(f"           dm   {stats(gr[0], g64[0])}")
                 for n, g, r in zip(names, gr[1:], g64[1:]): print(f"           d{n:22s} {stats(g, r)}")
                 def f_fwd(fwd=fwd, mm=mm):
                     with torch.no_grad(): fwd(mm, mask)
-                def f_fb(fwd=fwd, mm=mm, mod=mod):
+                ns = int(be.split(":")[1]) if ":" in be else None
+                def f_fb(fwd=fwd, mm=mm, mod=mod, ns=ns):
+                    if ns is not None:
+                        from foldjet_engine.kernels.outer_product_mean import small_s; small_s.NSPLIT = ns
                     torch.autograd.grad(fwd(mm, mask), [mm], ct)
                 runs[be] = (f_fwd, f_fb)
             res = {be: ([], []) for be in runs}

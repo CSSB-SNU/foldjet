@@ -894,6 +894,24 @@ def _msa_rows(block: nn.Module) -> int:
     return getattr(block, "_foldjet_msa_rows", 1)
 
 
+def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
+    """Upstream's row attention on the engine's shallow route: the MSA in the kernels' dtype, the pair as the stream has it (the fused
+    pair-bias pass reads float32 as is), the UPDATE back in the stream's dtype -- no ``out - m`` on a bf16 sum."""
+
+    def forward(
+        m: torch.Tensor,
+        z: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+        **kwargs: object,
+    ) -> torch.Tensor:
+        del kwargs
+        key = None if mask is None else mask.bool()
+        out = engine(m if dtype is None else m.to(dtype), z, key)
+        return out if out.dtype == m.dtype else out.to(m.dtype)
+
+    return forward
+
+
 def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
     """Give upstream's MSA attention the UPDATE, as OpenFold's block adds it itself.
 
@@ -1177,7 +1195,12 @@ def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
             continue
         engine, taken = _engine_msa_op(block, name, want)
         target = getattr(block, name)
-        wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
+        if want == "cuda" and name == "msa_att_row" and _msa_rows(block) < 128:
+            # shallow MSA: the engine hands back the update (the residual stays in the stream's own dtype), on bf16 activations
+            engine.update_only = True
+            wrap = _msa_shallow_forward(engine, connector.activation_dtype(backend))
+        else:
+            wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
         move.take(target, wrap, engine)
         move.note(key, taken)
         count += 1

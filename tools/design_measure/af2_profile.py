@@ -11,6 +11,14 @@ import collections, os, re, sys, torch
 from torch.profiler import profile, ProfilerActivity
 from foldjet.design.hallucination import loop as L
 
+import importlib
+_conn = importlib.import_module("foldjet.design.af2.connect")
+_ab = os.environ.get("AF2_BASE", "")   # "1": the connector as it was before the shallow-MSA routes; "opm_only" / "row_only": only that route is new
+if _ab in ("1", "row_only"):
+    _conn.opm_backend_for = lambda d, b, rows=1: "pytorch"
+if _ab in ("1", "opm_only"):
+    _conn.msa_backend_for = lambda rows, column=False: "pytorch"
+
 def dev(e): return getattr(e, "self_device_time_total", getattr(e, "self_cuda_time_total", 0.0))
 
 CLS = [("trimul", r"trimul|tri_mul|triangle_mul"), ("triattn", r"triattn|tri_att|triangle_att|flash|fmha|attn"),
@@ -115,9 +123,99 @@ def bench_ops():
         print(f"PROF op {stack:9s} {last:22s} {cn:30s} {str(shapes)[:70]:70s} n={ng:3d}/{g:3d}  fwd {res['fwd']:.3f}  fb {res['fb']:.3f}  step {t:8.2f} ms {res.get('err','')}")
     print(f"PROF ops summed {tot:.1f} ms (nested ops double count: pair_stack contains its five)", flush=True)
 
+def grad_vec(self, stage, values, models):
+    """d total loss / d sequence parameters of one eager step (the model as currently connected or not)."""
+    params = self.params.detach().requires_grad_(True)
+    seq = self.sequence(params, values)
+    with self.grad_scope():
+        output = self.forward(seq["pseudo"], models=models, hard=seq["hard"])
+        losses = self.losses(output, seq, values.temp)
+        total = L.weighted_total(losses, self.spec.weights)
+        (g,) = torch.autograd.grad(total, params)
+    return g.detach().double().flatten(), float(total)
+
+def grad64(self, stage, values, models):
+    """The unconnected port's gradient with the model, the features and the loop's tensors in float64 (restored afterwards)."""
+    saved = {k: v for k, v in self.__dict__.items() if isinstance(v, torch.Tensor) and v.is_floating_point()}
+    feats, dt0, params0 = self.feats, self.dtype, self.params
+    try:
+        for k, v in saved.items(): setattr(self, k, v.double())
+        self.feats = {k: (v.double() if isinstance(v, torch.Tensor) and v.is_floating_point() else v) for k, v in feats.items()}
+        self.dtype = torch.float64
+        self.model.double(); self.model.set_activation_checkpointing(1)
+        g, tot = grad_vec(self, stage, values, models)
+        print(f"GRAD fp64 port total loss {tot:.5f}", flush=True)
+        return g
+    finally:
+        for k, v in saved.items(): setattr(self, k, v)
+        self.feats, self.dtype = feats, dt0
+        self.model.float()
+
+def cmp(name, g, ref):
+    cos = torch.dot(g, ref) / (g.norm() * ref.norm())
+    rms = ((g - ref) ** 2).mean().sqrt() / ref.pow(2).mean().sqrt()
+    print(f"GRAD {name}: cosine {cos.item():.6f}  rel rms {rms.item():.4e}  |g| {g.norm().item():.4e} (ref {ref.norm().item():.4e})", flush=True)
+
 orig_capture = L.Hallucination.capture
 def capture(self, stage, values, **kw):
     sync = torch.cuda.synchronize
+    if os.environ.get("GRADCHK"):
+        models = [0]; self.dropout = False
+        if os.environ.get("CKPT"): self.model.set_activation_checkpointing(1 if os.environ["CKPT"] == "on" else None)
+        ref, tot = grad_vec(self, stage, values, models); ref2, _ = grad_vec(self, stage, values, models)
+        print(f"GRAD port (unconnected fp32) total loss {tot:.5f}; repeat-vs-repeat:", flush=True); cmp("port repeat", ref2, ref)
+        self.dropout = False
+        ref64 = None
+        path64 = os.path.expanduser(f"~/kw-af2/logs/ref64_{os.environ.get('BL', '0')}.pt")
+        if os.environ.get("GRAD64") == "save":   # the fp64 reference, kept for the connected jobs (same seed: same sequence, same loss)
+            ref64 = grad64(self, stage, values, models)
+            cmp("port fp32 vs fp64 port", ref, ref64)
+            torch.save({"p32": ref.cpu(), "p64": ref64.cpu()}, path64)
+            sys.stdout.flush(); os._exit(0)
+        if os.environ.get("GRAD64") == "load" and os.path.exists(path64):
+            ref64 = torch.load(path64)["p64"].to(ref.device)
+        N = int(os.environ.get("GRADN", "0")); p0 = self.params.clone(); refs = []
+        for k in range(N):   # more sequences: the unconnected fp32 port (0.99999 of fp64) as the reference
+            gk = torch.Generator(device=p0.device); gk.manual_seed(100 + k)
+            self.params = p0 + 0.7 * torch.randn(p0.shape, generator=gk, device=p0.device, dtype=p0.dtype)
+            refs.append((self.params.clone(), grad_vec(self, stage, values, models)[0]))
+        self.params = p0
+        cap = orig_capture(self, stage, values, **kw)     # opens the connector and keeps it while the capture is held
+        g1, tot1 = grad_vec(self, stage, values, models); g2, _ = grad_vec(self, stage, values, models)
+        print(f"GRAD connected total loss {tot1:.5f}", flush=True)
+        cmp("connected vs port", g1, ref); cmp("connected repeat", g2, g1)
+        if ref64 is not None: cmp("connected vs fp64 port", g1, ref64)
+        if os.environ.get("GRADFWD"):   # the connected forward under no_grad (what a checkpointed block's first pass runs) against the grad-enabled one
+            def collect(grad):
+                outs = []
+                hs2 = []
+                for name, m in self.model.named_modules():
+                    if name.split(".")[-1] in LEAVES and name.split(".")[-1] not in ("evoformer", "extra_msa_stack", "pair_stack", "template_pair_stack", "structure_module"):
+                        def hk(mod, a, kw_, out, name=name):
+                            t = [o for o in flat_tensors(out) if o.is_floating_point()]
+                            if t: outs.append((name, t[0].detach().double().cpu()))
+                        hs2.append(m.register_forward_hook(hk, with_kwargs=True))
+                params = self.params.detach()
+                seq = self.sequence(params, values)
+                with torch.set_grad_enabled(grad):
+                    output = self.forward(seq["pseudo"].detach().requires_grad_(grad), models=models, hard=seq["hard"])
+                    loss = float(L.weighted_total(self.losses(output, seq, values.temp), self.spec.weights))
+                for h in hs2: h.remove()
+                return outs, loss
+            a_, la = collect(True); b_, lb = collect(False)
+            print(f"GRAD forward loss with grad {la:.5f}  under no_grad {lb:.5f}", flush=True)
+            worst = collections.defaultdict(float)
+            for (n1, t1), (n2, t2) in zip(a_, b_):
+                if t1.shape == t2.shape:
+                    r = ((t1 - t2).abs().max() / (t1.abs().max() + 1e-12)).item()
+                    key = n1.split(".")[-1] + (".extra" if "extra" in n1 else "")
+                    worst[key] = max(worst[key], r)
+            for k, v in sorted(worst.items(), key=lambda x: -x[1]): print(f"GRAD fwd grad-vs-nograd {k}: max rel diff {v:.3e}", flush=True)
+        cs = []
+        for k, (pk, rk) in enumerate(refs):
+            self.params = pk; gk_, _ = grad_vec(self, stage, values, models); cmp(f"seq {k} connected vs port", gk_, rk); cs.append((torch.dot(gk_, rk) / (gk_.norm() * rk.norm())).item())
+        if cs: print(f"GRAD mean cosine over {len(cs)} sequences {sum(cs)/len(cs):.4f}", flush=True)
+        sys.stdout.flush(); os._exit(0)
     hs = hook_ops(self.model)       # fires in the connected warm-up step the capture runs (not while capturing)
     cap = orig_capture(self, stage, values, **kw)
     for h in hs: h.remove()
@@ -141,7 +239,7 @@ def capture(self, stage, values, **kw):
     for k, t, c in sorted(rows, key=lambda r: -r[1])[:40]:
         print(f"PROF replay kern {t/1e3:8.3f} ms {100*t/tot:5.1f} % n={c:6.1f} {k[:110]}")
     sys.stdout.flush(); os._exit(0)
-L.Hallucination.capture = capture
+if not os.environ.get("AF2_NOPROF"): L.Hallucination.capture = capture
 from foldjet.cli import console
 sys.argv = ["foldjet"] + sys.argv[1:]
 sys.exit(console())
