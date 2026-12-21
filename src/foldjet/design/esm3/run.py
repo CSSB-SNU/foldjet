@@ -100,32 +100,24 @@ def run(request: Request) -> list[Design]:
     t0 = time.perf_counter()
     # the structure tokenizer and decoder (about 1 s of loading) only when a structure is read or decoded
     need_structure = request.structure is not None or "structure" in request.generate
-    # the structure decoder is needed after the tracks are decoded: it is read beside the generating card (below)
-    model = Esm3.from_directory(request.weights, graph=request.graph, structure=need_structure, defer_decoder=True)
+    model = Esm3.from_directory(request.weights, graph=request.graph, structure=need_structure)
     report.say("esm3", f"model loaded in {time.perf_counter() - t0:.1f} s")
     report.say_backends("esm3", report.summarise(model.backends), detail="engine LayerNorm + esm3_trunk ops")
     designs = prompts(request, model)
     t0 = time.perf_counter()
-    reader = decoder_reader = None
-    if "function" in request.generate or "structure" in request.generate:
-        # the function tables / the decoders' checkpoints are read (CPU only) while the card decodes the track
+    reader = None
+    if "function" in request.generate:
+        # the function tables and the decoder checkpoint are read (CPU only) while the card decodes the track
         import concurrent.futures  # noqa: PLC0415
 
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-        if "function" in request.generate:
-            reader = pool.submit(model.preload_function)
-        if "structure" in request.generate:
-            decoder_reader = pool.submit(model.preload_decoder)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        reader = pool.submit(model.preload_function)
     for track in request.generate:
         config = GenerationConfig(track=track, **request.config)
         designs = model.generate(designs, config, seed=request.seed, batch_size=request.batch_size)
-    if reader is not None or decoder_reader is not None:
-        model.graph_ready.set()  # eager runs never capture
     if reader is not None:
+        model.graph_ready.set()  # eager runs never capture
         model.adopt_function(reader.result())
-    if decoder_reader is not None:
-        model.adopt_decoder(decoder_reader.result())
-        report.say_backends("esm3", report.summarise({"decoder": model.backends["decoder"]}), detail="engine LayerNorm + esm3_trunk ops")
     if "structure" in request.generate:
         model.decode_structure(designs)
     if "function" in request.generate:
