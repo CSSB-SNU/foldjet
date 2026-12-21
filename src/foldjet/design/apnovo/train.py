@@ -51,7 +51,7 @@ from foldjet_engine.modules.apnovo import (
     DenoiserOutput,
     load_flax_params,
 )
-from foldjet_engine.modules.apnovo.model import Dense
+from foldjet_engine.modules.apnovo.model import Dense, training_forward
 
 from foldjet.design.apnovo import train_data as data_lib
 from foldjet.design.apnovo.checkpoint import read_checkpoint
@@ -105,6 +105,7 @@ class TrainConfig:
     tf32_backward: bool = True  # backward GEMMs on TF32 tensor cores
     fresh_grads: bool = True  # gradients are autograd's own tensors, not accumulated
     fused_tail: bool = True  # clip + AdamW + EMA in one engine kernel pass
+    fused_first_pass: bool = True  # the self-conditioning pass without gradient runs the training kernels too
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -255,7 +256,7 @@ def forward_loss(
     zeros = torch.zeros_like(b["x0"])
     sc = zeros
     if self_cond:
-        with torch.no_grad():
+        with torch.no_grad(), training_forward(cfg.fused_first_pass):
             first = model(make_input(b, zeros))
             sc = first.coords * b["atom_mask"][..., None]
     return loss_terms(model(make_input(b, sc)), b, cfg)

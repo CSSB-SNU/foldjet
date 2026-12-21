@@ -22,8 +22,8 @@ from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
 VARIANTS = {
-    "base (tail, fresh grads, fused qkvg)": ({"attn": False}, True),
-    "+ training attention kernel": ({"attn": True}, True),
+    "base (self-conditioning pass on torch ops)": ({"fused_first_pass": False}, True),
+    "+ training kernels in the self-conditioning pass": ({"fused_first_pass": True}, True),
 }
 OLD_VARIANTS = {
     "base (fp32 attention, fp32 backward GEMMs, explicit LN)": (
