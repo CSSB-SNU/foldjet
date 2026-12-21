@@ -1,0 +1,43 @@
+"""The one stderr / backend-line style of the design commands, and the CA mmCIF of the native generation path."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from foldjet.design import connector, report
+from foldjet.design.generation.native import GeneratedDesign, write_design_cif
+
+
+def test_backends_line_has_the_one_format() -> None:
+    line = report.backends_line("apnovo", {"APNovoDenoiser": "cuda"}, detail="engine apnovo_step kernels")
+    assert line == "apnovo: backends: APNovoDenoiser=cuda (engine apnovo_step kernels; Triton: none)"
+    assert report.backends_line("m", {"A": "cuda", "B": "pytorch"}).endswith("A=cuda, B=pytorch (Triton: none)")
+
+
+def test_summarise_counts_modules_per_backend() -> None:
+    parts = {"trunk": {"a": {"backend": "cuda"}, "b": {"backend": "cuda"}, "c": {"backend": "pytorch"}}}
+    assert report.summarise(parts) == {"trunk": "cuda x 2, pytorch x 1"}
+
+
+def test_say_prefixes_the_model(capsys) -> None:  # noqa: ANN001
+    report.say("esm3", "wrote 2 design(s)")
+    assert capsys.readouterr().err == "esm3: wrote 2 design(s)\n"
+
+
+def test_diffusion_models_share_one_backend_table() -> None:
+    from foldjet.design import boltzgen, pxdesign
+    from foldjet.design.hallucination import ef2inv
+
+    for module in (boltzgen, pxdesign, ef2inv):
+        assert module._BACKENDS is connector.GENERATIVE_BACKENDS  # noqa: SLF001
+
+
+def test_native_ca_cif_is_written_by_the_structure_core(tmp_path) -> None:  # noqa: ANN001
+    coords = np.arange(9, dtype=np.float32).reshape(3, 3)
+    design = GeneratedDesign(design_id="d1", coords_ca=coords, sequence="AGS", chain_ids=["A", "A", "B"])
+    path = write_design_cif(design, tmp_path / "out" / "d1.cif")
+    text = path.read_text()
+    assert text.startswith("data_d1")
+    assert text.count(" CA ") >= 3
+    assert "ALA" in text
+    assert "SER" in text

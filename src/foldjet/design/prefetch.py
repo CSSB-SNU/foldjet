@@ -66,11 +66,9 @@ def prefetch(*paths: str | os.PathLike[str]) -> Prefetch:
 # ---- Forked backbone structure reader (formerly _prefetch.py) ----
 
 import contextlib
-import os
 import pickle
 import signal
 import struct
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:

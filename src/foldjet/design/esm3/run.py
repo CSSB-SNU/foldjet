@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import csv
-import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
-from foldjet.design import terms
+from foldjet.design import report, terms
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3 import tokens as T
 from foldjet.design.esm3.generate import TRACKS, Design, Esm3, GenerationConfig
@@ -44,10 +43,6 @@ class Request:
     format: str = "pdb"
     #: free-form notes for a log (not read)
     log: object = None
-
-
-def _say(text: str) -> None:
-    sys.stderr.write(text + "\n")
 
 
 def prompts(request: Request, model: Esm3) -> list[Design]:
@@ -105,7 +100,8 @@ def run(request: Request) -> list[Design]:
     # the structure tokenizer and decoder (about 1 s of loading) only when a structure is read or decoded
     need_structure = request.structure is not None or "structure" in request.generate
     model = Esm3.from_directory(request.weights, graph=request.graph, structure=need_structure)
-    _say(f"esm3: model loaded in {time.perf_counter() - t0:.1f} s")
+    report.say("esm3", f"model loaded in {time.perf_counter() - t0:.1f} s")
+    report.say_backends("esm3", report.summarise(model.backends), detail="engine LayerNorm + esm3_trunk ops")
     designs = prompts(request, model)
     t0 = time.perf_counter()
     reader = None
@@ -128,7 +124,7 @@ def run(request: Request) -> list[Design]:
     import torch  # noqa: PLC0415
 
     torch.cuda.synchronize()
-    _say(f"esm3: {len(designs)} design(s), tracks {list(request.generate)}, in {time.perf_counter() - t0:.2f} s")
+    report.say("esm3", f"{len(designs)} design(s), tracks {list(request.generate)}, in {time.perf_counter() - t0:.2f} s")
     write(request, designs)
     return designs
 
@@ -174,7 +170,7 @@ def write(request: Request, designs: list[Design]) -> None:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    _say(f"esm3: wrote {len(rows)} design(s) to {out}")
+    report.say("esm3", f"wrote {len(rows)} design(s) to {out}")
 
 
 def parse_sasa(text: str) -> list[float | None]:

@@ -36,7 +36,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import weakref
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import torch
 
@@ -60,6 +60,11 @@ CARDS = {
     (10, 0): "B200",
     (12, 0): "RTX 5090",
 }
+
+
+#: CUDA capability -> the engine backend of the diffusion models' blocks (BoltzGen, PXDesign, ef2inv trunk): the cards the
+#: blocks were measured on. One table; each model's ``_BACKENDS`` is this object.
+GENERATIVE_BACKENDS: Mapping[tuple[int, int], str] = {(9, 0): "cuda", (12, 0): "triton"}
 
 
 def backend_for_gpu(

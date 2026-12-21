@@ -164,6 +164,27 @@ Institute for Protein Design, University of Washington. Pin, file hash and licen
 `src/foldjet/models/checkpoints/provenance/rosettafold3/` (`SOURCE.json`, `UPSTREAM-LICENSE`). `dihedral_error_gradient` in
 `src/foldjet/modules/dense/chirality.py` (header) follows `calc_ddihedralmse_dxyz` of `models/rf3/src/rf3/loss/loss.py`.
 
+## Design models (`src/foldjet/design/`)
+
+None of the design models' weights is carried, downloaded or copied by FoldJet: each is the user's own file, given by path, under
+the terms of its release (the notice of each is printed on every run that loads it, and the models with restrictive terms need
+`--accept-terms`: `src/foldjet/design/terms.py`; [docs/guides/LICENSES.md](../docs/guides/LICENSES.md)). What of each upstream's *code*
+is in the repository (the code licences are the ones each upstream repository states; the per-model sections of `docs/guides/DESIGN.md` name the repository and revision each model was checked against):
+
+| model | upstream (code licence) | what is in the repository |
+|---|---|---|
+| AlphaFold-Multimer network of BindCraft / BindCraft2 | OpenFold (Apache-2.0, commit `e938c184a291bf053af3b14c1e3e8bb29aee57e2`), itself derived from DeepMind's AlphaFold 2 (Apache-2.0) | **vendored**, inference subset, with its upstream headers and a list of the edits: `src/foldjet/design/af2/_openfold/` (`NOTICE.md`). The AlphaFold-Multimer parameters are the user's own copy (CC BY-NC-SA 4.0; notice printed at load) |
+| BindCraft, BindCraft2 | BindCraft (MIT), ColabDesign (Apache-2.0) | a port of the protocol (losses, stages, validation) in `design/hallucination/`; no upstream file |
+| BoltzDesign1 | yehlincho/BoltzDesign1 (MIT) | a port of the protocol in `design/hallucination/boltzdesign.py` |
+| ef2inv | the ESM cookbook `binder_design.py` (Biohub/esm, MIT) | a port in `design/hallucination/ef2inv.py` |
+| BoltzGen | HannesStark/boltzgen (MIT) | engine connector over the user's installed `boltzgen`; the training path is FoldJet's own (`design/boltzgen/`) |
+| PXDesign | bytedance/PXDesign (Apache-2.0) | engine connector over the user's installed release and FoldJet's own data / training code (`design/pxdesign/`) |
+| RFD4-Proteina | NVIDIA `rfd4-proteina` release (code and weights under the licences of that release) | engine connector and FoldJet's own training / data code (`design/rfd4/`) |
+| ProteinMPNN, LigandMPNN | dauparas/ProteinMPNN, dauparas/LigandMPNN (MIT) | a port of the models, scoring and sampling (`design/mpnn/`), and FoldJet's own training code |
+| ESM-IF1 | facebookresearch/esm (MIT; weights MIT) | a port of the model and its decoding (`design/esmif1/`, module in foldjet-engine) |
+| ESM3 open small | EvolutionaryScale / Biohub `esm` (MIT); the weights' licence history is in `docs/guides/LICENSES.md` | a port of the model and its generation loop (`design/esm3/`) |
+| AlphaProtein Novo | google-deepmind/alphaprotein-novo (code Apache-2.0; the generator parameters are under their own terms of use) | **no upstream code or weights are redistributed**: the denoiser and sampler are FoldJet's own implementations (module in foldjet-engine, `design/apnovo/`), checked against the user's own checkout of upstream by the scripts in `tools/design_measure/apnovo_reference/`, which are drivers, not copies |
+
 ## Model families expressed as differences
 
 Boltz-2, Chai-1, OpenFold3, RoseTTAFold3 and IntelliFold2 are expressed as differences from the AF3 graph

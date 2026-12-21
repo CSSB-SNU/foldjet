@@ -163,9 +163,9 @@ FULL_BLOCK: dict[str, str] = {
     **connector.under("transition_s", _TRANSITION, "single_transition"),
 }
 
-#: CUDA capability -> the engine backend of these blocks. The same table the PXDesign
-#: and RFD4 connectors keep: the cards the blocks were measured on.
-_BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
+#: CUDA capability -> the engine backend of these blocks: the diffusion models' one table
+#: (:data:`foldjet.design.connector.GENERATIVE_BACKENDS`), the cards the blocks were measured on.
+_BACKENDS = connector.GENERATIVE_BACKENDS
 
 #: Tokens are padded up to a multiple of this before a kernel backend's blocks (the
 #: H100 triangle attention runs whole tiles of 16 rows; the design bucket is 64).
@@ -1148,7 +1148,6 @@ def connect_training(  # noqa: C901
     Yields ``{part: blocks moved}``. Only the modules' ``forward`` is replaced.
     """
     conditioning = model.diffusion_conditioning
-    start = len(_PACKED)
     wanted = set(DIFFUSION_PARTS if parts is None else parts)
     # the H100 atom blocks take a 16-wide atom pair (the small model's atom_z); a model with another width
     # (boltzgen.yaml: 12) keeps its atom encoder / decoder on upstream's own
@@ -3305,7 +3304,6 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
     from boltzgen.task.predict import writer as written  # noqa: PLC0415
 
     active = {"on": False}
-    checked: list[int] = []
     lane_pool: list[_Lane] = []
     mpnn, task = released.SolubleMPNN, released.PredictSolubleMPNN
     run, predict_step = task.run, mpnn.predict_step

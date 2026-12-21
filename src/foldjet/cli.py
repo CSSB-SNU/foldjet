@@ -12,7 +12,7 @@ from typing import Any
 import rich_click as click
 
 from foldjet.batch.cli import fold_batch_command
-from foldjet.design.cli import design
+from foldjet.design.cli_v2 import design_v2
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
 from foldjet.models.io.options import FoldArguments, fold_command
@@ -35,7 +35,7 @@ app.add_command(fold_command)
 app.add_command(fold_batch_command)
 app.add_command(scaling_command)
 app.add_command(weights)
-app.add_command(design)
+app.add_command(design_v2)
 
 
 @app.result_callback()
@@ -146,12 +146,12 @@ def main(argv: list[str] | None = None) -> int:
 #: The commands whose process may be ended without finalising the interpreter. A
 #: command belongs here only if it writes and closes everything it produces before it
 #: returns and leaves no thread, subprocess or ``atexit`` handler to run:
-#: ``design sample`` prints its JSON through click, writes the FASTA with
+#: ``design sequence sample|score`` (and the older ``design sample`` / ``design score``) print their JSON through click, writes the FASTA with
 #: ``write_text`` and the probabilities with ``np.savez``, and starts nothing; ``design score`` prints its JSON
 #: through click, writes its ``--out`` with ``np.savez`` and starts nothing either.
 #: ``fold`` must NOT be here -- its MSA server and ``fold-batch``'s workers are shut
 #: down by exactly the handlers this skips.
-_EXIT_WITHOUT_FINALISING = (("design", "sample"), ("design", "score"))
+_EXIT_WITHOUT_FINALISING = (("design", "sample"), ("design", "score"), ("design", "sequence"))
 
 
 def console() -> int:

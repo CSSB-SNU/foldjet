@@ -11,6 +11,8 @@ Run `pytest tests` from the repository root. Tests are grouped by responsibility
 | `utils/` | Shared numerical, serialization and process-state utilities |
 | `diffusion/` | `foldjet.diffusion` stays self-contained; alignment defaults |
 | `guidance/` | TFG guidance (Vina) |
+| `design/` | the design models: CLI shape and hidden aliases, terms gate, seed contract, one capture helper, backend policies, per-model packages (`test_<model>*.py`) |
+| `structure/` | the native structure core; `test_no_foreign_structure_imports.py` is the banned-import guard (gemmi, biotite, atomworks, BioMol, DataCooker, Biopython, ProDy) |
 | `train/` | the training recipe, step compile / graph, checkpointing, distributed bench |
 | `references/` | frozen forward oracles and source identities used by regressions (snapshotted 2026-09-13) |
 | `release_references/` | each family's structures from its own released code, the ground truth of `foldjet validate` ([README](release_references/README.md)) |

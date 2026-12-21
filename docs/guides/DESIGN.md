@@ -1,9 +1,20 @@
 # Design models
 
-Connected today: **ProteinMPNN and LigandMPNN sequence scoring and sampling**, **RFD4-Proteina generation**, **RFD4-Proteina
-training**, **PXDesign binder design**, **BoltzDesign1 hallucination**, **BoltzGen binder design** and **ef2inv gradient
-descent** (all below). Not connected: Caliby and BindCraft, each measured first and left
-upstream's for the reasons under "Looked at and not connected".
+Connected today (the CLI is `foldjet design generate | sequence score|sample | hallucinate | train MODEL`; the older verbs
+`score`, `sample`, `binder`, `esm3`, `esmif1`, `mpnn-train` keep working as hidden aliases; the shared pieces are listed under
+"What every design model shares"):
+
+| capability | models |
+|---|---|
+| `generate` (diffusion / masked decoding) | **RFD4-Proteina** (generation and training), **PXDesign**, **BoltzGen** (inference and training), **AlphaProtein Novo**, **ESM3-open** |
+| `hallucinate` (gradient through a predictor) | **BindCraft**, **BindCraft2**, **BoltzDesign1**, **ef2inv** |
+| `sequence` (fixed backbone) | **ProteinMPNN**, **LigandMPNN** (scoring, sampling, training), **ESM-IF1** |
+
+Numbers: [../design_benchmark_results.md](../design_benchmark_results.md) (one unified table, steady and whole GPU utilisation).
+Licences and weights terms: [LICENSES.md](LICENSES.md), [../../licenses/THIRD_PARTY_NOTICES.md](../../licenses/THIRD_PARTY_NOTICES.md); the seed
+contract: [DESIGN_SEED.md](DESIGN_SEED.md); the `FOLDJET_*` switches: [ENV_FLAGS.md](ENV_FLAGS.md). Not connected: Caliby, and BindCraft through JAX
+(BindCraft itself is reimplemented natively, see "Design binders by hallucination (BindCraft, reimplemented)"); the reasons are under "Looked at and
+not connected".
 
 ## Layout: a package per capability, the models as data
 
@@ -13,8 +24,8 @@ implementation; a model is a row of that spec plus a file for whatever is genuin
 
 | capability | package | spec rows | one implementation |
 |---|---|---|---|
-| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `boltzdesign1`, `ef2inv` | `loop.py` + `losses.py` |
-| design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` | `driver.py` |
+| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv` | `loop.py` + `losses.py` |
+| design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` (AlphaProtein Novo and ESM3 have packages of their own: `design/apnovo`, `design/esm3`) | `driver.py` |
 | sequence design | `foldjet.design.sequence` | — (the checkpoint is the model) | `core.py` |
 
 Under all of them: `foldjet.design.readout`, the contract a design loop reads a folded structure through
@@ -3004,7 +3015,7 @@ The upstream reference process is the only place that needs `biotite`: `import e
 
 ## Looked at and not connected
 
-Two models were taken as far as a measurement and then left upstream's. The reasons are recorded because they are
+Two models were taken as far as a measurement and then left upstream's (BindCraft only as the JAX bridge). The reasons are recorded because they are
 properties of the models, not of a day's work, and the measurements are what would have to change for the answer to change.
 None of them has a `foldjet.design` module.
 
@@ -3018,7 +3029,7 @@ take, they map onto `mpnn.layers.EncoderLayer` leaf for leaf and agree with upst
 (`triton` 0.35x). The engine's MPNN family has no sm_90 build either, so on an H100 the only backend is the one this guide
 calls a bug. Connecting Caliby means giving the engine a Potts sweep kernel family, which is engine work, not a connector.
 
-**BindCraft.** 95.6 % of a 211.9 s hallucination trajectory (PD-L1, a 100-residue binder, 215 tokens) is AlphaFold2 under
+**BindCraft (through JAX; superseded: the model is now reimplemented natively, see "Design binders by hallucination (BindCraft, reimplemented)").** 95.6 % of a 211.9 s hallucination trajectory (PD-L1, a 100-residue binder, 215 tokens) is AlphaFold2 under
 JAX, and 61.2 % of it is XLA compilation, which no kernel replaces. The engine's pair kernels are genuinely faster than
 AF2's at that size -- triangle multiplication 1.81x, triangle attention 1.77x, transition 1.90x on the forward -- and the
 pair operations are 81.7 % of an Evoformer iteration. It still does not pay, for two independent reasons. The boundary:

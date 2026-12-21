@@ -152,6 +152,15 @@ directory you give it. API details: [PYTHON-API.md](docs/guides/PYTHON-API.md).
 Other commands: `foldjet ccd prepare|verify` (the CCD LMDB), `foldjet checkpoints verify` (verify converted blobs against
 `checkpoints.lock`), `foldjet validate` (judge a run against the release references). `foldforge` is the same command (old name).
 
+## Design models
+
+`foldjet design` runs the protein-design models on the same engine kernels, one verb per capability and the model as a word:
+`generate {rfd4,pxdesign,boltzgen,apnovo,esm3}`, `hallucinate {bindcraft,bindcraft2,boltzdesign1,ef2inv}`,
+`sequence {score,sample} [proteinmpnn|ligandmpnn|esmif1]`, `train`. Every command takes `--seed` (default 0, one seed module); a model
+whose weights carry terms of use prints them on every run and needs `--accept-terms` typed on that command line. FoldJet ships no
+design weights: each `--weights` / `--checkpoint` is your own copy. Guide: [docs/guides/DESIGN.md](docs/guides/DESIGN.md); measurements:
+[docs/design_benchmark_results.md](docs/design_benchmark_results.md); licences: [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md).
+
 ## Backends, precision, modes
 
 - `backend`: `miniworld` (default: per module `cuda` where the engine class has it, else `triton`, else `pytorch`), or one of
@@ -168,7 +177,7 @@ Other commands: `foldjet ccd prepare|verify` (the CCD LMDB), `foldjet checkpoint
 ```
 src/foldjet/        the package: cli.py, api.py, paths.py, models/ (registry, the one AF3 architecture, checkpoints,
                     loading, execution), modules/ (FoldJet-own graph pieces, the engine adapter, ESM-C), diffusion/,
-                    data/, eval/, guidance/, train/, utils/
+                    data/, design/ (the design models), eval/, guidance/, structure/ (native structure core), train/, utils/
 src/foldforge/      compatibility alias of the old name
 tests/              pytest suites by responsibility; references/ and release_references/ are frozen ground truth
 docs/               user guides, validation verdicts, benchmark records, archive  -> docs/README.md
