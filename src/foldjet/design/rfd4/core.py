@@ -830,7 +830,6 @@ class TrainStepRunner:
         """
         from foldjet_engine.capture import clear_weight_caches
 
-        device = torch.cuda.current_device()
         saved_streams = seeding.RNGState.capture()
         saved = [
             None if p.grad is None else p.grad.detach().clone()

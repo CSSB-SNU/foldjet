@@ -18,15 +18,11 @@ A padded example is the same example plus positions that no real position reads:
 
 from __future__ import annotations
 
-import contextlib
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import torch
 
 from foldjet.design import pxdesign
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
 
 #: Design models bucket tokens by 64.
 BUCKET = 64
