@@ -796,3 +796,22 @@ A/B, N=8, same job, alternating, 6 repeats, cold and 2nd dropped (n=4), `FOLDJET
 | diffusion + confidence on the engine | 89.3 % (86.6-91.2) | 85.0 (85.0-91.3) |
 
 Not kept: the engine paths are slower (wall x1.9) and do not raise the steady util; nothing changed in the code.
+
+### BoltzGen Infer: where the N=8 transition idle sits now, and keeping the allocator cache across steps, not kept (2026-12-21, H100 node02, `w-bgi16`; logs `$HOME/fj-w-bgi16-logs/`, profile job 97409, A/B 97416)
+
+Stack-sampled N=8 run (`prof_97409`, 100 ms bins, window 23.4 s, steady 93.7 %): the idle inside the window is the stretch from the sampler's end (3.2 s) to the first refold kernel (4.9-5.3 s), ~1.4 s,
+plus the tail (24-26 s, outside the window). In that stretch **lane 0 is not idle on the host: it runs its own `lane_warmup` -> `precapture_trunk`** (two trunk graph captures, 3.2 -> 5.4 s, 0.0-0.5 GPU
+util: `cast_weights`, tensor-map encodes, warm-up passes) while lane 1 inverse-folds (3.5-4.2 s, 50-82 %) and then sets its folding step up (4.2 -> 4.9 s: Lightning accelerator `setup` with `empty_cache`,
+transfer, Triton cache-key hashing of the first launches). Both lanes are therefore on the host at once, and the card is fed by neither.
+
+Tried: `CUDAAccelerator.setup` leaves cuBLAS workspaces and the allocator cache alone when the module is already resident (as `kept_teardown` already does at the end of a step), so the step's set-up
+does no `empty_cache()` and the memory `reserve_ahead` mapped stays mapped. Files byte-identical to the base (md5 over every cif/npz, 7 of 7 repeats, PYTHONHASHSEED=0). Same-job alternating, 7 repeats,
+cold and 2nd dropped (n=5), median (min-max):
+
+| N=8 | steady (`window.py`) | whole | wall (s) |
+|---|---|---|---|
+| base | 93.5 % (85.4-94.4) | 53.2 % (49.0-54.1) | 44.7 (43.8-48.3) |
+| setup keeps the cache | 91.1 % (82.1-93.7) | 51.9 % (43.2-53.2) | 45.7 (44.2-54.7) |
+
+No gain (the node showed 1-2 stalled runs per arm); reverted. 98 % at N=8 is still out of reach by host-chain trimming: it needs <= 0.5 s of idle in 23 s, the stretch above holds ~1.4 s and its two halves
+(lane 0's captures, lane 1's step set-up) are each host-bound in a different process. N=32 not re-run (nothing kept).
