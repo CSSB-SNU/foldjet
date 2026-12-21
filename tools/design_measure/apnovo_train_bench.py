@@ -22,10 +22,8 @@ from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
 VARIANTS = {
-    "accumulated grads (zero + add)": ({"fresh_grads": False, "fused_tail": False}, True),
-    "fresh grads (autograd's own)": ({"fresh_grads": True, "fused_tail": False}, True),
-    "fused tail (clip+AdamW+EMA), accumulated grads": ({"fresh_grads": False, "fused_tail": True}, True),
-    "fused tail + fresh grads": ({"fresh_grads": True, "fused_tail": True}, True),
+    "tail+fresh grads (base)": ({"qkvg": False}, True),
+    "+ fused q/k/v/gate projections": ({"qkvg": True}, True),
 }
 OLD_VARIANTS = {
     "base (fp32 attention, fp32 backward GEMMs, explicit LN)": (
@@ -78,6 +76,7 @@ def main() -> None:
         for name, (changes, torch_ln) in VARIANTS.items():
             engine_model._TORCH_LN_GRAD[0] = torch_ln  # noqa: SLF001
             changes = dict(changes)
+            engine_model._TRAIN_FUSE["qkvg"] = changes.pop("qkvg", True)  # noqa: SLF001
             cfg = dataclasses.replace(cfg0, **changes)
             ms, peak = time_variant(cfg, batches, args.steps)
             best[name] = min(best.get(name, 1e9), ms)
