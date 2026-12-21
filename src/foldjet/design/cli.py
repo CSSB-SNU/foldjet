@@ -835,19 +835,28 @@ def esmif1_command(**options: Any) -> int:
     "--model",
     default="flow",
     show_default=True,
-    type=click.Choice(["flow", "autoencoder", "boltzgen", "pxdesign"]),
+    type=click.Choice(["flow", "autoencoder", "boltzgen", "pxdesign", "apnovo"]),
     help="Which model to train: RFD4-Proteina's flow model or autoencoder, BoltzGen, or PXDesign-d "
-    "(--data: a set built by `foldjet design pxdesign-smoke-data`).",
+    "(--data: a set built by `foldjet design pxdesign-smoke-data`), or AlphaProtein Novo "
+    "(--data: .npz structures from `foldjet design apnovo-train-data`; none or --smoke-data: "
+    "the synthetic set; hyper-parameters through --set KEY=VALUE, e.g. --set batch=16).",
 )
 @click.option(
     "--weights",
     default=None,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it).",
+    help="Downloaded nvidia/RFD4-Proteina directory (training starts from it); apnovo: the "
+    "directory of your own generator.bin.zst to start from (needs --accept-terms).",
+)
+@click.option(
+    "--accept-terms",
+    "accept_terms",
+    is_flag=True,
+    help="apnovo with --weights: you have read the weights terms printed on every run and accept them yourself; never implied.",
 )
 @click.option(
     "--data",
-    required=True,
+    default=None,
     type=click.Path(exists=True, file_okay=False, path_type=Path),
     help="Upstream's DATA_PATH (the RFD4 tutorial reads DATA/test_dataset); for "
     "BoltzGen upstream's training_data directory (targets/, msa/, mols/).",
@@ -958,7 +967,8 @@ def train_command(
     seed: int,
     dtype: str,
     smoke_data: bool,
-    data: Path,
+    data: Path | None,
+    accept_terms: bool,
     out: Path,
     experiment: str | None,
     recipe: str | None,
@@ -970,6 +980,14 @@ def train_command(
 ) -> int:
     """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU or (flow) several."""
     try:
+        if model == "apnovo":
+            return _apnovo_train(
+                data=None if smoke_data else data, out=out, steps=steps, seed=seed, graph=graph, weights=weights, init=init,
+                accept_terms=accept_terms, overrides=overrides,
+            )
+        if data is None:
+            msg = "--data is required"
+            raise click.UsageError(msg)
         if model == "pxdesign":
             return _pxdesign_train(
                 data=data, out=out, steps=steps, seed=seed, engine=engine == "auto", graph=graph, gpus=gpus, nodes=nodes,
@@ -1050,6 +1068,62 @@ def train_command(
     from foldjet.design import generation
 
     return generation.leave(0)
+
+
+def _apnovo_train(
+    *, data: Path | None, out: Path, steps: int | None, seed: int, graph: bool, weights: Path | None, init: Path | None, accept_terms: bool,
+    overrides: tuple[str, ...],
+) -> int:
+    """``design train --model apnovo``: AlphaProtein Novo's denoiser trained on the engine (assumed recipe: ``foldjet.design.apnovo.train``)."""
+    import dataclasses
+    import json
+
+    from foldjet.design import terms
+    from foldjet.design.apnovo import train as apnovo_train
+
+    fields = {f.name: f for f in dataclasses.fields(apnovo_train.TrainConfig)}
+    values: dict[str, Any] = {}
+    for item in overrides:
+        key, _, raw = item.partition("=")
+        if key not in fields or key in {"out", "data", "init", "seed", "steps", "graph"}:
+            msg = f"--set {item}: not a training hyper-parameter (one of {sorted(set(fields) - {'out', 'data', 'init', 'seed', 'steps', 'graph'})})"
+            raise click.UsageError(msg)
+        default = getattr(apnovo_train.TrainConfig(out=""), key)
+        values[key] = tuple(json.loads(raw)) if isinstance(default, tuple) else type(default)(json.loads(raw) if not isinstance(default, str) else raw)
+    if weights is not None:
+        terms.require("apnovo", accepted=accept_terms, weights=weights)
+    if init is not None and weights is not None:
+        msg = "--init (a checkpoint of this trainer) and --weights (generator.bin.zst) exclude each other"
+        raise click.UsageError(msg)
+    start = weights if weights is not None else init
+    cfg = apnovo_train.TrainConfig(
+        out=str(out), data=None if data is None else str(data), seed=seed, graph=graph, init=None if start is None else str(start),
+        **({"steps": steps} if steps is not None else {}), **values,
+    )
+    summary = apnovo_train.train(cfg)
+    last = summary["history"][-1]
+    click.echo(f"AlphaProtein Novo training: {cfg.steps} steps, {last['ms_per_step']:.1f} ms/step, loss {last['loss']:.4f}, mse {last['mse']:.2f}")
+    from foldjet.design import generation
+
+    return generation.leave(0)
+
+
+@design.command(
+    "apnovo-train-data",
+    help="Write protein structures (.cif / .cif.gz) as atom37 .npz shards for `design train --model apnovo --data DIR`.",
+)
+@click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+def apnovo_train_data_command(cif: tuple[Path, ...], out: Path) -> int:
+    """``foldjet design apnovo-train-data a.cif b.cif --out DIR``."""
+    try:
+        from foldjet.design.apnovo import train_data
+
+        written = train_data.prepare(list(cif), out)
+    except (ImportError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"{written} structures under {out}")
+    return 0
 
 
 def _pxdesign_train(

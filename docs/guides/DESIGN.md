@@ -6,7 +6,7 @@ Connected today (the CLI is `foldjet design generate | sequence score|sample | h
 
 | capability | models |
 |---|---|
-| `generate` (diffusion / masked decoding) | **RFD4-Proteina** (generation and training), **PXDesign**, **BoltzGen** (inference and training), **AlphaProtein Novo**, **ESM3-open** |
+| `generate` (diffusion / masked decoding) | **RFD4-Proteina** (generation and training), **PXDesign**, **BoltzGen** (inference and training), **AlphaProtein Novo** (inference and training, assumed recipe), **ESM3-open** |
 | `hallucinate` (gradient through a predictor) | **BindCraft**, **BindCraft2**, **BoltzDesign1**, **ef2inv** |
 | `sequence` (fixed backbone) | **ProteinMPNN**, **LigandMPNN** (scoring, sampling, training), **ESM-IF1** |
 
@@ -2881,6 +2881,65 @@ The real parameters ran 5-10 % faster than the random-initialised ones on the sa
 
 **Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
 depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
+
+### Training AlphaProtein Novo (`foldjet design train --model apnovo`)
+
+The release is inference code only: no loss, optimiser, noise sampler, data format or training weights are public (checked: the repository's `src/alphaprotein_novo`, the README, the
+manifest docs; the bioRxiv preprint could not be fetched from the job's tooling, so none of its training numbers are used). The trainer is therefore built from what the release fixes and
+standard EDM / masked-diffusion practice, and **every choice below that is not released is an assumption, a field of `TrainConfig` / `DataConfig`** (`foldjet.design.apnovo.train`,
+`.train_data`):
+
+| | released (read from the code) | assumed here |
+|---|---|---|
+| structure process | EDM, `sigma_data = 14.4`, denoiser `x0` output, noise embedding on `t` | `x_t = x_0 + t eps` on every atom (the sampler also noises the motif atoms to the current level) |
+| time | `log_normal(mean 1.7, std 2.0)` over `[0.01, 100]`, shared by both tracks | the same distribution as the training density, clipped |
+| sequence process | masked, `alpha(t)` of `masked_sequence_alpha`, mask token 64 | each free residue masked with probability `1 - alpha(t)`; fixed motif residues keep their type |
+| preprocessing | centre on the fixed atoms, uniform random rotation, super-all-atom coordinates | same (`build_example`) |
+| structure loss | - | EDM weight `(t^2 + sd^2) / (t sd)^2` x squared error over the free atoms, learned log-variance = the `coords_uncertainty` head: `exp(-u) w mse + u` |
+| sequence loss | - | cross-entropy on masked free residues, `exp(-u) ce + u` with the `seq_uncertainty` head |
+| motif head | - | 2-class cross-entropy (fixed motif residue or not), weight 0.1 (what the head means is not documented) |
+| conditioning | fixed atoms / residues, unindexed motif rows | 0-4 contiguous segments of 1-12 residues (<= 40 %), 10 % none, half of the examples unindexed (rows = 32) |
+| self-conditioning | the sampler feeds the previous prediction | stop-gradient previous prediction with probability 0.5, drawn per step (two graphs) |
+| data | - | atom37 `.npz` per structure (`foldjet design apnovo-train-data a.cif ... --out DIR`, native mmCIF reader), one contiguous crop of <= 128 residues; none given: a synthetic chain set |
+| optimiser | - | AdamW (0.9, 0.99), lr 1e-4 after 100 warm-up steps, clip 1.0, EMA 0.999 with the `(1+n)/(10+n)` ramp, batch 16 |
+| initialisation | - | LeCun-normal, zero biases, residual outputs x 0.1, output heads zero (or `--weights DIR --accept-terms`: the user's own `generator.bin.zst`, terms printed) |
+
+Run: `foldjet design train --model apnovo --smoke-data --out DIR --steps 4000 --set batch=16 --set lr=0.0003` (`--data DIR` for shards, `--set KEY=VALUE` for any `TrainConfig`
+field, `--init last.pt` / `--weights` to start from a checkpoint). The training bucket is 128 residues x 32 motif rows (one shape: forward + backward + clip + AdamW + EMA is one
+CUDA graph per self-conditioning case, captured through `foldjet.models.execution.capture_graph`; the host copies the batch into pinned staging, sets the learning-rate and EMA
+scalars and replays). Seeds: batch `k` is a function of `(seed, k)` (`foldjet.utils.seed`). Checkpoints: `last.pt` (model, EMA, step; the optimiser moments restart on resume);
+they are this trainer's own format, not upstream's Flax layout.
+
+**What it costs and what was tried** (H100, node02, B = 16, L = 128, K = 32, 32 blocks = 147.5 M parameters, same-process A/B of the captured step, best of 2 rounds, `apnovo_train_bench.py`,
+job 97688):
+
+| step | ms | vs first |
+|---|---|---|
+| first version: fp32 attention (materialised logits), backward GEMMs on fp32 SIMT (the TF32 flag of the forward does not reach autograd's backward) | 109.0 | 1.00x |
+| + TF32 backward GEMMs (`tf32_backward`, default) | 96.3 | 1.13x |
+| + `F.layer_norm` under autograd (engine `_ln`, training path only) | **71.6** | **1.52x** |
+| + bf16 attention (upstream's inference precision; opt-in `attn_dtype=bf16`) | 75.5 | 1.44x (slower: not the default) |
+
+Pair-bias logits stay fp32 in training (the same rule as the other bias-only token transformers), which is why bf16 is opt-in. Torch SDPA with the key mask folded into the bias was
+measured too (`attn` 118.9 ms against 117.7 ms materialised on the first version: no gain) and its gradient is wrong where a design has no motif row (the additive mask lets
+gradient reach the invalid keys, which the `where` of upstream stops): dropped, not kept. No custom backward CUDA kernel was written: the step is ~70 ms of 147 M parameters over
+2048 rows, GEMM about a third, the rest elementwise autograd ops of the adaptive LayerNorms / gates / residuals - a fused modulation backward (the `apnovo_step` modulation kernels
+have no backward) is the next lever and is **not done**.
+
+**Checked** (`tools/design_measure/apnovo_train_equiv.py`, B = 2, 32 blocks, random init with the zero heads re-drawn, self-conditioned loss; reference = the generic network in fp64):
+training default loss rel. 1.8e-6, gradient rms 4.0e-4 of the gradient norm, max 1.9e-3 of the largest gradient (no-TF32 float32: 3.9e-4 / 1.9e-3, so the floor is the float32 path,
+not TF32; bf16 attention 4.2e-4 / 1.9e-3). Tests: `tests/design/test_apnovo_train.py` (examples are a function of seed and index; masking tracks `1 - alpha(t)`; unindexed motif; every
+parameter gets a finite gradient; gradients against fp64; the captured step equals the eager step and the loss falls).
+
+**Smoke run** (`foldjet design train --model apnovo --smoke-data --steps 4000 --set batch=16 --set lr=0.0003`, synthetic chains, random init, job 97696): 73-74 ms per step, steady
+util **98.69 %** (`window.py`, 292.9 s window, min 1 s bin 92.2 %), whole command **95.0 %** (305.6 s incl. imports and both graph captures), data wait 3 % of the step. Loss 8208 (steps
+1-100, the uncertainty heads still at zero) to 2.47; masked-residue cross-entropy 3.6 to 0.71 (recovery 5 % to 54 %); squared error of the denoised coordinates 816 -> 485 A^2 averaged
+over all noise levels (the error of predicting the origin is 2950) and 2.1 A^2 for t < 3. The synthetic set is 32 chains the run can memorise: this shows the loss falls, not that
+the recipe reproduces AlphaProtein Novo.
+
+**Not proven.** That the assumed recipe trains the released model's quality (nothing of the real training run is public: loss weights, motif sampling, crop size, optimiser and data are
+guesses); training on real structures was run only to the extent of the unit tests (the mmCIF -> `.npz` step and `ShardSource` are untested on a real PDB set here); the `--weights`
+start was not run; checkpoints are not exported to upstream's layout; single GPU only; the self-conditioning forward runs the generic torch ops, not the cuda inference backend.
 
 ## Generate by masked decoding (ESM3-open, `foldjet.design.esm3`)
 

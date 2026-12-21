@@ -67,6 +67,7 @@ ALIASES: dict[str, str] = {
     "train-smoke-data": "train-smoke-data   (BoltzGen smoke training set; no random draw)",
     "pxdesign-build-data": "pxdesign-build-data   (PXDesign training shards from raw CIFs; no random draw)",
     "pxdesign-smoke-data": "pxdesign-smoke-data   (PXDesign smoke training set; no random draw)",
+    "apnovo-train-data": "apnovo-train-data   (AlphaProtein Novo atom37 training shards from CIFs; no random draw)",
 }
 
 
@@ -246,7 +247,7 @@ def build() -> click.Group:
         group.add_command(
             commands["train-smoke-data"]
         )  # builds files from CIFs: no --seed
-    for builder in ("pxdesign-build-data", "pxdesign-smoke-data"):
+    for builder in ("pxdesign-build-data", "pxdesign-smoke-data", "apnovo-train-data"):
         if builder in commands:
             group.add_command(commands[builder])  # builds files from CIFs: no --seed
     return group
