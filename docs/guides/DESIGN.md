@@ -2745,6 +2745,14 @@ loading and the design step's own capture, so the stage is replays only. What th
 | captured, N=1 | **4.60 s** | **97.4 %** (96.1-99.0) | **73.9 s** | **98.8 %** (97.4-99.5) |
 | captured, N=2 | **4.32 s** per design | **98.7 %** (93.6-99.6) | **117.5 s** | **99.2 %** (98.9-99.4) |
 
+**Real parameters.** Every BindCraft2 row of the benchmark file ran with the released AlphaFold-Multimer v3 parameters (`params_model_1..5_multimer_v3.npz`, the DeepMind
+`alphafold_params_2022-12-06.tar` copy under `~/ext/bc2/weights/alphafold`; the CC BY-NC-SA 4.0 notice is printed at load), none with random ones. Trajectory of two designs on PD-L1
+(binder 60, hotspots 54,56,66,115, bucket 64, 3 design sets, seed 0, per-step log of `trajectory.log`, `~/real-w-logs/rw_bc2t_97086.log`): design 1 goes from pLDDT 0.30 / i-pTM 0.13 at the first
+screen step to 0.79 / 0.64 at its end, 0.84 / 0.65 after refine, 0.83 / 0.71 after anneal, 0.88 / 0.80 after harden and 0.91 / 0.81 after the mutation stage; design 0 reaches i-pTM 0.70 in the refine stage and
+settles at pLDDT 0.80 / i-pTM 0.32. The validation stage with the two held-out sets (models 4, 5) refolds the redesigned candidates (i-pTM 0.23-0.52, pLDDT 0.69-0.80 for design 0, most rejected on
+`Unbound_Binder_pLDDT` / `i_pAE`). Timing of this pass (N=2, three repetitions, merged tree + this branch): 77.2-78.4 s of design loop, validation 8.6-9.0 s, whole command 74.0-74.1 % and steady window 98.9-99.2 %,
+the same as the rows above (99.2 % / 75.5 %).
+
 Per part, of the 4.60 s: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `validate.filters` 0.021 s,
 `validate.write` 0.002 s (`FOLDJET_DESIGN_TIMINGS=1` reports all of them, and `validate.fold.capture` beside them). The
 ProteinMPNN redesign was never worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
@@ -2840,6 +2848,26 @@ command wall is 6x to 7x shorter at B = 1 and more with batching. Where the marg
 3. on a GPU node, with FoldJet's environment: `python tools/design_measure/apnovo_parity.py REFDIR` and `apnovo_sampler_parity.py REFDIR`, and compare with the tables above;
 4. the real run: `foldjet design generate apnovo --spec ... --weights <dir> --accept-terms`.
 
+**Result with the real weights** (official `generator.bin.zst`, 547,140,096 bytes, sha256 `f023bed8...8128928`, from
+`storage.googleapis.com/alphaprotein_novo/`; H100, node02, 2026-12-21; logs `~/real-w-logs/rw_apn_fj_97027.log`, `rw_apn_run_97047.log`, `rw_apn_rand_97085.log`):
+the strict load and the checkpoint reader are those of the tables above (nothing missing, nothing unexpected). Accuracy against OUR fp64 network, **real parameters**, the
+same synthetic inputs as the random-initialised table: denoiser coordinates (max abs 18) ours fp32 0.27 / 5.9, prepared (shipped) path 0.38 / 6.4, JAX fp32 0.25 / 5.4, JAX bf16 0.47 / 12.7;
+aatype logits (max abs 78) 1.21 / 12.8, prepared 2.26 / 28.8, JAX fp32 1.05 / 13.3 (rms / max). These are two to three orders of magnitude above the random-initialised numbers for
+**both** implementations alike: the inputs are the synthetic random ones, far from anything the trained network saw, the error of upstream's fp32 against our fp64 is as large as
+that of ours, and ours lies within 0.16 / 2.3 of upstream's fp32 (closer than either is to fp64); the amplification of rounding by the trained network was not studied further. On the sampler states the amplification disappears as the noise falls:
+coordinates rms against fp64 for the prepared path 1.1 (step 1, noise at its largest) 0.75 (step 2), 0.51 (300), 3.4e-3 (700), 6e-4 (998), upstream bf16 0.26-1.1, 6.3e-1, 8.4e-3, 3.6e-4, and the
+discrete tokens are identical to fp64 at every step compared (0 differing residues in ours and in upstream).
+The real run (`--steps 1000`, batch 4, seed 3) of the kemp manifest without a ligand and of upstream's kemp eliminase example with its ligand: bond lengths N-CA 1.465, CA-C 1.53,
+C-O 1.23, C-N 1.33 A, CA-CA 3.80-3.85 A (+- 0.02-0.04), radius of gyration 13-15 A for 124-159 residues, no non-bonded atom pair closer than 2.2 A in 3 of 6 designs; the other three have 5 pairs (closest 1.58 A), 1 pair (2.07 A) and 3 pairs (1.92 A) - the sampler has no relaxation
+stage, and a comparison of the clash rate with upstream's at equal noise was not made (the random numbers differ). Timing with the real parameters against the random-initialised ones on the same tree and node (`apnovo_bench.py`, whole command n=7 / warm n=3, steady window by `window.py`):
+
+| case | warm / design real | warm / design random | command wall real | steady util real | whole util real |
+|---|---|---|---|---|---|
+| B = 1, L = 128 | 2.809 s | 3.104 s | 12.5-14.5 s | 99.9-100 % | 17-25 % (reps 2-7; rep 1: 10 %) |
+| B = 8, L = 128 | 0.633 s (5.063 s / 8) | 0.665 s (5.317 s / 8) | 14.6-16.1 s | 100 % | 33-37 % |
+
+The real parameters ran 5-10 % faster than the random-initialised ones on the same tree and node (same kernels; the cause was not isolated), so the random-initialised tables above are not optimistic.
+
 **Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
 depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
 
@@ -2885,7 +2913,7 @@ organisation only), plus the licensor's acceptable use policy (no viral / select
 | secondary-structure / SASA prompts | `--length N --secondary-structure GHITEBSC.. / --sasa 12.5,_,40 --generate sequence` | checked (logits), timed |
 | function of a sequence (InterPro ids and keywords) | `--sequence S --generate function` | checked (tokens, decoder), timed |
 | a sequence for a function; residue annotations | `--annotation START-END=LABEL` (InterPro id, keyword or residue annotation; repeatable) | checked (tokens, logits to 1e-6 in fp32) |
-| complexes | `--structure F --chain A,B` or `all`; `--sequence "AAA\|BBB"`; any track | checked (encoder, greedy decoding), timed (sequence, 99.6 % steady); chain-B placement of the structure track is open (CA RMSD vs release 0.54 A on chain A, 4.56 A on both chains) |
+| complexes | `--structure F --chain A,B` or `all`; `--sequence "AAA\|BBB"`; any track | checked (encoder, greedy decoding), timed (sequence, 99.6 % steady); chain-B placement of the structure track differs from the release by the release's own chain-break quirk, not by a FoldJet error (below) |
 | structure output | `--format pdb\|cif\|both` (pLDDT x 100 as B-factor, one chain id per chain) | tested (round trip through the native reader) |
 | iterating residue annotations | refused | the release refuses it as well (`Iterative sampling residue_annotations is not supported`); they can be prompted only |
 
@@ -2947,8 +2975,25 @@ at positions that carry function tokens, all designs together, with one host rea
 - function generation (entropy order, T = 1, 8 steps) for 1utn: tokens identical to the release at 98.2 % of the positions, the same
   221 positions carry a function.
 - complexes: greedy sequence design of the two-chain stream 96.6 % identical (447 positions, the break kept); greedy structure of
-  the complex: chain A against the release 0.54 A CA RMSD (the second chain's placement relative to the first is not determined
-  by the model: pTM 0.52, both-chain RMSD 4.6 A), the break token kept.
+  the complex: chain A against the release 0.54 A CA RMSD, both chains 4.6 A, the break token kept. **Chain-B placement is not a
+  FoldJet error** (real weights, `~/real-w-logs/esm3_cplx_97053.log`, `esm3_cplx2_97072.log`; the synthetic complex and the three
+  barnase-barstar complexes of 1BRS, chains A-D, B-E, C-F): (i) the same structure tokens through the release's decoder (bf16) and
+  FoldJet's (fp32) differ by 0.07-0.12 A CA RMSD over both chains; the release's bf16 decoder against FoldJet's fp64 one: 0.10-0.21 A over both
+  chains (chain B placed after superposing chain A: 0.18-0.41 A), FoldJet's fp32 against its own fp64 4e-5 A at most; (ii) the release's sampler, run on the stream with the `|` row masked, **samples an
+  ordinary structure token on the break row** (token 786 / 2517 / 473 / 2517 where the model's break token is 4100; the model
+  itself overrides that row with the break token in every forward, but the sampled value is what the release decodes), so the
+  decoder sees a residue where the training data has a break; FoldJet keeps the break token (the quirk is listed above). Forcing
+  the break token into the release's own tokens moves its decoded complex by 5.3 / 8.2 / 5.5 / 6.9 A over both chains (chain A
+  0.2-0.4 A), and the forced-break release structure against FoldJet's greedy structure is then 1.5 / 0.77 / 5.7 / 0.51 A (the
+  third pair differs in many tokens, which near-ties of a sequence-only prompt decide); (iii) from the sequence alone the model
+  does not place the partner: against the experiment both chains lie 16.5-17.4 A (1BRS) and 22.8-23.2 A (synthetic, chain B displaced
+  40 A) away for FoldJet and the release alike, each chain by itself 0.6-1.1 A; the release's own bf16 and fp32 runs differ over both
+  chains by 0.26 / 0.75 / 0.66 A on 1BRS and 4.75 A on the synthetic complex.
+- the modes through the CLI with the real weights (2026-12-21, `~/real-w-logs/rw_esm3_modes_97054.log`, `rw_esm3_m2_97074.log`): inverse folding of 1utn (4 designs of 223 residues, serine-protease
+  sequences), folding of a designed sequence (pLDDT 97.2 / 97.8, pTM 0.919 / 0.930, CA-CA 3.82 A, radius of gyration 15.9 A), a two-chain stream, a 150-residue sequence under an InterPro prompt, a
+  secondary-structure prompt (60 residues), the function of a sequence (annotations written). Free generation, FoldJet against the release at equal settings (120 residues, 12 steps each track, entropy
+  order, 8 samples, different RNG): T = 0.7 pLDDT 0.77 / pTM 0.42 against 0.70 / 0.43, radius of gyration 28.6 against 21.6 A, most frequent residue 17 % against 18 %; T = 1.0 pLDDT 0.59 / pTM 0.35 against
+  0.52 / 0.27 (`rw_esm3_free_97073.log`): the two samplers produce the same kind of low-confidence, low-complexity proteins without a prompt.
 - graph against eager: tokens identical (0 differing positions) for sequence and structure; logits replay = eager, max abs
   0.0; sample 0 independent of batch size (`esm3_gcheck_95850.log`).
 - a first version used `torch.cdist` for the direct distances of the geometric attention: 87 % of the step. Replaced by three
