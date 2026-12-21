@@ -104,6 +104,7 @@ class TrainConfig:
     blocks: int = 32
     tf32_backward: bool = True  # backward GEMMs on TF32 tensor cores
     fresh_grads: bool = True  # gradients are autograd's own tensors, not accumulated
+    fused_tail: bool = True  # clip + AdamW + EMA in one engine kernel pass
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -307,7 +308,39 @@ class Stepper:
         for state in self.opt.state.values():
             state["step"].zero_()
 
+    def _fused_tail(self) -> torch.Tensor | None:
+        """Clip + AdamW + EMA in one pass (engine ``train_ops.optimizer_tail``), or None where it does not apply."""
+        from foldjet_engine.kernels.apnovo_step import train_ops
+
+        grads = [p.grad for p in self.params]
+        if (
+            not self.cfg.fused_tail
+            or any(g is None or not g.is_contiguous() for g in grads)
+            or not train_ops.usable(*self.params, *grads, *self.ema)
+        ):
+            return None
+        states = [self.opt.state[p] for p in self.params]
+        steps = [s["step"] for s in states]
+        torch._foreach_add_(steps, 1.0)  # noqa: SLF001
+        return train_ops.optimizer_tail(
+            self.params,
+            grads,
+            [s["exp_avg"] for s in states],
+            [s["exp_avg_sq"] for s in states],
+            self.ema,
+            steps[0],
+            self.lr,
+            self.ema_w,
+            clip=self.cfg.clip,
+            betas=self.cfg.betas,
+            eps=1e-8,
+            weight_decay=self.cfg.weight_decay,
+        )
+
     def _update(self, stats: torch.Tensor) -> torch.Tensor:
+        norm = self._fused_tail()
+        if norm is not None:
+            return torch.cat([stats[:-1], norm.detach().float().view(1)])
         norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.clip, foreach=True)
         self.opt.step()
         diff = torch._foreach_sub(  # noqa: SLF001
