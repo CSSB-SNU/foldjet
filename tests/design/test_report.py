@@ -14,6 +14,13 @@ def test_backends_line_has_the_one_format() -> None:
     assert report.backends_line("m", {"A": "cuda", "B": "pytorch"}).endswith("A=cuda, B=pytorch (Triton: none)")
 
 
+def test_backends_line_never_says_no_triton_over_a_triton_module() -> None:
+    line = report.backends_line("m", {"A": "cuda x2, triton x1", "B": "pytorch"})
+    assert "Triton: none" not in line
+    assert "triton backend" in line
+    assert report.backends_line("m", {"A": "cuda"}, triton="torch.compile").endswith("Triton: torch.compile)")
+
+
 def test_summarise_counts_modules_per_backend() -> None:
     parts = {"trunk": {"a": {"backend": "cuda"}, "b": {"backend": "cuda"}, "c": {"backend": "pytorch"}}}
     assert report.summarise(parts) == {"trunk": "cuda x 2, pytorch x 1"}

@@ -24,6 +24,8 @@ import numpy as np
 import torch
 from torch import nn
 
+from foldjet.design.esm3.model import tf32_matmul
+
 DEPTH = 8
 LSH_BITS = 8
 #: ids of the special tokens of both tracks: pad (also BOS / EOS / mask), motif, unk, none
@@ -270,7 +272,8 @@ class FunctionDecoder(nn.Module):
     def warm(self, rows: int = 2048) -> None:
         """Run the network once on a full chunk (library plans, allocator), so the first decode is not the cold one."""
         device = next(self.parameters()).device
-        self(torch.full((rows, DEPTH), LSH_OFFSET, dtype=torch.long, device=device), ("interpro_logits", "keyword_logits"))
+        with tf32_matmul():
+            self(torch.full((rows, DEPTH), LSH_OFFSET, dtype=torch.long, device=device), ("interpro_logits", "keyword_logits"))
 
     @torch.no_grad()
     def decode_many(
@@ -298,7 +301,8 @@ class FunctionDecoder(nn.Module):
         # no host wait inside the loop: the thresholded masks of a few chunks are collected on the card and
         # read once (a single `nonzero` per head and super-chunk of `rows_per_read` rows)
         for lo in range(0, len(rows), chunk):
-            out = self(rows[lo : lo + chunk], tuple(limits))  # the TF-IDF head is not used to decode
+            with tf32_matmul():  # fp32 GEMMs on TF32 tensor cores (IEEE FFMA otherwise: 4x slower)
+                out = self(rows[lo : lo + chunk], tuple(limits))  # the TF-IDF head is not used to decode
             for name, limit in limits.items():
                 masks[name].append(out[name].sigmoid_() >= limit)
             if (lo + chunk) % rows_per_read == 0 or lo + chunk >= len(rows):

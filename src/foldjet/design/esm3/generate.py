@@ -30,7 +30,7 @@ import numpy as np
 import torch
 
 from foldjet.design.esm3 import constants as C
-from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk
+from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk, tf32_matmul
 from foldjet.design.generation.sequence_base import round_up, sample_streams
 
 if TYPE_CHECKING:
@@ -381,7 +381,8 @@ class Esm3:
             by_length.setdefault(design.length, []).append(design)
         for group in by_length.values():
             tokens = torch.as_tensor(np.stack([d.structure for d in group]), device=self.device)
-            out = self.decoder.decode(tokens)
+            with tf32_matmul():  # fp32 GEMMs on TF32 tensor cores (IEEE FFMA otherwise: 3x slower)
+                out = self.decoder.decode(tokens)
             for row, design in enumerate(group):
                 bb = out["bb_pred"][row, 1:-1]
                 design.backbone = torch.cat([bb, infer_oxygen(bb)[:, None]], dim=1).cpu().numpy()
