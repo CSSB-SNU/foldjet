@@ -1227,37 +1227,54 @@ def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001
 
 
 def _connect_infer_kernels(model: torch.nn.Module) -> None:
-    """Connect the remaining engine kernels (pair embed, output heads, AE) for RFD4 inference."""
+    """Connect the engine kernels around the trunk (pair embed, heads, AE) for inference.
+
+    Each connection is optional (a refusal runs upstream's own) but never silent: the
+    result of every one goes on a backend line, a refusal with its reason.
+    """
     if model.__dict__.get("_foldjet_infer_kernels"):
         return
-    try:
+    taken: dict[str, str] = {}
+
+    def attempt(name: str, connect: Callable[[], bool | None]) -> None:
+        try:
+            ok = connect()
+        except Exception as error:  # noqa: BLE001 - optional: upstream stays, the line says so
+            taken[name] = f"upstream ({type(error).__name__}: {str(error)[:60]})"
+        else:
+            taken[name] = "cuda" if ok is None or ok else "upstream"
+
+    def pair_embed() -> bool | None:
         from foldjet_engine.modules import rfd4_embed  # noqa: PLC0415
 
         builder = getattr(getattr(model, "nn", None), "pair_repr_builder", None)
-        if builder is not None:
-            rfd4_embed.connect(builder)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
+        return rfd4_embed.connect(builder) if builder is not None else False
+
+    def heads() -> bool | None:
         from foldjet_engine.modules import rfd4_heads  # noqa: PLC0415
 
         nn_mod = getattr(model, "nn", None)
-        if nn_mod is not None:
-            rfd4_heads.connect_heads(nn_mod)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+        return rfd4_heads.connect_heads(nn_mod) if nn_mod is not None else False
 
-        ae = getattr(model, "autoencoder", None)
-        if ae is not None:
-            if getattr(ae, "encoder", None) is not None:
-                rfd4_ae.connect(ae.encoder)
-            if getattr(ae, "decoder", None) is not None:
-                rfd4_ae.connect(ae.decoder)
-    except Exception:  # noqa: BLE001
-        pass
+    def autoencoder(part: str) -> Callable[[], bool | None]:
+        def connect() -> bool | None:
+            from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+
+            ae = getattr(model, "autoencoder", None)
+            module = getattr(ae, part, None) if ae is not None else None
+            return rfd4_ae.connect(module) if module is not None else False
+
+        return connect
+
+    attempt("pair_embed", pair_embed)
+    attempt("output_heads", heads)
+    attempt("ae_encoder", autoencoder("encoder"))
+    attempt("ae_decoder", autoencoder("decoder"))
     model.__dict__["_foldjet_infer_kernels"] = True
+    from foldjet.design import report  # noqa: PLC0415
+
+    detail = "engine kernels around the trunk; upstream where one is refused"
+    report.say_backends("rfd4", taken, detail=detail)
 
 
 @contextlib.contextmanager
