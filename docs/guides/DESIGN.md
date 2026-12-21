@@ -2937,9 +2937,19 @@ util **98.69 %** (`window.py`, 292.9 s window, min 1 s bin 92.2 %), whole comman
 over all noise levels (the error of predicting the origin is 2950) and 2.1 A^2 for t < 3. The synthetic set is 32 chains the run can memorise: this shows the loss falls, not that
 the recipe reproduces AlphaProtein Novo.
 
+**Real structures** (job 97722): `foldjet design apnovo-train-data` on 11 public PDB mmCIF files (T4 lysozyme and myoglobin entries from the local wwPDB mirror, 20 amino acids,
+first model; the native reader of `features.py`, no biotite / gemmi) wrote 11 `.npz` shards, and `design train --model apnovo --data DIR --steps 400 --set batch=16 --set lr=0.0003`
+ran at 71-79 ms/step: loss 364 (step 50) -> 1.55, coordinate error 64.7 -> 13.2 A^2 (the origin baseline is 123; 0.73 A^2 for t < 3), sequence cross-entropy 3.9 -> 2.84 (recovery 10 %;
+11 structures, 400 steps: it memorises coordinates, the sequence is barely learned yet).
+
+**Starting from the release's weights.** `--weights DIR --accept-terms` loads `generator.bin.zst` through the same `read_checkpoint` + `load_flax_params` the inference path uses
+(its upstream-name mapping is what the parity runs of this page checked against the real weights); the trainer's model is that same `APNovoDenoiser` with the default 32 blocks, and
+`test_every_trainer_parameter_has_an_upstream_name` checks that every trainer parameter has an upstream scope path, none twice. The start itself was **not run**: the terms gate
+(`--accept-terms`, typed by the user on that command line, never implied) was not given to the run that built this, so nothing read the weights.
+
 **Not proven.** That the assumed recipe trains the released model's quality (nothing of the real training run is public: loss weights, motif sampling, crop size, optimiser and data are
-guesses); training on real structures was run only to the extent of the unit tests (the mmCIF -> `.npz` step and `ShardSource` are untested on a real PDB set here); the `--weights`
-start was not run; checkpoints are not exported to upstream's layout; single GPU only; the self-conditioning forward runs the generic torch ops, not the cuda inference backend.
+guesses); training beyond 11 small structures; the `--weights` start (see above); checkpoints are not exported to upstream's layout; single GPU only; the self-conditioning forward
+runs the generic torch ops, not the cuda inference backend.
 
 ## Generate by masked decoding (ESM3-open, `foldjet.design.esm3`)
 

@@ -1,22 +1,34 @@
-# ruff: noqa: E501, D102, D103, C408, PT018, CPY001, T201, PLC0415, FBT001, SLF001, PLR2004, PLR0913, ANN001, ANN202, ANN204, D101, D107, ERA001
-"""Training examples of AlphaProtein Novo: structure shards or a synthetic generator, motif conditioning, the forward noising of both tracks, batching.
+"""Training examples of AlphaProtein Novo.
 
-What is ASSUMED (nothing of it is public: the release is inference code only, see ``docs/guides/DESIGN.md`` "AlphaProtein Novo training"):
+Structure shards or a synthetic generator, motif conditioning, the forward noising
+of both tracks, batching.
 
-* the data are protein chains as atom37 arrays (``prepare`` writes them from mmCIF with the native reader of :mod:`foldjet.design.apnovo.features`), one contiguous
-  crop of at most ``length`` residues per example;
-* the conditioning: with probability ``p_no_motif`` none, else 1..``max_segments`` contiguous motif segments of 1..``max_segment`` residues (at most
-  ``max_motif_fraction`` of the crop) whose atoms (all atoms, or backbone + CB with probability ``1 - p_side_chain``) and residue types are fixed; with probability
-  ``p_unindexed`` the segments are *unindexed*: they are taken out of the indexed rows and handed to the model as motif rows (``rows`` of them, atoms as they are,
-  original residue numbers) -- the model has to place them;
-* the structure is centred on the motif (all atoms when there is none) and rotated by a uniform random rotation -- upstream's ``preprocess_diffusion_input`` /
+What is ASSUMED (nothing of it is public: the release is inference code only, see
+``docs/guides/DESIGN.md`` "Training AlphaProtein Novo"):
+
+* the data are protein chains as atom37 arrays (:func:`prepare` writes them from
+  mmCIF with the native reader of :mod:`foldjet.design.apnovo.features`), one
+  contiguous crop of at most ``length`` residues per example;
+* the conditioning: with probability ``p_no_motif`` none, else
+  1..``max_segments`` contiguous motif segments of 1..``max_segment`` residues (at
+  most ``max_motif_fraction`` of the crop) whose atoms (all atoms, or backbone +
+  CB with probability ``1 - p_side_chain``) and residue types are fixed; with
+  probability ``p_unindexed`` the segments are *unindexed*: they are taken out of
+  the indexed rows and handed to the model as motif rows (``rows`` of them, atoms
+  as they are, original residue numbers) -- the model has to place them;
+* the structure is centred on the motif (all atoms when there is none) and rotated
+  by a uniform random rotation -- upstream's ``preprocess_diffusion_input`` /
   ``apply_so3_data_augmentation``, which is released;
-* the diffusion time is shared by the two tracks, ``t ~ LogNormal(1.7, 2.0)`` clipped to ``[0.01, 100]`` (the sampler's timestep distribution and
-  ``masked_sequence_alpha``'s own parameters, both released); structure: ``x_t = x_0 + t * eps`` on every atom (the sampler also noises the motif atoms to the
-  current level); sequence: every free residue is masked with probability ``1 - alpha(t)`` (``alpha`` is the released unmasking schedule), residues of the
+* the diffusion time is shared by the two tracks, ``t ~ LogNormal(1.7, 2.0)``
+  clipped to ``[0.01, 100]`` (the sampler's timestep distribution and
+  ``masked_sequence_alpha``'s own parameters, both released); structure:
+  ``x_t = x_0 + t * eps`` on every atom (the sampler also noises the motif atoms to
+  the current level); sequence: every free residue is masked with probability
+  ``1 - alpha(t)`` (``alpha`` is the released unmasking schedule), residues of the
   fixed motif keep their type.
 
-Every example and every batch is a pure function of ``(seed, batch index)`` (:mod:`foldjet.utils.seed`).
+Every example and every batch is a pure function of ``(seed, batch index)``
+(:mod:`foldjet.utils.seed`).
 """
 
 from __future__ import annotations
@@ -24,23 +36,36 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 
-from foldjet.design.apnovo.constants import ATOM37_ORDER, RESIDUE_ATOM37_MASK
+from foldjet.design.apnovo.constants import (
+    ATOM37_ORDER,
+    RESIDUE_ATOM37_MASK,
+    THREE_TO_INDEX,
+)
+from foldjet.design.apnovo.features import atom37_of, read_structure
 from foldjet.design.apnovo.sampler import MASK_TOKEN, SamplingConfig, sequence_alpha
 from foldjet.utils import seed as seeding
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 ATOMS = 37
 CA = ATOM37_ORDER["CA"]
+MIN_MOTIF_CROP = 8  # shorter crops carry no motif
 BACKBONE_PLUS_CB = np.zeros(ATOMS, np.float32)
 for _a in ("N", "CA", "C", "O", "CB"):
     BACKBONE_PLUS_CB[ATOM37_ORDER[_a]] = 1
+FIELDS = ("aatype", "pos", "mask", "res_id", "chain")
 
 
 @dataclass(frozen=True)
 class DataConfig:
+    """Crop, motif and noise sampling of the examples."""
+
     length: int = 128  # the training bucket: every example is padded to it
     rows: int = 32  # unindexed motif rows (padded)
     p_no_motif: float = 0.1
@@ -56,9 +81,12 @@ class DataConfig:
     p_self_cond: float = 0.5
 
 
-# ---------------------------------------------------------------------------------------------------------------------- sources
+# ---------------------------------------------------------------------- sources
 def synthetic_chain(rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
-    """A smooth random chain with a type-dependent side-chain layout: coordinates are a function of the (learnable) sequence and the trace."""
+    """Build a smooth random chain, side-chain layout a function of the type.
+
+    Coordinates are a function of the (learnable) sequence and the trace.
+    """
     steps = rng.standard_normal((n, 3))
     smooth = np.cumsum(steps, axis=0) * 0.25
     direction = np.stack(
@@ -75,9 +103,8 @@ def synthetic_chain(rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
     normal /= np.linalg.norm(normal, axis=-1, keepdims=True) + 1e-9
     binormal = np.cross(direction, normal)
     aatype = ((np.arange(n) // 3) * 7 + rng.integers(0, 2, n)) % 20
-    table = (
-        np.random.default_rng(1234).standard_normal((20, ATOMS, 3)) * 1.6
-    )  # the fixed side-chain geometry of a type
+    # the fixed side-chain geometry of a residue type
+    table = np.random.default_rng(1234).standard_normal((20, ATOMS, 3)) * 1.6
     off = table[aatype]
     pos = (
         ca[:, None]
@@ -97,7 +124,10 @@ def synthetic_chain(rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
 
 
 class SyntheticSource:
-    """``count`` synthetic chains of 60..``length`` residues (a fixed set: a run that overfits it shows the loss going down)."""
+    """``count`` synthetic chains of 60..``length`` residues.
+
+    A fixed set: a run that overfits it shows the loss going down.
+    """
 
     def __init__(self, count: int, length: int, seed: int) -> None:
         self.count, self.length, self.seed = count, length, seed
@@ -111,12 +141,15 @@ class SyntheticSource:
 
 
 class ShardSource:
-    """A directory of ``*.npz`` structures written by :func:`prepare` (arrays ``aatype``, ``pos``, ``mask``, ``res_id``, ``chain``)."""
+    """A directory of ``*.npz`` structures written by :func:`prepare`."""
 
     def __init__(self, directory: str | Path) -> None:
         self.files = sorted(Path(directory).glob("*.npz"))
         if not self.files:
-            msg = f"no .npz structures in {directory} (build them with `foldjet design train --model apnovo --prepare CIF...`)"
+            msg = (
+                f"no .npz structures in {directory} (build them with "
+                "`foldjet design apnovo-train-data CIF... --out DIR`)"
+            )
             raise ValueError(msg)
 
     def __len__(self) -> int:
@@ -124,17 +157,23 @@ class ShardSource:
 
     def __getitem__(self, i: int) -> dict[str, np.ndarray]:
         with np.load(self.files[i % len(self.files)]) as z:
-            return {k: z[k] for k in ("aatype", "pos", "mask", "res_id", "chain")}
+            return {k: z[k] for k in FIELDS}
 
 
 def prepare(cifs: list[Path], out: Path, *, min_residues: int = 20) -> int:
-    """Write the protein residues of each mmCIF (atom37, all chains of the first model) as one ``.npz``; returns how many were written."""
-    from foldjet.design.apnovo.features import atom37_of, read_structure
+    """Write each mmCIF's amino-acid residues (atom37, first model) as one ``.npz``.
 
+    Residues that are not one of the 20 amino acids (nucleotides, unknown) or have
+    no CA are left out. Returns how many files were written.
+    """
     out.mkdir(parents=True, exist_ok=True)
     written = 0
     for path in cifs:
-        residues = [r for r in read_structure(path).residues if r.polymer]
+        residues = [
+            r
+            for r in read_structure(path).residues
+            if r.polymer and r.name in THREE_TO_INDEX and "CA" in r.atoms
+        ]
         if len(residues) < min_residues:
             continue
         rows = [atom37_of(r) for r in residues]
@@ -151,27 +190,24 @@ def prepare(cifs: list[Path], out: Path, *, min_residues: int = 20) -> int:
     return written
 
 
-# ---------------------------------------------------------------------------------------------------------------------- example
+# ---------------------------------------------------------------------- example
 def random_rotation(rng: np.random.Generator) -> np.ndarray:
+    """Draw a uniform random proper rotation."""
     q, r = np.linalg.qr(rng.standard_normal((3, 3)))
     q = q * np.sign(np.diag(r))
     return q * np.linalg.det(q)
 
 
 def sample_time(rng: np.random.Generator, cfg: DataConfig) -> float:
-    return float(
-        np.clip(
-            math.exp(cfg.lognormal_mean + cfg.lognormal_std * rng.standard_normal()),
-            cfg.tmin,
-            cfg.tmax,
-        )
-    )
+    """Draw the shared diffusion time: clipped log-normal."""
+    t = math.exp(cfg.lognormal_mean + cfg.lognormal_std * rng.standard_normal())
+    return float(np.clip(t, cfg.tmin, cfg.tmax))
 
 
 def motif_segments(n: int, rng: np.random.Generator, cfg: DataConfig) -> np.ndarray:
-    """Boolean ``[n]``: the residues of the motif (empty with probability ``p_no_motif``)."""
+    """Boolean ``[n]``: the motif residues (empty with probability ``p_no_motif``)."""
     chosen = np.zeros(n, bool)
-    if rng.random() < cfg.p_no_motif or n < 8:
+    if rng.random() < cfg.p_no_motif or n < MIN_MOTIF_CROP:
         return chosen
     budget = max(1, int(cfg.max_motif_fraction * n))
     for _ in range(int(rng.integers(1, cfg.max_segments + 1))):
@@ -183,43 +219,44 @@ def motif_segments(n: int, rng: np.random.Generator, cfg: DataConfig) -> np.ndar
     return chosen
 
 
+def _pad(a: np.ndarray, length: int, dtype: type | None = None) -> np.ndarray:
+    out = np.zeros((length, *a.shape[1:]), dtype or a.dtype)
+    out[: len(a)] = a
+    return out
+
+
 def build_example(
     structure: dict[str, np.ndarray], rng: np.random.Generator, cfg: DataConfig
 ) -> dict[str, np.ndarray]:
-    """One padded example: clean target, conditioning, the noise of both tracks and its level (see the module docstring)."""
+    """One padded example: target, conditioning, noise of both tracks and its level."""
     n_all = len(structure["aatype"])
     n = min(n_all, cfg.length)
     start = int(rng.integers(0, n_all - n + 1))
     sl = slice(start, start + n)
-    aatype, pos, mask = (
-        structure["aatype"][sl],
-        structure["pos"][sl],
-        structure["mask"][sl],
-    )
+    aatype, pos, mask = (structure[k][sl] for k in ("aatype", "pos", "mask"))
     res_id, chain = structure["res_id"][sl], structure["chain"][sl]
 
-    # super-all-atom: a missing atom of a present residue sits on its CA and counts as present
+    # super-all-atom: a missing atom of a present residue sits on its CA and counts
+    # as present
     have_ca = mask[:, CA : CA + 1] > 0
     sa_mask = np.where(have_ca, np.maximum(mask, 1.0), mask).astype(np.float32)
-    sa_pos = (
-        pos * mask[..., None] + pos[:, CA : CA + 1] * (sa_mask - mask)[..., None]
-    ).astype(np.float32)
+    ca_fill = pos[:, CA : CA + 1] * (sa_mask - mask)[..., None]
+    sa_pos = (pos * mask[..., None] + ca_fill).astype(np.float32)
 
     motif = motif_segments(n, rng, cfg)
     unindexed = bool(motif.any()) and rng.random() < cfg.p_unindexed
     side = rng.random(n) < cfg.p_side_chain
-    motif_atoms = (
-        np.where(side[:, None], sa_mask, sa_mask * BACKBONE_PLUS_CB) * motif[:, None]
-    )
-    fixed_atom = np.zeros_like(sa_mask) if unindexed else motif_atoms.astype(np.float32)
+    keep = np.where(side[:, None], sa_mask, sa_mask * BACKBONE_PLUS_CB)
+    motif_atoms = (keep * motif[:, None]).astype(np.float32)
+    fixed_atom = np.zeros_like(sa_mask) if unindexed else motif_atoms
     fixed_seq = np.zeros(n, np.float32) if unindexed else motif.astype(np.float32)
 
     # centre on the motif (all atoms without one), rotate
-    centring = motif_atoms if motif.any() else sa_mask
-    w = centring[..., None]
-    centre = (sa_pos * w).sum((0, 1)) / (1e-6 + (np.ones_like(sa_pos) * w).sum((0, 1)))
-    rot = random_rotation(rng)
-    x0 = ((sa_pos - centre) @ rot * sa_mask[..., None]).astype(np.float32)
+    centring = (motif_atoms if motif.any() else sa_mask)[..., None]
+    centre = (sa_pos * centring).sum((0, 1)) / (1e-6 + centring.sum())
+    x0 = ((sa_pos - centre) @ random_rotation(rng) * sa_mask[..., None]).astype(
+        np.float32
+    )
 
     rows = cfg.rows
     upos = np.zeros((rows, ATOMS, 3), np.float32)
@@ -230,38 +267,32 @@ def build_example(
     uchain = np.zeros(rows, np.int64)
     if unindexed:
         idx = np.nonzero(motif)[0][:rows]
-        upos[: len(idx)] = x0[idx] * motif_atoms[idx][..., None]
-        umask[: len(idx)] = motif_atoms[idx]
-        uaa[: len(idx)], uvalid[: len(idx)] = aatype[idx], 1
-        ures[: len(idx)], uchain[: len(idx)] = res_id[idx], chain[idx]
+        k = len(idx)
+        upos[:k] = x0[idx] * motif_atoms[idx][..., None]
+        umask[:k] = motif_atoms[idx]
+        uaa[:k], uvalid[:k] = aatype[idx], 1
+        ures[:k], uchain[:k] = res_id[idx], chain[idx]
 
     length = cfg.length
-
-    def pad(a: np.ndarray, dtype=None) -> np.ndarray:
-        out = np.zeros((length, *a.shape[1:]), dtype or a.dtype)
-        out[:n] = a
-        return out
-
-    seq_mask = pad(np.ones(n, np.float32))
-    atom_mask = pad(sa_mask)
-    fixed_atom_p, fixed_seq_p = pad(fixed_atom), pad(fixed_seq)
-    x0_p = pad(x0)
+    seq_mask = _pad(np.ones(n, np.float32), length)
+    fixed_atom_p, fixed_seq_p = _pad(fixed_atom, length), _pad(fixed_seq, length)
+    x0_p = _pad(x0, length)
 
     t = sample_time(rng, cfg)
     alpha = float(sequence_alpha(torch.tensor(t), SamplingConfig()))
     masked = (rng.random(length) < 1.0 - alpha) & (seq_mask > 0) & (fixed_seq_p == 0)
-    aa_p = pad(aatype)
+    aa_p = _pad(aatype, length)
     aa_in = np.where(masked, MASK_TOKEN, aa_p) * (seq_mask > 0)
     eps = rng.standard_normal((length, ATOMS, 3)).astype(np.float32)
 
     return {
         "x0": x0_p,
-        "atom_mask": atom_mask,
+        "atom_mask": _pad(sa_mask, length),
         "aatype0": aa_p,
         "aatype_in": aa_in.astype(np.int64),
         "masked": masked.astype(np.float32),
-        "residue_index": pad(res_id),
-        "chain_index": pad(chain),
+        "residue_index": _pad(res_id, length),
+        "chain_index": _pad(chain, length),
         "sequence_mask": seq_mask,
         "fixed_atom_mask": fixed_atom_p,
         "fixed_seq_mask": fixed_seq_p,
@@ -279,7 +310,10 @@ def build_example(
 
 
 class Batches(torch.utils.data.IterableDataset):
-    """Infinite stream of batches ``{name: [B, ...]}``; batch ``k`` is a function of ``(seed, k)``, whichever worker builds it."""
+    """Infinite stream of batches ``{name: [B, ...]}``.
+
+    Batch ``k`` is a function of ``(seed, k)``, whichever worker builds it.
+    """
 
     def __init__(
         self,
@@ -289,15 +323,11 @@ class Batches(torch.utils.data.IterableDataset):
         seed: int,
         start: int = 0,
     ) -> None:
-        self.source, self.cfg, self.batch, self.seed, self.start = (
-            source,
-            cfg,
-            batch,
-            seed,
-            start,
-        )
+        self.source, self.cfg, self.batch = source, cfg, batch
+        self.seed, self.start = seed, start
 
     def make(self, k: int) -> dict[str, torch.Tensor]:
+        """Batch number ``k``."""
         rng = seeding.numpy_rng(self.seed, "apnovo-batch", k)
         picks = rng.integers(0, len(self.source), self.batch)
         examples = [build_example(self.source[int(i)], rng, self.cfg) for i in picks]
@@ -308,15 +338,10 @@ class Batches(torch.utils.data.IterableDataset):
         out["self_cond"] = torch.tensor(float(rng.random() < self.cfg.p_self_cond))
         return out
 
-    def __iter__(self):  # noqa: ANN204
+    def __iter__(self) -> Iterator[dict[str, torch.Tensor]]:
         info = torch.utils.data.get_worker_info()
         first, stride = (0, 1) if info is None else (info.id, info.num_workers)
         k = self.start + first
         while True:
             yield self.make(k)
             k += stride
-
-
-def placeholder(cfg: DataConfig, batch: int) -> dict[str, torch.Tensor]:
-    """One valid batch (shapes and dtypes of the stream) for graph capture."""
-    return Batches(SyntheticSource(4, cfg.length, 0), cfg, batch, 0).make(0)
