@@ -9,6 +9,7 @@
 > branch `w-mpnnu` on `int-newmodels` with engine `e-mpnnu`; those two families do not run on the H100 (see the section at the
 > end of this file).
 > Rows dated later than 2026-12-18: BoltzGen Infer (2026-12-21, `w-bgi14`), AlphaProtein Novo cuda backend and training (2026-12-21, `w-apt` / `e-apt`, logs `$HOME/apt-logs/`), ESM3 engine trunk ops (2026-12-21, engine branches `e-apk` / `e-esmc`, logs in `$HOME/apk-logs/` and `$HOME/esmc-logs/`); a cell that was not measured says so.
+> The length sweep (L = 256 / 384 / 512) of AlphaProtein Novo, BindCraft2, ESM3-open and ESM-IF1 inference was measured on 2026-12-21 (branch `w-meas2`, section "Length sweep" below).
 
 ## Unified table (inference and training)
 
@@ -103,6 +104,55 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | BindCraft2: is the padded run's coordinate move the padding's? | `$HOME/fj-int-bench/bc2_flip_96316.log` (`$HOME/fj-bc2-flip.py`) | |
 
 Tools: `tools/design_measure/` (`common.sh`, `util.py`, `summ.py`, `cifcheck.py`); job scripts `*.sbatch` next to the logs.
+
+## Length sweep L = 256 / 384 / 512 of the new design models (2026-12-21, H100 node02, branch `w-meas2`; logs `$HOME/meas2/logs/`)
+
+One H100 per job; FoldJet tree `design` 781eea9 (jobs before the 781eea9 merge ran `ade2775`: the `src/` is identical, only docs and `stepu.py` differ), engine `fb88ffb98`. Steady = `window.py` `wsteady`
+(first to last run of >= 5 consecutive >= 90 % 100 ms samples of `nvidia-smi`, nothing cut inside), whole = process start to end (`util.py`), both of the **FoldJet arm**; medians of the kept
+repeats (cold and 2nd dropped), spread = min-max. Backend lines are in the logs: no Triton in any engine run (AP-novo `cuda`, ESM-IF1 decoding step `cuda`, ESM3 `trunk=cuda x 345, encoder=cuda x 8,
+decoder=cuda x 214 ... Triton: none`, BindCraft2 `TriangleMultiplicationAF2/TriangleAttentionAF2/TransitionAF2/IPA = cuda`, `OuterProductMean = pytorch`, the MSA attentions = `upstream`). Scripts: `tools/design_measure/meas2/`.
+
+| Model | Mode | L | Speedup | Upstream | FoldJet | Steady | Whole | Tool / log |
+|---|---|---:|---:|---|---|---:|---:|---|
+| **AlphaProtein Novo** | Infer, B = 1, K = 8, 1000 steps | 256 | **1.20x** | 3.807 s (3.804-3.809), n=6 (JAX jit scan, bf16, as released) | 3.18 s (3.176-3.188), n=14 | **99.99 %** (28.8 s) | 82.8-86.9 % | `m2_apn_97933.log` |
+| | | 384 | **1.15x** | 4.690 s (4.687-4.692), n=6 | 4.07 s (4.069-4.287), n=14 | **99.98-99.99 %** (37.0-37.7 s) | 89.4-90.1 % | same |
+| | | 512 | **1.03x** | 5.560 s (5.553-5.564), n=6 | 5.42 s (5.418-5.451), n=14 | **99.99-100.0 %** (48.8-49.1 s) | 92.1-92.5 % | same |
+| **BindCraft2** | Infer (binder design, trajectory only, 5 AF2-multimer sets, `--length-bucket 0`), L = hPDL1 (115) + binder | 256 (binder 141, N=2) | **2.04x** | 254.8 s (252.7-254.8), n=3 of 5 runs (upstream `bindcraft design --core benchmark`) | 125.1 s (123.6-125.7), n=5 of 7 | **99.72 %** (100 s) | 82.4 % (80.8-82.7) | `m2_bc2_{new,up}_L256_9792{7,8}.log` |
+| | | 384 (binder 269, N=1) | **2.19x** | 270.4 s (269.5-271.2), n=2 of 4 | 123.4 s (123.2-127.8), n=5 of 7 | **99.93 %** (99 s) | 82.4 % (79.3-83.1) | `..._L384_9792{9,30}.log` |
+| | | 512 (binder 397, N=1) | **2.19x** | 407.5 s (406.4-408.6), n=2 of 3 | 186.5 s (185.0-189.2), n=4 of 6 | **96.84 %** (171 s) (94.9-97.0) **< 98 %** | 89.4 % (88.0-90.0) | `..._L512_9793{1,2}.log` |
+| **ESM3-open** | Infer, sequence from structure, N=32, 20 steps, batch 16, bf16 as shipped (`esm` package `batch_generate`) | 256 | **4.53x** (in-process) | 7.07 s (6.87-7.41), n=5 | 1.56 s (1.56-1.66), n=5 | **98.71 %** (1.4 s) | 13.8 % (12.9-14.7) | `m2_esm3_L256_97971.log` |
+| | | 384 | **4.00x** | 9.31 s (8.93-9.57), n=5 | 2.33 s (2.32-2.34), n=5 | **99.00 %** (2.2 s) | 19.7 % (18.8-20.0) | `..._L384_97972.log` |
+| | | 512 | **3.54x** | 11.00 s (10.93-11.32), n=5 | 3.11 s (3.11-3.12), n=5 | **99.27 %** (3.0 s) | 23.7 % (20.6-25.1) | `..._L512_97973.log` |
+| **ESM3-open** | same, **N=256** (realistic run length; FoldJet only) | 256 / 384 / 512 | not run upstream | 11.65 / 17.65 / 23.65 s in-process | wall 22.8 / 28.9 / 34.6 s | **99.69 / 99.73 / 99.84 %** (11.2 / 17.4 / 23.4 s) | **51.3 / 62.9 / 68.8 %** (n=2 kept of 4) | same logs (`FJ256`) |
+| **ESM-IF1** | Infer, fp32, per call, calls pipelined, N = 4 / 64 / 256 sequences per call | 256 | **13.6x / 139x / 368x** | 3.448 s per N=4 call = 0.862 s per sequence (one sequence per call; N=64 / 256 taken linear), n=5 | 0.253 / 0.398 / 0.599 s per call, n=10 | **100.0 / 100.0 / 100.0 %** (3.2 / 5.2 / 7.8 s) | 46.7 / 61.6 / 70.6 % | `m2_if1_L256_97959.log` |
+| | | 384 | **12.5x / 130x / 338x** | 5.295 s per N=4 call = 1.324 s per sequence | 0.422 / 0.654 / 1.003 s per call | **100.0 / 99.95 / 100.0 %** (5.4 / 8.4 / 13.0 s) | 63.5 / 73.8 / 80.6 % | `..._L384_97960.log` |
+| | | 512 | **11.2x / 122x / 303x** | 7.000 s per N=4 call = 1.750 s per sequence | 0.626 / 0.920 / 1.480 s per call | **99.80 / 99.98 / 99.97 %** (8.2 / 11.8 / 19.1 s) | 69.8 / 75.4 / 83.9 % | `..._L512_97961.log` |
+| | bf16 | 256 | **17.5x / 262x / 847x** | same | 0.197 / 0.211 / 0.260 s per call, n=10 / 18 / 18 | **100.0 / 100.0 / 99.89 %** (2.4 / 4.4 / 5.4 s) | 44.8 / 58.5 / 64.2 % | same |
+| | | 384 | **16.7x / 245x / 795x** | same | 0.317 / 0.346 / 0.426 s per call | **100.0 / 100.0 / 99.93 %** (4.2 / 7.2 / 9.0 s) | 56.6 / 67.9 / 73.3 % | same |
+| | | 512 | **15.3x / 226x / 670x** | same | 0.458 / 0.495 / 0.668 s per call | **100.0 / 100.0 / 100.0 %** (5.8 / 10.2 / 14.0 s) | 61.0 / 74.1 / 79.1 % | same |
+
+Inputs and method. **AP-novo**: the shapes of the existing AP-novo rows (padded length L, K = 8 motif rows, 10 fixed residues, 3 ligand-style rows, coordinates random), speed does not depend on the values; both arms
+load the same REAL parameters (`~/apn-private/refdata_real/params.npz`, converted from the released weights, never copied or committed). Upstream = `tools/design_measure/apnovo_reference/time_upstream.py` in the JAX
+env: `jit(sample_trajectory)`, first call (jit + run) 75.2 / 75.2 / 93.6 s dropped, 7 timed calls, the 1st of them also dropped. FoldJet = `cuda` backend of `apnovo_step`, CUDA graph, two processes of 8 calls each, the
+cold and the 1st warm call of each dropped. Different processes (JAX and torch cannot share one), same job, same card. The FoldJet level moves between jobs by up to 7 % at one length (L = 256: 3.18 s here and 3.41 s
+in the later job `m2_apn2_98003`; L = 384: 4.07 s and 4.29 s, both seen inside one process; L = 512: 5.42 s and 5.61 s), so read **1.03-1.20x** as the honest range at L = 512 down to 256 and the table's medians as that job's.
+**At L = 512 the shipped `cuda` backend is slower than the opt-in Inductor path of the same tree**: `--compile` (pytorch backend + `torch.compile`, Triton, experiment only) 4.35 and 4.62 s in its two processes (build 3.3 s, first call 20 s)
+vs `cuda` 5.61 s in the same job (`m2_apn3_98027.log`), vs the uncompiled pytorch backend 9.8-10.7 s (`m2_apn2_98003.log`); against upstream that would be 1.20-1.28x. The earlier row's 4.613 s at L = 512 is that compile path.
+The cuda backend's step is not yet at its best above L = 256 (open, not touched here).
+**BindCraft2**: upstream = the `bindcraft design` JAX run of `~/ext/bc2` (`settings` = `up_settings.json`: trajectory only, thresholds 0, `binder_lengths [B, B]`, `max_trajectories` N), FoldJet = `foldjet design hallucinate bindcraft2`
+with the same 5 AF2-multimer parameter sets, `--length-bucket 0` (141, 269 and 397 residues + the 115 of hPDL1 are exactly 256 / 384 / 512 tokens), N designs. Walls are of the **whole command incl. upstream's JAX jit
+and FoldJet's graph capture**; the arms ran as two simultaneous jobs on node02 (JAX and torch envs, one card each), not alternating in one process. N = 2 at L = 256, N = 1 at 384 / 512 (time limit), so the walls
+are not comparable across L; the speedup is per row. n is small for upstream (252-480 s per run, 25 min limit; the budget guard stopped the loop): 5 / 4 / 3 runs, 3 / 2 / 2 kept. The FoldJet L = 512 job was
+preempted by the scheduler after run 6 (rc 0 for the six that ended). Upstream's own util (window metric): steady 84.3 / 89.2 / 92.9 %, whole 75.5 / 78.7 / 85.6 %.
+**The L = 512 FoldJet steady util, 96.8 %, is below the 98 % target**: 3 % of the samples inside the window are < 50 % and one 1-s bin is idle; not investigated.
+**ESM3**: FoldJet `foldjet design generate esm3 --structure ... --generate sequence --num N --batch-size 16 --accept-terms`; upstream = the `esm` package's `ESM3_sm_open_v0` in bf16, `batch_generate` 16 (`bench_up2.py`, one process per
+repeat, 7 repeats, cold + 2nd dropped); the same input for both: **chain A of 1AO6 (human serum albumin, 578 residues with a complete backbone) cropped to its first 256 / 384 / 512 residues**
+(`$HOME/meas2/pdb/hsa_L*.pdb`, RCSB download). In-process = the generate call (FoldJet's includes its graph capture); the command wall is dominated by the ~6 s weight load and imports (upstream 14.3 / 16.9 / 18.2 s vs FoldJet
+11.8 / 12.3 / 13.7 s, 1.21x / 1.37x / 1.33x), so whole util is low at N = 32; at **N = 256** the whole-command util is 51-69 % (weights and graph capture are 12-15 s of 23-35 s). Upstream's window util: no 5-sample
+busy run at 256 / 384, 71.7 % at 512. Only the N = 32 batch-16 pair was run (not batch 1, not N = 256 upstream).
+**ESM-IF1**: `esmif1_b2.py` = `esmif1_bench.py` with a backend line (fair-esm `GVPTransformerModel.sample`, `esm` + biotite from `~/ext/esmif1-upstream` and `~/ext/esmif1-pkgs`, fp32 incremental decoding, one sequence per call) vs
+`Sampler.sample_stream` (calls pipelined, one CUDA graph per 64-slot cache block), same checkpoint, T = 1, same 1AO6 chain A crops (first 256 / 384 / 512 residues). Upstream measured at N = 4 (7 repeats, 5 kept) and taken as
+linear in N, which it is. Util is one process per cell (n = 1, `window.py`), not repeated; the `N = 256` fp32 median hides a bimodal call time (pipelined results arrive in pairs: min 0.145 / 0.172 / 0.199 s).
 
 ## ESM3-open Infer (2026-12-20, H100 node02, branch `w-esm3`; logs `$HOME/esm3-work/logs/esm3_bench_{95783,95812,95836,95837}.log`, per-run logs `$HOME/esm3-work/bench_*`)
 
