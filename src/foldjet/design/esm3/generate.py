@@ -30,7 +30,7 @@ import numpy as np
 import torch
 
 from foldjet.design.esm3 import constants as C
-from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk
+from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk, tf32_matmul
 from foldjet.design.generation.sequence_base import round_up, sample_streams
 
 if TYPE_CHECKING:
@@ -273,8 +273,12 @@ class Esm3:
         return report
 
     @classmethod
-    def from_directory(cls, directory: str | Path, device: str = "cuda", *, graph: bool = True, structure: bool = True) -> Esm3:
-        """Read the released checkpoints below ``directory`` (the layout ``data/weights/*.pth`` of the Hugging Face repo)."""
+    def from_directory(cls, directory: str | Path, device: str = "cuda", *, graph: bool = True, structure: bool = True, defer_decoder: bool = False) -> Esm3:
+        """Read the released checkpoints below ``directory`` (the layout ``data/weights/*.pth`` of the Hugging Face repo).
+
+        ``defer_decoder``: the structure decoder (only needed after the tracks are decoded) is not loaded here; read it with
+        :meth:`preload_decoder` from a thread beside the generating card (:meth:`adopt_decoder`), or it is loaded on first use.
+        """
         from foldjet.design.esm3 import vqvae  # noqa: PLC0415
 
         root = Path(directory)
@@ -282,10 +286,42 @@ class Esm3:
         encoder = decoder = None
         if structure:
             encoder = vqvae.load_encoder(str(root / C.WEIGHT_FILES["encoder"]), device)
-            decoder = vqvae.load_decoder(str(root / C.WEIGHT_FILES["decoder"]), device)
+            if not defer_decoder:
+                decoder = vqvae.load_decoder(str(root / C.WEIGHT_FILES["decoder"]), device)
         model = cls(trunk, encoder, decoder, graph=graph)
         model.root = root
+        model._decoder_deferred = structure and defer_decoder
         return model
+
+    _decoder_deferred = False
+
+    def _install_decoder(self, net) -> None:  # noqa: ANN001
+        from foldjet.modules.engine.backends import BackendPlan  # noqa: PLC0415
+        from foldjet.modules.engine.policy import apply_plan  # noqa: PLC0415
+
+        plan = BackendPlan.make()
+        self.backends["decoder"] = {**apply_plan(net, plan, self.device), **{f"{k} (esm3 op)": v for k, v in connect_trunk_ops(net, plan, self.device).items()}}
+        self.decoder = net
+
+    def preload_decoder(self):  # noqa: ANN201
+        """Read the structure decoder's checkpoint (CPU) and build it on the card from a thread beside the generating card.
+
+        Like :meth:`preload_function`: the file is read at once, the copy to the card waits for the first capture and runs on a side stream.
+        """
+        from foldjet.design.esm3 import vqvae  # noqa: PLC0415
+
+        path = str(self.root / C.WEIGHT_FILES["decoder"])
+        state = {k: v.clone() for k, v in vqvae.read_state(path).items()}  # the file is read now (host only), not inside the card's copy
+        self.graph_ready.wait(timeout=120)
+        stream = torch.cuda.Stream(self.device)
+        with self.capture_lock, torch.cuda.stream(stream):
+            net = vqvae.load_decoder(path, self.device, state)
+        stream.synchronize()
+        return net
+
+    def adopt_decoder(self, net) -> None:  # noqa: ANN001
+        self._install_decoder(net)
+        self._decoder_deferred = False
 
     root: Path | None = None
     _function_data = None
@@ -371,6 +407,10 @@ class Esm3:
         """Fill ``backbone`` (``[L, 4, 3]`` N CA C O), ``plddt`` (0..1) and ``ptm`` of designs whose structure track is fully decoded."""
         from foldjet.design.esm3.frames import infer_oxygen  # noqa: PLC0415
 
+        if self.decoder is None and self._decoder_deferred:
+            from foldjet.design.esm3 import vqvae  # noqa: PLC0415
+
+            self.adopt_decoder(vqvae.load_decoder(str(self.root / C.WEIGHT_FILES["decoder"]), self.device))
         if self.decoder is None:
             message = "this model was loaded without the structure tokenizer"
             raise RuntimeError(message)
@@ -381,7 +421,8 @@ class Esm3:
             by_length.setdefault(design.length, []).append(design)
         for group in by_length.values():
             tokens = torch.as_tensor(np.stack([d.structure for d in group]), device=self.device)
-            out = self.decoder.decode(tokens)
+            with tf32_matmul():
+                out = self.decoder.decode(tokens)
             for row, design in enumerate(group):
                 bb = out["bb_pred"][row, 1:-1]
                 design.backbone = torch.cat([bb, infer_oxygen(bb)[:, None]], dim=1).cpu().numpy()

@@ -235,3 +235,36 @@ def test_unresolved_atoms_stay_as_nan_rows(tmp_path):
     coords, letters = esm_io.read_backbone(path, "A")
     assert letters == "AGS" and coords.shape == (3, 3, 3)  # the residue without CA is kept, the HETATM one is not
     assert np.isnan(coords[1, 1]).all() and np.isfinite(coords[1, 0]).all()
+
+
+# ---------------------------------------------------------------------------------------------- loading and the TF32 block
+def test_decoder_checkpoint_is_mapped_and_widened_as_stored(tmp_path):
+    """A checkpoint stored in bf16 loads memory-mapped into a network built on the target device, widened to fp32 (the VQ-VAE networks are fp32)."""
+    from foldjet.design.esm3 import vqvae
+
+    torch.manual_seed(0)
+
+    def make():
+        return torch.nn.Sequential(torch.nn.Linear(8, 16), torch.nn.LayerNorm(16))
+
+    source = make()
+    path = tmp_path / "net.pth"
+    torch.save({k: v.to(torch.bfloat16) for k, v in source.state_dict().items()}, path)
+    state = vqvae.read_state(str(path))
+    net = vqvae._load(make, str(path), "cpu", state)
+    for name, value in net.state_dict().items():
+        assert value.dtype == torch.float32
+        assert torch.equal(value, source.state_dict()[name].to(torch.bfloat16).float())
+    assert not any(p.requires_grad for p in net.parameters())
+
+
+def test_tf32_block_restores_the_flag_for_nested_and_concurrent_users():
+    from foldjet.design.esm3.model import tf32_matmul
+
+    before = torch.backends.cuda.matmul.allow_tf32
+    with tf32_matmul():
+        assert torch.backends.cuda.matmul.allow_tf32
+        with tf32_matmul():
+            assert torch.backends.cuda.matmul.allow_tf32
+        assert torch.backends.cuda.matmul.allow_tf32  # the outer user still holds it
+    assert torch.backends.cuda.matmul.allow_tf32 == before

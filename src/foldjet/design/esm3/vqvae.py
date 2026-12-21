@@ -219,15 +219,26 @@ class StructureDecoder(nn.Module):
         return rotary_tables(length, head_dim, device)
 
 
-def _load(model: nn.Module, path: str, device: torch.device | str) -> nn.Module:
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    model.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in state.items()}, strict=True)
-    return model.to(device).eval().requires_grad_(False)
+def read_state(path: str) -> dict[str, torch.Tensor]:
+    """The checkpoint on the host, memory-mapped (no second host copy; safe to call from a thread while the card is busy)."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+    except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
+        return torch.load(path, map_location="cpu", weights_only=True)
 
 
-def load_encoder(path: str, device: torch.device | str) -> StructureEncoder:
-    return _load(StructureEncoder(**C.ENCODER_CONFIG), path, device)  # type: ignore[return-value]
+def _load(make, path: str, device: torch.device | str, state: dict | None = None) -> nn.Module:  # noqa: ANN001
+    """The network built on ``device`` (no host initialisation), the checkpoint copied as stored and widened to fp32 on the card."""
+    state = read_state(path) if state is None else state
+    with torch.device(device):
+        model = make()
+    model.load_state_dict({k: v.to(device).float() if v.is_floating_point() else v.to(device) for k, v in state.items()}, strict=True)
+    return model.eval().requires_grad_(False)
 
 
-def load_decoder(path: str, device: torch.device | str) -> StructureDecoder:
-    return _load(StructureDecoder(**C.DECODER_CONFIG), path, device)  # type: ignore[return-value]
+def load_encoder(path: str, device: torch.device | str, state: dict | None = None) -> StructureEncoder:
+    return _load(lambda: StructureEncoder(**C.ENCODER_CONFIG), path, device, state)  # type: ignore[return-value]
+
+
+def load_decoder(path: str, device: torch.device | str, state: dict | None = None) -> StructureDecoder:
+    return _load(lambda: StructureDecoder(**C.DECODER_CONFIG), path, device, state)  # type: ignore[return-value]
