@@ -256,7 +256,9 @@ _AA1_TO_AA3 = {
 
 
 def write_design_cif(design: GeneratedDesign, path: Path) -> Path:
-    """Write a minimal valid mmCIF file directly (zero biotite/atomworks/gemmi)."""
+    """Write the design's C-alpha trace as mmCIF through FoldJet's own writer (:func:`foldjet.structure.write_cif`)."""
+    from foldjet.structure import build_atom_table, write_cif  # noqa: PLC0415
+
     path.parent.mkdir(parents=True, exist_ok=True)
     coords = design.coords_ca
     n_res = coords.shape[0]
@@ -272,49 +274,16 @@ def write_design_cif(design: GeneratedDesign, path: Path) -> Path:
         if design.plddt is not None and len(design.plddt) == n_res
         else np.full(n_res, 100.0, dtype=np.float32)
     )
-
-    lines = [
-        f"data_{design.design_id}",
-        "#",
-        "loop_",
-        "_atom_site.group_PDB",
-        "_atom_site.id",
-        "_atom_site.type_symbol",
-        "_atom_site.label_atom_id",
-        "_atom_site.label_alt_id",
-        "_atom_site.label_comp_id",
-        "_atom_site.label_asym_id",
-        "_atom_site.label_entity_id",
-        "_atom_site.label_seq_id",
-        "_atom_site.pdbx_PDB_ins_code",
-        "_atom_site.Cartn_x",
-        "_atom_site.Cartn_y",
-        "_atom_site.Cartn_z",
-        "_atom_site.occupancy",
-        "_atom_site.B_iso_or_equiv",
-        "_atom_site.auth_seq_id",
-        "_atom_site.auth_asym_id",
-        "_atom_site.pdbx_PDB_model_num",
-    ]
-    atom_id = 1
-    chain_to_ent: dict[str, int] = {}
-    for i in range(n_res):
-        ch = chains[i]
-        if ch not in chain_to_ent:
-            chain_to_ent[ch] = len(chain_to_ent) + 1
-        ent = chain_to_ent[ch]
-        comp = _AA1_TO_AA3.get(seq[i], "GLY")
-        rid = int(res_ids[i])
-        bf = float(bfactors[i])
-        x, y, z = float(coords[i, 0]), float(coords[i, 1]), float(coords[i, 2])
-        lines.append(
-            f"ATOM {atom_id} C CA . {comp} {ch} {ent} {rid} ? "
-            f"{x:.3f} {y:.3f} {z:.3f} 1.00 {bf:.2f} {rid} {ch} 1"
-        )
-        atom_id += 1
-    lines.append("#")
-    path.write_text("\n".join(lines) + "\n")
-    return path
+    table = build_atom_table(
+        coord=np.asarray(coords, np.float32).reshape(-1, 3),
+        chain_id=np.asarray(chains),
+        res_id=np.asarray(res_ids, np.int32),
+        res_name=np.array([_AA1_TO_AA3.get(letter, "GLY") for letter in seq]),
+        atom_name="CA",
+        element="C",
+        b_factor=np.asarray(bfactors, np.float64),
+    )
+    return write_cif(path, table, block=str(design.design_id))
 
 
 def run_native_generation(
