@@ -19,11 +19,11 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 from safetensors.torch import load_file
 
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
 from foldjet.models.execution import capture_graph
-from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 
 __all__ = ["NativeRFD4Backend"]
 
