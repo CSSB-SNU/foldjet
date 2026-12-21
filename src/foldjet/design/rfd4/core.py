@@ -1582,6 +1582,8 @@ def deferred_lora() -> Iterator[None]:
 
     def attribute(name: str) -> Any:
         """PEP 562: a name the stub does not carry comes from the real module."""
+        if name.startswith("__"):  # import-system and library probes of every module in sys.modules (``__file__``, ``__path__``...) must not load PEFT
+            raise AttributeError(name)
         return getattr(real(), name)
 
     stub.__doc__ = deferred_lora.__doc__

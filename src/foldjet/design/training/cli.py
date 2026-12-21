@@ -236,6 +236,12 @@ def rfd4(request: Request) -> int:
         ),
         *([init] if init is not None else []),
     )
+    # PEFT (-> Transformer Engine, ~8 s of imports) is only imported if a run adapts the denoiser (LoRA configured), as in generation;
+    # in place before the first import of rfproteina below
+    from foldjet.design.rfd4 import core as rfd4_core
+
+    lora_deferred = rfd4_core.deferred_lora()
+    lora_deferred.__enter__()
     from foldjet.design.rfd4 import ae_train as rfd4_ae_train
     from foldjet.design.rfd4 import train as rfd4_train
     from foldjet.design.training import loop
@@ -280,6 +286,7 @@ def rfd4(request: Request) -> int:
             engine=request.engine == "auto",
             graph=request.graph,
         )
+    lora_deferred.__exit__(None, None, None)
     for runner in runners:
         click.echo(
             f"training step graphs: {runner.captures} captured, "

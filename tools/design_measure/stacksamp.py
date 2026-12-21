@@ -9,6 +9,8 @@ def sample():
         if fr:
             st = traceback.extract_stack(fr)
             keep = [f"{f.filename.split('site-packages/')[-1].split('src/')[-1]}:{f.lineno}:{f.name}" for f in st if "/foldjet" in f.filename or "site-packages" in f.filename or "upstream" in f.filename]
+            if any("transformer_engine" in f.filename for f in st) and not globals().get("_TE"):
+                globals()["_TE"] = 1; print("TESTACK " + " < ".join(f"{f.filename[-60:]}:{f.lineno}" for f in reversed(st) if any(k in f.filename for k in ("foldjet","rfproteina","lightning","peft/__init","transformers/"))and "transformer_engine" not in f.filename)[:1500], flush=True)
             recs.append((time.time() - T0, keep[-3:] if keep else [st[-1].name]))
         time.sleep(0.1)
 threading.Thread(target=sample, daemon=True).start()
