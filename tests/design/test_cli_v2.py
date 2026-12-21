@@ -65,14 +65,6 @@ def test_boltzgen_arguments_are_left_alone():
     assert out["arguments"] == given
 
 
-def test_hallucinate_without_its_hook_says_whose_it_is():
-    result = CliRunner().invoke(
-        cli_v2.hallucinate,
-        ["ef2inv", "--target", __file__, "--binder-length", "60", "--out", "o"],
-    )
-    assert result.exit_code != 0
-    assert "skeleton" in result.output
-
 
 def test_the_sequence_commands_accept_a_leading_model_word():
     for word in ("proteinmpnn", "ligandmpnn"):
@@ -98,3 +90,13 @@ def test_the_hidden_sample_and_score_verbs_still_dispatch_esmif1(tmp_path):
     )
     assert sampled.exit_code != 0
     assert "takes no --sequence" in sampled.output
+
+
+def test_hallucinate_goes_through_the_shared_runner(tmp_path):
+    """v2 and the old CLI share one path: a model's missing option is the runner's own usage error."""
+    result = CliRunner().invoke(
+        cli_v2.hallucinate,
+        ["ef2inv", "--target", __file__, "--binder-length", "60", "--out", str(tmp_path / "o")],
+    )
+    assert result.exit_code == 2
+    assert "--weights" in result.output
