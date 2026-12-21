@@ -61,7 +61,8 @@ def main() -> None:
     p.add_argument("--no-graph", action="store_true")
     p.add_argument("--no-tf32", action="store_true")
     p.add_argument("--no-bf16", action="store_true")
-    p.add_argument("--compile", action="store_true")
+    p.add_argument("--compile", action="store_true", help="the old path: pytorch backend + torch.compile (Inductor-Triton)")
+    p.add_argument("--backend", default="cuda", choices=("cuda", "pytorch", "generic"), help="prepared denoiser backend; generic: the unprepared network")
     args = p.parse_args()
     dev = torch.device("cuda")
     t0 = time.time()
@@ -73,7 +74,9 @@ def main() -> None:
     for prm in model.parameters():
         prm.requires_grad_(False)
     if args.compile:
-        model.prepare()
+        model.prepare(compile=True, backend="pytorch")
+    elif args.backend != "generic":
+        model.prepare(backend=args.backend)
     static, init = synthetic(args.batch, args.length, args.keys, args.length - 20, dev)
     torch.cuda.synchronize()
     build = time.time() - t0
