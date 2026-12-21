@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from foldjet.design.generation.sequence_base import announce_backend
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -82,7 +83,8 @@ def load_model(
     if "model_state_dict" not in released or "num_edges" not in released:
         message = f"{checkpoint}: not a released ProteinMPNN / LigandMPNN checkpoint"
         raise ValueError(message)
-    if "atom_context_num" in released:
+    name = "ligandmpnn" if "atom_context_num" in released else "proteinmpnn"
+    if name == "ligandmpnn":
         model = LigandMPNN(ligand_config_from_checkpoint(released), backend=backend)
         load_ligand_state_dict(model, released["model_state_dict"])
     else:
@@ -91,6 +93,12 @@ def load_model(
         )
         model = ProteinMPNN(config, backend=backend)
         load_dauparas_state_dict(model, released["model_state_dict"])
+    announce_backend(
+        name,
+        {type(model).__name__: backend},
+        detail="engine MPNN kernels",
+        triton_detail="the family's own engine kernels (RTX 5090 / A5000; Triton by design)",
+    )
     return model.to(device).eval()
 
 

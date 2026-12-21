@@ -139,7 +139,7 @@ def test_fixed_positions_are_kept_and_omitted_letters_are_never_drawn():
 def _reference_draws(model, backbone, num, seed) -> list[str]:
     """The sampler's contract written out (eager, no graph, no pipelining): sample ``i`` takes ``argmax(logits + g_i)`` with Gumbel noise ``g_i``
     drawn from ``sample_generator(seed, i, device, "draw")`` as one ``[cache, vocabulary]`` uniform, one decoder step per position."""
-    from foldjet.design.esmif1.generate import _round
+    from foldjet.design.generation.sequence_base import round_up as _round
     from foldjet.utils import seed as seeding
     from foldjet_engine.modules.esm_if1.alphabet import CATH, decode
 

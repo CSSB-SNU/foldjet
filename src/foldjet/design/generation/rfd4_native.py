@@ -174,6 +174,9 @@ class NativeRFD4Backend:
         # Build native RFD4Trunk on foldjet-engine (H100 CUDA / 5090 Triton+CUDA)
         cap = torch.cuda.get_device_capability(device)
         backend, trimul_backend = ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
+        from foldjet.design.rfd4.core import announce_backends  # noqa: PLC0415
+
+        announce_backends()
         def build() -> nn.Module:
             return RFD4Trunk(None, backend=backend, trimul_backend=trimul_backend)
 

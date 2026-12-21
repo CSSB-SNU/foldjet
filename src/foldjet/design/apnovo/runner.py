@@ -19,7 +19,7 @@ from foldjet.design.apnovo.sampler import (
     sequence_alpha,
     step,
 )
-from foldjet.design.graphs import capture_step
+from foldjet.design.generation.sampler_base import StepGraph, sample_streams
 from foldjet_engine.modules.apnovo import APNovoDenoiser
 
 
@@ -40,8 +40,6 @@ class Run:
         self.tab: Tables = make_tables(cfg, self.device)
         b, length, atoms = static.atom_mask.shape[:3]
         self.b, self.length, self.atoms = b, length, atoms
-        self.use_graph = graph and self.device.type == "cuda"
-        self._graph: torch.cuda.CUDAGraph | None = None
         n = cfg.num_timesteps
         t0 = 0 if cfg.num_partial_diffusion_steps is None else n - cfg.num_partial_diffusion_steps
         self.t0 = t0
@@ -54,6 +52,7 @@ class Run:
         self.nx = torch.zeros(b, steps, length, atoms, 3, **f32)
         self.nc = torch.zeros_like(self.nx)
         self.gu = torch.zeros(b, steps, length, 21, **f32)
+        self.loop = StepGraph(self._body, device=self.device, graph=graph)
 
     def _body(self) -> None:
         i = (self.t - self.t0).view(1)
@@ -65,11 +64,6 @@ class Run:
         self.aatype.copy_(out.aatype)
         self.self_cond.copy_(out.self_cond)
         self.t.add_(1)
-
-    def _prepare(self) -> None:
-        """Warm up eagerly (cuBLAS handles, lazy kernels) and capture the step; buffers are restored by ``sample``."""
-        with torch.no_grad():
-            self._graph, _ = capture_step(self._body)
 
     def sample(self, seed: int, indices: list[int], initial_positions: torch.Tensor, initial_aatype: torch.Tensor) -> Result:
         """``initial_positions`` ``[B, L, A, 3]``: what upstream's ``preprocess_diffusion_input`` hands to ``_init_sampling`` (zeros but the motif for a de novo run,
@@ -83,26 +77,17 @@ class Run:
                 aatype0 = torch.full_like(initial_aatype, MASK_TOKEN)
             else:
                 p = sequence_alpha(tab.seq_t[self.t0], cfg)
-                keep = torch.stack([torch.rand(self.length, generator=_gen(seed, i, self.device), device=self.device) < p for i in indices])
+                keep = torch.stack([torch.rand(self.length, generator=g, device=self.device) < p for g in sample_streams(seed, indices, self.device, "apnovo-init")])
                 aatype0 = torch.where(keep, initial_aatype, torch.full_like(initial_aatype, MASK_TOKEN))
             aatype0 = aatype0 * self.static.sequence_mask.long()
             aatype0 = torch.where(self.static.fixed_seq_mask > 0, self.static.crop_cond_aatype, aatype0)
-            if self.use_graph and self._graph is None:
+            if self.loop.enabled and not self.loop.captured:
                 self.nx.copy_(nx), self.nc.copy_(nc), self.gu.copy_(gu)
                 self.xt.copy_(xt0), self.aatype.copy_(aatype0), self.self_cond.zero_(), self.t.fill_(self.t0)
-                self._prepare()
+                self.loop.prepare()
             self.nx.copy_(nx), self.nc.copy_(nc), self.gu.copy_(gu)
             self.xt.copy_(xt0), self.aatype.copy_(aatype0), self.self_cond.zero_(), self.t.fill_(self.t0)
-            for _ in range(self.t0, cfg.num_timesteps):
-                if self._graph is not None:
-                    self._graph.replay()
-                else:
-                    self._body()
+            self.loop.run(cfg.num_timesteps - self.t0)
             coords, logits = final_denoise(self.model, self.static, tab, State(self.xt, self.aatype, self.self_cond))
         return Result(coords, logits, self.aatype.clone(), self.t0)
 
-
-def _gen(seed: int, index: int, device: torch.device) -> torch.Generator:
-    from foldjet.utils import seed as seeding  # noqa: PLC0415
-
-    return seeding.sample_generator(seed, index, device, stream="apnovo-init")

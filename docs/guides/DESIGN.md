@@ -2783,6 +2783,36 @@ Per part, of the 4.60 s: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `
 ProteinMPNN redesign was never worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
 anyway (the MPNN family's kernels are Triton-only and are measured on 5090 / A5000).
 
+## Generative sampling: one base per family (`foldjet.design.generation`)
+
+Models of one structure are bundled, never copied. Two bases, each model supplies only its network and what is its own:
+
+**Structure generators by diffusion / flow** (RFD4-Proteina, PXDesign, BoltzGen, AlphaProtein Novo) --
+`generation/sampler_base.py`:
+
+| Shared | Where it is used |
+|---|---|
+| design bucket `BUCKET` / `round_up` (`design.connector`, 64) and `plan_designs` / `group_by_bucket` | native RFD4 plan, AP-novo feature batching |
+| `sample_streams(seed, indices, device, stream)`: sample `i` is a function of `(seed, i)` only | AP-novo noise and partial-diffusion keep-mask |
+| `StepGraph(body)`: warm-up + capture through `capture_step` (= `foldjet.models.execution.capture_graph`), one replay per step, eager without a card | AP-novo `Run` |
+| `timed(model, what)`: `<model>: <what> in <s> s` | AP-novo batches |
+| `write_design_cif` / `DesignWriter`: C-alpha mmCIF through `foldjet.structure`, two writer threads | native generation (`run_native_generation`) |
+| `announce_backends` / `announced`: `<model>: backends: ...; Triton: none`, once per command | PXDesign and BoltzGen (around the connector, when the first model connects), RFD4 (wrapped and native), AP-novo (own `load_model`) |
+
+PXDesign's, BoltzGen's and RFD4's samplers are upstream's programs run on engine blocks (`generation/driver.py` +
+`GenerationSpec`), so their step loops are not rewritten here; what is shared is everything around them. A model of this
+family adds: its step as a function of device buffers wrapped in `StepGraph`, noise from `sample_streams`, padding with
+`round_up`, `announce_backends`, `timed`.
+
+**Sequence designers** (ProteinMPNN, LigandMPNN, ESM-IF1, ESM3) -- `generation/sequence_base.py`: `round_up` (the one
+bucket rounding: ESM3 / ESM-IF1 / MPNN bucket and fast-path padding), `require_positive_temperature`, `sample_streams`
+(ESM-IF1 and ESM3 per-sample generators), `fasta_text` (the one FASTA byte layout: MPNN `.fa` and ESM3 `designs.fasta`) and
+`announce_backend` (the MPNN family's backend line, printed by `mpnn.load_model`; the backend *choice* stays in
+`design/mpnn_backend.py`). A model adds: pad with `round_up`, draw from `sample_streams` / `seed.sample_gumbel`, write with
+`fasta_text`, say its backend.
+
+Not unified, and why: the three upstream-run samplers' loops (they are patched upstream functions with their own noise
+layouts; same seed -> same bytes is the gate); BoltzGen's inference path beyond its backend line (not to be optimised).
 ## Generate enzymes (AlphaProtein Novo)
 
 AlphaProtein Novo (AP Novo, Google DeepMind, `github.com/google-deepmind/alphaprotein-novo`, Apache-2.0; preprint bioRxiv 10.64898/2026.10.01.756017) co-generates

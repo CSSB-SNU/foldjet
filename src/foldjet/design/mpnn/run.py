@@ -65,10 +65,9 @@ def _pending(backbones: list[Backbone], skip: Callable[[str], bool]) -> tuple[li
 
 
 def _bucket(structure: object) -> int:
-    from foldjet.design.structure import BUCKET  # noqa: PLC0415
+    from foldjet.design.generation.sequence_base import round_up  # noqa: PLC0415
 
-    length = len(structure.sequence)
-    return -(-length // BUCKET) * BUCKET
+    return round_up(len(structure.sequence))
 
 
 def _workers(asked: int, *, most: int = 8) -> int:

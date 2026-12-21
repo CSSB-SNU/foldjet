@@ -23,12 +23,11 @@ from dataclasses import dataclass, field
 
 import torch
 
-from foldjet.utils import seed as seeding
+from foldjet.design.generation.sampler_base import sample_streams
 from foldjet_engine.modules.apnovo import APNovoDenoiser, DenoiserInput
 
 MASK_TOKEN = 64
 NUM_DESIGNABLE = 20
-BUCKET = 64
 
 
 @dataclass(frozen=True)
@@ -189,8 +188,7 @@ def draw_noise(seed: int, indices: list[int], t0: int, cfg: SamplingConfig, leng
     """Per-design noise of the whole trajectory: ``(init [B,L,A,3], x [B,T,L,A,3], c [B,T,L,A,3], gumbel [B,T,L,21])`` -- row ``i`` a function of ``(seed, indices[i])``."""
     n = cfg.num_timesteps - t0
     init, nx, nc, gu = [], [], [], []
-    for i in indices:
-        g = seeding.sample_generator(seed, i, device, stream="apnovo")
+    for g in sample_streams(seed, indices, device, "apnovo"):
         init.append(torch.randn(length, atoms, 3, generator=g, device=device))
         nx.append(torch.randn(n, length, atoms, 3, generator=g, device=device))
         nc.append(torch.randn(n, length, atoms, 3, generator=g, device=device))

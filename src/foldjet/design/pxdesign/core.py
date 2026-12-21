@@ -51,6 +51,7 @@ import torch
 
 from foldjet.config import get_config
 from foldjet.design import connector
+from foldjet.design.generation import sampler_base
 from foldjet.utils import seed as seed_utils
 
 if TYPE_CHECKING:
@@ -1923,7 +1924,12 @@ def connected_models(
         yield held.enter_context(
             connector.on_first_use(
                 released.ProtenixDesign,
-                lambda model: connect(model, backend=backend, parts=parts),
+                lambda model: sampler_base.announced(
+                    "pxdesign",
+                    connect(model, backend=backend, parts=parts),
+                    lambda: _backend(backend),
+                    detail="engine diffusion-transformer blocks",
+                ),
             )
         )
 

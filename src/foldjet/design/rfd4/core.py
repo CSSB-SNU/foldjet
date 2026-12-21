@@ -46,6 +46,16 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
     return _BACKENDS[capability]
 
 
+def announce_backends() -> None:
+    """``rfd4: backends: ...`` for the card (before anything is timed); the generation context and the native backend both call it."""
+    from foldjet.design.generation import sampler_base  # noqa: PLC0415
+
+    trunk, trimul = backends_for_this_gpu()
+    sampler_base.announce_backends(
+        "rfd4", {"RFD4Trunk": trunk, "triangle multiplication": trimul or trunk}, detail="engine RFD4Trunk blocks"
+    )
+
+
 #: ``PSK`` (off in this build): the rfd4-proteina-psk architecture variant (not the release).
 #: Each pair update runs one bidirectional TriMul (``PSK_TRI_HIDDEN`` channels per
 #: direction) in place of the outgoing-then-incoming pair. A checkpoint's TriMul weights
@@ -1629,6 +1639,8 @@ def generation_context(
     from foldjet.structure import compat  # noqa: PLC0415
 
     compat.install("rfd4")
+    if engine:
+        announce_backends()
     trunk = (
         engine_trunk(graph=graph, compile=compile, network=network)
         if engine

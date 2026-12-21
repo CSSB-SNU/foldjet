@@ -25,7 +25,8 @@ import torch
 from foldjet.design.apnovo import ligand as ligand_lib
 from foldjet.design.apnovo import mmcif
 from foldjet.design.apnovo.constants import ATOM37_ORDER, BACKBONE_ATOM37_MASK, THREE_TO_INDEX, UNK
-from foldjet.design.apnovo.sampler import BUCKET, Static
+from foldjet.design.apnovo.sampler import Static
+from foldjet.design.generation.sampler_base import BUCKET, round_up
 from foldjet.utils import seed as seeding
 
 ATOMS = 37
@@ -693,8 +694,8 @@ def _drop_missing(sampled: str, struct: Structure) -> str:
 # ------------------------------------------------------------------------------------------------------------------ batching
 def batch(designs: list[Prepared], device: torch.device) -> tuple[Static, torch.Tensor, torch.Tensor, int]:
     """Pad ``B`` designs to the design bucket (a multiple of 64 rows) and their motif rows to a multiple of 8, and stack them: ``(Static, initial positions, initial aatype, padded length)``; the initial state is what ``preprocess_diffusion_input`` hands to the sampler (the motif for a de novo run, the aligned input structure for partial diffusion)."""
-    padded = -(-max(d.length for d in designs) // BUCKET) * BUCKET
-    k = max(ROW_BUCKET, -(-max(len(d.raw.u_aatype) for d in designs) // ROW_BUCKET) * ROW_BUCKET)
+    padded = round_up(max(d.length for d in designs), BUCKET)
+    k = max(ROW_BUCKET, round_up(max(len(d.raw.u_aatype) for d in designs), ROW_BUCKET))
     b = len(designs)
 
     def rows(name: str, dtype, shape: tuple[int, ...] = (), *, source=lambda d: d, size=None) -> torch.Tensor:  # noqa: ANN001
