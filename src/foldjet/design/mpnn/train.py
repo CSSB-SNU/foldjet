@@ -220,16 +220,22 @@ class Stepper:
         shapes = padded_shapes(
             tokens=config.tokens, step=config.length_step, max_length=config.max_length
         )
-        for shape in shapes:
+        for index, shape in enumerate(shapes):
             key = (shape.batch, shape.length)
             if key not in self.graphs:
                 batch = placeholder_batch(shape, seed=config.seed, atoms=atoms)
-                self._capture(key, batch, warmup=1)
-                self.graphs[key][0].replay()  # a graph's first launch uploads it: not in a step
+                # One eager step warms the cuBLAS handles and the autograd engine; the other
+                # shapes are captured straight (a warm-up and a replay of each was 25.8 s of GPU
+                # work that trains nothing, now 4 s of host-only capture), and the allocator keeps
+                # its blocks between captures (no empty_cache at each entry).
+                self._capture(key, batch, warmup=1 if index == 0 else 0, release_cache=False)
         torch.cuda.synchronize()
+        torch.cuda.empty_cache()
         return len(shapes)
 
-    def _capture(self, key: tuple[int, int], batch: dict, warmup: int = 3) -> None:
+    def _capture(
+        self, key: tuple[int, int], batch: dict, warmup: int = 3, *, release_cache: bool = True
+    ) -> None:
         torch.cuda.synchronize()  # queued steps are not capture time
         start = time.time()
         buffers = {k: v.cuda() for k, v in batch.items() if v.dim()}
@@ -242,7 +248,7 @@ class Stepper:
         from foldjet.models.execution import capture_graph  # noqa: PLC0415
 
         # thread_local: the loader's pin-memory thread also calls CUDA
-        with capture_graph(pool=self.pool) as graph:
+        with capture_graph(pool=self.pool, release_cache=release_cache) as graph:
             out = self._run(buffers)
         self.graphs[key] = (graph, buffers, out)
         seconds = time.time() - start
