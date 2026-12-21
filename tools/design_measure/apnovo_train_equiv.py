@@ -97,6 +97,7 @@ def main() -> None:
     parser.add_argument("--blocks", type=int, default=32)
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--self-cond", action="store_true")
+    parser.add_argument("--off", default="", help="_TRAIN_FUSE switch(es), comma separated, off in the fused variant (A/B of one fusion)")
     args = parser.parse_args()
     base = T.TrainConfig(out="", blocks=args.blocks, attn_dtype="fp32")
     source = D.SyntheticSource(8, 128, 0)
@@ -124,6 +125,7 @@ def main() -> None:
         )  # the fused training ops: the default only
         switches = engine_model._TRAIN_FUSE  # noqa: SLF001
         switches.update(dict.fromkeys(switches, fused))
+        switches.update(dict.fromkeys(args.off.split(",") if args.off else [], False))
         loss, gr = grads(model, batch, cfg, self_cond=args.self_cond)
         diff = torch.sqrt(sum(((gr[n] - ref_grads[n]) ** 2).sum() for n in ref_grads))
         worst = max(((gr[n] - ref_grads[n]).norm() / norm, n) for n in ref_grads)
