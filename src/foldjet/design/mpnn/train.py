@@ -13,10 +13,9 @@ padded shape, which the precapture would pay at start-up for 8 of the 32 shapes 
 
 from __future__ import annotations
 
-import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
@@ -28,6 +27,8 @@ from foldjet.design.mpnn.data import (
     padded_shapes,
     placeholder_batch,
 )
+from foldjet.design.training import checkpoint, logs, loop
+from foldjet.design.training.graphs import GraphCache
 from foldjet.utils import seed
 
 try:
@@ -82,6 +83,11 @@ class TrainConfig:
     atoms: int = 25  # ligand atoms per residue (LigandMPNN)
     init_from: str | None = None  # a released .pt, or a checkpoint of this trainer
     resume: bool = True
+
+
+def model_defaults(kind: str) -> tuple[int, float]:
+    """``(neighbours, backbone noise in A)`` of ``"protein"`` / ``"ligand"`` (the originals' recipes)."""
+    return (32, 0.1) if kind == "ligand" else (48, 0.2)
 
 
 def initialise(model: torch.nn.Module) -> None:
@@ -174,10 +180,8 @@ class Stepper:
         self.parameters = list(model.parameters())
         for parameter in self.parameters:
             parameter.grad = torch.zeros_like(parameter)
-        self.graphs: dict[tuple[int, int], tuple] = {}
-        self.pool = torch.cuda.graph_pool_handle() if config.graph else None
-        self.stream = torch.cuda.Stream()
-        self.capture_seconds = 0.0
+        self.graphs = GraphCache(enabled=config.graph)
+        self.buffers: dict[tuple[int, int], dict[str, torch.Tensor]] = {}
 
         def forward(*arguments: torch.Tensor, **ligand: torch.Tensor) -> torch.Tensor:
             return model(*arguments, **ligand, return_log_prob=True)
@@ -206,12 +210,10 @@ class Stepper:
         key = tuple(batch["sequence"].shape)
         if key not in self.graphs:
             self._capture(key, batch)
-        graph, buffers, out = self.graphs[key]
-        for name, value in buffers.items():
+        for name, value in self.buffers[key].items():
             value.copy_(batch[name], non_blocking=True)
         self._zero()
-        graph.replay()
-        return out.clone()
+        return self.graphs.replay(key).clone()
 
     def precapture(self) -> int:
         """Capture every padded shape the loader can reach (longest first); returns the count."""
@@ -228,32 +230,44 @@ class Stepper:
                 # shapes are captured straight (a warm-up and a replay of each was 25.8 s of GPU
                 # work that trains nothing, now 4 s of host-only capture), and the allocator keeps
                 # its blocks between captures (no empty_cache at each entry).
-                self._capture(key, batch, warmup=1 if index == 0 else 0, release_cache=False)
+                self._capture(
+                    key, batch, warmup=1 if index == 0 else 0, release_cache=False
+                )
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         return len(shapes)
 
     def _capture(
-        self, key: tuple[int, int], batch: dict, warmup: int = 3, *, release_cache: bool = True
+        self,
+        key: tuple[int, int],
+        batch: dict,
+        warmup: int = 3,
+        *,
+        release_cache: bool = True,
     ) -> None:
-        torch.cuda.synchronize()  # queued steps are not capture time
-        start = time.time()
-        buffers = {k: v.cuda() for k, v in batch.items() if v.dim()}
-        torch.cuda.synchronize()
-        self.stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(self.stream):
-            for _ in range(warmup):
-                self._run(buffers)
-        torch.cuda.synchronize()
-        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+        before = self.graphs.capture_seconds
+
+        def prepare() -> None:
+            self.buffers[key] = {k: v.cuda() for k, v in batch.items() if v.dim()}
 
         # thread_local: the loader's pin-memory thread also calls CUDA
-        with capture_graph(pool=self.pool, release_cache=release_cache) as graph:
-            out = self._run(buffers)
-        self.graphs[key] = (graph, buffers, out)
-        seconds = time.time() - start
-        self.capture_seconds += seconds
-        print(f"graph {key[0]}x{key[1]}: {seconds:.1f} s", flush=True)
+        self.graphs.capture(
+            key,
+            lambda: self._run(self.buffers[key]),
+            lambda: self._run(self.buffers[key]),
+            warm=warmup,
+            release_cache=release_cache,
+            prepare=prepare,
+        )
+        print(
+            f"graph {key[0]}x{key[1]}: {self.graphs.capture_seconds - before:.1f} s",
+            flush=True,
+        )
+
+    @property
+    def capture_seconds(self) -> float:
+        """Host seconds spent capturing."""
+        return self.graphs.capture_seconds
 
 
 @torch.no_grad()
@@ -310,143 +324,172 @@ def evaluate(config: TrainConfig) -> dict:
     return validate(model.cuda(), validation_set(config), config.smoothing)
 
 
-def train(config: TrainConfig) -> None:  # noqa: C901, PLR0915 - one loop
-    """Train until ``hours`` or ``max_steps``, logging to ``output/log.jsonl``."""
-    started = time.time()
-    output = Path(config.output)
-    output.mkdir(parents=True, exist_ok=True)
-    (output / "config.json").write_text(json.dumps(asdict(config), indent=2))
-    log = (output / "log.jsonl").open("a")
+class MPNNTrainer(loop.Trainer):
+    """The MPNN run: the shared loop with this model's stepper, Noam Adam, validation and checkpoints."""
 
-    def record(entry: dict) -> None:
-        log.write(json.dumps(entry) + "\n")
-        log.flush()
+    wants_first_batch = False  # the shapes are precaptured from placeholder batches
+
+    def __init__(self, config: TrainConfig) -> None:
+        self.config = config
+        self.out = Path(config.output)
+        self.started = time.time()
+        self.prepare_run()
+        self.split = Split(Path(config.cache) / "train")
+        self.valid = validation_set(config)
         print(
-            " ".join(
-                f"{k}={v:.5g}" if isinstance(v, float) else f"{k}={v}"
-                for k, v in entry.items()
-            ),
+            f"train: {len(self.split.unit_chains)} units, {self.split.clusters} clusters, "
+            f"{len(self.split.residue_type)} residues; validation: {len(self.valid)} batches; "
+            f"loaded in {time.time() - self.started:.0f} s",
             flush=True,
         )
-
-    split = Split(Path(config.cache) / "train")
-    valid = validation_set(config)
-    print(
-        f"train: {len(split.unit_chains)} units, {split.clusters} clusters, "
-        f"{len(split.residue_type)} residues; validation: {len(valid)} batches; "
-        f"loaded in {time.time() - started:.0f} s",
-        flush=True,
-    )
-
-    model = build_model(config)
-    if config.init_from:
-        load_weights(model, config.init_from)
-    model.cuda().train()
-    seed.seed_all(seed.derive(config.seed, "process"))  # the run's own stream, whatever the build drew
-    for name, module in model.named_modules():
-        backend = getattr(module, "backend", None)
-        if backend is not None:
-            print(f"backend {name or 'model'}: {backend}", flush=True)
-    optimizer = torch.optim.Adam(
-        model.parameters(), lr=0.0, betas=(0.9, 0.98), eps=1e-9, fused=True
-    )
-    step = 0
-    last = output / "last.pt"
-    if config.resume and last.is_file():
-        state = torch.load(last, map_location="cpu", weights_only=True)
-        model.load_state_dict(state["model"])
-        optimizer.load_state_dict(state["optimizer"])
-        step = state["step"]
-        print(f"resumed at step {step}", flush=True)
-
-    def save(path: Path) -> None:
-        torch.save(
+        self.model = build_model(config)
+        if config.init_from:
+            load_weights(self.model, config.init_from)
+        self.model.cuda().train()
+        seed.seed_all(
+            seed.derive(config.seed, "process")
+        )  # the run's own stream, whatever the build drew
+        counts: dict[str, int] = {}
+        for _, module in self.model.named_modules():
+            backend = getattr(module, "backend", None)
+            if backend is not None:
+                counts[str(backend)] = counts.get(str(backend), 0) + 1
+        loop.announce(
+            "mpnn-train",
             {
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "step": step,
-                "config": asdict(config),
+                type(self.model).__name__: ", ".join(
+                    f"{b} x {n}" for b, n in sorted(counts.items())
+                )
             },
-            path,
+            detail="engine MPNN kernels",
+            triton="the MPNN family's own backend (Triton only, by design)",
+        )
+        self.optimizer = torch.optim.Adam(
+            self.model.parameters(), lr=0.0, betas=(0.9, 0.98), eps=1e-9, fused=True
+        )
+        self.stepper = Stepper(self.model, config)
+        self.graphs = self.stepper.graphs
+        self.window = torch.zeros(4, dtype=torch.float64, device="cuda")
+        self.seen, self.epoch, self.rate = 0, 0, 0.0
+        self.deadline = self.started + config.hours * 3600
+
+    def resume(self, *, enabled: bool) -> tuple[int, dict | None]:
+        """Resume the model and the optimiser from ``last.pt``."""
+        step, state = super().resume(enabled=enabled)
+        if state is not None:
+            self.optimizer.load_state_dict(state["optimizer"])
+            print(f"resumed at step {step}", flush=True)
+        return step, state
+
+    def build_loader(self, step0: int) -> torch.utils.data.DataLoader:
+        """Return the batch stream from batch ``step0``."""
+        config = self.config
+        return loop.make_loader(
+            Batches(
+                self.split,
+                tokens=config.tokens,
+                step=config.length_step,
+                max_length=config.max_length,
+                seed=seed.derive(config.seed, "data", step0),
+                atoms=config.atoms if config.model == "ligand" else 0,
+            ),
+            workers=config.workers,
+            prefetch=8,
         )
 
-    from foldjet.design import dataloader as _dl  # noqa: PLC0415
-
-    loader = torch.utils.data.DataLoader(
-        Batches(
-            split,
-            tokens=config.tokens,
-            step=config.length_step,
-            max_length=config.max_length,
-            seed=seed.derive(config.seed, "data", step),
-            atoms=config.atoms if config.model == "ligand" else 0,
-        ),
-        batch_size=None,
-        num_workers=config.workers,
-        pin_memory=False,
-        prefetch_factor=8 if config.workers else None,
-    )
-    _dl.configure_loader(loader, fork=True, unpinned=True)
-    stepper = Stepper(model, config)
-    deadline = started + config.hours * 3600
-    window = torch.zeros(4, dtype=torch.float64, device="cuda")
-    mark, waited, seen, steps_in_window, captured = time.time(), 0.0, 0, 0, 0.0
-    with _dl.file_system_sharing():
-        iterator = iter(loader)
-        if config.graph and config.precapture:
+    def precapture(self, first: dict | None) -> None:  # noqa: ARG002
+        """Capture the graphs before the first step."""
+        if self.config.graph and self.config.precapture:
             began = time.time()
-            count = stepper.precapture()
-            print(f"precapture: {count} graphs in {time.time() - began:.1f} s", flush=True)
-            mark, captured = time.time(), stepper.capture_seconds
-        while step < config.max_steps and time.time() < deadline:
-            before = time.time()
-            batch = next(iterator)
-            waited += time.time() - before
-            epoch = int(batch.pop("epoch"))
-            seen += int(batch["residue_mask"].sum())
-            sums = stepper(batch)
-            step += 1
-            rate = noam_rate(step, factor=config.factor, warmup=config.warmup)
-            for group in optimizer.param_groups:
-                group["lr"] = rate
-            optimizer.step()
-            window += sums.double()
-            steps_in_window += 1
+            count = self.stepper.precapture()
+            print(
+                f"precapture: {count} graphs in {time.time() - began:.1f} s", flush=True
+            )
 
-            if step % config.log_every == 0 or step == FIRST_LOG:
-                smoothed, nll, correct, count = window.tolist()
-                elapsed = time.time() - mark - (stepper.capture_seconds - captured)
-                if not math.isfinite(smoothed):
-                    message = f"step {step}: the loss is {smoothed}"
-                    raise FloatingPointError(message)
-                record(
-                    {
-                        "step": step,
-                        "epoch": epoch,
-                        "minutes": (time.time() - started) / 60,
-                        "lr": rate,
-                        "train_perplexity": math.exp(nll / count),
-                        "train_recovery": correct / count,
-                        "ms_per_step": 1000 * elapsed / steps_in_window,
-                        "data_wait_fraction": waited / elapsed,
-                        "residues_per_second": seen / elapsed,
-                        "graphs": len(stepper.graphs),
-                    }
-                )
-                window.zero_()
-                mark, waited, seen, steps_in_window = time.time(), 0.0, 0, 0
-                captured = stepper.capture_seconds
+    def continues(self, step: int) -> bool:
+        """Return whether another step runs."""
+        return step < self.config.max_steps and time.time() < self.deadline
 
-            if step % config.validate_every == 0:
-                before = time.time()
-                numbers = validate(model, valid, config.smoothing)
-                record({"step": step, "minutes": (time.time() - started) / 60, **numbers})
-                save(last)
-                save(output / f"step{step:07d}.pt")
-                mark += time.time() - before
+    def step(self, batch: dict, step: int) -> None:
+        """Run one optimiser step."""
+        config = self.config
+        self.epoch = int(batch.pop("epoch"))
+        self.seen += int(batch["residue_mask"].sum())
+        sums = self.stepper(batch)
+        self.rate = noam_rate(step, factor=config.factor, warmup=config.warmup)
+        for group in self.optimizer.param_groups:
+            group["lr"] = self.rate
+        self.optimizer.step()
+        self.window += sums.double()
 
-    numbers = validate(model, valid, config.smoothing)
-    record(
-        {"step": step, "minutes": (time.time() - started) / 60, "final": 1, **numbers}
-    )
-    save(last)
+    def log_due(self, step: int) -> bool:
+        """Return whether a row is logged after ``step``."""
+        return step % self.config.log_every == 0 or step == FIRST_LOG
+
+    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict:
+        """Return the window's log row and reset the window."""
+        smoothed, nll, correct, count = self.window.tolist()
+        logs.require_finite(step, smoothed)
+        elapsed = steps * timing["ms_per_step"] / 1000
+        row = {
+            "step": step,
+            "epoch": self.epoch,
+            "minutes": (time.time() - self.started) / 60,
+            "lr": self.rate,
+            "train_perplexity": math.exp(nll / count),
+            "train_recovery": correct / count,
+            "ms_per_step": timing["ms_per_step"],
+            "data_wait_fraction": timing["data_wait_fraction"],
+            "residues_per_second": self.seen / elapsed,
+            "graphs": len(self.stepper.graphs),
+        }
+        self.window.zero_()
+        self.seen = 0
+        return row
+
+    def after_step(self, step: int) -> float:
+        """Do the periodic work; return the seconds the window skips."""
+        if step % self.config.validate_every:
+            return 0.0
+        before = time.time()
+        self.record(
+            {
+                "step": step,
+                "minutes": (time.time() - self.started) / 60,
+                **self.validation(),
+            }
+        )
+        self.save(self.out / "last.pt", step)
+        self.save(self.out / f"step{step:07d}.pt", step)
+        return time.time() - before
+
+    def validation(self) -> dict:
+        """Return the validation numbers."""
+        return validate(self.model, self.valid, self.config.smoothing)
+
+    def save(self, path: Path, step: int) -> None:
+        """Write the checkpoint ``path``."""
+        checkpoint.save(
+            path, self.model, step, self.config, optimizer=self.optimizer.state_dict()
+        )
+
+    def finish(self, step: int) -> dict:
+        """Write the final checkpoint."""
+        self.record(
+            {
+                "step": step,
+                "minutes": (time.time() - self.started) / 60,
+                "final": 1,
+                **self.validation(),
+            }
+        )
+        self.save(self.out / "last.pt", step)
+        return {}
+
+
+def train(config: TrainConfig) -> None:
+    """Train until ``hours`` or ``max_steps``, logging to ``output/log.jsonl``."""
+    trainer = MPNNTrainer(config)
+    step, _ = trainer.resume(enabled=config.resume)
+    step, _ = trainer.fit(step)
+    trainer.finish(step)

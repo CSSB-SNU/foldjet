@@ -432,6 +432,9 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
             if not all(served):
                 warnings.warn("the engine kernels do not serve every autoencoder block: upstream blocks", stacklevel=2)
             self.__dict__["_foldjet_ae"] = True
+            from foldjet.design.training import loop
+
+            loop.announce("rfd4-ae", {"encoder, decoder blocks": "engine" if all(served) else "engine + upstream blocks"}, detail="training, autoencoder")
         if len(ahead) >= rfd4_train._AHEAD:
             ahead.popleft().synchronize()
         batch = dict(batch.items())

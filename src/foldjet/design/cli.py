@@ -835,8 +835,9 @@ def esmif1_command(**options: Any) -> int:
     "--model",
     default="flow",
     show_default=True,
-    type=click.Choice(["flow", "autoencoder", "boltzgen", "pxdesign", "apnovo"]),
-    help="Which model to train: RFD4-Proteina's flow model or autoencoder, BoltzGen, or PXDesign-d "
+    type=click.Choice(["flow", "autoencoder", "boltzgen", "pxdesign", "apnovo", "proteinmpnn", "ligandmpnn"]),
+    help="Which model to train: RFD4-Proteina's flow model or autoencoder, BoltzGen, ProteinMPNN / LigandMPNN "
+    "(--data: the cache of `mpnn-prepare`; --init: a released .pt or a checkpoint; hyper-parameters through --set), or PXDesign-d "
     "(--data: a set built by `foldjet design pxdesign-smoke-data`), or AlphaProtein Novo "
     "(--data: .npz structures from `foldjet design apnovo-train-data`; none or --smoke-data: "
     "the synthetic set; hyper-parameters through --set KEY=VALUE, e.g. --set batch=16).",
@@ -957,7 +958,7 @@ def esmif1_command(**options: Any) -> int:
     metavar="KEY=VALUE",
     help="Further rfd4-train override; repeatable.",
 )
-def train_command(
+def train_command(  # noqa: PLR0913
     *,
     gpus: int,
     nodes: int,
@@ -978,134 +979,18 @@ def train_command(
     graph: bool,
     overrides: tuple[str, ...],
 ) -> int:
-    """Train RFD4-Proteina's flow model or autoencoder, upstream's run on one GPU or (flow) several."""
+    """Train a design model (``--model``): the one dispatch of ``foldjet.design.training.cli``."""
+    from foldjet.design.training import cli as training_cli
+
+    request = training_cli.Request(
+        model=model, out=out, seed=seed, graph=graph, overrides=overrides, data=data, weights=weights, init=init,
+        steps=steps, gpus=gpus, nodes=nodes, engine=engine, dtype=dtype, smoke_data=smoke_data,
+        accept_terms=accept_terms, boltzgen_config=boltzgen_config, experiment=experiment, recipe=recipe,
+    )
     try:
-        if model == "apnovo":
-            return _apnovo_train(
-                data=None if smoke_data else data, out=out, steps=steps, seed=seed, graph=graph, weights=weights, init=init,
-                accept_terms=accept_terms, overrides=overrides,
-            )
-        if data is None:
-            msg = "--data is required"
-            raise click.UsageError(msg)
-        if model == "pxdesign":
-            return _pxdesign_train(
-                data=data, out=out, steps=steps, seed=seed, engine=engine == "auto", graph=graph, gpus=gpus, nodes=nodes,
-                overrides=overrides,
-            )
-        if model == "boltzgen":
-            return _boltzgen_train(
-                config=boltzgen_config,
-                data=data,
-                out=out,
-                init=init,
-                steps=steps,
-                seed=seed,
-                dtype=dtype,
-                smoke=smoke_data,
-                engine=engine == "auto",
-                graph=graph,
-                gpus=gpus,
-                nodes=nodes,
-                overrides=overrides,
-            )
-        if weights is None:
-            msg = "--weights is required for RFD4-Proteina"
-            raise ValueError(msg)
-        # the checkpoints are read into the page cache while the imports below run
-        from foldjet.design.prefetch import prefetch
-
-        read_ahead = prefetch(
-            weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt",
-            *([] if model == "autoencoder" else [weights / "flow_checkpoints" / "rfd4_proteina_flow-ema.ckpt"]),
-            *([init] if init is not None else []),
-        )
-        from foldjet.design.rfd4 import ae_train as rfd4_ae_train
-        from foldjet.design.rfd4 import train as rfd4_train
-        from foldjet.utils import seed as seeding
-
-        # the process streams; upstream's own Hydra seed key is the RFD4 owner's (open item)
-        seeding.seed_all(seeding.derive(seed, "process"))
-
-        if recipe is not None and experiment is not None:
-            msg = "--recipe and --experiment exclude each other"
-            raise ValueError(msg)
-        if model == "autoencoder":
-            if gpus > 1 or nodes > 1 or recipe is not None or init is not None:
-                msg = "--gpus, --nodes, --recipe and --init train the flow model only"
-                raise ValueError(msg)
-            argv = rfd4_ae_train.arguments(
-                weights,
-                out,
-                experiment=experiment or rfd4_ae_train.TUTORIAL,
-                overrides=overrides,
-            )
-            runners = rfd4_ae_train.train(argv, data=data, graph=graph)
-        else:
-            if init is not None:
-                rfd4_train.check_pretrain_checkpoint(init)
-            argv = rfd4_train.arguments(
-                weights,
-                out,
-                experiment=experiment or rfd4_train.TUTORIAL,
-                overrides=overrides,
-                gpus=gpus,
-                nodes=nodes,
-                recipe=recipe,
-                init=init,
-            )
-            runners = rfd4_train.train(
-                argv, data=data, engine=engine == "auto", graph=graph
-            )
-        for runner in runners:
-            click.echo(
-                f"training step graphs: {runner.captures} captured, "
-                f"{runner.replays} replayed, {runner.fallbacks} steps eager"
-            )
+        return training_cli.run(request)
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
-    # Lightning has written its last file: the interpreter teardown (loader workers, the model, the CUDA context) is seconds the OS reclaims anyway
-    from foldjet.design import generation
-
-    return generation.leave(0)
-
-
-def _apnovo_train(
-    *, data: Path | None, out: Path, steps: int | None, seed: int, graph: bool, weights: Path | None, init: Path | None, accept_terms: bool,
-    overrides: tuple[str, ...],
-) -> int:
-    """``design train --model apnovo``: AlphaProtein Novo's denoiser trained on the engine (assumed recipe: ``foldjet.design.apnovo.train``)."""
-    import dataclasses
-    import json
-
-    from foldjet.design import terms
-    from foldjet.design.apnovo import train as apnovo_train
-
-    fields = {f.name: f for f in dataclasses.fields(apnovo_train.TrainConfig)}
-    values: dict[str, Any] = {}
-    for item in overrides:
-        key, _, raw = item.partition("=")
-        if key not in fields or key in {"out", "data", "init", "seed", "steps", "graph"}:
-            msg = f"--set {item}: not a training hyper-parameter (one of {sorted(set(fields) - {'out', 'data', 'init', 'seed', 'steps', 'graph'})})"
-            raise click.UsageError(msg)
-        default = getattr(apnovo_train.TrainConfig(out=""), key)
-        values[key] = tuple(json.loads(raw)) if isinstance(default, tuple) else type(default)(json.loads(raw) if not isinstance(default, str) else raw)
-    if weights is not None:
-        terms.require("apnovo", accepted=accept_terms, weights=weights)
-    if init is not None and weights is not None:
-        msg = "--init (a checkpoint of this trainer) and --weights (generator.bin.zst) exclude each other"
-        raise click.UsageError(msg)
-    start = weights if weights is not None else init
-    cfg = apnovo_train.TrainConfig(
-        out=str(out), data=None if data is None else str(data), seed=seed, graph=graph, init=None if start is None else str(start),
-        **({"steps": steps} if steps is not None else {}), **values,
-    )
-    summary = apnovo_train.train(cfg)
-    last = summary["history"][-1]
-    click.echo(f"AlphaProtein Novo training: {cfg.steps} steps, {last['ms_per_step']:.1f} ms/step, loss {last['loss']:.4f}, mse {last['mse']:.2f}")
-    from foldjet.design import generation
-
-    return generation.leave(0)
 
 
 @design.command(
@@ -1123,33 +1008,6 @@ def apnovo_train_data_command(cif: tuple[Path, ...], out: Path) -> int:
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f"{written} structures under {out}")
-    return 0
-
-
-def _pxdesign_train(
-    *, data: Path, out: Path, steps: int | None, seed: int, engine: bool, graph: bool, gpus: int, nodes: int,
-    overrides: tuple[str, ...],
-) -> int:
-    """``design train --model pxdesign``: the diffusion-module training of PXDesign-d on the engine, from PDB shards.
-
-    ``--override name=value`` sets a ``TrainConfig`` field (``batch_size=64``, ``samples=8``, ``workers=3``, ...).
-    """
-    from foldjet.design.pxdesign import data as pxdesign_data
-    from foldjet.design.pxdesign import train as pxdesign_train
-
-    if gpus > 1 or nodes > 1:
-        msg = "PXDesign training runs on one GPU here (--gpus 1, --nodes 1)"
-        raise ValueError(msg)
-    cfg = pxdesign_train.paper_config(steps=steps, seed=seed, engine=engine, graph=graph, overrides=overrides)
-    shards = pxdesign_data.ShardSet(data)
-    epochs = -(-cfg.steps * cfg.batch_size // len(shards)) + 1
-    source = pxdesign_data.loader(data, seed=seed, epochs=epochs, workers=cfg.workers, prefetch=cfg.prefetch, pad=True)
-    summary = pxdesign_train.train(cfg, source)
-    pxdesign_train.dump(summary, Path(out) / "summary.json")
-    click.echo(
-        f"PXDesign training: {summary['steps']} updates of {cfg.batch_size} examples, {summary['step_s_mean']:.3f} s each; "
-        f"engine moved {summary['moved']}; peak {summary['peak_gib']:.1f} GiB"
-    )
     return 0
 
 
@@ -1191,47 +1049,6 @@ def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) ->
     except (ImportError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f"{len(names)} records under {out}: {', '.join(names)}")
-    return 0
-
-
-def _boltzgen_train(  # noqa: PLR0913
-    *,
-    config: str,
-    data: Path,
-    out: Path,
-    init: Path | None,
-    steps: int | None,
-    seed: int,
-    dtype: str,
-    smoke: bool,
-    engine: bool,
-    graph: bool,
-    gpus: int,
-    nodes: int,
-    overrides: tuple[str, ...],
-) -> int:
-    """``design train --model boltzgen``: upstream's ``Training`` task, diffusion module on the engine."""
-    from foldjet.design.boltzgen import train as boltzgen_train
-
-    if gpus > 1 or nodes > 1:
-        msg = "BoltzGen training runs on one GPU here (--gpus 1, --nodes 1)"
-        raise ValueError(msg)
-    cfg = boltzgen_train.configure(
-        config,
-        data=data,
-        out=out,
-        seed=seed,
-        steps=steps,
-        init=init,
-        overrides=overrides,
-        smoke=smoke,
-    )
-    summary = boltzgen_train.train(cfg, engine=engine, graph=graph, dtype=dtype, seed=seed)
-    boltzgen_train.dump(summary, Path(out) / "summary.json")
-    click.echo(
-        f"BoltzGen training: {summary['micro_batches']} micro-batches, "
-        f"{summary['wall_per_batch_s']:.3f} s each; engine moved {summary['moved']}"
-    )
     return 0
 
 
@@ -1737,13 +1554,12 @@ def mpnn_train_command(
     **options: float | str | None,
 ) -> int:
     """Train ProteinMPNN or LigandMPNN on CACHE (from mpnn-prepare) into OUTPUT."""
-    ligand = options["model"] == "ligand"
-    if options["neighbors"] is None:
-        options["neighbors"] = 32 if ligand else 48
-    if options["noise"] is None:
-        options["noise"] = 0.1 if ligand else 0.2
     try:
         from foldjet.design.mpnn import train as mpnn_train
+
+        neighbors, noise = mpnn_train.model_defaults(str(options["model"]))
+        options["neighbors"] = neighbors if options["neighbors"] is None else options["neighbors"]
+        options["noise"] = noise if options["noise"] is None else options["noise"]
 
         config = mpnn_train.TrainConfig(
             cache=str(cache),

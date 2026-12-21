@@ -15,12 +15,12 @@ blocks and their training kernels, training upstream's own parameters
 from __future__ import annotations
 
 import contextlib
-import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from foldjet.config import get_config
+from foldjet.design.training import logs
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -798,6 +798,9 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                         compute_dtype=torch.bfloat16 if dtype == "bf16" else None,
                     )
                 )
+                from foldjet.design.training import loop  # noqa: PLC0415
+
+                loop.announce("boltzgen", {"diffusion module": backend}, detail=f"training; engine parts {state['moved']}")
             if engine and fast:
                 # the rest of the step: the MSA module's OPM / pair-weighted averaging, the pair stack's LayerNorms,
                 # smooth-LDDT, the recycling passes from CUDA graphs
@@ -1333,10 +1336,7 @@ def train(  # noqa: PLR0913
 
 def dump(summary: dict[str, Any], path: Path | None) -> None:
     """Print ``summary`` as one JSON line, and write it to ``path``."""
-    line = json.dumps(summary)
-    print("BOLTZGEN_TRAIN " + line)  # noqa: T201
-    if path is not None:
-        Path(path).write_text(line)
+    logs.dump_summary(summary, path, tag="BOLTZGEN_TRAIN")
 
 
 @contextlib.contextmanager

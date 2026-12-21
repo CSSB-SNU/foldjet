@@ -459,6 +459,10 @@ def _connect_engine(module) -> None:  # noqa: ANN001
             rfd4_heads.connect_heads(module.nn)
             rfd4_heads.connect_loss(module.fm, module.nn)
     module.__dict__["_foldjet_ae"] = True
+    if getattr(module, "global_rank", 0) == 0:
+        from foldjet.design.training import loop
+
+        loop.announce("rfd4", {"AE encoder, pair embedding, features, heads, losses": "engine"}, detail="training, flow model")
 
 
 #: attribute of a moved batch: the per-token feature host tensors (on the GPU) to merge into it

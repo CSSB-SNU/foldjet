@@ -30,13 +30,14 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 import time
 from typing import TYPE_CHECKING, Any
 
 import torch
 
 from foldjet.design import pxdesign
+from foldjet.design.training import loop, logs
+from foldjet.design.training.config import apply_overrides
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
@@ -120,7 +121,7 @@ def connect_training(
         msg = f"a Triton backend is connected in a training run: {resolved}"
         raise RuntimeError(msg)
     with pxdesign.checkpointed_blocks(checkpoint), pxdesign.connect(model, backend=backend, parts=parts) as moved:
-        print(f"pxdesign training: engine parts {moved}; backend {resolved}", flush=True)
+        loop.announce("pxdesign", {"diffusion module": resolved}, detail=f"training; engine parts {moved}")
         yield moved
 
 
@@ -654,8 +655,7 @@ def tree_to(x: Any) -> Any:  # noqa: ANN401
 
 def dump(summary: dict[str, Any], path: Path) -> None:
     """Write the summary as JSON."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(summary, indent=2))
+    logs.dump_summary(summary, path, indent=2)
 
 
 def paper_config(
@@ -667,12 +667,4 @@ def paper_config(
     complexes with a target condition.
     """
     cfg = TrainConfig(steps=steps or 20, seed=seed, engine=engine, graph=graph, batch_size=64)
-    kinds = {f.name: f.type for f in dataclasses.fields(TrainConfig)}
-    for item in overrides:
-        name, _, value = item.partition("=")
-        if name not in kinds:
-            msg = f"unknown PXDesign training option {name!r}; known: {', '.join(sorted(kinds))}"
-            raise ValueError(msg)
-        current = getattr(cfg, name)
-        setattr(cfg, name, type(current)(value) if not isinstance(current, bool) else value.lower() in ("1", "true", "yes"))
-    return cfg
+    return apply_overrides(cfg, overrides, label="PXDesign training")
