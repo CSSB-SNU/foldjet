@@ -97,7 +97,11 @@ def main() -> None:
     parser.add_argument("--blocks", type=int, default=32)
     parser.add_argument("--batch", type=int, default=2)
     parser.add_argument("--self-cond", action="store_true")
-    parser.add_argument("--off", default="", help="_TRAIN_FUSE switch(es), comma separated, off in the fused variant (A/B of one fusion)")
+    parser.add_argument(
+        "--off",
+        default="",
+        help="_TRAIN_FUSE switch(es), comma separated, off in the fused variant",
+    )
     args = parser.parse_args()
     base = T.TrainConfig(out="", blocks=args.blocks, attn_dtype="fp32")
     source = D.SyntheticSource(8, 128, 0)
