@@ -70,7 +70,9 @@ def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", q
     with torch.device(device):  # built on the card: no random initialisation of 142M parameters on the host just to overwrite it
         model = ESMIF1(config)
     model.load_state_dict(state, strict=True)
-    return model.eval().requires_grad_(False)
+    model.eval().requires_grad_(False)
+    model.connect(device)  # the decoding step runs on the engine kernels where the card has them
+    return model
 
 
 @dataclass(frozen=True)
