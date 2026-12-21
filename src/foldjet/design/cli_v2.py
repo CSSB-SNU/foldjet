@@ -108,7 +108,7 @@ def _wrapped(
         raise ValueError(message)
     has_seed = any(parameter.name == "seed" for parameter in command.params)
 
-    def callback(**kwargs: Any) -> Any: 
+    def callback(**kwargs: Any) -> Any:
         from foldjet.utils import seed as seeding
 
         seed = int(kwargs["seed"])
@@ -159,7 +159,9 @@ def _px_seed(kwargs: dict[str, Any]) -> dict[str, Any]:
     return {**kwargs, "arguments": arguments}
 
 
-def _leading_model(models: Sequence[str], base: type[click.Command] = click.Command) -> type[click.Command]:
+def _leading_model(
+    models: Sequence[str], base: type[click.Command] = click.Command
+) -> type[click.Command]:
     """A command class that takes an optional leading MODEL word, then the old command line.
 
     ``base`` is the class of the command in :mod:`foldjet.design.cli` this one wraps: a model that has its own command
@@ -194,7 +196,12 @@ def build() -> click.Group:
     commands = old.design.commands
     group = click.Group("design", help=_HELP)
 
-    generate = _wrapped(commands["generate"], name="generate", translate=_px_seed, cls=type(commands["generate"]))
+    generate = _wrapped(
+        commands["generate"],
+        name="generate",
+        translate=_px_seed,
+        cls=type(commands["generate"]),
+    )
     group.add_command(generate)
 
     sequence = click.Group("sequence", help="Sequence design on a fixed backbone.")
@@ -216,8 +223,17 @@ def build() -> click.Group:
     group.add_command(_wrapped(commands["train"], name="train"))
 
     # the old names, hidden, behaving as they do today (plus the contract's --seed)
-    group.add_command(_wrapped(commands["score"], name="score", hidden=True))
-    group.add_command(_wrapped(commands["sample"], name="sample", hidden=True))
+    # the verbs dispatch a model with its own command line (``sample esmif1 --checkpoint ...``): keep their class
+    group.add_command(
+        _wrapped(
+            commands["score"], name="score", hidden=True, cls=type(commands["score"])
+        )
+    )
+    group.add_command(
+        _wrapped(
+            commands["sample"], name="sample", hidden=True, cls=type(commands["sample"])
+        )
+    )
     group.add_command(
         _wrapped(commands["binder"], name="binder", translate=_px_seed, hidden=True)
     )
@@ -227,7 +243,9 @@ def build() -> click.Group:
             group.add_command(_wrapped(commands[old_name], name=old_name, hidden=True))
     group.add_command(commands["mpnn-prepare"])  # no random draw: no --seed
     if "train-smoke-data" in commands:
-        group.add_command(commands["train-smoke-data"])  # builds files from CIFs: no --seed
+        group.add_command(
+            commands["train-smoke-data"]
+        )  # builds files from CIFs: no --seed
     for builder in ("pxdesign-build-data", "pxdesign-smoke-data"):
         if builder in commands:
             group.add_command(commands[builder])  # builds files from CIFs: no --seed

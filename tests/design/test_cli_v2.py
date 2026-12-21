@@ -81,3 +81,20 @@ def test_the_sequence_commands_accept_a_leading_model_word():
         )
         assert result.exit_code == 0, result.output
         assert "--seed" in result.output
+
+
+def test_the_hidden_sample_and_score_verbs_still_dispatch_esmif1(tmp_path):
+    """``design sample|score esmif1 ...`` (the documented spelling) is the model's own command line, not a structure path."""
+    structure = tmp_path / "x.pdb"
+    structure.write_text("END\n")
+    checkpoint = tmp_path / "w.pt"
+    checkpoint.write_bytes(b"0")
+    common = [str(structure), "--checkpoint", str(checkpoint), "--chain", "A"]
+    scored = CliRunner().invoke(cli_v2.design_v2, ["score", "esmif1", *common])
+    assert scored.exit_code != 0
+    assert "needs at least one --sequence" in scored.output
+    sampled = CliRunner().invoke(
+        cli_v2.design_v2, ["sample", "esmif1", *common, "--sequence", "AAA"]
+    )
+    assert sampled.exit_code != 0
+    assert "takes no --sequence" in sampled.output
