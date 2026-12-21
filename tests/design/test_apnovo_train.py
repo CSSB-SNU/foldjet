@@ -1,5 +1,7 @@
-# ruff: noqa: E501, D102, D103, C408, PT018, CPY001, T201, PLC0415, FBT001, SLF001, PLR2004, PLR0913, ANN001, ANN202, ANN204, D101, D107, ERA001
-"""AlphaProtein Novo training: the examples, the loss, gradients against fp64, and the captured step (the GPU tests need a CUDA card)."""
+"""AlphaProtein Novo training: examples, loss, gradients against fp64, the step.
+
+The GPU tests need a CUDA card.
+"""
 
 from __future__ import annotations
 
@@ -9,25 +11,21 @@ import math
 import numpy as np
 import pytest
 import torch
+from foldjet_engine.modules.apnovo import flax_names
 
 from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 from foldjet.design.apnovo.sampler import MASK_TOKEN, SamplingConfig, sequence_alpha
 
-SMALL = {"blocks": 2}
+HEADS = ("f_theta", "skip", "aatype_head", "motif_head", "coords_unc", "seq_unc")
 needs_cuda = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA card needed"
 )
 
 
-def small_config(**kw) -> T.TrainConfig:
-    return T.TrainConfig(out="", batch=4, **{**SMALL, **kw})
-
-
-def small_model(cfg: T.TrainConfig, device: str) -> T.APNovoDenoiser:
-    model = T.build_model(cfg, device=device)
-    # a narrower trunk keeps the CPU test quick; the width is not what the tests are about
-    return model
+def small_config(**kw: object) -> T.TrainConfig:
+    """A two-block model with a batch of four."""
+    return T.TrainConfig(out="", batch=4, blocks=2, **kw)
 
 
 def batch_of(cfg: T.TrainConfig, k: int = 0) -> dict[str, torch.Tensor]:
@@ -39,23 +37,25 @@ def batch_of(cfg: T.TrainConfig, k: int = 0) -> dict[str, torch.Tensor]:
     ).make(k)
 
 
+def wake_heads(model: torch.nn.Module) -> None:
+    """Draw the zero-initialised heads: they would hide the trunk's gradient."""
+    with torch.no_grad():
+        for name in HEADS:
+            getattr(model, name).weights.normal_(0, 0.05)
+
+
 def test_batches_are_a_function_of_seed_and_index() -> None:
     cfg = small_config()
     a, b, c = batch_of(cfg, 3), batch_of(cfg, 3), batch_of(cfg, 4)
     assert all(torch.equal(a[k], b[k]) for k in a)
     assert not torch.equal(a["eps"], c["eps"])
-    assert a["x0"].shape == (4, 128, 37, 3) and a["unindexed_positions"].shape == (
-        4,
-        32,
-        37,
-        3,
-    )
+    assert a["x0"].shape == (4, 128, 37, 3)
+    assert a["unindexed_positions"].shape == (4, 32, 37, 3)
 
 
 def test_noise_and_masking_follow_the_released_schedule() -> None:
     cfg = D.DataConfig()
-    rng = np.random.default_rng(0)
-    structure = D.synthetic_chain(rng, 128)
+    structure = D.synthetic_chain(np.random.default_rng(0), 128)
     ts, fractions = [], []
     for i in range(400):
         ex = D.build_example(structure, np.random.default_rng(i), cfg)
@@ -64,82 +64,81 @@ def test_noise_and_masking_follow_the_released_schedule() -> None:
         free = (ex["sequence_mask"] > 0) & (ex["fixed_seq_mask"] == 0)
         if free.sum():
             fractions.append((t, float(ex["masked"][free].mean())))
-        # the fixed motif and the padding are never masked; masked rows show MASK_TOKEN; padding is type 0
-        assert (
-            not (ex["masked"] * ex["fixed_seq_mask"]).any()
-            and not (ex["masked"] * (1 - ex["sequence_mask"])).any()
-        )
+        # the fixed motif and the padding are never masked; masked rows show
+        # MASK_TOKEN
+        assert not (ex["masked"] * ex["fixed_seq_mask"]).any()
+        assert not (ex["masked"] * (1 - ex["sequence_mask"])).any()
         assert (ex["aatype_in"][ex["masked"] > 0] == MASK_TOKEN).all()
         ts.append(t)
-    assert (
-        abs(np.mean(np.log(ts)) - cfg.lognormal_mean) < 0.5
-    )  # clipping pulls the tails in
-    # the mean masked fraction at high t is ~1 and at low t ~0, tracking 1 - alpha(t)
+    # clipping pulls the tails in
+    assert abs(np.mean(np.log(ts)) - cfg.lognormal_mean) < 0.5
+    # the masked fraction is ~1 at high t and ~0 at low t, tracking 1 - alpha(t)
     hi = [f for t, f in fractions if t > 30]
     lo = [f for t, f in fractions if t < 0.3]
-    assert np.mean(hi) > 0.95 and np.mean(lo) < 0.1
+    assert np.mean(hi) > 0.95
+    assert np.mean(lo) < 0.1
     alpha = float(sequence_alpha(torch.tensor(5.5), SamplingConfig()))
     mid = [f for t, f in fractions if 4.5 < t < 6.5]
     assert abs(np.mean(mid) - (1 - alpha)) < 0.15
 
 
 def test_unindexed_motif_is_taken_out_of_the_indexed_rows() -> None:
-    cfg = D.DataConfig(p_no_motif=0.0, p_unindexed=1.0)
+    chain = D.synthetic_chain(np.random.default_rng(1), 100)
     ex = D.build_example(
-        D.synthetic_chain(np.random.default_rng(1), 100), np.random.default_rng(2), cfg
+        chain,
+        np.random.default_rng(2),
+        D.DataConfig(p_no_motif=0.0, p_unindexed=1.0),
     )
-    assert ex["fixed_atom_mask"].sum() == 0 and ex["fixed_seq_mask"].sum() == 0
-    assert ex["unindexed_aatype_mask"].sum() > 0 and ex["unindexed_atom_mask"].sum() > 0
+    assert ex["fixed_atom_mask"].sum() == 0
+    assert ex["fixed_seq_mask"].sum() == 0
+    assert ex["unindexed_aatype_mask"].sum() > 0
+    assert ex["unindexed_atom_mask"].sum() > 0
     ex = D.build_example(
-        D.synthetic_chain(np.random.default_rng(1), 100),
+        chain,
         np.random.default_rng(2),
         D.DataConfig(p_no_motif=0.0, p_unindexed=0.0),
     )
-    assert ex["fixed_seq_mask"].sum() > 0 and ex["unindexed_aatype_mask"].sum() == 0
-    assert np.allclose(
-        ex["crop_cond_positions"], ex["x0"] * ex["fixed_atom_mask"][..., None]
-    )
+    assert ex["fixed_seq_mask"].sum() > 0
+    assert ex["unindexed_aatype_mask"].sum() == 0
+    expected = ex["x0"] * ex["fixed_atom_mask"][..., None]
+    assert np.allclose(ex["crop_cond_positions"], expected)
+
+
+def test_shards_round_trip(tmp_path) -> None:
+    chain = D.synthetic_chain(np.random.default_rng(5), 90)
+    np.savez(tmp_path / "a.npz", **chain)
+    source = D.ShardSource(tmp_path)
+    assert len(source) == 1
+    ex = D.build_example(source[0], np.random.default_rng(0), D.DataConfig())
+    assert ex["x0"].shape == (128, 37, 3)
+    assert ex["sequence_mask"].sum() == 90
+    with pytest.raises(ValueError, match=r"no \.npz"):
+        D.ShardSource(tmp_path / "missing")
 
 
 def test_schedules() -> None:
     cfg = small_config(warmup=10, lr=1e-3)
-    assert T.learning_rate(5, cfg) == pytest.approx(5e-4) and T.learning_rate(
-        50, cfg
-    ) == pytest.approx(1e-3)
-    assert T.ema_weight(0, 0.999) == pytest.approx(0.9) and T.ema_weight(
-        10**6, 0.999
-    ) == pytest.approx(0.001)
+    assert T.learning_rate(5, cfg) == pytest.approx(5e-4)
+    assert T.learning_rate(50, cfg) == pytest.approx(1e-3)
+    assert T.ema_weight(0, 0.999) == pytest.approx(0.9)
+    assert T.ema_weight(10**6, 0.999) == pytest.approx(0.001)
 
 
 def test_loss_is_finite_and_every_parameter_gets_a_gradient() -> None:
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     cfg = small_config()
-    model = small_model(cfg, dev)
-    with (
-        torch.no_grad()
-    ):  # the zero-initialised heads would hide the gradient of the trunk
-        for name in (
-            "f_theta",
-            "skip",
-            "aatype_head",
-            "motif_head",
-            "coords_unc",
-            "seq_unc",
-        ):
-            getattr(model, name).weights.normal_(0, 0.05)
+    model = T.build_model(cfg, device=dev)
+    wake_heads(model)
     batch = {k: v.to(dev) for k, v in batch_of(cfg).items() if k != "self_cond"}
     loss, stats = T.forward_loss(model, batch, cfg, self_cond=True)
     loss.backward()
-    assert math.isfinite(float(loss)) and torch.isfinite(stats).all()
-    missing = [n for n, p in model.named_parameters() if p.grad is None]
-    assert not missing
+    assert math.isfinite(float(loss.detach()))
+    assert torch.isfinite(stats).all()
+    assert not [n for n, p in model.named_parameters() if p.grad is None]
     assert all(torch.isfinite(p.grad).all() for p in model.parameters())
-    assert (
-        model.transformer.blocks[0]
-        .CrossAttention_0.q_projection.weights.grad.abs()
-        .sum()
-        > 0
-    )  # the motif cross-attention is trained
+    # the motif cross-attention is trained
+    cross = model.transformer.blocks[0].CrossAttention_0.q_projection
+    assert cross.weights.grad.abs().sum() > 0
 
 
 @needs_cuda
@@ -147,16 +146,7 @@ def test_gradients_against_fp64() -> None:
     cfg = small_config()
     batch = {k: v.cuda() for k, v in batch_of(cfg).items() if k != "self_cond"}
     ref = T.build_model(cfg, device="cuda")
-    with torch.no_grad():
-        for name in (
-            "f_theta",
-            "skip",
-            "aatype_head",
-            "motif_head",
-            "coords_unc",
-            "seq_unc",
-        ):
-            getattr(ref, name).weights.normal_(0, 0.05)
+    wake_heads(ref)
     state = {k: v.clone() for k, v in ref.state_dict().items()}
     ref64 = T.build_model(cfg, device="cuda").double()
     ref64.load_state_dict({k: v.double() for k, v in state.items()})
@@ -168,7 +158,8 @@ def test_gradients_against_fp64() -> None:
     l64.backward()
     g64 = {n: p.grad.clone() for n, p in ref64.named_parameters()}
     norm = torch.sqrt(sum((g**2).sum() for g in g64.values()))
-    # (TF32 everywhere, F.layer_norm): the training default; (no TF32): only the layer-norm formula and the summation order differ from the reference
+    # TF32 everywhere is the training default; without TF32 only the layer-norm
+    # formula and the summation order differ from the reference
     for tf32, tolerance in ((False, 1e-4), (True, 3e-2)):
         torch.backends.cuda.matmul.allow_tf32 = tf32
         model = T.build_model(cfg, device="cuda")
@@ -203,24 +194,32 @@ def test_captured_step_equals_the_eager_step_and_loss_goes_down() -> None:
         stepper(b)
         eager(b)
     torch.cuda.synchronize()
-    for (n, a), (_, e) in zip(
+    pairs = zip(
         graph_model.named_parameters(), eager_model.named_parameters(), strict=True
-    ):
+    )
+    for (n, a), (_, e) in pairs:
         assert torch.allclose(a, e, rtol=1e-3, atol=1e-5), n
     # the same batch repeated: the loss falls
     cfg2 = small_config(lr=3e-4, warmup=1)
-    model = T.build_model(cfg2)
-    s = T.Stepper(model, cfg2)
+    s = T.Stepper(T.build_model(cfg2), cfg2)
     b = batch_of(cfg2)
     b["self_cond"] = torch.tensor(0.0)
     s.precapture(b)
-    first = None
-    for _ in range(40):
+    s(b)
+    torch.cuda.synchronize()
+    first = float(s.window[0])
+    s.window.zero_()
+    for _ in range(39):
         s(b)
-        if first is None:
-            torch.cuda.synchronize()
-            first = float(s.window[0])
-            s.window.zero_()
     torch.cuda.synchronize()
     last = float(s.window[0]) / 39
-    assert math.isfinite(last) and last < first
+    assert math.isfinite(last)
+    assert last < first
+
+
+def test_every_trainer_parameter_has_an_upstream_name() -> None:
+    """``--weights`` maps the release's checkpoint onto the trainer's tensors."""
+    model = T.build_model(small_config(), device="cpu")
+    names = flax_names(model)
+    assert set(names) == {n for n, _ in model.named_parameters()}
+    assert len(set(names.values())) == len(names)

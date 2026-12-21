@@ -1,7 +1,9 @@
-# ruff: noqa: E501, D102, D103, C408, PT018, CPY001, T201, PLC0415, FBT001, SLF001, PLR2004, PLR0913, ANN001, ANN202, ANN204, D101, D107, ERA001
-"""AlphaProtein Novo training step: the top kernels of one eager step (torch profiler, random init), by CUDA time.
+# ruff: noqa: T201 - the printed lines are the record
+"""AlphaProtein Novo training step: top kernels of one eager step, by CUDA time.
 
-usage: apnovo_train_profile.py [--batch B] [--blocks N] [--top N]
+usage: apnovo_train_profile.py [--batch B] [--blocks N] [--top N] [--bf16]
+
+Random init, torch profiler.
 """
 
 from __future__ import annotations
@@ -29,9 +31,8 @@ def main() -> None:
         graph=False,
         attn_dtype="bf16" if args.bf16 else "fp32",
     )
-    batch = D.Batches(D.SyntheticSource(8, 128, 0), D.DataConfig(), args.batch, 0).make(
-        0
-    )
+    source = D.SyntheticSource(8, 128, 0)
+    batch = D.Batches(source, D.DataConfig(), args.batch, 0).make(0)
     batch["self_cond"] = torch.tensor(0.0)
     stepper = T.Stepper(T.build_model(cfg), cfg)
     for _ in range(3):
@@ -40,11 +41,10 @@ def main() -> None:
     with profile(activities=[ProfilerActivity.CUDA, ProfilerActivity.CPU]) as prof:
         stepper(batch)
         torch.cuda.synchronize()
-    print(
-        prof.key_averages().table(
-            sort_by="cuda_time_total", row_limit=args.top, max_name_column_width=90
-        )
+    table = prof.key_averages().table(
+        sort_by="cuda_time_total", row_limit=args.top, max_name_column_width=90
     )
+    print(table)
 
 
 if __name__ == "__main__":
