@@ -371,7 +371,9 @@ class CapturedPredict:
     clones what it keeps) before the next :meth:`run`.
     """
 
-    def __init__(self, loop: Hallucination, sibling: CapturedStep, *, warmup: int = 2) -> None:
+    def __init__(self, loop: Hallucination, sibling: CapturedStep, *, warmup: int = 0) -> None:
+        # warmup 0: the sibling's eager warm-up step already built what the trunk makes
+        # lazily; two more eager folds at L=512 are seconds of host work with the card idle
         self.loop = loop
         self.sibling = sibling
         self.index = loop.current_index().detach().clone()
