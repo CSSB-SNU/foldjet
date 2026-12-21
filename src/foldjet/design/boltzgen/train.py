@@ -837,6 +837,8 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                         accumulate=int(getattr(trainer, "accumulate_grad_batches", 1) or 1),
                         shared_pool=_enabled("micro_sharedpool"),
                         ignore=micrograph.ignored(module),
+                        split=_enabled("micro_split"),
+                        canon_dtypes=_enabled("micro_dtype"),
                         prewarm_atoms=() if not BUCKET_ATOMS or not _enabled("micro_prewarm") else tuple(range(1536, 4097, BUCKET_ATOMS)),
                         # the loss connection reads its first ``CHECKED_CALLS`` calls back on the host: no capture before they are made
                         ready=lambda: sum((state.get("loss") or {"n": 1 << 30}).values()) >= boltzgen.core.CHECKED_CALLS,
