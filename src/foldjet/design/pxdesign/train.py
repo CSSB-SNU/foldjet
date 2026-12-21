@@ -166,6 +166,12 @@ class Losses:
         self.mse = MSELoss()
         self.lddt = SmoothLDDTLoss()
         self.disto = DistogramLoss()
+        # the engine SmoothLddtLoss (kernels, per-sample weights) for the 15 A radius it implements; Protenix's dense chunk otherwise
+        self.engine_lddt = None
+        if cfg.engine and cfg.lddt_radius == 15.0:
+            from foldjet_engine.modules.smooth_lddt import SmoothLddtLoss
+
+            self.engine_lddt = SmoothLddtLoss(backend="cuda" if cfg.backend == "auto" else cfg.backend)
 
     def _distogram(self, logits: torch.Tensor, feats: dict[str, Any], label: dict[str, torch.Tensor], keep: torch.Tensor | None) -> torch.Tensor:
         from protenix.model.loss import softmax_cross_entropy
@@ -208,13 +214,23 @@ class Losses:
             per_sample_scale=scale,
         )
         keep = (sigma >= cfg.mask_sigma).to(x_denoised.dtype)
-        pred_d = torch.cdist(x_denoised, x_denoised)
-        true_d = torch.cdist(label["coordinate"], label["coordinate"])
-        pair_mask = mask[:, None] * mask[None, :]
-        eye = torch.eye(mask.shape[0], device=mask.device, dtype=mask.dtype)
-        lddt_mask = (true_d < cfg.lddt_radius).to(mask.dtype) * pair_mask * (1 - eye)
-        per_sample = self.lddt._chunk_forward(pred_d, true_d, lddt_mask.bool().unsqueeze(-3))  # noqa: SLF001
-        lddt = 1 - (per_sample * keep).sum() / keep.sum().clamp(min=1.0)
+        if self.engine_lddt is not None:
+            # sum(keep * (1 - lddt)) / max(sum keep, 1) on the engine kernels; all samples masked out: Protenix's 1 - 0 = 1 (no gradient)
+            lddt = self.engine_lddt(
+                x_denoised[:, None],
+                label["coordinate"][None],
+                torch.zeros_like(mask, dtype=torch.bool)[None],
+                (mask > 0)[None],
+                keep[:, None],
+            ) + (keep.sum() < 1.0).to(x_denoised.dtype)
+        else:
+            pred_d = torch.cdist(x_denoised, x_denoised)
+            true_d = torch.cdist(label["coordinate"], label["coordinate"])
+            pair_mask = mask[:, None] * mask[None, :]
+            eye = torch.eye(mask.shape[0], device=mask.device, dtype=mask.dtype)
+            lddt_mask = (true_d < cfg.lddt_radius).to(mask.dtype) * pair_mask * (1 - eye)
+            per_sample = self.lddt._chunk_forward(pred_d, true_d, lddt_mask.bool().unsqueeze(-3))  # noqa: SLF001
+            lddt = 1 - (per_sample * keep).sum() / keep.sum().clamp(min=1.0)
         out = {"mse": mse, "smooth_lddt": lddt}
         total = cfg.alpha_diffusion * (mse + cfg.weight_smooth_lddt * lddt)
         if z_logits is not None:
