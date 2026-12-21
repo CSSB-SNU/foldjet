@@ -47,7 +47,7 @@ def main() -> None:
     rows.sort(key=lambda e: -e.device_time_total)
     total = sum(e.device_time_total for e in rows)
     print(f"total kernel ms/step {total / 1e3 / args.steps:.3f}")
-    for e in rows[:40]:
+    for e in rows[:75]:
         print(f"{e.device_time_total / args.steps:9.1f} us/step n/step={e.count / args.steps:6.1f} {e.key[:120]}")
 
 
