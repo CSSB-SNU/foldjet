@@ -149,7 +149,7 @@ gate in favour of the first. `MSA_TOKENS` and `MSA_STATS` are only read by the d
 
 By evidence available without a new profile; the owner confirms the share before writing.
 
-1. **`TokenDiT*` H100 fused inference block at L % 64** (`TokenDiTProtenix`, `TokenDiTBoltz2`, `TokenDiTChai1`; `TokenDiTMiniWorldBiasOnly` also in train).
+1. **(done 2026-12-22: the engine block serves L % 64 and `pxdesign.token_tile` reads it; see DESIGN.md "The bucket and the tile")** **`TokenDiT*` H100 fused inference block at L % 64** (`TokenDiTProtenix`, `TokenDiTBoltz2`, `TokenDiTChai1`; `TokenDiTMiniWorldBiasOnly` also in train).
    Owner: RFD4 / PXDesign (and BoltzGen-train for the Boltz2 block). Token blocks are 48 % of a PXDesign call (28.0 of 58.1 ms); PXDesign pads 130-192 -> 256,
    258-320 -> 384, 386-448 -> 512 (`_TOKEN_TILES`), i.e. 33 % / 20 % / 14 % more token work than the 64 bucket. The **train** blocks of Boltz2 / Protenix already serve L % 64.
 2. **AF2 outer product mean, biased projections, d_msa 256 / 64, d_pair 128, divide-after-projection with `n + 1e-3`, forward + backward** (cell 7). Owner: AF2 / BindCraft.
