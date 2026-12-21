@@ -125,18 +125,16 @@ ATOM_BLOCK = _block_map({**_ATTENTION, **_ATTENTION_KV})
 BUCKET = connector.BUCKET
 
 #: Backend -> the tile that backend's own token kernels need, where it is more than
-#: :data:`BUCKET`. The fused H100 inference block takes whole 128-query tiles and
-#: nothing else: its gate ends in ``single.shape[2] % 128 == 0``
-#: (``foldjet_engine.kernels.integrations.token_dit.serves``), and a length off that
-#: tile is not served more slowly, it is refused -- measured, not read off the gate:
-#: the ``cuda`` backend raises ``BackendUnsupported`` ("outside the fused H100
-#: inference block's range ... L a multiple of 128") at L = 192 and L = 320, both whole
-#: design buckets, and there is no torch fallback under it
-#: (``docs/guides/DESIGN.md``, "The bucket and the tile"). So the token path pads to
-#: its tile inside :func:`_engine_forward` and masks the rest, and the bucket this
-#: module publishes is the design bucket. The ``triton`` blocks compute the token
-#: stack in torch (``TokenDiTProtenix._forward_triton``), which tiles nothing, so they
-#: take the bucket as it is.
+#: :data:`BUCKET`. A ``cuda`` block off the engine's H100 tile is not served more slowly, it is
+#: refused (``BackendUnsupported``, no torch fallback under it: ``docs/guides/DESIGN.md``, "The
+#: bucket and the tile"), so the token path pads to the tile inside :func:`_engine_forward` and
+#: masks the rest, and the bucket this module publishes is the design bucket. The tile is the
+#: card's: the fused H100 inference block runs 128-query tiles whose last one may hold 64 real
+#: rows (the cores mask it), so on an H100 :func:`token_tile` reads 64 off the engine
+#: (``foldjet_engine.kernels.integrations.token_dit.length_tile``, bf16 and fp32); this table
+#: is the 128 of any other ``cuda`` card. The ``triton`` blocks compute the token stack in
+#: torch (``TokenDiTProtenix._forward_triton``), which tiles nothing, so they take the bucket
+#: as it is.
 _TOKEN_TILES = {"cuda": 128}
 
 #: The real positions of a padded call: ``{"token": bool [L], "atom": bool [N]}`` (set by :func:`padding_masks`, until the next call; training buckets
@@ -300,20 +298,23 @@ def engine_atom_transformer(
     return _maybe_checkpointed(connector.real(stack, "atom"))
 
 
-def token_tile(stack: torch.nn.Module) -> int:
+def token_tile(stack: torch.nn.Module, dtype: torch.dtype | None = None, device: torch.device | None = None) -> int:
     """Return the multiple ``stack``'s own kernels need, never below :data:`BUCKET`.
 
     :data:`BUCKET` for a backend that tiles nothing, its tile for one that does
-    (:data:`_TOKEN_TILES`). Read once, when :func:`connect` installs the forward: a
-    stack's backend is chosen when it is built and the sampler cannot change it.
+    (:data:`_TOKEN_TILES`). The fused H100 block serves bf16 and fp32 at a multiple of 64 (its last 128-row tile may hold 64 real rows),
+    so with the call's ``dtype`` and ``device`` the engine's own :func:`length_tile` answers: the design bucket itself.
     """
-    return max(BUCKET, _TOKEN_TILES.get(stack.backend, BUCKET))
+    tile = _TOKEN_TILES.get(stack.backend, BUCKET)
+    if stack.backend == "cuda" and dtype is not None and device is not None and device.type == "cuda":
+        from foldjet_engine.kernels.integrations.token_dit import length_tile
+
+        tile = length_tile(dtype, device)
+    return max(BUCKET, tile)
 
 
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     """Upstream's ``forward(a, s, z, ...)`` on the engine's ``(single, cond, pair)``."""
-    tile = token_tile(stack)
-
     def forward(a, s, z, *args, **kwargs):  # noqa: ANN001, ANN202
         del args, kwargs  # chunking and in-place flags are the torch path's own
         # the sampler hands every sample the same pair, as a broadcast view (stride 0
@@ -335,7 +336,7 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         single = a.reshape(-1, 1, length, width)  # [A, B=1, L, d]
         cond = s.expand(*a.shape[:-1], s.shape[-1]).reshape(-1, 1, length, s.shape[-1])
         pair = z.unsqueeze(0)
-        padded = connector.pad_to(length, tile)
+        padded = connector.pad_to(length, token_tile(stack, single.dtype, single.device))
         mask = None
         real = _PADDING["token"]
         if real is not None:

@@ -218,6 +218,22 @@ def test_the_tokens_are_padded_to_the_tile_the_backend_needs(backend: str, tile:
     assert out.shape == a.shape
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0), reason="the bf16 H100 token block's tile (64)"
+)
+@pytest.mark.parametrize(("dtype", "tile"), [(torch.bfloat16, 64), (torch.float32, 64)])
+def test_the_h100_block_pads_to_the_bucket_only(dtype: torch.dtype, tile: int):
+    """The fused H100 inference block serves bf16 and fp32 at L % 64 (its last 128-row tile may hold 64 real rows)."""
+    stack = _Tiles("cuda")
+    lead = (SAMPLES, TILED_TOKENS)
+    a = torch.zeros(*lead, 8, dtype=dtype, device="cuda")
+    s = torch.zeros(*lead, 4, dtype=dtype, device="cuda")
+    z = torch.zeros(TILED_TOKENS, TILED_TOKENS, 3, dtype=dtype, device="cuda")
+    pxdesign._engine_forward(stack, torch.nn.Identity())(a, s, z)
+    assert pxdesign.token_tile(stack, dtype, a.device) == tile
+    assert stack.lengths == [TILED_TOKENS + pxdesign.connector.pad_to(TILED_TOKENS, tile)]
+
+
 def test_a_pair_that_differs_per_sample_is_refused():
     """The blocks take one pair for all samples; a per-sample pair is not cut."""
     module = _module()

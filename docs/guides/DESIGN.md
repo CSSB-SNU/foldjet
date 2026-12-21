@@ -1566,6 +1566,25 @@ is upstream's own block to a relative rms of 1e-6 (token), 2e-6 (encoder atom) a
 (token), 1.6e-4 (encoder atom) and 1.0e-4 (decoder atom) -- so a sampling trajectory from a given seed follows a different
 path, as two bf16 implementations of a diffusion sampler do, and the designs of a seed are not upstream's designs.
 
+**Update (2026-12-22): the tile is 64 on an H100.** The engine's fused H100 inference block now serves `L % 64` (bf16 and
+fp32/TF32): its cores run 128-query tiles, and a last tile that holds 64 real rows loads zeros or the next sample's rows,
+clamps the bias rows it reads and skips the stores past the sample (`attn_fwd.cu` / `attn_tf32.cu`; the SwiGLU GEMM's loads
+zero-fill and its TMA stores clip). `pxdesign.token_tile(stack, dtype, device)` therefore asks the engine
+(`token_dit.length_tile`) and the H100 pads to the design bucket itself; any other `cuda` card keeps 128. The tile table in "The bucket and the tile" is
+the state before. The real command runs the token blocks in **fp32** (TF32 tensor cores: `single`, `cond` and `pair` reach the
+stack as fp32), so the fp32 core is the one that matters here. 64 designs, 200 steps, one chunk, `--dtype bf16`, the sampler's
+steady window (median of 3 alternating runs, 0.1 s resolution), old rule (pad to 128) against the bucket:
+
+| tokens (padded old -> new) | steady window, old | new | |
+|---|---|---|---|
+| 186 (256 -> 192) | 10.0 s | 9.6 s | 1.04x |
+| 300 (384 -> 320) | 14.5 s | 13.6 s | 1.06x |
+| 420 (512 -> 448) | 18.0 s | 17.1 s | 1.05x |
+| 196 (256 -> 256, control) | 10.2 s | 10.4 s (reversed order: 10.4 / 10.4) | same code path |
+
+Steady utilisation stays 99.6-100 % in every run. The block alone (CUDA graph, same process, alternating old padded call against
+the exact length): fp32 1.04-1.26x, bf16 1.05-1.24x (A = 5 / 16 / 48 samples; `tools/design_measure/token_len_scaling.py`).
+
 Not checked yet: the designs' quality against upstream's (the filtering pipeline needs AF2 and JAX), other targets and
 lengths, other cards, and training.
 
