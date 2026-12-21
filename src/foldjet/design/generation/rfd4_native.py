@@ -23,6 +23,7 @@ from safetensors.torch import load_file
 
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
 from foldjet.models.execution import capture_graph
+from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 
 __all__ = ["NativeRFD4Backend"]
 
@@ -103,12 +104,14 @@ class _TrunkGraph:
     def replay(
         self,
         s: torch.Tensor,
-        z: torch.Tensor,
+        z: torch.Tensor | None,
         c: torch.Tensor,
         mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Replay the graph on (s, z, c, mask); ``z=None``: the pair input is already in ``z_in``."""
         self.s_in.copy_(s)
-        self.z_in.copy_(z)
+        if z is not None:
+            self.z_in.copy_(z)
         self.c_in.copy_(c)
         self.mask.copy_(mask)
         self.graph.replay()
@@ -378,12 +381,7 @@ class NativeRFD4Backend:
                 # Pack pair features [pair_dist_rbf (30), ...]
                 pair_feat_buf.zero_()
                 pair_feat_buf[:, :, :, :30] = _pair_dist_rbf(x_ca).to(torch.bfloat16)
-                z_init = F.rms_norm(
-                    F.linear(pair_feat_buf, self.pair_init_linear),
-                    (384,),
-                    self.pair_init_ln,
-                    1e-5,
-                )
+                pair_pre = F.linear(pair_feat_buf, self.pair_init_linear)
                 p_cond = F.rms_norm(
                     F.linear(torch.cat([t_emb, t_emb], dim=-1), self.pair_cond_linear),
                     (256,),
@@ -393,18 +391,36 @@ class NativeRFD4Backend:
                 p_nc = F.rms_norm(p_cond, (256,), self.pair_adaln_nc, 1e-5)
                 gamma = torch.sigmoid(F.linear(p_nc, self.pair_adaln_g_w, self.pair_adaln_g_b))
                 beta = F.linear(p_nc, self.pair_adaln_b_w)
-                z_init = (z_init * gamma[:, :, None, :] + beta[:, :, None, :]).contiguous()
+                n_rec = recycle_depths[step]
+                # H100: the pair input is norm + modulation in one kernel written straight into the graph's buffer, and each recycle's
+                # ``z_init + z_cycle(z)`` is one kernel into it as well (engine ``rfd4_step_glue``); elsewhere PyTorch's statements
+                glue = (
+                    step_glue.serves(pair_pre, self.pair_init_ln)
+                    and step_glue.serves(trunk_graph.z_out, self.z_cycle.w_norm)
+                    and tuple(pair_pre.shape) == tuple(trunk_graph.z_in.shape)
+                )
+                if glue:
+                    z_init = step_glue.pair_init(pair_pre, self.pair_init_ln, gamma, beta, trunk_graph.z_in, state=n_rec > 1)
+                else:
+                    z_init = F.rms_norm(pair_pre, (384,), self.pair_init_ln, 1e-5)
+                    z_init = (z_init * gamma[:, :, None, :] + beta[:, :, None, :]).contiguous()
 
                 # Replay ONE single captured RFD4Trunk CUDA graph in a loop!
                 s = z = None
-                n_rec = recycle_depths[step]
                 for cyc in range(n_rec):
+                    z_in = None  # None: already in the graph's buffer (the glue wrote it)
                     if cyc == 0:
-                        s_in, z_in = s_init, z_init
+                        s_in = s_init
+                        if not glue:
+                            z_in = z_init
                     else:
                         assert s is not None and z is not None
                         s_in = s_init + self.s_cycle(s)
-                        z_in = (z_init + self.z_cycle(z)).contiguous()
+                        if glue:
+                            y = F.linear(step_glue.recycle_norm(z, self.z_cycle.w_norm), self.z_cycle.w_lin)
+                            step_glue.recycle_add(z_init, y, trunk_graph.z_in)
+                        else:
+                            z_in = (z_init + self.z_cycle(z)).contiguous()
                     s, z = trunk_graph.replay(s_in, z_in, c, mask)
 
                 assert s is not None

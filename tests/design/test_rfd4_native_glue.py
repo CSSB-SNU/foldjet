@@ -1,0 +1,92 @@
+"""The native RFD4 sampler's step with the engine's pair-track glue kernels (``rfd4_step_glue``) against PyTorch's own statements:
+the same random weights and seed, a 3-step design; the replay of the trunk graph without a pair copy (``z=None``) is checked on its own."""
+
+import numpy as np
+import pytest
+import torch
+
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0), reason="H100 only"
+)
+
+
+def _backend(seed=0):
+    import torch.nn.functional as F  # noqa: F401
+    from foldjet.design.generation import rfd4_native as R
+    from foldjet_engine.modules import RFD4Trunk, RFD4TrunkConfig
+
+    g = torch.Generator(device="cuda").manual_seed(seed)
+
+    def w(*shape, scale=None):
+        scale = scale if scale is not None else shape[-1] ** -0.5
+        return (scale * torch.randn(*shape, device="cuda", generator=g)).bfloat16()
+
+    def ones(n):
+        return (1 + 0.1 * torch.randn(n, device="cuda", generator=g)).bfloat16()
+
+    b = R.NativeRFD4Backend()
+    trunk = RFD4Trunk(RFD4TrunkConfig(layers=2), backend="cuda").cuda().eval()
+    with torch.no_grad():
+        for p in trunk.parameters():
+            if p.requires_grad:
+                p.copy_(0.5 * torch.randn(p.shape, generator=g, device="cuda") / p.shape[-1] ** 0.5 if p.ndim >= 2 else 1 + 0.1 * torch.randn(p.shape, generator=g, device="cuda"))
+    b.trunk = trunk
+    b.device = torch.device("cuda")
+    b._pool = torch.cuda.graph_pool_handle()
+    b.init_linear, b.cond_linear = w(768, 64), w(256, 512)
+    b.pair_init_linear, b.pair_init_ln = w(384, 32), ones(384)
+    b.pair_cond_linear, b.pair_cond_ln = w(256, 512), ones(256)
+    b.pair_adaln_nc, b.pair_adaln_g_w, b.pair_adaln_g_b, b.pair_adaln_b_w = ones(256), w(384, 256), w(384, scale=0.1), w(384, 256)
+    b.trans_c1, b.trans_c2 = R._SwiGLU(w(512, 256), w(256, 256)), R._SwiGLU(w(512, 256), w(256, 256))
+    b.s_cycle, b.z_cycle = R._RMSLinear(ones(768), w(768, 768)), R._RMSLinear(ones(384), w(384, 384))
+    b.ca_head, b.ll_head, b.seq_head = R._RMSLinear(ones(768), w(3, 768)), R._RMSLinear(ones(768), w(32, 768)), R._RMSLinear(ones(768), w(20, 768))
+    return b
+
+
+def _design(b, steps=3, seed=7):
+    from foldjet.design.generation.native import DesignTask
+    from foldjet.utils.seed import seed_all
+
+    task = DesignTask(model="rfd4", weights="w", out_dir="o", num_steps=steps)
+    seed_all(seed)
+    return b.sample_one(task, design_idx=0, binder_len=100, bucket_len=128, device=torch.device("cuda"))
+
+
+def test_step_with_glue_kernels_matches_pytorch_statements():
+    from foldjet.design.generation import rfd4_native as R
+
+    b = _backend()
+    with_glue = _design(b)
+    real = R.step_glue
+
+    class _Off:
+        serves = staticmethod(lambda *a, **k: False)
+
+    R.step_glue = _Off
+    try:
+        b._trunk_graphs = {}
+        b._pool = torch.cuda.graph_pool_handle()
+        without = _design(b)
+    finally:
+        R.step_glue = real
+    assert np.isfinite(with_glue.coords_ca).all()
+    scale = float(np.abs(without.coords_ca).max())
+    assert float(np.abs(with_glue.coords_ca - without.coords_ca).max()) <= 2e-2 * max(scale, 1.0)
+
+
+def test_replay_without_pair_copy_uses_the_buffer():
+    from foldjet.design.generation import rfd4_native as R
+
+    class Doubler(torch.nn.Module):
+        def forward(self, s, z, c, mask):
+            return s + c, z * 2
+
+    graph = R._TrunkGraph(Doubler(), 128, token_dim=8, pair_dim=4, cond_dim=8, device=torch.device("cuda"), pool=torch.cuda.graph_pool_handle())
+    s, c = torch.randn(1, 128, 8, device="cuda").bfloat16(), torch.randn(1, 128, 8, device="cuda").bfloat16()
+    z = torch.randn(1, 128, 128, 4, device="cuda").bfloat16()
+    mask = torch.ones(1, 128, dtype=torch.bool, device="cuda")
+    _, z_out = graph.replay(s, z, c, mask)
+    assert torch.equal(z_out, z * 2)
+    graph.z_in.copy_(z * 3)  # the glue kernels write here
+    _, z_out = graph.replay(s, None, c, mask)
+    assert torch.equal(z_out, (z * 3) * 2)
