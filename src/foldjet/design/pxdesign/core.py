@@ -844,6 +844,9 @@ _INIT_HOMES = (
 )
 
 
+_GPU_DRAW_MIN = 1 << 16  # smaller weights are drawn on the host (a launch + copy costs more than the draw)
+
+
 def _torch_trunc_normal(weights: torch.Tensor, scale: float = 1.0, fan: str = "fan_in"):  # noqa: ANN202
     """Protenix's ``trunc_normal_init_``, drawn by torch rather than by SciPy.
 
@@ -856,6 +859,12 @@ def _torch_trunc_normal(weights: torch.Tensor, scale: float = 1.0, fan: str = "f
     ]
     std = math.sqrt(scale / max(1, divisor)) / _TRUNCATED_STD
     with torch.no_grad():
+        if weights.device.type == "cpu" and weights.numel() >= _GPU_DRAW_MIN and torch.cuda.is_available():
+            # drawn on the card (the host draw of 137.8 M weights is ~3.5 s of a training start), copied into the host weight
+            drawn = torch.empty(weights.shape, dtype=weights.dtype, device="cuda")
+            torch.nn.init.trunc_normal_(drawn, mean=0.0, std=std, a=-2.0 * std, b=2.0 * std)
+            weights.copy_(drawn)
+            return
         torch.nn.init.trunc_normal_(
             weights, mean=0.0, std=std, a=-2.0 * std, b=2.0 * std
         )
