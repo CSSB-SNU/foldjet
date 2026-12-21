@@ -12,7 +12,8 @@ in where it costs nothing to differ:
 * the geometric-attention block runs only when the prompt carries coordinates: with none,
   every query is frameless and the release zeroes that block's output, so skipping it is
   exact;
-* a residual is one ``add(alpha=1/scale)`` (the release divides, rounds, adds, rounds);
+* a residual is one ``add(alpha=1/scale)`` (the release divides, rounds, adds, rounds), fused with the LayerNorm that follows it (engine
+  ``AddLayerNorm``), and the q / k LayerNorms with the rotary embedding of the packed projection (``QKNormRotary``);
   rotary is computed in fp32 and rounded once;
 * a batch is padded to the bucket with a key mask (an attention mask, and the geometric
   block's ``affine_mask``), never by attending to pads.
@@ -26,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
-from foldjet_engine.modules import GeometricAttentionCore, LayerNorm, RotaryQK, SwiGLUGate
+from foldjet_engine.modules import AddLayerNorm, GeometricAttentionCore, LayerNorm, QKNormRotary, RotaryQK, SwiGLUGate
 from torch import nn
 
 from foldjet.design.esm3 import constants as C
@@ -73,35 +74,44 @@ def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch
 
 
 class Attention(nn.Module):
-    """Rotary multi-head attention with LayerNorm'd q and k (parameter names of ``esm.layers.attention``)."""
+    """Rotary multi-head attention with LayerNorm'd q and k (parameter names of ``esm.layers.attention``).
+
+    With the q / k LayerNorms (the trunk) the LayerNorms and the rotary embedding are one engine op on the packed projection (``QKNormRotary``: no copy
+    of a column block, one launch); without them (the function decoder) the rotary embedding is ``RotaryQK`` on the columns of the projection.
+    """
 
     def __init__(self, d_model: int, n_heads: int, bias: bool = False, qk_layernorm: bool = True) -> None:
         super().__init__()
         self.d_model, self.n_heads = d_model, n_heads
         self.d_head = d_model // n_heads
-        self.rotary = RotaryQK(n_heads, self.d_head)  # no parameters: the rotary embedding of q and k as one engine op
         self.layernorm_qkv = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, d_model * 3, bias=bias))
         self.out_proj = nn.Linear(d_model, d_model, bias=bias)
         if qk_layernorm:
-            self.q_ln = LayerNorm(d_model, bias=bias)
+            self.q_ln = LayerNorm(d_model, bias=bias)  # parameter holders: the op below takes their weights
             self.k_ln = LayerNorm(d_model, bias=bias)
+            self.qk = QKNormRotary(n_heads, self.d_head)
         else:
-            self.q_ln = nn.Identity()
-            self.k_ln = nn.Identity()
+            self.rotary = RotaryQK(n_heads, self.d_head)  # no parameters: the rotary embedding of q and k as one engine op
 
-    def forward(self, x: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor], key_mask: torch.Tensor | None):
+    def forward(self, x: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor], key_mask: torch.Tensor | None, normed: torch.Tensor | None = None):
+        """``normed``: ``layernorm_qkv[0](x)`` when the caller already has it (a fused residual add + LayerNorm)."""
         batch, length, _ = x.shape
-        query, key, value = self.layernorm_qkv(x).chunk(3, dim=-1)
-        query, key = self.q_ln(query), self.k_ln(key)
-        shape = (batch, length, self.n_heads, self.d_head)
-        query, key = self.rotary(query, key, *rope)  # engine RotaryQK: [B, L, H, D] (cuda: both in one launch)
+        norm, project = self.layernorm_qkv
+        qkv = project(norm(x) if normed is None else normed)
+        d = self.d_model
+        if hasattr(self, "qk"):
+            query, key = self.qk(qkv, self.q_ln.weight, self.k_ln.weight, *rope)  # [B, L, H, D]
+            value = qkv[..., 2 * d :]
+        else:
+            query, key, value = qkv.chunk(3, dim=-1)
+            query, key = self.rotary(query, key, *rope)
         context = F.scaled_dot_product_attention(
             query.transpose(1, 2),
             key.transpose(1, 2),
-            value.reshape(shape).transpose(1, 2),
+            value.reshape(batch, length, self.n_heads, self.d_head).transpose(1, 2),
             attn_mask=key_mask,
         )
-        return self.out_proj(context.transpose(1, 2).reshape(batch, length, self.d_model))
+        return self.out_proj(context.transpose(1, 2).reshape(batch, length, d))
 
 
 class GeometricReasoning(nn.Module):
@@ -161,15 +171,28 @@ class Block(nn.Module):
         hidden = swiglu_hidden(expansion_ratio, d_model)
         self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=bias), SwiGLUGate(hidden), nn.Linear(hidden, d_model, bias=bias))
         self.alpha = 1.0 / scaling
+        self.add_norm = AddLayerNorm(d_model, self.alpha)  # no parameters: the scaled residual add and the LayerNorm after it as one engine op
 
-    def feed_forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.ffn(x)
+    def feed_forward(self, normed: torch.Tensor) -> torch.Tensor:
+        """The FFN of ``normed = ffn[0](x)``."""
+        for layer in list(self.ffn)[1:]:
+            normed = layer(normed)
+        return normed
 
-    def forward(self, x, rope, key_mask, frames):
-        x = torch.add(x, self.attn(x, rope, key_mask), alpha=self.alpha)
+    def forward(self, x, normed, rope, key_mask, frames, next_norm: LayerNorm):
+        """Return ``(x', next_norm(x'))``, ``x'`` the output of the block.
+
+        ``normed`` is the LayerNorm of ``x`` before the attention (``attn.layernorm_qkv[0]``), computed by the caller; every residual add is fused with the
+        LayerNorm that follows it.
+        """
+        ffn_norm = self.ffn[0]
+        attended = self.attn(x, rope, key_mask, normed)
         if self.use_geom_attn and frames is not None:
-            x = torch.add(x, self.geom_attn(x, *frames), alpha=self.alpha)
-        return torch.add(x, self.feed_forward(x), alpha=self.alpha)
+            x = torch.add(x, attended, alpha=self.alpha)
+            x, normed = self.add_norm(x, self.geom_attn(x, *frames), ffn_norm.weight, ffn_norm.bias)
+        else:
+            x, normed = self.add_norm(x, attended, ffn_norm.weight, ffn_norm.bias)
+        return self.add_norm(x, self.feed_forward(normed), next_norm.weight, next_norm.bias)
 
 
 class Transformer(nn.Module):
@@ -188,9 +211,12 @@ class Transformer(nn.Module):
         self.norm = LayerNorm(d_model, bias=False)
 
     def forward(self, x, rope, key_mask, frames) -> torch.Tensor:
-        for block in self.blocks:
-            x = block(x, rope, key_mask, frames)
-        return self.norm(x)
+        # each block hands the LayerNorm of the next consumer (the next block's attention, the final norm) on with its output
+        norms = [block.attn.layernorm_qkv[0] for block in self.blocks[1:]] + [self.norm]
+        normed = self.blocks[0].attn.layernorm_qkv[0](x)
+        for block, next_norm in zip(self.blocks, norms, strict=True):
+            x, normed = block(x, normed, rope, key_mask, frames, next_norm)
+        return normed
 
 
 class EncodeInputs(nn.Module):
