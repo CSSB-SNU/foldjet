@@ -591,6 +591,7 @@ def boltzdesign1_setup(
     )
     model.eval()
     _mark("bd1.model_loaded")
+    _say_engine_backends("boltzdesign1", "Boltz-1 trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected", model)
     spec = dataclasses.replace(spec_for("boltzdesign1"), num_recycles=recycles)
     stages = [s for s in spec.stages if s.kind != "semigreedy"]
     notes.append("native FoldJet model (zero boltz package dependency)")
@@ -756,7 +757,10 @@ def ef2inv_setup(
         notes.append(
             "whole step is one CUDA graph: binder features and ESM-C pair built on the device from the argmax (ef2inv_device)"
         )
-    _say_ef2inv_backends(nets[0], lm_cache.get("tower"))
+    _say_engine_backends(
+        "ef2inv", "ESMFold2 trunk and ESM-C tower on engine modules; no Triton kernel is connected",
+        nets[0], lm_cache.get("tower"),
+    )
 
     def select(chosen: list[int]) -> None:
         state["model"] = chosen[0]
@@ -805,8 +809,8 @@ def ef2inv_setup(
     )
 
 
-def _say_ef2inv_backends(net: torch.nn.Module, tower: torch.nn.Module | None) -> None:
-    """Print the unified backend line: the engine module classes of the folding network and of the ESM-C tower, by backend."""
+def _say_engine_backends(model: str, detail: str, net: torch.nn.Module, tower: torch.nn.Module | None = None) -> None:
+    """Print the unified backend line (design/report.py): the engine module classes of the folding network (and ESM-C tower), by backend."""
     from foldjet.design import report  # noqa: PLC0415
 
     counts: dict[str, dict[str, int]] = {}
@@ -820,7 +824,7 @@ def _say_ef2inv_backends(net: torch.nn.Module, tower: torch.nn.Module | None) ->
     if tower is not None:
         add(getattr(tower, "foldjet_engine_report", {}))
     modules = {op: ", ".join(f"{b} x{n}" for b, n in sorted(per.items())) for op, per in sorted(counts.items())}
-    report.say_backends("ef2inv", modules, detail="ESMFold2 trunk and ESM-C tower on engine modules; no Triton kernel is connected")
+    report.say_backends(model, modules, detail=detail)
 
 
 def _unwrap_checkpoints(model: torch.nn.Module) -> int:

@@ -140,7 +140,7 @@ def test_a_released_parameter_file_names_its_model(tmp_path):
 
 
 def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
-    from foldjet.design.cli import _weight_files
+    from foldjet.design.hallucination.runner import _weight_files
 
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "model.safetensors").write_bytes(b"x")
@@ -189,3 +189,31 @@ def test_boltzdesign1_recycles_default_to_upstreams_zero():
     assert option.default == 0
     assert "upstream default 0" in option.help
     assert "README: 3" not in option.help
+
+
+def test_every_hallucination_model_has_one_runner_entry():
+    from foldjet.design.hallucination import runner, spec
+
+    assert set(runner.SETUPS) == set(spec.MODELS)
+
+
+def test_the_runner_checks_each_models_required_options(tmp_path):
+    pytest.importorskip("rich_click")
+    import rich_click as click
+
+    from foldjet.design.hallucination import runner
+
+    base = {"target": tmp_path / "t.pdb", "out": tmp_path / "o"}
+    for model, needle in {
+        "bindcraft": "--weights", "bindcraft2": "--weights",
+        "boltzdesign1": "--ccd", "ef2inv": "--ccd",
+    }.items():
+        with pytest.raises(click.UsageError, match=needle):
+            runner.check(runner.Options(model=model, **base))
+    with pytest.raises(click.UsageError, match="--out"):
+        runner.check(runner.Options(model="bindcraft", target=base["target"]))
+    with pytest.raises(click.UsageError, match="validation"):
+        runner.check(
+            runner.Options(model="bindcraft2", weights=(tmp_path / "w.npz",),
+                           mpnn_weights=tmp_path / "m.npz", **base)
+        )
