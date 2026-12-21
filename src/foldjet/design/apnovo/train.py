@@ -106,6 +106,7 @@ class TrainConfig:
     fresh_grads: bool = True  # gradients are autograd's own tensors, not accumulated
     fused_tail: bool = True  # clip + AdamW + EMA in one engine kernel pass
     fused_first_pass: bool = True  # the self-conditioning pass without gradient runs the training kernels too
+    async_log: bool = True  # a log row is written one window late, so closing a window does not drain the device queue
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -494,6 +495,7 @@ class ApnovoTrainer(loop.Trainer):
         )
         self.stepper = Stepper(self.model, cfg)
         self.graphs = self.stepper.graphs
+        self._owed: tuple | None = None  # the window closed last, its row not yet written (async_log)
 
     def build_loader(self, step0: int) -> torch.utils.data.DataLoader:
         """Return the batch stream from batch ``step0``."""
@@ -516,16 +518,35 @@ class ApnovoTrainer(loop.Trainer):
         """Return whether a row is logged after ``step``."""
         return step % self.cfg.log_every == 0 or step == self.cfg.steps
 
-    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict:
-        """Return the window's log row and reset the window."""
-        values = self.stepper.window.tolist()
-        row = {
-            "step": step,
-            **{n: v / steps for n, v in zip(STATS, values, strict=True)},
-        }
-        logs.require_finite(step, row["loss"])
+    def row(self, step: int, steps: int, timing: dict[str, float]) -> dict | None:
+        """Close the window without draining the device queue: the window sums are copied to pinned memory behind the queued steps, and the row of the
+        PREVIOUS window (whose copy is long done) is returned; the last one comes from :meth:`flush`. ``cfg.async_log`` False: the row now (a host sync)."""
+        if not self.cfg.async_log:
+            return self._close(step, steps, timing, self.stepper.window.tolist())
+        pinned = torch.empty(len(STATS), pin_memory=True)
+        pinned.copy_(self.stepper.window, non_blocking=True)
+        done = torch.cuda.Event()
+        done.record()
         self.stepper.window.zero_()
+        previous, self._owed = self._owed, (step, steps, timing, pinned, done)
+        return None if previous is None else self._close(*previous[:3], self._values(previous))
+
+    @staticmethod
+    def _values(owed: tuple) -> list[float]:
+        owed[4].synchronize()
+        return owed[3].tolist()
+
+    def _close(self, step: int, steps: int, timing: dict[str, float], values: list[float]) -> dict:
+        row = {"step": step, **{n: v / steps for n, v in zip(STATS, values, strict=True)}}
+        logs.require_finite(step, row["loss"])
+        if not self.cfg.async_log:
+            self.stepper.window.zero_()
         return row | {"lr": learning_rate(step, self.cfg)} | timing
+
+    def flush(self) -> list[dict]:
+        """Return the row still owed after the last step."""
+        owed, self._owed = self._owed, None
+        return [] if owed is None else [self._close(*owed[:3], self._values(owed))]
 
     def after_step(self, step: int) -> float:
         """Do the periodic work; return the seconds the window skips."""

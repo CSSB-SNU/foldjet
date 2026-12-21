@@ -22,8 +22,8 @@ from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
 VARIANTS = {
-    "base (self-conditioning pass on torch ops)": ({"fused_first_pass": False}, True),
-    "+ training kernels in the self-conditioning pass": ({"fused_first_pass": True}, True),
+    "default cuBLAS": ({"blas": "cublas"}, True),
+    "preferred_blas_library cublaslt": ({"blas": "cublaslt"}, True),
 }
 OLD_VARIANTS = {
     "base (fp32 attention, fp32 backward GEMMs, explicit LN)": (
@@ -78,6 +78,7 @@ def main() -> None:
             changes = dict(changes)
             for key in ("qkvg", "attn"):
                 engine_model._TRAIN_FUSE[key] = changes.pop(key, True)  # noqa: SLF001
+            torch.backends.cuda.preferred_blas_library(changes.pop("blas", "cublas"))
             cfg = dataclasses.replace(cfg0, **changes)
             ms, peak = time_variant(cfg, batches, args.steps)
             best[name] = min(best.get(name, 1e9), ms)
