@@ -232,12 +232,12 @@ class _StepGraph:
 
 
 def connect_trunk_ops(net: torch.nn.Module, plan, device) -> dict[str, dict]:  # noqa: ANN001
-    """Backends of the engine's ESM3 ops (``RotaryQK``, ``SwiGLUGate``, ``GeometricAttentionCore``: ``kernels/esm3_trunk``) of ``net``, by the plan's policy.
+    """Backends of the engine's ESM3 ops (``QKNormRotary``, ``AddLayerNorm``, ``RotaryQK``, ``SwiGLUGate``, ``GeometricAttentionCore``: ``kernels/esm3_trunk``) of ``net``, by the plan's policy.
 
-    The kernels take bf16 activations; a network held in fp32 (the VQ-VAE encoder) runs them on the engine's reference backend without a refusal.
+    ``RotaryQK`` takes bf16 activations only: in a network held in fp32 it runs on the engine's reference backend without a refusal; the other ops take bf16 or fp32.
     Reported like ``apply_plan`` does: ``{module name: {"op", "backend", "requested", "reason"}}``.
     """
-    from foldjet_engine.modules import GeometricAttentionCore, RotaryQK, SwiGLUGate  # noqa: PLC0415
+    from foldjet_engine.modules import AddLayerNorm, GeometricAttentionCore, QKNormRotary, RotaryQK, SwiGLUGate  # noqa: PLC0415
 
     from foldjet.modules.engine.backends import choose_backend  # noqa: PLC0415
     from foldjet.modules.engine.policy import guard  # noqa: PLC0415
@@ -246,8 +246,8 @@ def connect_trunk_ops(net: torch.nn.Module, plan, device) -> dict[str, dict]:  #
     half = first is not None and first.dtype == torch.bfloat16
     report = {}
     for name, module in net.named_modules():
-        if isinstance(module, (RotaryQK, SwiGLUGate, GeometricAttentionCore)):
-            eligible = half or isinstance(module, GeometricAttentionCore)  # the geometric core is fp32 whatever the network dtype
+        if isinstance(module, (QKNormRotary, AddLayerNorm, RotaryQK, SwiGLUGate, GeometricAttentionCore)):
+            eligible = half or not isinstance(module, RotaryQK)  # every op but the rotary of the function decoder also has an fp32 kernel
             backend, reason = choose_backend(plan.backend, type(module), device) if eligible else ("pytorch", None)
             module.set_backend(backend)
             guard(module, plan.unsupported)
