@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from foldjet.design import terms
+from foldjet.design import report, terms
 from foldjet.design.structure import (
     BUCKET,
     _backbone_atoms,
@@ -71,7 +71,9 @@ def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", q
         model = ESMIF1(config)
     model.load_state_dict(state, strict=True)
     model.eval().requires_grad_(False)
-    model.connect(device)  # the decoding step runs on the engine kernels where the card has them
+    backend = model.connect(device)  # the decoding step runs on the engine kernels where the card has them
+    if not quiet:
+        report.say_backends("esmif1", {"decoding step": backend}, detail="engine esm_if1_step kernels" if backend == "cuda" else "torch ops")
     return model
 
 

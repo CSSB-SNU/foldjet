@@ -170,10 +170,9 @@ def _shape(module: torch.nn.Module) -> tuple[int, int, int, int, int]:
     return len(blocks), query.shape[0], cond.shape[1], bias.shape[1], bias.shape[0]
 
 
-#: CUDA capability -> the engine backend of the blocks. The same table the RFD4 trunk
-#: keeps (:data:`foldjet.design.rfd4._BACKENDS`): the cards these blocks were measured
-#: on.
-_BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
+#: CUDA capability -> the engine backend of the blocks: the diffusion models' one table
+#: (:data:`foldjet.design.connector.GENERATIVE_BACKENDS`), the cards these blocks were measured on.
+_BACKENDS = connector.GENERATIVE_BACKENDS
 
 
 def backend_for_this_gpu() -> str:

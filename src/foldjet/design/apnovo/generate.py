@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from foldjet.design.apnovo import features, ligand, postprocess
 from foldjet.design.apnovo.checkpoint import read_checkpoint
 from foldjet.design.apnovo.runner import Run
 from foldjet.design.apnovo.sampler import SamplingConfig
-from foldjet.design import terms
+from foldjet.design import report, terms
 from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
 from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 
@@ -29,14 +28,19 @@ def load_model(weights: str | Path, *, device: torch.device, backend: str = "cud
     model = APNovoDenoiser(APNovoConfig(fourier_weight=FOURIER_WEIGHT, fourier_bias=FOURIER_BIAS)).to(device).eval()
     unused = load_flax_params(model, flat)
     if unused:
-        print(f"apnovo: {len(unused)} checkpoint tensors are not used by the denoiser (e.g. {unused[:3]})", file=sys.stderr)
+        report.say("apnovo", f"{len(unused)} checkpoint tensors are not used by the denoiser (e.g. {unused[:3]})")
     for p in model.parameters():
         p.requires_grad_(False)
     if backend == "cuda" and (device.type != "cuda" or torch.cuda.get_device_capability(device)[0] not in (8, 9, 10)):
-        print("apnovo: the cuda step kernels need an sm80 / sm90 / sm100 card; running the pytorch backend", file=sys.stderr)
+        report.say("apnovo", "the cuda step kernels need an sm80 / sm90 / sm100 card; running the pytorch backend")
         backend = "pytorch"
     model.prepare(compile=compile_ and backend == "pytorch", backend=backend)
-    print(f"apnovo: backends: APNovoDenoiser={model.backend_name} (blocks: {'engine apnovo_step kernels + cuBLASLt GEMMs' if backend == 'cuda' else 'torch ops'}; Triton: {'torch.compile' if compile_ and backend == 'pytorch' else 'none'})", file=sys.stderr)
+    report.say_backends(
+        "apnovo",
+        {"APNovoDenoiser": model.backend_name},
+        detail="engine apnovo_step kernels + cuBLASLt GEMMs" if backend == "cuda" else "torch ops",
+        triton="torch.compile" if compile_ and backend == "pytorch" else "none",
+    )
     return model
 
 
@@ -79,6 +83,6 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
                 designed = ~lig & (raw.chain_index == 1)
                 (out / f"{name}.json").write_text(json.dumps({"job": job.name, "design": i, "seed": seed, "design_seed": seeds[j], "sequence": postprocess.sequence(residues[designed], np.ones(int(designed.sum()))),
                                                               "length": int(designed.sum()), "ligand_atoms": int(lig.sum()), "motif": d.sampled_motif, "unsupported_atoms": int(p["unsupported"].sum())}))
-            print(f"apnovo: {job.name} designs {idx[0]}-{idx[-1]} in {time.time() - t0:.1f} s", file=sys.stderr)
+            report.say("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]} in {time.time() - t0:.1f} s")
             done += len(idx)
     return 0

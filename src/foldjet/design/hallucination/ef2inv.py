@@ -113,9 +113,9 @@ BLOCK_PACKED: dict[str, tuple[str, ...]] = {
     ),
 }
 
-#: CUDA capability -> the engine backend of these blocks. The same table the PXDesign,
-#: BoltzGen and RFD4 connectors keep: the cards the blocks were measured on.
-_BACKENDS = {(9, 0): "cuda", (12, 0): "triton"}
+#: CUDA capability -> the engine backend of these blocks: the diffusion models' one table
+#: (:data:`foldjet.design.connector.GENERATIVE_BACKENDS`), the cards the blocks were measured on.
+_BACKENDS = connector.GENERATIVE_BACKENDS
 
 #: The design bucket: tokens are padded up to a multiple of this before the blocks.
 BUCKET = connector.BUCKET
