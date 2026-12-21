@@ -41,6 +41,18 @@ soft * temp)`, the same rescaling of the gradient to `sqrt(live positions)` befo
 (normal or Gumbel), the stage table, the temperature's decay (quadratic or cosine), which terms are on and at what weight,
 and whether a stage is gated on pLDDT.
 
+**The hallucination family's shared code, and how to add a model to it.** One implementation per concern, each model supplies
+only its own part: `loop.py` (relaxed-sequence parameterisation, stage schedule, SGD step, best-design tracking, `restart`),
+`graph.py` (one `capture_graph`-captured step per stage shape), `losses.py`, `spec.py` (a row of data per model),
+`designs.py` (N designs per process, the writer process, `design_NNNNN.npz`/`.pdb`, `summary.csv`/`json`) and
+`runner.py` (what `design hallucinate MODEL` does: `Options`, the requirement checks, the procedure printout, the
+writer fork + weight read-ahead + CUDA warm-up + lanes + validation hook + marks + file verification + exit code). A model
+supplies (1) its row in `spec.py`, (2) a `<model>_setup(**options) -> Setup` in `targets.py` — the predictor, its feature
+construction (AF2 templates, the ef2inv device complex, the Boltz featuriser), its connected engine modules and the
+`report.say_backends` line — and (3) one `ModelEntry` in `runner.SETUPS` (the options it requires and how its setup is
+called). The CLI in `cli.py` only declares options. Every model, `--no-graph` or not, prints
+`<model>: backends: ...; Triton: none` once, before anything is timed.
+
 **Why generation is one capability.** PXDesign, BoltzGen and RFD4-Proteina all run their own sampler in this process with
 the engine installed under it, and the driver is the same six statements for all three. What the user asked —
 whether "binder design by diffusion" and "backbone generation" are two things — comes out as two fields, `conditioning`

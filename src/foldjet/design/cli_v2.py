@@ -36,6 +36,7 @@ runs it without the rest of the CLI.
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import rich_click as click
@@ -253,75 +254,76 @@ def build() -> click.Group:
     return group
 
 
-#: model -> ``(module, attribute)`` of the function that runs it from this command's
-#: options. The hallucination owners fill these in; the contract for them is
-#: ``run(**options) -> int`` with ``options["seed"]`` the RUN seed (not a child).
-HALLUCINATION_HOOKS: dict[str, tuple[str, str]] = {
-    "bindcraft": ("foldjet.design.hallucination.bindcraft", "run_from_cli"),
-    "bindcraft2": ("foldjet.design.hallucination.bindcraft2", "run_from_cli"),
-    "boltzdesign1": ("foldjet.design.hallucination.boltzdesign", "run_from_cli"),
-    "ef2inv": ("foldjet.design.hallucination.ef2inv", "run_from_cli"),
-}
-
-
 @click.command("hallucinate")
 @click.argument("model", type=click.Choice(CAPABILITIES["hallucinate"]))
 @click.option(
     "--target",
     required=True,
-    type=click.Path(exists=True, dir_okay=False),
-    help="The target structure (PDB or mmCIF).",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="The target structure (PDB or mmCIF; a Boltz yaml for boltzdesign1).",
 )
+@click.option("--chain", default="A", show_default=True, help="Target chain.")
 @click.option("--binder-length", required=True, type=click.IntRange(min=1))
 @click.option("--hotspot", help="Target residues the binder should contact: A56,A58.")
 @click.option(
     "--settings",
-    type=click.Path(exists=True, dir_okay=False),
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="The release's own settings file (BindCraft's JSON).",
 )
+@click.option(
+    "--weights",
+    multiple=True,
+    type=click.Path(exists=True, path_type=Path),
+    help="The model's weights (repeat for more parameter sets).",
+)
+@click.option(
+    "--esmc",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="ef2inv: the ESM-C directory.",
+)
+@click.option(
+    "--ccd",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="boltzdesign1, ef2inv: ccd.pkl.",
+)
 @click.option("--num", default=1, show_default=True, type=click.IntRange(min=1))
-@click.option("--out", required=True, type=click.Path(file_okay=False))
+@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
 @seed_option
 def hallucinate(
     *,
     model: str,
-    target: str,
+    target: Path,
+    chain: str,
     binder_length: int,
     hotspot: str | None,
-    settings: str | None,
+    settings: Path | None,
+    weights: tuple[Path, ...],
+    esmc: Path | None,
+    ccd: Path | None,
     num: int,
-    out: str,
+    out: Path,
     seed: int,
 ) -> int:
     """Design a binder by gradient descent through MODEL's predictor.
 
+    The same runner as ``foldjet design hallucinate`` (``hallucination/runner.py``).
     Trajectory ``i`` of a run is seeded from ``derive(seed, "trajectory", i)``, so a
     run of ``--num 1`` and one of ``--num 8`` start from the same first trajectory.
     """
-    import importlib
+    import re
 
-    from foldjet.utils import seed as seeding
+    from foldjet.design.hallucination import runner
 
-    module_name, attribute = HALLUCINATION_HOOKS[model]
-    try:
-        hook = getattr(importlib.import_module(module_name), attribute)
-    except (ImportError, AttributeError) as error:
-        message = (
-            f"hallucinate {model} is a skeleton: {module_name}.{attribute}(**options) "
-            "is not written yet (it belongs to that model's owner); the Python API "
-            f"({module_name}) runs it today"
-        )
-        raise click.ClickException(message) from error
-    return int(
-        hook(
-            target=target,
-            binder_length=binder_length,
-            hotspot=hotspot,
-            settings=settings,
-            num=num,
-            out=out,
-            seed=seed,
-            trajectory_seed=lambda i: seeding.derive(seed, "trajectory", i),
+    hotspots = (
+        ",".join(re.sub(r"^[A-Za-z]+", "", part) for part in hotspot.split(","))
+        if hotspot
+        else None
+    )
+    return runner.run(
+        runner.Options(
+            model=model, binder_length=binder_length, seed=seed, target=target,
+            chain=chain, weights=weights, esmc=esmc, ccd=ccd, out=out,
+            settings=settings, hotspots=hotspots, num_designs=num,
         )
     )
 

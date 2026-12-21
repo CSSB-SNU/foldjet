@@ -3,17 +3,14 @@
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
 import rich_click as click
 
-from foldjet.config import get_config
 
 #: The whole-step graphs are on for every run size. They used to start at 64 designs (12 captures of
 #: ~1 s break even near 32), but the trunk-only path rounds some designs differently from the whole-step
@@ -1790,323 +1787,20 @@ def hallucinate_command(
     :func:`foldjet.design.hallucination.ef2inv.predictor`, :func:`foldjet.design.hallucination.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
+    from foldjet.design.hallucination import runner
+
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
+    options = runner.Options(
+        model=model, binder_length=binder_length, seed=seed, target=target, chain=chain,
+        weights=weights, esmc=esmc, ccd=ccd, out=out, settings=settings, hotspots=hotspots,
+        lanes=lanes, length_bucket=length_bucket, mpnn_weights=mpnn_weights,
+        validation_weights=validation_weights, num_designs=num_designs, graph=graph,
+        recycles=recycles, deterministic=deterministic,
+    )
     if target is not None and not dry_run:
-        return _hallucinate_designs(
-            model=model,
-            deterministic=deterministic,
-            target=target,
-            chain=chain,
-            weights=weights,
-            esmc=esmc,
-            ccd=ccd,
-            out=out,
-            settings=settings,
-            hotspots=hotspots,
-            lanes=lanes,
-            length_bucket=length_bucket,
-            mpnn_weights=mpnn_weights,
-            validation_weights=validation_weights,
-            binder_length=binder_length,
-            seed=seed,
-            num_designs=num_designs,
-            graph=graph,
-            recycles=recycles,
-        )
-    from foldjet.design.hallucination import bindcraft as bc
-    from foldjet.design.hallucination import bindcraft2 as bc2
-    from foldjet.design.hallucination import spec as hspec
-
-    try:
-        row = hspec.spec_for(model)
-    except KeyError as error:
-        raise click.ClickException(str(error)) from error
-
-    stages = list(row.stages)
-    if settings is not None:
-        if model not in {"bindcraft", "bindcraft2"}:
-            message = f"--settings is BindCraft's own format; {model} has no such file"
-            raise click.UsageError(message)
-        loaded = json.loads(settings.read_text())
-        if model == "bindcraft2":
-            row = bc2.spec_from_settings(loaded)
-            stages = bc2.schedule_from_settings(loaded)
-        else:
-            row = bc.spec_from_settings(loaded)
-            stages = bc.four_stage_schedule(loaded, binder_length)
-
-    procedure = {
-        "model": row.model,
-        "predictor": row.predictor,
-        "parameter": {
-            "shape": [binder_length, row.width],
-            "alphabet": row.alphabet,
-            "init": f"{row.init_scale} * {row.init}",
-            "alpha": row.alpha,
-            "omitted": sorted(
-                {row.alphabet.index(aa) for aa in (row.omit or "").split(",") if aa}
-                | set(row.omit_columns)
-            ),
-        },
-        "optimiser": {
-            "learning_rate": row.learning_rate,
-            "normalise_gradient": row.normalise_gradient,
-            "scale_learning_rate": row.scale_learning_rate,
-        },
-        "losses": dict(sorted(row.weights.items())),
-        "stages": [
-            {
-                "name": stage.name,
-                "kind": stage.kind,
-                "iters": stage.iters,
-                "first": dataclasses.asdict(stage.values(0)),
-                "last": dataclasses.asdict(stage.values(stage.iters - 1)),
-            }
-            for stage in stages
-        ],
-        "steps": sum(stage.iters for stage in stages),
-        "seed": seed,
-    }
-    if as_json:
-        click.echo(json.dumps(procedure, indent=2))
-        return 0
-    click.echo(
-        f"{row.model}: {procedure['steps']} steps over {len(stages)} stages, "
-        f"[{binder_length}, {row.width}] on {row.predictor}"
-    )
-    for stage in procedure["stages"]:
-        first, last = stage["first"], stage["last"]
-        click.echo(
-            f"  {stage['name']:<12} {stage['iters']:>4} x {stage['kind']:<10} "
-            f"soft {first['soft']:.2f}->{last['soft']:.2f}  "
-            f"temp {first['temp']:.3f}->{last['temp']:.3f}  "
-            f"hard {first['hard']:.2f}->{last['hard']:.2f}"
-        )
-    terms = "  ".join(f"{k} {v:g}" for k, v in procedure["losses"].items())
-    click.echo(f"  losses: {terms}")
-    return 0
-
-
-def _warm_cuda(device: Any) -> Any:
-    """Start the CUDA context and cuBLAS while the host builds the model (a thread).
-
-    The first CUDA call of a process creates the context and the first matmul loads
-    cuBLAS; both release the GIL, and both otherwise sit inside the first step.
-    """
-    import threading  # noqa: PLC0415
-
-    import torch  # noqa: PLC0415
-
-    def run() -> None:
-        a = torch.randn(256, 256, device=device)
-        (a @ a).sum().item()
-
-    thread = threading.Thread(target=run, daemon=True, name="foldjet-cuda-warm")
-    thread.start()
-    return thread
-
-
-def _weight_files(weights: tuple[Path, ...]) -> list[Path]:
-    """The files to read ahead: a weight file itself, or a directory's safetensors."""
-    files: list[Path] = []
-    for path in weights:
-        files.extend(sorted(path.glob("*.safetensors")) if path.is_dir() else [path])
-    return files
-
-
-def _hallucinate_designs(
-    *,
-    model: str,
-    target: Path,
-    chain: str,
-    weights: tuple[Path, ...],
-    esmc: Path | None,
-    ccd: Path | None,
-    out: Path | None,
-    settings: Path | None,
-    hotspots: str | None = None,
-    lanes: int = 1,
-    length_bucket: int = 64,
-    mpnn_weights: Path | None = None,
-    validation_weights: tuple[Path, ...] = (),
-    binder_length: int,
-    seed: int,
-    deterministic: bool,
-    num_designs: int,
-    graph: bool,
-    recycles: int,
-) -> int:
-    """Run ``num_designs`` designs of one target in this process.
-
-    The order is the point: the writer process is forked and the weight file is read
-    into the page cache before torch is asked for a device, so the two overlap the
-    imports and the model build; the model and the captured step are built once; every
-    design after the first is ``restart`` + the stages; and the command ends with
-    ``generation.leave`` only after the writer has verified every file it wrote.
-    """
-    if out is None:
-        message = "--target needs --out (the directory the designs are written to)"
-        raise click.UsageError(message)
-    if model in {"bindcraft", "bindcraft2"} and not weights:
-        message = f"{model} needs --weights params_model_N_multimer_v3.npz"
-        raise click.UsageError(message)
-    if bool(mpnn_weights) != bool(validation_weights):
-        message = "the validation stage needs both --mpnn-weights and --validation-weights"
-        raise click.UsageError(message)
-    if mpnn_weights and model != "bindcraft2":
-        message = "--mpnn-weights/--validation-weights are bindcraft2's validation stage"
-        raise click.UsageError(message)
-    if model == "ef2inv" and (not weights or ccd is None):
-        message = "ef2inv needs --weights (an ESMFold2 directory, repeatable) and --ccd (ccd.pkl)"
-        raise click.UsageError(message)
-    if model == "boltzdesign1" and (len(weights) != 1 or ccd is None):
-        message = "boltzdesign1 needs --weights (Boltz-1 .ckpt) and --ccd (ccd.pkl)"
-        raise click.UsageError(message)
-
-    from foldjet.utils import seed as seeding
-
-    held = contextlib.ExitStack()
-    held.enter_context(seeding.seed_context(None, deterministic=deterministic))
-    click.get_current_context().call_on_close(held.close)
-
-    marks = {"entry": time.time()}
-    from foldjet.design.hallucination.designs import DesignWriter, run_designs
-    from foldjet.design.prefetch import prefetch
-
-    writer = DesignWriter(out)  # forked before CUDA exists
-    read_ahead = prefetch(
-        *_weight_files((*weights, *([esmc] if esmc is not None else []))),
-        *([ccd] if ccd is not None else []),
-    )
-
-    import torch
-
-    from foldjet.design import generation
-    from foldjet.design.hallucination import targets
-    marks["imports"] = time.time()
-
-    device = torch.device("cuda")
-    warm = _warm_cuda(device)
-    extra_setups: list = []
-    try:
-        if model == "bindcraft2":
-            setup = targets.bindcraft2_setup(
-                target=target, chain=chain, binder_length=binder_length,
-                params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
-                hotspots=hotspots,
-                length_bucket=length_bucket,
-                force_checkpointing=lanes > 1,
-            )
-            extra_setups = [
-                targets.bindcraft2_setup(
-                    target=target, chain=chain, binder_length=binder_length,
-                    params=list(weights), settings=settings, seed=seed, device=device,
-                    graph=graph, hotspots=hotspots, length_bucket=length_bucket,
-                    force_checkpointing=True,
-                )
-                for _ in range(lanes - 1)
-            ]
-        elif model == "bindcraft":
-            setup = targets.bindcraft_setup(
-                target=target, chain=chain, binder_length=binder_length,
-                params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
-            )
-        elif model == "boltzdesign1":
-            setup = targets.boltzdesign1_setup(
-                target=target, binder_length=binder_length, checkpoint=weights[0],
-                ccd=ccd, seed=seed, device=device, graph=graph, recycles=recycles,
-            )
-        else:
-            setup = targets.ef2inv_setup(
-                target=target, chain=chain, binder_length=binder_length,
-                models=list(weights), esmc=esmc, ccd=ccd, seed=seed, device=device, graph=graph,
-            )
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
-        writer.close()
-        raise click.ClickException(str(error)) from error
-    validate_stage = None
-    if mpnn_weights:
-        try:
-            validator = targets.bindcraft2_validator(
-                setup, mpnn=mpnn_weights, validation=list(validation_weights), settings=settings,
-                out=out / "validation", device=device,
-            )
-        except (ImportError, OSError, ValueError, RuntimeError) as error:
-            writer.close()
-            raise click.ClickException(str(error)) from error
-
-        def validate_stage(index: int, trajectory: Any, owner: Any, trajectory_seed: int) -> None:
-            validator.run(
-                f"design_{index:05d}", trajectory.positions, trajectory.atom_mask,
-                setup.target_sequence, trajectory.sequence, owner.feats["residue_index"],
-                seed=trajectory_seed,
-            )
-
-        # the refold graphs are captured here, beside the weight loading and the design
-        # step's own capture, so the stage itself is replays only
-        if isinstance(validator.fold, targets.ValidationFold):
-            validator.fold.prewarm(
-                recycles=int(validator.settings.get("validation_recycles", 3)),
-                unbound=validator.unbound,
-            )
-
-    marks["setup"] = time.time()
-    read_ahead.join()
-    marks["prefetch_joined"] = time.time()
-    for note in setup.notes:
-        click.echo(f"note: {note}", err=True)
-
-    timings: dict[str, float] = {}
-    rows = run_designs(
-        setup.loop,
-        setup.stages,
-        count=num_designs,
-        seed=seed,
-        writer=writer,
-        graph=graph and setup.graph_ok,
-        warmup=get_config().design.hallucination.warmup_steps,  # 3 -> 1: 54.2 -> 51.4 s, 3 repeats each
-        connect=setup.connect,
-        judge=setup.judge,
-        target_sequence=setup.target_sequence,
-        timings=timings,
-        lanes=[(s.loop, s.connect) for s in extra_setups],
-        validate=validate_stage,
-    )
-    marks["designs"] = time.time()
-    report = writer.close()
-    marks["closed"] = time.time()
-    if get_config().design.hallucination.timings:
-        if validate_stage is not None:
-            timings.update(
-                {f"validate.{key}": value for key, value in validator.seconds.items()}
-            )
-            timings.update(
-                {
-                    f"validate.fold.{key}": value
-                    for key, value in getattr(validator.fold, "seconds", {}).items()
-                }
-            )
-        click.echo(f"timings (s, summed over designs): {json.dumps(timings)}", err=True)
-        from foldjet.design.hallucination import graph as graph_marks
-
-        marks.update(targets.MARKS)
-        marks.update(graph_marks.MARKS)
-        click.echo(f"marks (epoch s): {json.dumps(marks)}", err=True)
-        click.echo(
-            "design seconds: " + json.dumps([round(float(r.get("seconds", 0)), 3) for r in rows]),
-            err=True,
-        )
-    click.echo(
-        f"{model}: {len(rows)} designs -> {out} "
-        f"({report.get('files', 0)} files, {len(report.get('bad', []))} bad)",
-        err=True,
-    )
-    for bad in report.get("bad", []):
-        click.echo(f"  bad: {bad}", err=True)
-    if report.get("bad") or report.get("designs") != len(rows):
-        return generation.leave(1)
-    return generation.leave(0)
+        return runner.run(options)
+    return runner.describe(options, as_json=as_json)
 
 
 def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...]) -> int:
