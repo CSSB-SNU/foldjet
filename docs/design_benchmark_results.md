@@ -9,7 +9,7 @@
 > branch `w-mpnnu` on `int-newmodels` with engine `e-mpnnu`; those two families do not run on the H100 (see the section at the
 > end of this file).
 > Rows dated later than 2026-12-18: BoltzGen Infer (2026-12-21, `w-bgi14`), AlphaProtein Novo cuda backend and training (2026-12-21, `w-apt` / `e-apt`, logs `$HOME/apt-logs/`), ESM3 engine trunk ops (2026-12-21, engine branches `e-apk` / `e-esmc`, logs in `$HOME/apk-logs/` and `$HOME/esmc-logs/`); a cell that was not measured says so.
-> The length sweep (L = 256 / 384 / 512) of AlphaProtein Novo, BindCraft2, ESM3-open and ESM-IF1 inference was measured on 2026-12-21 (branch `w-meas2`, section "Length sweep" below).
+> The length sweep (L = 256 / 384 / 512) of AlphaProtein Novo, BindCraft2, ESM3-open and ESM-IF1 inference was measured on 2026-12-21 (branch `w-meas2`, section "Length sweep" below). The AlphaProtein Novo cuda backend at those lengths was then sped up with a tensor-core self-attention (2026-12-21, `w-apl` / `e-apl`, section "AlphaProtein Novo at L = 256 / 384 / 512" below).
 
 ## Unified table (inference and training)
 
@@ -138,7 +138,7 @@ cold and the 1st warm call of each dropped. Different processes (JAX and torch c
 in the later job `m2_apn2_98003`; L = 384: 4.07 s and 4.29 s, both seen inside one process; L = 512: 5.42 s and 5.61 s), so read **1.03-1.20x** as the honest range at L = 512 down to 256 and the table's medians as that job's.
 **At L = 512 the shipped `cuda` backend is slower than the opt-in Inductor path of the same tree**: `--compile` (pytorch backend + `torch.compile`, Triton, experiment only) 4.35 and 4.62 s in its two processes (build 3.3 s, first call 20 s)
 vs `cuda` 5.61 s in the same job (`m2_apn3_98027.log`), vs the uncompiled pytorch backend 9.8-10.7 s (`m2_apn2_98003.log`); against upstream that would be 1.20-1.28x. The earlier row's 4.613 s at L = 512 is that compile path.
-The cuda backend's step is not yet at its best above L = 256 (open, not touched here).
+The cuda backend's step was not yet at its best above L = 256 when these rows were measured; the section "AlphaProtein Novo at L = 256 / 384 / 512: the self-attention on the tensor cores" below supersedes the cuda column (3.73 / 3.28 / 2.81 s at L = 512 / 384 / 256).
 **BindCraft2**: upstream = the `bindcraft design` JAX run of `~/ext/bc2` (`settings` = `up_settings.json`: trajectory only, thresholds 0, `binder_lengths [B, B]`, `max_trajectories` N), FoldJet = `foldjet design hallucinate bindcraft2`
 with the same 5 AF2-multimer parameter sets, `--length-bucket 0` (141, 269 and 397 residues + the 115 of hPDL1 are exactly 256 / 384 / 512 tokens), N designs. Walls are of the **whole command incl. upstream's JAX jit
 and FoldJet's graph capture**; the arms ran as two simultaneous jobs on node02 (JAX and torch envs, one card each), not alternating in one process. N = 2 at L = 256, N = 1 at 384 / 512 (time limit), so the walls
@@ -153,6 +153,41 @@ busy run at 256 / 384, 71.7 % at 512. Only the N = 32 batch-16 pair was run (not
 **ESM-IF1**: `esmif1_b2.py` = `esmif1_bench.py` with a backend line (fair-esm `GVPTransformerModel.sample`, `esm` + biotite from `~/ext/esmif1-upstream` and `~/ext/esmif1-pkgs`, fp32 incremental decoding, one sequence per call) vs
 `Sampler.sample_stream` (calls pipelined, one CUDA graph per 64-slot cache block), same checkpoint, T = 1, same 1AO6 chain A crops (first 256 / 384 / 512 residues). Upstream measured at N = 4 (7 repeats, 5 kept) and taken as
 linear in N, which it is. Util is one process per cell (n = 1, `window.py`), not repeated; the `N = 256` fp32 median hides a bimodal call time (pipelined results arrive in pairs: min 0.145 / 0.172 / 0.199 s).
+
+## AlphaProtein Novo at L = 256 / 384 / 512: the self-attention on the tensor cores (2026-12-21, H100 node02, branches `w-apl` / `e-apl`; logs `$HOME/apl/logs/`)
+
+Why: in the length sweep above the `cuda` backend was slower than the opt-in Inductor path at L = 512 (5.42-5.61 s vs 4.35-4.62 s) and only 1.03x faster than upstream there. Profile first (torch profiler, one eager
+step after the capture, `apl_prof_98036.log`, `prof.py`): at L = 512 the engine's CUDA-core self-attention (`attn_k`) was **2.10 ms of 5.85 ms** kernel time per step (32 launches x 66 us, ~4 TFLOP/s), the
+GEMMs 1.9 ms (cuBLASLt TF32, 64x64 / 64x128 / 128x64 tiles, 8-11 us each), the three modulation kernels 0.43 ms, the pair-logit kernel 0.28 ms, the per-block modulation GEMM 0.25 ms. The SDPA path never ran
+(B x L = 512 rows is the threshold, not above it), bias and mask handling were not the cost. Change: `attn_tc_k` (`kernels/apnovo_step/step.cu`), same numerics, `Q K^T` and `P V` on the tensor cores (fp32 softmax
+weights split into two bfloat16 for `P V`), keys split over 8 warps, bias and query fragments loaded before the K / V staging (details in `docs/version_history/modules.apnovo.md` of the engine).
+
+Same-process alternating A/B (`tools/design_measure/meas2/apnovo_ab.py`, job 98166 `apl_ab_98166.log`): B = 1, K = 8, 1000 steps, the REAL parameters (`refdata_real`, converted from the released weights, never copied or
+committed), CUDA graph, 9 repetitions per arm, cold and 2nd dropped, 7 kept; every rep runs the 4 arms in turn. Upstream = the JAX numbers of the length-sweep table above (3.807 / 4.690 / 5.560 s, not re-measured in this job).
+
+| L | Upstream JAX | `cuda` before (CUDA-core attention) | `cuda` now | now / before | Inductor `--compile` path, same process | now / compile | now / upstream | steady util | whole util |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 3.807 s | 3.172 s (3.170-3.172) | **2.814 s** (2.813-2.823) | **1.127x** (1.123-1.128) | 3.261 s (3.260-3.264) | **1.159x** | **1.35x** | **99.93-99.98 %** (25-27 s) | 85.3-86.3 % |
+| 384 | 4.690 s | 4.057 s (4.056-4.059) | **3.283 s** (3.282-3.286) | **1.236x** (1.235-1.236) | 4.025 s (4.025-4.026) | **1.226x** | **1.43x** | **99.99 %** (30-31 s) | 84.9-89.1 % |
+| 512 | 5.560 s | 5.400 s (5.399-5.401) | **3.726 s** (3.722-3.727) | **1.449x** (1.449-1.451) | 4.363 s (4.360-4.364) | **1.171x** | **1.49x** | **99.98-99.99 %** (33-35 s) | 88.9-90.1 % |
+
+Util: `window.py` steady window and the whole command, `apnovo_b2.py` with 8 warm calls, 3 processes per length (`apl_util_98171.log`, `$HOME/apl/util_98171/`); the whole-command value is
+low because the 8 calls sit between a ~12 s start (imports, build, capture) and the exit, as in the table above. The warm time of one process moves between jobs and inside one job (L = 384: 3.277 s in the first process,
+3.497 s in the next two; L = 512: 3.944 / 3.736 / 3.735 s): the table's A/B medians are the same-process numbers, the per-process warm times of the util runs give 1.35x (L = 256), 1.34-1.43x (384), 1.41-1.49x (512) against the
+same upstream numbers. Launch shapes of the attention kernel measured per call (graph-replayed): 4 warps / 8 warps / two row tiles per warp / 16 warps = L = 512 13.4 / 10.4 / 16.0 / 14.6 us, L = 384 11.2 / 8.8 / 13.5 / (8.8),
+L = 256 7.3 / 5.4 / 9.1 / 5.2 us; the CUDA-core kernel 62.4 / 29.6 / 16.9 us (`apl_chk_98144.log`). Per-step region times after the first version of the kernel (4 warps, `apnovo_regions.py`, `apl_prof2_98099.log`, L = 512):
+conditioning embeddings 707 us, per-block modulation GEMM + motif-row keys 532 us, 32 blocks 2413 us, head 76 us, i.e. **1.24 ms (33 %) of the step is before the first block** and is the next target
+(the pair-logit kernel is 285 us of it at ~9 TFLOP/s fp32, the motif-row keys are ~280 us of tiny kernels).
+
+Accuracy (rms / max of the difference to our float64 network, `apnovo_attn_acc.py`, `apl_acc_rnd_98173.log`, the random-initialised parameters of `apnovo_parity.py` as the earlier AP-novo rows): L = 100 (the shape that keeps the
+CUDA-core kernel) coordinates 6.37e-4 / 4.34e-3 (unchanged from before); at L = 256 / 384 / 512 coordinates **8.17e-4 / 8.29e-4 / 8.39e-4** rms and 7.76e-3 / 5.38e-3 / 6.01e-3 max with the tensor-core kernel against 8.10e-4 /
+8.28e-4 / 8.44e-4 and 6.79e-3 / 5.63e-3 / 6.40e-3 with the CUDA-core one (the `pytorch` backend: 8.16e-4 / 8.26e-4 / 8.50e-4), aatype logits 1.03e-3 / 1.03e-3 / 1.05e-3 (1.02e-3 / 1.02e-3 / 1.06e-3), motif logits likewise;
+the two kernels differ from each other by coordinates rms 3.6e-4 (max 3.1e-3): the bfloat16 rounding of the attention average flips on a few elements. With the REAL parameters (`apl_acc_98165.log`) every arm, including the
+`pytorch` backend, is 0.3-1.9 rms / 6.7-33 max away from the float64 network on coordinates of scale 18-37 (the real network amplifies bf16 attention noise over 32 blocks); the tensor-core kernel is within the
+CUDA-core one there (L = 256 / 384 / 512 rms 1.89 / 1.55 / 1.23 vs 1.66 / 1.51 / 1.23), so the accuracy standard (not worse than the current) holds; this is not a fixed-point statement about the real weights.
+
+Measured and not kept: the conditioning branches (pair-logit kernel, per-block modulation GEMM, motif-row keys) on side streams inside the captured graph, **1.009x / 1.011x** at L = 512 / 384 (same-process A/B, job 98145,
+`tc1` vs `tc1-ov0`), below the 1.05x bar; not in the code. Not measured: upstream JAX in this job; B > 1; A100 / 5090 / B200 (the kernel builds for sm80 / sm90 / sm100 like the extension, not run there).
 
 ## ESM3-open Infer (2026-12-20, H100 node02, branch `w-esm3`; logs `$HOME/esm3-work/logs/esm3_bench_{95783,95812,95836,95837}.log`, per-run logs `$HOME/esm3-work/bench_*`)
 
