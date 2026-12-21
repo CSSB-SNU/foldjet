@@ -160,12 +160,16 @@ def bindcraft_setup(
     version: int = 1,
     hotspots: str | None = None,
     length_bucket: int = 0,
+    force_checkpointing: bool = False,
 ) -> Setup:
     """BindCraft over AlphaFold-Multimer on the engine, one or more parameter sets.
 
     With several ``params`` one is drawn per step (ColabDesign's ``sample_models``); the
     model is built once, the sets are held on the device and copied into its live
     storage, so a captured step replays under whichever was drawn.
+
+    ``force_checkpointing``: activation checkpointing on whatever the length (several lanes: one backward per lane must
+    fit next to the others).
     """
     from foldjet.design.af2 import (  # noqa: PLC0415
         AF2FlatBank,
@@ -257,8 +261,6 @@ def bindcraft_setup(
     # step); a short enough complex fits one lane's whole backward in memory, so it is
     # off there. The size that decides is the PADDED one: a length bucket makes the
     # captured step run -- and allocate -- at the padded length.
-    import os  # noqa: PLC0415
-
     from foldjet.design.af2.features import padded_length  # noqa: PLC0415
 
     model.length_bucket = int(length_bucket)  # pad to a multiple of this (0 = exact)
@@ -266,7 +268,7 @@ def bindcraft_setup(
         len(chain_data["aatype"]) + binder_length, model.length_bucket
     )
     blocks = checkpoint_blocks(padded)
-    if os.environ.get("FJ_CKPT"):  # force it on, to compare the two paths
+    if force_checkpointing:
         blocks = 1
     model.set_activation_checkpointing(blocks)
     notes.append(

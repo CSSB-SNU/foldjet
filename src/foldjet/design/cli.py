@@ -2098,10 +2098,6 @@ def _hallucinate_designs(
 
     device = torch.device("cuda")
     warm = _warm_cuda(device)
-    if lanes > 1:
-        import os
-
-        os.environ["FJ_CKPT"] = "1"  # one backward per lane must fit next to the others
     extra_setups: list = []
     try:
         if model == "bindcraft2":
@@ -2110,12 +2106,14 @@ def _hallucinate_designs(
                 params=list(weights), settings=settings, seed=seed, device=device, graph=graph,
                 hotspots=hotspots,
                 length_bucket=length_bucket,
+                force_checkpointing=lanes > 1,
             )
             extra_setups = [
                 targets.bindcraft2_setup(
                     target=target, chain=chain, binder_length=binder_length,
                     params=list(weights), settings=settings, seed=seed, device=device,
                     graph=graph, hotspots=hotspots, length_bucket=length_bucket,
+                    force_checkpointing=True,
                 )
                 for _ in range(lanes - 1)
             ]
