@@ -103,6 +103,7 @@ class TrainConfig:
     attn_dtype: str = "fp32"  # "bf16": upstream's inference precision (opt-in)
     blocks: int = 32
     tf32_backward: bool = True  # backward GEMMs on TF32 tensor cores
+    fresh_grads: bool = True  # gradients are autograd's own tensors, not accumulated
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -317,7 +318,13 @@ class Stepper:
         return torch.cat([stats[:-1], norm.detach().float().view(1)])
 
     def _body(self, *, sc: bool) -> torch.Tensor:
-        torch._foreach_zero_(self.grads)
+        if self.cfg.fresh_grads:
+            # autograd hands its own gradient tensors over (no zero fill, no
+            # accumulate-into-zero add per parameter)
+            for p in self.params:
+                p.grad = None
+        else:
+            torch._foreach_zero_(self.grads)  # noqa: SLF001
         loss, stats = forward_loss(self.model, self.buffers, self.cfg, self_cond=sc)
         loss.backward()
         return self._update(stats)

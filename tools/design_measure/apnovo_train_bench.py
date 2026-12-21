@@ -22,6 +22,10 @@ from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
 VARIANTS = {
+    "accumulated grads (zero + add)": ({"fresh_grads": False}, True),
+    "fresh grads (autograd's own)": ({"fresh_grads": True}, True),
+}
+OLD_VARIANTS = {
     "base (fp32 attention, fp32 backward GEMMs, explicit LN)": (
         {"tf32_backward": False},
         False,
