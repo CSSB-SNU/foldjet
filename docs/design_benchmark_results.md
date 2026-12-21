@@ -767,3 +767,32 @@ released implementation itself: upstream's own `--score_only` over 200 orders of
 Harness: `~/mwe/design/mpnnu/work/bench/` on the 5090 box and `~/mpnn_train/mpnnu/work/bench/` on cssb (`lib.sh`, `row_*.sh`,
 `summarise.py`, `step10k.py`, `acc_mpnn.py`, `gpuphase.py`, the `*.sbatch` jobs), with `tools/design_measure/window.py` and
 `util.py` copied in beside them.
+
+### BoltzGen Infer: which Triton kernels a real H100 design run launches, and what removing them is worth (2026-12-21, H100 node02, `w-bgi15`; logs `$HOME/fj-w-bgi15-logs/`, audit jobs 97356 / 97364 / 97369 / 97401 / 97405, A/B 97383)
+
+Measured with a `sitecustomize` that wraps `triton.runtime.jit.JITFunction.run` in every Python process of the run (design process, two lane processes), logging the launch count, the
+Python call chain and the seconds of each kernel's first launch (harness outside the repository, `$HOME/fj-w-bgi15-logs/aud/`). N=8, warm Triton cache, no Inductor (`dynamo counters {}`), no
+nvcc build in the run (every artifact lookup HIT except one probed `triattn_h100_front3_sm90_v2-4432...` variant that is not built and not needed), `engine_mpnn` not in the loop (pytorch).
+
+| Triton kernel | where | why it is there |
+|---|---|---|
+| `kernels.dit` `_gate_res_adaln`, `_flash_bias`, `_swiglu_ab`, `_ln`, `_adaln`; `kernels.atom` `_k_adaln_qkvg`, `_k_win_attn`, `_k_out_transition`, `_k_segmean`; `kernels.kabsch` `_kabsch3` | upstream's fused diffusion step (`Diffusion.forward_fast_step`, in the sampler graph) | the engine `diffusion` part is opt-in (`FOLDJET_ON=diffusion`) |
+| `kernels.pair_bias._pb_kernel`; cuEq `layer_norm_transpose` + `fused_sigmoid_gated_dual_gemm` (triangle multiplication); `kernels.triattn` `_bias_prep`, `_flash_triattn_fwd` | confidence head's 4-block Pairformer in the folding steps | the engine `confidence` part is opt-in (fp32 single track accuracy) |
+| cuEq `layer_norm_transpose`, `fused_sigmoid_gated_dual_gemm`; `triattn` `_bias_prep`, `_flash_triattn_fwd` | the 4 pair blocks of the MSA module (`connect_msa` moves only PWA and OPM) | upstream's `pairformer_layer` runs as is |
+| `kernels.atom._k_gather_keys` | atom encoders of the input embedder / diffusion conditioning | upstream |
+| `kernels.kabsch._kabsch3` | `weighted_rigid_align_fast` in the sampler graph | upstream |
+
+The trunk (64 blocks) and the token-distance stack run on the engine `cuda` backend (census: `Pairformer`, `Triangle*`, `Transition`, `AttentionPairBias` cuda, `LayerNorm` pytorch).
+
+First-launch cost (warm file cache, process-local, fork-reset): 0.18 s (lane 0) / 0.19 s (lane 1) summed over all 16 kernels, of which `_k_gather_keys` 0.06-0.08 s; the whole non-trunk Triton set
+costs < 0.2 s per process, 0.5-0.7 points of a 28 s window. cProfile of the first and the later `Boltz.predict_step` of lane 1 (jobs 97405): 2.72 s vs 2.62-2.64 s, so the first forward of a lane costs about 0.1 s more than a later one. The 0.4-0.8 s that
+bgi12-14 attributed to Triton cache loads is therefore not Triton.
+
+A/B, N=8, same job, alternating, 6 repeats, cold and 2nd dropped (n=4), `FOLDJET_ON=diffusion,confidence` (every remaining Triton kernel of the table's first two rows replaced by the engine's `cuda` blocks) vs base:
+
+| arm | steady (`window.py`) | wall (s) |
+|---|---|---|
+| base | 92.8 % (90.8-93.7) | 45.1 (45.0-48.3) |
+| diffusion + confidence on the engine | 89.3 % (86.6-91.2) | 85.0 (85.0-91.3) |
+
+Not kept: the engine paths are slower (wall x1.9) and do not raise the steady util; nothing changed in the code.
