@@ -591,7 +591,7 @@ def boltzdesign1_setup(
     )
     model.eval()
     _mark("bd1.model_loaded")
-    _say_engine_backends("boltzdesign1", "Boltz-1 trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected", model)
+    _say_engine_backends("boltzdesign1", "Boltz trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected", model)
     spec = dataclasses.replace(spec_for("boltzdesign1"), num_recycles=recycles)
     stages = [s for s in spec.stages if s.kind != "semigreedy"]
     notes.append("native FoldJet model (zero boltz package dependency)")
