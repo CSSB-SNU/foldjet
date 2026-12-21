@@ -197,31 +197,41 @@ def pair_backends(
     }
 
 
-def opm_backend_for(d_msa: int, backend: str) -> str:  # noqa: ARG001
-    """Which backend the outer product mean takes at MSA width ``d_msa``.
+def opm_backend_for(d_msa: int, backend: str, rows: int = 1) -> str:  # noqa: ARG001
+    """Which backend the outer product mean takes at MSA width ``d_msa`` and depth ``rows``.
 
-    ``"pytorch"`` today, on every card and at both widths -- **and the speed does not
-    come from the backend**. AlphaFold 2's outer product carries a bias on both of its
-    projections (OpenFold's ``Linear`` defaults to one), and the engine's H100 ``cuda``
-    route refuses a biased projection at ``d_msa`` 256; the engine's reference, with
-    fp32 masters under a bf16 activation, is what takes the two 256 x 32 projections and
-    the 1024 x 128 out-projection to bf16 GEMMs while the gradient comes back fp32 onto
-    upstream's own parameters. That alone is most of this operation's cost in a design
-    step (52 calls, 107 ms of the step before it moved).
-
-    **This is the one place a kernel's arrival changes**: when the engine's OPM kernels
-    take a biased projection, or a fused backward lands, return ``backend`` for the
-    widths they serve.
+    ``backend`` (the H100 ``cuda``) for a SHALLOW MSA (1-4 rows: a design run has one or
+    two) on an H100, ``"pytorch"`` otherwise. AlphaFold 2's outer product carries a bias
+    on both projections and divides by the pair count AFTER the out-projection; the
+    engine's deep-MSA kernels (S a multiple of 256, no such bias at ``d_msa`` 256) do not
+    serve it, and at one or two rows they would spend almost all of their time on the
+    [L, L, 1024] outer product anyway. The shallow-MSA route
+    (``foldjet_engine.kernels.outer_product_mean.small_s``) folds the out-projection
+    through the left factor (K = 32 S per pair instead of 1024), writes the update once,
+    in float32, and runs its backward in two passes over the incoming gradient. Both
+    widths (256 and 64) take it. The reference route stays the answer anywhere else, and
+    it is what is left when the engine refuses a call.
 
     Args:
         d_msa: the stack's MSA width (256 in the Evoformer, 64 in the extra-MSA stack).
-        backend: the engine backend a kernel would run on, unused today.
+        backend: the engine backend a kernel would run on.
+        rows: how many MSA rows the coming calls have (:func:`connect`'s ``msa_rows``).
 
     Returns:
         The engine backend this operation is built on.
 
     """
-    return "pytorch"
+    if backend != "cuda" or rows > SMALL_S_MAX_ROWS:
+        return "pytorch"
+    import torch  # noqa: PLC0415
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+        return "pytorch"
+    return backend
+
+
+#: the deepest MSA the engine's shallow-MSA outer product mean takes
+SMALL_S_MAX_ROWS = 4
 
 
 # ------------------------------------------------------------------------ the leaf maps
@@ -884,6 +894,24 @@ def _msa_rows(block: nn.Module) -> int:
     return getattr(block, "_foldjet_msa_rows", 1)
 
 
+def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
+    """Upstream's row attention on the engine's shallow route: the MSA in the kernels' dtype, the pair as the stream has it (the fused
+    pair-bias pass reads float32 as is), the UPDATE back in the stream's dtype -- no ``out - m`` on a bf16 sum."""
+
+    def forward(
+        m: torch.Tensor,
+        z: torch.Tensor | None = None,
+        mask: torch.Tensor | None = None,
+        **kwargs: object,
+    ) -> torch.Tensor:
+        del kwargs
+        key = None if mask is None else mask.bool()
+        out = engine(m if dtype is None else m.to(dtype), z, key)
+        return out if out.dtype == m.dtype else out.to(m.dtype)
+
+    return forward
+
+
 def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
     """Give upstream's MSA attention the UPDATE, as OpenFold's block adds it itself.
 
@@ -911,7 +939,7 @@ def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
 # --------------------------------------------------------------- the outer product mean
 
 
-def _engine_opm(opm: nn.Module, backend: str) -> tuple[nn.Module, str]:
+def _engine_opm(opm: nn.Module, backend: str, rows: int = 1) -> tuple[nn.Module, str]:
     """Build and tie the engine's outer product mean onto one block's own.
 
     Returns the engine module and the backend it took (:func:`opm_backend_for`). The
@@ -921,7 +949,7 @@ def _engine_opm(opm: nn.Module, backend: str) -> tuple[nn.Module, str]:
     """
     from foldjet_engine.modules.msa import OuterProductMean  # noqa: PLC0415
 
-    want = opm_backend_for(opm.c_m, backend)
+    want = opm_backend_for(opm.c_m, backend, rows)
     engine = connector.on_meta(
         lambda: OuterProductMean(
             opm.c_m,
@@ -945,7 +973,11 @@ def _engine_opm(opm: nn.Module, backend: str) -> tuple[nn.Module, str]:
         engine_is="outer product mean",
         unit="module",
     )
-    return connector.real(engine, "outer product mean"), want
+    engine = connector.real(engine, "outer product mean")
+    # the update is added into the float32 pair stream: a kernel route that can hand it over in float32 does (one rounding fewer, one
+    # pass fewer); the reference route ignores it
+    engine.update_dtype = torch.float32
+    return engine, want
 
 
 def _opm_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
@@ -1133,7 +1165,7 @@ def _move_opm(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
     count = 0
     for kind, index, block in list(iter_opms(af)):
         target = getattr(block, OPM_OP)
-        engine, taken = _engine_opm(target, backend)
+        engine, taken = _engine_opm(target, backend, _msa_rows(block))
         move.take(target, _opm_forward(engine, dtype), engine)
         move.note(f"opm.{kind}.{index}", taken)
         count += 1
@@ -1163,7 +1195,12 @@ def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
             continue
         engine, taken = _engine_msa_op(block, name, want)
         target = getattr(block, name)
-        wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
+        if want == "cuda" and name == "msa_att_row" and _msa_rows(block) < 128:
+            # shallow MSA: the engine hands back the update (the residual stays in the stream's own dtype), on bf16 activations
+            engine.update_only = True
+            wrap = _msa_shallow_forward(engine, connector.activation_dtype(backend))
+        else:
+            wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
         move.take(target, wrap, engine)
         move.note(key, taken)
         count += 1
