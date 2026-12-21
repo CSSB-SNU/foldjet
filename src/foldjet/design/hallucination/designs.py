@@ -311,9 +311,18 @@ def run_designs(
         with phase("design.capture"):
             kwargs = {} if warmup is None else {"warmup": warmup}
             for each, each_connect in every:
-                for dropout, first in variants.items():
+                for index, (dropout, first) in enumerate(variants.items()):
                     each.dropout = dropout
-                    each.capture(first, first.values(0), connect=each_connect, **kwargs)
+                    # the first variant's eager warm-up step already made everything the
+                    # step builds lazily (kernel modules, handles, weight forms); the other
+                    # variant shares its parameters and connector, so a second eager step
+                    # (seconds at L=512, the card idle) only repeats that
+                    each.capture(
+                        first,
+                        first.values(0),
+                        connect=each_connect,
+                        **({**kwargs, "warmup": 0} if index else kwargs),
+                    )
                 each.dropout = False
                 if each.spec.mutation_weighting and any(
                     s.kind == "semigreedy" for s in stages
