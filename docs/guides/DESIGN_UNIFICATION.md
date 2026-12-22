@@ -94,6 +94,9 @@ Three families of design models must share one implementation of every feature t
 * Three hand-rolled graph captures (`mpnn/generate._Decode.capture`, `mpnn/core._Orders._capture`, `mpnn/batch._ScoreStep`) repeated
   `Stream / wait_stream / warm-up / reset / capture_graph`: now `graphs.capture_step` with `around=uncached_autocast()`.
 
+* Per-model tables folded into `design/registry.MODELS` rows (torch-free, one owner): `NATIVE_MODELS` / `NOT_NATIVE` (`generation/native.py`), `hallucination/handoff.CONNECTED` / `NOT_CONNECTED`, `fused.UPSTREAM_DEFAULTS` (fields `native`, `not_native`, `mpnn`, `mpnn_refusal`, `mpnn_defaults`); the old names stay as views of the registry. `mpnn/settings.py` has no per-model table (only the `upstream` flag per setting), so nothing to fold.
+* The "create the CUDA context on a thread" helper existed three times (`generation/driver.start_cuda`, `hallucination/runner._warm_cuda`, `loading.warm_the_card` / `warm_first_step`): now `loading.create_cuda_context` (+ `loading.warm_cublas` as a `warm_the_card` loader); the driver's thread still imports torch itself so the main thread's imports are not delayed. BoltzGen has no copy of it (glue untouched).
+
 ### Audited and left as is (with the reason)
 
 * `backend_for_this_gpu` in `boltzdesign`, `ef2inv`, `pxdesign`, `af2.connect`: each is one `connector.backend_for_gpu(table, blocks=..., kind=...)` call with the model's own table and labels (data).
