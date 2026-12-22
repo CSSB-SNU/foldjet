@@ -32,7 +32,7 @@ TARGET_PDB = HOME / "kitenv/upm/boltzgen/opt/forward/fast_inference/tests/specs/
 FJ_BASE = HOME / "foldjet/.pixi/envs/default"
 CK = HOME / ".cache/foldforge/checkpoints"
 CUDA = "/usr/local/cuda-12.9"
-CU130 = HOME / "foldforge-scratch/anthropic-kits/cu130run.sh"
+CU130 = Path(__file__).resolve().parent / "cu130run_cuda12.sh"
 
 
 def kit_loop_seconds(out: Path, log_text: str = "") -> dict:
