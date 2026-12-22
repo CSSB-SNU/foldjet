@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
+from foldjet.design.generation.sequence_base import SummaryTable
 from foldjet.design.mpnn.settings import MpnnSettings as StageSettings
 from foldjet.design.mpnn.settings import SettingsError
 from foldjet.design.structure import ATOMIC_NUMBER, Structure, chain_order, renumbered
@@ -454,7 +455,7 @@ class SequenceStage:
         self.where: dict[int, object] = {}  # the summary's ``path`` column: the file route says where the structure was read from
         if record is not None:
             (out_dir / "mpnn_settings.json").write_text(json.dumps(record, indent=2) + "\n")
-        self.table = mpnn_run._Table(summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)  # noqa: SLF001
+        self.table = SummaryTable(summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)
         self.sink = mpnn_run.SampleSink(
             self.table, self.writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature,
             options=self.options, where=self.where,

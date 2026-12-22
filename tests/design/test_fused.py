@@ -197,6 +197,7 @@ def test_the_stage_writes_what_design_sample_writes(tmp_path):
     from foldjet.design import inputs
     from foldjet.design.mpnn import batch as mpnn_batch
     from foldjet.design.mpnn import run as mpnn_run
+    from foldjet.design.generation.sequence_base import SummaryTable
     from foldjet.design.prefetch import read_backbone
 
     model = _model()
@@ -207,7 +208,7 @@ def test_the_stage_writes_what_design_sample_writes(tmp_path):
     files = sorted((tmp_path / "files").glob("*.pdb"))
     route = tmp_path / "route"
     route.mkdir()
-    table = mpnn_run._Table(route / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)
+    table = SummaryTable(route / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)
     from concurrent.futures import ThreadPoolExecutor
 
     pool = ThreadPoolExecutor(1)

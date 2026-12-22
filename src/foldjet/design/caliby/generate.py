@@ -34,7 +34,7 @@ from foldjet.design.caliby.core import (
 from foldjet.design.caliby.sampler import PottsSampler
 from foldjet.design.generation.sequence_base import (
     announce_backend,
-    fasta_text,
+    chain_fasta,
     require_positive_temperature,
 )
 from foldjet.design.sequence.core import counted_positions
@@ -242,18 +242,9 @@ def generate(
 
 def fasta(structure: Structure, designs: list[Design], *, name: str, temperature: float) -> str:
     """The designs as FASTA, chains split by ``/``; the header carries the Potts energy as ``score`` (lower is better)."""
-    breaks = np.flatnonzero(np.diff(structure.chain_index)) + 1
-
-    def chained(sequence: str) -> str:
-        parts, start = [], 0
-        for stop in (*breaks, len(sequence)):
-            parts.append(sequence[start:stop])
-            start = stop
-        return "/".join(parts)
-
-    records = [(f"{name}, T={temperature}, native", chained(structure.sequence))]
-    records.extend(
-        (f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}", chained(d.sequence))
-        for i, d in enumerate(designs, start=1)
+    return chain_fasta(
+        structure.chain_index,
+        structure.sequence,
+        ((f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}", d.sequence) for i, d in enumerate(designs, start=1)),
+        native_header=f"{name}, T={temperature}, native",
     )
-    return fasta_text(records)

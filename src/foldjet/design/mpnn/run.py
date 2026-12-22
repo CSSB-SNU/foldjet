@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from foldjet.design.generation.sequence_base import SummaryTable, reader_workers
 from foldjet.design.inputs import Backbone, Options
 
 import numpy as np
@@ -39,28 +40,6 @@ SCORE_COLUMNS = (
 )  # fmt: skip
 
 
-class _Table:
-    """``summary.tsv``, written row by row so an interrupted run leaves what it finished."""
-
-    def __init__(self, path: Path, columns: tuple[str, ...], *, append: bool) -> None:
-        fresh = not (append and path.exists() and path.stat().st_size)
-        self.file = path.open("a" if append else "w", newline="")
-        self.writer = csv.DictWriter(
-            self.file, columns, delimiter="\t", restval="", extrasaction="ignore"
-        )
-        if fresh:
-            self.writer.writeheader()
-        self.rows = 0
-
-    def add(self, row: dict[str, object]) -> None:
-        self.writer.writerow(row)
-        self.file.flush()
-        self.rows += 1
-
-    def close(self) -> None:
-        self.file.close()
-
-
 def _pending(backbones: list[Backbone], skip: Callable[[str], bool]) -> tuple[list[Backbone], int]:
     keep = [b for b in backbones if not skip(b.name)]
     return keep, len(backbones) - len(keep)
@@ -70,16 +49,6 @@ def _bucket(structure: object) -> int:
     from foldjet.design.generation.sequence_base import round_up  # noqa: PLC0415
 
     return round_up(len(structure.sequence))
-
-
-def _workers(asked: int, *, most: int = 8) -> int:
-    """``--read-workers``: 0 means half the cores this process may use, at least 2 and at most ``most``."""
-    import os  # noqa: PLC0415
-
-    if asked:
-        return asked
-    usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4)
-    return min(most, max(2, usable // 2))
 
 
 def _load_checkpoint_state(checkpoint: Path) -> dict:
@@ -121,7 +90,7 @@ class SampleSink:
 
     def __init__(
         self,
-        table: _Table,
+        table: SummaryTable,
         writer: object,
         *,
         out_dir: Path,
@@ -268,13 +237,13 @@ def run_sample(  # noqa: PLR0913, PLR0915
     backbones, skipped = _pending(
         backbones, (lambda name: (out_dir / f"{name}.fa").exists()) if skip_existing else (lambda _: False)
     )
-    table = _Table(summary or out_dir / "summary.tsv", SAMPLE_COLUMNS, append=skip_existing)
+    table = SummaryTable(summary or out_dir / "summary.tsv", SAMPLE_COLUMNS, append=skip_existing)
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
     loading = time.perf_counter()
     checkpoint_state = _load_checkpoint_state(checkpoint)
-    reading = Readahead(paths, workers=_workers(read_workers), prepare=_ligand_hook(checkpoint, checkpoint_state))  # before any thread or CUDA context
+    reading = Readahead(paths, workers=reader_workers(read_workers), prepare=_ligand_hook(checkpoint, checkpoint_state))  # before any thread or CUDA context
     warming = warm(device) if warm else None
     backend = sample_backend(backend, device)
     model = mpnn.load_model(checkpoint, backend=backend, device=device, state=checkpoint_state)
@@ -384,7 +353,7 @@ def run_score(  # noqa: PLR0913
             }
     backbones, skipped = _pending(backbones, (lambda name: name in done_names) if skip_existing else (lambda _: False))
     del done_before
-    table = _Table(summary_path, SCORE_COLUMNS, append=skip_existing)
+    table = SummaryTable(summary_path, SCORE_COLUMNS, append=skip_existing)
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
@@ -398,7 +367,7 @@ def run_score(  # noqa: PLR0913
         arena = Arena(768 if count else 2048, orders, count)
         reading = FastReader(
             paths, [b.name for b in backbones], arena,
-            workers=_workers(read_workers, most=12 if count else 8), seed=seed, chains=chains,
+            workers=reader_workers(read_workers, most=12 if count else 8), seed=seed, chains=chains,
         )  # fmt: skip
     else:
         ligand = _ligand_hook(checkpoint, checkpoint_state)
@@ -412,7 +381,7 @@ def run_score(  # noqa: PLR0913
                 ligand(index, structure)
             draws(index, structure)
 
-        reading = Readahead(paths, workers=_workers(read_workers), prepare=prepare)
+        reading = Readahead(paths, workers=reader_workers(read_workers), prepare=prepare)
     model = mpnn.load_model(checkpoint, backend=backend, device=device, state=checkpoint_state)
     del checkpoint_state
     loaded = time.perf_counter() - loading
