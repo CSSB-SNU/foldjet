@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -475,6 +476,34 @@ def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.devi
     return out.erfinv_().mul_(std * 2**0.5).clamp_(-3 * std, 3 * std)
 
 
+#: The distogram folds' trunk plan (one for every Boltz-family design model).  ``FJ_DESIGN_CKPT``: ``always`` checkpoints every
+#: Pairformer block (the step runs each block's forward twice), ``never`` keeps every block's activations, ``auto`` (default) keeps
+#: as many blocks' as fit ``ACTIVATION_SHARE`` of the free device memory (``trunk_kept_blocks``) and checkpoints the rest.
+#: ``FJ_DESIGN_PAIR_ONLY=0`` runs the single track too (a distogram reads the pair, which the single track never feeds).
+TRUNK_CKPT = os.environ.get("FJ_DESIGN_CKPT", "auto")
+PAIR_ONLY = os.environ.get("FJ_DESIGN_PAIR_ONLY", "1") != "0"
+#: saved activation bytes of one un-checkpointed pair-track block per pair entry (L * L), measured on the Boltz-2 trunk (d_pair 128:
+#: 12.9 GiB for 64 blocks at L 192)
+SAVED_BYTES_PER_PAIR_ENTRY = int(os.environ.get("FJ_DESIGN_SAVED_BPE", "6000"))
+#: share of the free device memory the kept activations may take
+ACTIVATION_SHARE = float(os.environ.get("FJ_DESIGN_ACT_SHARE", "0.5"))
+
+
+def trunk_kept_blocks(num_res: int, blocks: int, free_bytes: int, passes: int = 1) -> int:
+    """How many of ``blocks`` pair-track blocks of a ``num_res``-token fold keep their activations for the backward (the others are
+    checkpointed: their forward runs again in the backward) within ``ACTIVATION_SHARE`` of ``free_bytes``."""
+    per_block = SAVED_BYTES_PER_PAIR_ENTRY * num_res * num_res * passes  # a recycle pass keeps its own copy
+    return int(max(0, min(blocks, ACTIVATION_SHARE * free_bytes // per_block)))
+
+
+def trunk_plan(model: torch.nn.Module, num_res: int, blocks: int, passes: int = 1) -> tuple[int, bool]:
+    """(the first this-many blocks keep their activations, the rest are checkpointed; run the pair track alone) of a distogram fold."""
+    pair_only = PAIR_ONLY and not model.evoformer.spec.msa_single_from_recycle
+    if TRUNK_CKPT in ("always", "never"):
+        return (0 if TRUNK_CKPT == "always" else blocks), pair_only
+    return trunk_kept_blocks(num_res, blocks, torch.cuda.mem_get_info()[0], passes), pair_only
+
+
 def _native_af3_distogram_fold(
     model: torch.nn.Module,
     *,
@@ -585,12 +614,19 @@ def _native_af3_distogram_fold(
 
             orig_blocks = list(model.evoformer.trunk_pairformer)
             try:
-                # Checkpoint each Pairformer block to keep 48-block hallucination under ~15 GiB
-                for i, blk in enumerate(orig_blocks):
+                kept, pair_only = trunk_plan(model, batch_data.num_res, len(orig_blocks), passes)
+                for index, blk in enumerate(orig_blocks):
                     orig_fwd = blk.forward
 
-                    def _make_ckpt(fn: Any) -> Any:
+                    def _make_block(fn: Any, blk: Any = blk, checkpointed: bool = index >= kept) -> Any:
                         def _wrapped(*a: Any, **kw: Any) -> Any:
+                            if pair_only and hasattr(blk, "pair_track") and len(a) >= 2 and not kw:
+                                # the distogram reads the pair, which the single track never feeds: run the pair track alone
+                                # (the single stays what it was; nothing reads it)
+                                pair = _ckpt(blk.pair_track, *a[:2], use_reentrant=False) if checkpointed else blk.pair_track(*a[:2])
+                                return (pair, *a[2:3]) if len(a) > 2 else pair
+                            if not checkpointed:
+                                return fn(*a, **kw)
                             if kw:
                                 return _ckpt(lambda *x: fn(*x, **kw), *a, use_reentrant=False)
                             return _ckpt(fn, *a, use_reentrant=False)
@@ -598,7 +634,7 @@ def _native_af3_distogram_fold(
                         return _wrapped
 
                     blk.__dict__["_fj_orig_fwd"] = orig_fwd
-                    blk.forward = _make_ckpt(orig_fwd)
+                    blk.forward = _make_block(orig_fwd)
                 for pass_idx in range(passes):
                     embeddings = model.evoformer(
                         batch=batch_data,
