@@ -97,7 +97,9 @@ def main() -> None:
                             "--binder-len", str(a.binder_len), "--seed", str(a.seed), "--out", str(out)]  # fmt: skip
                     compat = mode in a.compat_modes.split(",")
                     if compat:
-                        env["CU130_EXTRA_LD"] = f"{HOME}/foldforge-scratch/anthropic-kits/libstdcxx"
+                        tk = HOME / "foldforge-scratch/cuda13tk/.pixi/envs/default"  # a C compiler for Triton inside the container
+                        env["CU130_EXTRA_LD"] = f"{HOME}/foldforge-scratch/anthropic-kits/libstdcxx:{tk}/lib"
+                        env.update(CC=tk / "bin/gcc", CXX=tk / "bin/g++", PATH=f"{W}/venv/bin:{CUDA}/bin:{tk}/bin:/usr/bin:/bin")
                     run = C.run_kit_command(argv, cwd=UPM, env=env, wrapper=[str(CU130)] if compat else (), log=log)
                     backend = run.grep("[ef2inv-opt] ACTIVE") or run.grep("NOT ACTIVE") or run.grep("[ef2inv-opt]")
                     envs = ("[cu130 forward-compat container] " if compat else "") + "kit ef2inv (esm 3.4.0 + Biohub transformers fork), venv torch 2.11.0+cu128, flash-attn/TE built with nvcc 12.9 (pin 12.8)"
