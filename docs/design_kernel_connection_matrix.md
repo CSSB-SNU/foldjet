@@ -179,3 +179,14 @@ kernel first (a row no backend serves is RED), and the connection cells are in f
   diffusion) never reaches the refusal.
 * BoltzDesign1's `refuses` check was one design on one target (L ~ 214), ef2inv one design on 5o45: other shapes can differ.
 * BindCraft(2), AP-novo, ESM3, ESM-IF1, PXDesign, RFD4 backend lines were not regenerated on this tree.
+
+### ef2inv re-audit (2026-12-22, H100, `w-kef3`; one CUDA-graph step, same process, alternating, cold + 2nd dropped)
+
+* ESM-C pseudo-perplexity LM (cell 11 / item 4 above): 28.9 ms of the 194 ms step (15.8 %: the step with the term removed 163.5 ms, 7 reps; the
+  term alone in a graph 28.85 ms). Its device time: the 7 weight-bound GEMM shapes 14.6 ms (12 GB of weights read twice at M = 248: about 1.8x
+  the bandwidth floor), glue 13 ms (casts / copies 6.3 ms, fp32 LayerNorm forward + backward 3.8 ms, adds / scalar multiplies 1.5 ms, rotary + SwiGLU 2.5 ms). A
+  backward of the glue ops removes at most the casts / copies and half of the rest (~6-8 ms = 3-4 % of the step) and does not reach 1.05x; not written.
+* ESM-C rotary on the engine launch: 1.042x (neither 202.75 ms, rotary 194.62 ms; 9 reps) kept. The engine's SwiGLU launch on top: 0.994x
+  (194.20 vs 193.03 ms, 7 reps) -> disconnected, ESM-C runs `silu(x1) * x2` in torch (`design_glue.swiglu` stays in the engine, unconnected).
+* TriMul row-padded pad / cut copies (624 `[1,192,192,256]` copies, 7.8 %): strided views in and out of `update_rowpadded` (bit-equal, call-level
+  ideal without any copy 13 % of the call, strided 4.3 %) measured 1.054x (7 reps) and 1.022x (9 reps) on the step: not reproducibly >= 1.05x, not kept.
