@@ -1836,21 +1836,23 @@ def hallucinate_command(
 
 
 def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...], stage: dict | None = None) -> int:
-    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz]: AlphaProtein Novo natively (terms shown, flag required)."""
+    """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz --noise auto|ahead|single]: AlphaProtein Novo natively (terms shown, flag required)."""
     from foldjet.design import terms  # noqa: PLC0415
     from foldjet.design.apnovo import features, generate  # noqa: PLC0415
 
     if manifest is None or weights is None or out is None:
         message = "apnovo needs --spec (the manifest), --weights (the directory holding your generator.bin.zst) and --out"
         raise click.UsageError(message)
-    options = {"--batch": 8, "--steps": None, "--ccd": None}
+    options = {"--batch": 8, "--steps": None, "--ccd": None, "--noise": "auto"}
     it = iter(arguments)
     for key in it:
         if key not in options:
-            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz])")
-        options[key] = next(it) if key == "--ccd" else int(next(it))
+            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz], --noise auto|ahead|single)")
+        options[key] = next(it) if key in ("--ccd", "--noise") else int(next(it))
+    if options["--noise"] not in ("auto", "ahead", "single"):
+        raise click.UsageError("apnovo: --noise is auto, ahead or single")
     try:
-        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None, stage=stage)
+        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None, stage=stage, noise=options["--noise"])
     except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
         raise click.ClickException(str(error)) from error
 

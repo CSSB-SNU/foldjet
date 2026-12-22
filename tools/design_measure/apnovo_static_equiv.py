@@ -41,7 +41,7 @@ def main() -> None:
             model.bind_static(None)
         res = run.sample(**kw)
         out[name], runs[name] = res, run
-        print(f"STATIC {name}: bound={model._static is not None}", flush=True)  # noqa: SLF001
+        print(f"STATIC {name}: bound={bound}", flush=True)
     import time  # noqa: PLC0415
 
     times: dict[str, list[float]] = {n: [] for n in runs}
