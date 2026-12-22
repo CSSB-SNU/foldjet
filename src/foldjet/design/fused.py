@@ -83,6 +83,8 @@ UPSTREAM_DEFAULTS: dict[str, dict[str, Any]] = {
     "pxdesign": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.0001, "num": 1, "omit": "XC", "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4"},
     "boltzgen": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "SolubleMPNN, T 0.1, 1 sequence"},
     "apnovo": {"model": "ligandmpnn", "variant": "v_32_030_25", "temperature": 0.1, "num": 1, "omit": "X", "note": "run_ligandmpnn.py: T 0.1, 1 sequence, motif fixed"},
+    "bindcraft": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 20, "omit": "XC", "fix_interface": 4.0, "interface": "atoms", "note": "BindCraft mpnn_gen_sequence: soluble v_48_020, T 0.1, 20 sampled, target + binder interface (heavy atoms <= 4 A) fixed, omit C; its keep 2 follows AlphaFold validation"},
+    "bindcraft2": {"model": "proteinmpnn", "variant": "bindcraft2_negative_v_48_020.npz", "temperature": 0.1, "num": 10, "omit": "X", "fix_interface": 4.0, "interface": "atoms", "note": "BindCraft2 MPNN_stage: negative v_48_020, T 0.1, 10 candidates, binder residues within 4 A of the target held"},
     "rfd4": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "no upstream stage: ProteinMPNN defaults (ours)"},
 }
 
@@ -417,6 +419,7 @@ class SequenceStage:
         summary: Path | None = None,
         redesigned: tuple[str, ...] = (),
         fix_interface: float = 0.0,
+        interface: str = "cbeta",
         ligand: bool = True,
         writer_threads: int | None = None,
         writer_pending: int | None = None,
@@ -427,7 +430,7 @@ class SequenceStage:
         from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
         from foldjet.design.mpnn import run as mpnn_run  # noqa: PLC0415
 
-        self._layer = {"ligand": ligand, "redesign": tuple(redesigned), "fix_interface": fix_interface, "chains": tuple(chains)}
+        self._layer = {"ligand": ligand, "redesign": tuple(redesigned), "fix_interface": fix_interface, "interface": interface, "chains": tuple(chains)}
         self.record = record  # the effective settings (``MpnnSettings.record()``), written next to the summary and in the report
         self.settings: dict[str, Any] = {
             "seed": seed, "sequences": num, "temperature": temperature, "designed_chains": chains, "fixed": fixed, "omit": omit,
@@ -492,6 +495,11 @@ class SequenceStage:
         keywords = resolved.stage_keywords(seed)
         keywords.pop("fix_motif")
         return cls(**{**keywords, **extra})
+
+    @classmethod
+    def from_keywords(cls, settings: dict[str, Any]) -> Self:
+        """Return the stage of the keywords ``MpnnSettings.stage_keywords`` made (``fix_motif`` is apnovo's and not a keyword here)."""
+        return cls(**{key: value for key, value in settings.items() if key != "fix_motif"})
 
     # ------------------------------------------------------------------------------------------------ pull form
 

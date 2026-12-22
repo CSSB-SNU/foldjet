@@ -49,6 +49,7 @@ __all__ = [
 ]
 
 MODELS = ("proteinmpnn", "ligandmpnn")
+INTERFACES = ("cbeta", "atoms")
 BACKENDS = ("auto", "triton", "cuda", "pytorch")
 PRECISIONS = ("bf16", "fp32")
 _AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWYX")
@@ -93,7 +94,8 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("chains", "list", "Design only this chain; the others keep their sequence. Repeatable.", ("--chain",)),
     Setting("fix", "list", "Keep these residues: CHAIN:1,5-9 (the file's numbers). Repeatable.", ("--fix",)),
     Setting("redesign", "list", "Design ONLY these residues (CHAIN:1,5-9), keep every other (LigandMPNN's redesigned_residues). Repeatable.", ("--redesign",)),
-    Setting("fix_interface", "float", "Keep the designed residues whose C-beta lies within this many angstrom of another chain's C-beta or a ligand atom (BindCraft / PXDesignBench fix_interface; 0: off).", ("--fix-interface",), default=0.0, minimum=0),
+    Setting("fix_interface", "float", "Keep the designed residues whose C-beta lies within this many angstrom of another chain's C-beta or a ligand atom (BindCraft / PXDesignBench fix_interface; 0: off).", ("--fix-interface",), default=0.0, minimum=0, upstream=True),
+    Setting("interface", "choice", "How --fix-interface measures: cbeta (C-beta to C-beta / ligand atom) or atoms (any heavy atom within the distance of another chain's atoms or a ligand atom: what BindCraft, BindCraft2 and BoltzDesign1 hold fixed). Default: the generator's own pipeline, else cbeta.", ("--interface",), default="cbeta", choices=INTERFACES, upstream=True),
     Setting("omit", "str", "Amino acids no sample may use.", ("--omit",), default="X", upstream=True),
     Setting("bias", "map", "Add VALUE to an amino acid's logits: A=-0.5. Repeatable (a mapping in a settings file).", ("--bias",)),
     Setting("ligand", "bool", "LigandMPNN's ligand atom context on/off (off: the ligand atoms are dropped).", ("--ligand/--no-ligand",), default=True),
@@ -129,6 +131,7 @@ class MpnnSettings:
     fix: tuple[str, ...] = ()
     redesign: tuple[str, ...] = ()
     fix_interface: float = 0.0
+    interface: str = "cbeta"
     omit: str = "X"
     bias: dict[str, float] = field(default_factory=dict)
     ligand: bool = True
@@ -161,7 +164,7 @@ class MpnnSettings:
         keywords: dict[str, Any] = {
             "checkpoint": self.checkpoint, "out_dir": self.out, "tables_dir": self.tables, "summary": self.summary,
             "seed": generator_seed if self.seed is None else self.seed, "num": self.num, "temperature": self.temperature,
-            "chains": self.chains, "fixed": self.fix, "redesigned": self.redesign, "fix_interface": self.fix_interface,
+            "chains": self.chains, "fixed": self.fix, "redesigned": self.redesign, "fix_interface": self.fix_interface, "interface": self.interface,
             "omit": self.omit, "amino_acids": dict(self.bias) or None, "ligand": self.ligand, "batch": self.batch, "items": self.items,
             "argmax": self.argmax, "graph": self.graph, "precision": self.precision, "device": self.device,
             "backend": None if self.backend == "auto" else self.backend, "fix_motif": self.fix_motif,
@@ -355,7 +358,7 @@ def _validate(values: dict[str, Any], errors: list[str]) -> None:
 
 def checkpoint_file(model: str, variant: str) -> str:
     """Return the released file name of ``variant``: ``v_48_020`` -> ``v_48_020.pt``, ``v_32_010_25`` -> ``ligandmpnn_v_32_010_25.pt``; a name ending in .pt is kept."""
-    if variant.endswith(".pt"):
+    if variant.endswith((".pt", ".npz")):
         return variant
     if model == "ligandmpnn" and not variant.startswith("ligandmpnn_"):
         return f"ligandmpnn_{variant}.pt"
@@ -364,6 +367,8 @@ def checkpoint_file(model: str, variant: str) -> str:
 
 def checkpoint_kind(path: Path) -> str:
     """``proteinmpnn`` or ``ligandmpnn``, from the checkpoint's contents."""
+    if path.suffix == ".npz":  # BindCraft2's Haiku ProteinMPNN variants
+        return "proteinmpnn"
     import torch  # noqa: PLC0415
 
     state = torch.load(path, map_location="cpu", weights_only=True)
@@ -481,12 +486,19 @@ def given(*, fused: bool) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------------------------- per-design layering
 
 
-def interface_mask(structure: Structure, chains: tuple[str, ...], cutoff: float) -> np.ndarray:
+def interface_mask(structure: Structure, chains: tuple[str, ...], cutoff: float, metric: str = "cbeta") -> np.ndarray:
     """``[L]`` bool: the residues of ``chains`` (default: all) whose virtual C-beta is within ``cutoff`` angstrom of another chain's C-beta or a ligand atom.
 
     The C-beta is placed from N, CA, C as ProteinMPNN does (``-0.58273431 a + 0.56802827 b - 0.54067466 c + CA``).
+
+    ``metric="atoms"``: a residue counts when any heavy atom of it lies within ``cutoff`` (<=) of a heavy atom of another chain's residue or of
+    a ligand atom (BindCraft's ``hotspot_residues``, BindCraft2's ``binder_target_contact_masks``, BoltzDesign1's interface); it needs
+    ``structure.atom_coordinates`` (every structure read from a file or built from a generator's atom table has them).
     """
     import numpy as np  # noqa: PLC0415
+
+    if metric == "atoms":
+        return _atom_interface(structure, chains, cutoff)
 
     from foldjet.design.structure import host_backbone  # noqa: PLC0415
 
@@ -508,7 +520,35 @@ def interface_mask(structure: Structure, chains: tuple[str, ...], cutoff: float)
     return mask & designed
 
 
-def layer_options(given: Options, structure: Structure, *, ligand: bool = True, redesign: tuple[str, ...] = (), fix_interface: float = 0.0, chains: tuple[str, ...] = ()) -> Options:
+def _atom_interface(structure: Structure, chains: tuple[str, ...], cutoff: float) -> np.ndarray:
+    import numpy as np  # noqa: PLC0415
+
+    if structure.atom_coordinates is None:
+        message = "interface atoms: the structure holds no atom coordinates (a backbone-only hand-off); use --interface cbeta"
+        raise ValueError(message)
+    atoms = np.asarray(structure.atom_coordinates, np.float64)
+    row = np.asarray(structure.atom_residue)
+    letters = np.asarray(structure.chain_id).astype(str)
+    present = np.asarray(structure.residue_mask, bool)
+    designed = present & (np.isin(letters, list(chains)) if chains else np.ones(len(letters), bool))
+    chain_of = letters[row]
+    mask = np.zeros(len(letters), bool)
+    targets = [(atoms, chain_of)]
+    if len(structure.ligand_types):
+        targets.append((np.asarray(structure.ligand_coordinates, np.float64), np.full(len(structure.ligand_types), "\0")))
+    limit = cutoff * cutoff
+    mine = np.flatnonzero(designed[row])
+    for start in range(0, len(mine), 1024):
+        chunk = mine[start : start + 1024]
+        hit = np.zeros(len(chunk), bool)
+        for coordinates, owner in targets:
+            squared = ((atoms[chunk][:, None, :] - coordinates[None, :, :]) ** 2).sum(-1)
+            hit |= ((squared <= limit) & (chain_of[chunk][:, None] != owner[None, :])).any(1)
+        mask[row[chunk[hit]]] = True
+    return mask
+
+
+def layer_options(given: Options, structure: Structure, *, ligand: bool = True, redesign: tuple[str, ...] = (), fix_interface: float = 0.0, chains: tuple[str, ...] = (), interface: str = "cbeta") -> Options:
     """``given`` (a design's own options, e.g. the generator's) with the run's settings that are per-design underneath it.
 
     A design's own value wins (``ligand``, ``redesigned``, ``chains``); the interface residues are added to its ``fixed`` entries. Returns ``given``
@@ -522,7 +562,7 @@ def layer_options(given: Options, structure: Structure, *, ligand: bool = True, 
     if fix_interface > 0:
         from foldjet.design.fused import fixed_entries  # noqa: PLC0415
 
-        entries = fixed_entries(structure, interface_mask(structure, given.chains if given.chains is not None else chains, fix_interface))
+        entries = fixed_entries(structure, interface_mask(structure, given.chains if given.chains is not None else chains, fix_interface, interface))
         if entries:
             changes["fixed"] = (*given.fixed, *entries)
     return dataclasses.replace(given, **changes) if changes else given

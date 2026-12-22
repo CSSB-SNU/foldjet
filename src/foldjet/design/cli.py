@@ -573,6 +573,7 @@ def sample_command(
                 redesign=resolved.redesign,
                 ligand=resolved.ligand,
                 fix_interface=resolved.fix_interface,
+                interface=resolved.interface,
                 record=resolved.record(),
             )
         except (ImportError, OSError, ValueError, RuntimeError) as error:
@@ -1063,7 +1064,7 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 #: generators whose designs reach the sequence stage in this process (``--mpnn``); the
 #: others write files for ``design sample``.
-_MPNN_CONNECTED = ("apnovo",)
+_MPNN_CONNECTED = ("apnovo", "bindcraft", "bindcraft2")
 #: generators run through the program driver whose sampled coordinates FoldJet holds
 #: (``GenerationSpec.handoff``).
 _HANDOFF_MODELS = ("pxdesign", "rfd4")
@@ -1086,9 +1087,7 @@ def _sequence_stage(settings: dict | None) -> object | None:
         return None
     from foldjet.design.fused import SequenceStage
 
-    return SequenceStage(
-        **{key: value for key, value in settings.items() if key != "fix_motif"}
-    )
+    return SequenceStage.from_keywords(settings)
 
 
 def _mpnn_stage(
@@ -1152,6 +1151,13 @@ def _mpnn_stage(
     keywords = resolved.stage_keywords(seed)
     click.echo(f"mpnn settings: {json.dumps(keywords['record'])}", err=True)
     return keywords
+
+
+def _mpnn_given() -> bool:
+    """Whether any --mpnn-* setting was typed (so ``_mpnn_stage`` can refuse it without --mpnn)."""
+    from foldjet.design.mpnn import settings as mpnn_settings
+
+    return bool(mpnn_settings.given(fused=True))
 
 
 def _mpnn_settings(function):  # noqa: ANN001, ANN202
@@ -1857,6 +1863,21 @@ def binder_command(
 )
 @click.option("--json", "as_json", is_flag=True, help="Print the procedure as JSON.")
 @click.option(
+    "--mpnn",
+    "mpnn",
+    is_flag=True,
+    help="Run ProteinMPNN on each ACCEPTED design in THIS process, on the loop's card, from the coordinates the loop holds (the same hand-off `design generate MODEL --mpnn` uses); "
+    "writes what `design sample` writes into OUT/sequences. Settings: --mpnn-* (the table of `design sample`) or --mpnn-config FILE; the model's own pipeline gives the defaults "
+    "(bindcraft: soluble v_48_020, T 0.1, 20 sequences, interface fixed; bindcraft2: negative v_48_020, T 0.1, 10 sequences). Wired for bindcraft and bindcraft2.",
+)
+@_mpnn_settings
+@click.option(
+    "--mpnn-config",
+    "mpnn_config",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="A settings file (.yaml / .toml / .json) with the --mpnn-* settings under the names without the prefix; the command line wins.",
+)
+@click.option(
     "--deterministic/--no-deterministic",
     default=None,
     show_default=True,
@@ -1886,6 +1907,9 @@ def hallucinate_command(
     graph: bool,
     recycles: int,
     dry_run: bool,
+    mpnn: bool,
+    mpnn_config: Path | None,
+    **_mpnn: object,
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
@@ -1910,7 +1934,14 @@ def hallucinate_command(
     :func:`foldjet.design.hallucination.ef2inv.predictor`, :func:`foldjet.design.hallucination.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
-    from foldjet.design.hallucination import runner
+    from foldjet.design.hallucination import handoff, runner
+
+    stage = None
+    if mpnn or mpnn_config is not None or _mpnn_given():
+        if mpnn and model not in handoff.CONNECTED:
+            message = f"--mpnn is wired for {', '.join(handoff.CONNECTED)}; {handoff.NOT_CONNECTED.get(model, 'this model holds no atom37 coordinates')}"
+            raise click.UsageError(message)
+        stage = _mpnn_stage(model, mpnn, mpnn_config, out, seed)
 
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
@@ -1919,7 +1950,7 @@ def hallucinate_command(
         weights=weights, esmc=esmc, ccd=ccd, out=out, settings=settings, hotspots=hotspots,
         lanes=lanes, length_bucket=length_bucket, mpnn_weights=mpnn_weights,
         validation_weights=validation_weights, num_designs=num_designs, graph=graph,
-        recycles=recycles, deterministic=deterministic,
+        recycles=recycles, deterministic=deterministic, mpnn=stage,
     )
     if target is not None and not dry_run:
         return runner.run(options)

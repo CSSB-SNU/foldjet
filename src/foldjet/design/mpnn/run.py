@@ -248,6 +248,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     redesign: tuple[str, ...] = (),
     ligand: bool = True,
     fix_interface: float = 0.0,
+    interface: str = "cbeta",
     record: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Sample every backbone of ``backbones`` and write the files; returns the run's own summary."""
@@ -294,7 +295,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
                 i,
                 backbones[i].name,
                 _layered(
-                    opts, backbones[i].name, s, ligand, redesign, fix_interface, chains
+                    opts, backbones[i].name, s, ligand, redesign, fix_interface, chains, interface
                 ),
             )
             for i, s in reading
@@ -505,6 +506,7 @@ def _layered(
     redesign: tuple[str, ...],
     fix_interface: float,
     chains: tuple[str, ...],
+    interface: str = "cbeta",
 ) -> Structure:
     """Put the run's per-design settings under the backbone's own options.
 
@@ -522,5 +524,6 @@ def _layered(
         redesign=redesign,
         fix_interface=fix_interface,
         chains=chains,
+        interface=interface,
     )
     return structure
