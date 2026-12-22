@@ -10,7 +10,7 @@ from foldjet.design import terms
 
 
 def test_every_model_of_the_registry_prints_a_notice_naming_itself():
-    assert set(terms.REGISTRY) == {"af2", "apnovo", "esm3", "esmif1"}
+    assert set(terms.REGISTRY) == {"af2", "apnovo", "esm3", "esmif1", "genie3"}
     for name, entry in terms.REGISTRY.items():
         text = terms.notice(name)
         assert entry.title in text

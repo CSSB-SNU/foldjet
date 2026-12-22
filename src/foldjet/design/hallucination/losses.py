@@ -73,6 +73,7 @@ __all__ = [
     "contact_loss",
     "contact_map_loss",
     "distogram_bins",
+    "distogram_mean_radius_of_gyration_loss",
     "experimentally_resolved_loss",
     "helix_loss",
     "interface_ptm_loss",
@@ -292,13 +293,37 @@ def helix_loss(
     diagonal: int = 3,
     bins: Tensor | None = None,
     eps_inside: bool = True,
+    mode: str = "binary",
+    target: float = -2.0,
 ) -> Tensor:
     """Compute the helicity term over the ``i - j == diagonal`` diagonal.
 
     BindCraft's ``add_helix_loss`` restricts ColabDesign's helix bias to the binder
     block with a mask built from the target and binder lengths, and uses the *binary*
     contact loss at 6 angstrom; BoltzDesign1's ``_get_helix_loss`` is the same.
+
+    ``mode="log_elu"`` is Mosaic's ``HelixLoss``: the mean over the diagonal of
+    ``log P(d < cutoff)`` (a log-sum-exp over the bins under the cutoff, of the
+    log-softmax), then ``elu(target - mean)``.
     """
+    if mode == "log_elu":
+        if bins is None:
+            bins = distogram_bins(
+                dgram_logits.shape[-1],
+                device=dgram_logits.device,
+                dtype=dgram_logits.dtype,
+            )
+        below = bins.to(dgram_logits.device, dgram_logits.dtype) < cutoff
+        log_p = F.log_softmax(dgram_logits, dim=-1)
+        log_contact = torch.logsumexp(
+            log_p.masked_fill(~below, float("-inf")), dim=-1
+        )
+        mask = offset == diagonal
+        if mask_2d is not None:
+            mask = mask & mask_2d.to(torch.bool)
+        weight = mask.to(log_contact.dtype)
+        value = (log_contact * weight).sum() / weight.sum().clamp(min=1)
+        return F.elu(target - value)
     x = contact_map_loss(
         dgram_logits, cutoff=cutoff, binary=True, bins=bins, eps_inside=eps_inside
     )
@@ -334,6 +359,26 @@ def distogram_radius_of_gyration_loss(
     lower = torch.tril(torch.ones_like(squared), diagonal=-1)
     rg = torch.sqrt((squared * lower).sum() / (n * n) + 1e-8)
     rg_th = _RG_SCALE * n**_RG_EXPONENT
+    return F.elu(rg - rg_th)
+
+
+def distogram_mean_radius_of_gyration_loss(
+    dgram_logits: Tensor, bins: Tensor, *, target: float | None = None
+) -> Tensor:
+    """Mosaic's ``DistogramRadiusOfGyration`` on the binder block of the distogram.
+
+    ``rg = sqrt(mean_ij E[d_ij^2] + 1e-8)`` with the diagonal set to 0 and the mean
+    over the whole ``n x n`` block -- twice ef2inv's :func:`distogram_radius_of_gyration_loss`
+    in the squared radius, because that one sums only the strict lower triangle -- and
+    the bin values are not clamped. The hinge is ``elu(rg - target)``, the target being
+    ``2.38 * n ** 0.365`` unless one is given.
+    """
+    bins = bins.to(device=dgram_logits.device, dtype=dgram_logits.dtype)
+    squared = (F.softmax(dgram_logits, dim=-1) * bins.square()).sum(-1)
+    n = squared.shape[-1]
+    squared = squared * (1 - torch.eye(n, device=squared.device, dtype=squared.dtype))
+    rg = torch.sqrt(squared.mean() + 1e-8)
+    rg_th = _RG_SCALE * n**_RG_EXPONENT if target is None else target
     return F.elu(rg - rg_th)
 
 
@@ -525,6 +570,8 @@ def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
             diagonal=spec.helix_offset,
             bins=bins,
             eps_inside=spec.binary_eps_inside,
+            mode=spec.helix_mode,
+            target=spec.helix_target,
         )
     if "epitope" in want and spec.epitope is not None and layout.hotspot is not None:
         mask_1d, mask_1b = _cross_chain_masks(spec.epitope.rows, binder_id, target_id)
@@ -578,9 +625,14 @@ def _radius_of_gyration(
     if spec.rg == "distogram":
         block = dgram[-layout.binder_len :, -layout.binder_len :]
         return distogram_radius_of_gyration_loss(block, bins)
+    if spec.rg == "distogram_mean":
+        block = dgram[-layout.binder_len :, -layout.binder_len :]
+        return distogram_mean_radius_of_gyration_loss(
+            block, bins, target=spec.rg_target
+        )
     msg = (
         f"{spec.model} has an 'rg' weight but spec.rg is {spec.rg!r}: "
-        "expected 'ca' or 'distogram'"
+        "expected 'ca', 'distogram' or 'distogram_mean'"
     )
     raise ValueError(msg)
 

@@ -56,6 +56,7 @@ from foldjet.design.readout import (
     ALPHAFOLD_BINS,
     BOLTZ1_BINS,
     ESMFOLD2_BINS,
+    MOSAIC_BOLTZ2_BINS,
     DistogramBins,
 )
 
@@ -68,6 +69,7 @@ __all__ = [
     "BOLTZDESIGN1",
     "EF2INV",
     "MODELS",
+    "MOSAIC",
     "SPECS",
     "ContactSpec",
     "HallucinationSpec",
@@ -276,6 +278,7 @@ class HallucinationSpec:
     #: ``scale * softmax(Gumbel(0, 1) - omitted)``.
     init: str = "normal"
     init_scale: float = 0.01
+    # (``init = "softmax_gumbel"`` is Mosaic's ``softmax(scale * Gumbel(0, 1))``.)
 
     # ---- the schedule -----------------------------------------------------------
     #: The release's own default schedule. A model module may build another from its
@@ -345,16 +348,33 @@ class HallucinationSpec:
     #: distance (ef2inv, whose coordinates are detached). ``None`` where there is no
     #: such term.
     rg: str | None = "ca"
+    #: The radius the hinge starts at, in angstrom, or ``None`` for the
+    #: ``2.38 * n ** 0.365`` globular estimate every release shares (Mosaic's
+    #: ``DistogramRadiusOfGyration(target_radius=...)``).
+    rg_target: float | None = None
     #: The helix term's diagonal and cutoff (BindCraft's ``add_helix_loss``).
     helix_offset: int = 3
     helix_cutoff: float = 6.0
+    #: ``"binary"`` is BindCraft's: the mean ``-log P(d < cutoff)`` over the diagonal.
+    #: ``"log_elu"`` is Mosaic's ``HelixLoss``: ``elu(helix_target - mean log P(d <
+    #: cutoff))``, i.e. the log of the probability itself, hinged at ``helix_target``.
+    helix_mode: str = "binary"
+    helix_target: float = -2.0
     #: What the predicted aligned error is divided by before averaging.
     pae_scale: float = 31.0
     #: The N-to-C terminus hinge's threshold, in angstrom.
     termini_threshold: float = 7.0
 
     # ---- the optimiser ----------------------------------------------------------
+    #: ``"sgd"`` (ColabDesign's rescaled-gradient descent, every other row) or
+    #: ``"simplex_apgm"`` (Mosaic's accelerated projected gradient on the simplex: the
+    #: parameter is a probability vector per position, the predictor is handed the
+    #: extrapolated point ``x + momentum * (x - x_prev)`` and the step is
+    #: ``x <- project(v - learning_rate * clip(g))``; see
+    #: :mod:`foldjet.design.hallucination.optimiser`).
     optimiser: str = "sgd"
+    #: ``simplex_apgm`` only: the extrapolation factor.
+    momentum: float = 0.0
     learning_rate: float = 0.1
     #: Rescale the sequence gradient to ``sqrt(live positions)`` before the step.
     normalise_gradient: bool = True
@@ -568,9 +588,54 @@ BINDCRAFT2 = replace(
     ),
 )
 
+#: Mosaic (escalante-bio, MIT) over Boltz-2: gradient descent on a relaxed sequence that
+#: lives on the probability simplex, with a sum of weighted loss terms and
+#: ``simplex_APGM`` as the optimiser. The row is the README's complex objective with the
+#: terms that read the distogram -- ``4 * BinderTargetContact + DistogramRadiusOfGyration
+#: (target_radius=15) + WithinBinderContact + 0.3 * HelixLoss`` -- and ``simplex_APGM(
+#: n_steps=150, stepsize=0.1, momentum=0.9)`` from ``softmax(0.5 * Gumbel)``. The
+#: predictor is handed the extrapolated point itself (no softmax, no alpha), cysteine is
+#: not masked (Mosaic's ``NoCys`` is an opt-in wrapper), and Boltz-2 runs one trunk pass
+#: (``design_recycling_steps = 1``). The terms Mosaic computes from a sampled structure
+#: (pLDDT, PAE, ipTM, ipSAE) and its non-structural ones (ESM2, ProteinMPNN, stability,
+#: n-gram) are not in this row: see :mod:`foldjet.design.hallucination.mosaic`.
+MOSAIC = replace(
+    BINDCRAFT,
+    model="mosaic",
+    predictor="boltz2",
+    bins=MOSAIC_BOLTZ2_BINS,
+    ca_index=None,
+    omit="",
+    num_recycles=0,
+    model_count=1,
+    num_models=1,
+    sample_models=False,
+    dropout=False,
+    alpha=1.0,
+    init="softmax_gumbel",
+    init_scale=0.5,
+    optimiser="simplex_apgm",
+    momentum=0.9,
+    learning_rate=0.1,
+    normalise_gradient=False,
+    scale_learning_rate=False,
+    stages=(Stage("apgm", 150, soft=0.0, dropout=False),),
+    stage_gate=None,
+    gate_failures=MappingProxyType({}),
+    predictor_gradient=MappingProxyType({}),
+    weights=MappingProxyType({"i_con": 4.0, "rg": 1.0, "con": 1.0, "helix": 0.3}),
+    con=ContactSpec(num=25, cutoff=14.0, seqsep=9),
+    i_con=ContactSpec(num=3, cutoff=20.0, rows="binder"),
+    hotspot_rows=False,
+    rg="distogram_mean",
+    rg_target=15.0,
+    helix_mode="log_elu",
+)
+
 #: Every hallucination program, by name.
 SPECS = {
-    spec.model: spec for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV, BINDCRAFT2)
+    spec.model: spec
+    for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV, BINDCRAFT2, MOSAIC)
 }
 
 #: The names :func:`spec_for` takes, for a CLI's ``--help``.

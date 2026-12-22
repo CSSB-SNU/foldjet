@@ -1,9 +1,10 @@
-# ruff: noqa: T201, DTZ005, PLR2004
-"""Loss / gradient equivalence of the MPNN training step: bucket 64 + on-demand capture vs bucket 128 + precapture.
+"""Loss / gradient equivalence of the MPNN training step: bucket 64 + on-demand capture
+vs bucket 128 + precapture.
 
 usage: mpnn_train_equiv.py CACHE MODEL(protein|ligand)   (cluster only)
 Backbone noise and dropout are 0 so the batches are the same function of the weights.
-Reports rms (||d|| / ||ref||) and max (max|d| / max|ref|) of the summed loss and of the gradient against an fp64 pytorch reference.
+Reports rms (||d|| / ||ref||) and max (max|d| / max|ref|) of the summed loss and of the
+gradient against an fp64 pytorch reference.
 """
 
 from __future__ import annotations
@@ -12,11 +13,10 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from foldjet.design.mpnn import train as T
-from foldjet.design.mpnn.data import Batches, Shape, Split, placeholder_batch
+from foldjet.design.mpnn.data import Batches, Split
 
 
 def repad(batch: dict, length: int) -> dict:
@@ -45,11 +45,29 @@ def errors(x: torch.Tensor, ref: torch.Tensor) -> tuple[float, float]:
 
 def main() -> None:
     cache, kind = sys.argv[1], sys.argv[2]
-    base = T.TrainConfig(cache=cache, compile=False, output="/dev/null", model=kind, noise=0.0, dropout=0.0,
-                         neighbors=32 if kind == "ligand" else 48, seed=0, tokens=1024 if kind == "ligand" else 2500)
+    base = T.TrainConfig(
+        cache=cache,
+        compile=False,
+        output="/dev/null",
+        model=kind,
+        noise=0.0,
+        dropout=0.0,
+        neighbors=32 if kind == "ligand" else 48,
+        seed=0,
+        tokens=1024 if kind == "ligand" else 2500,
+    )
     atoms = base.atoms if kind == "ligand" else 0
     split = Split(Path(cache) / "train")
-    it = iter(Batches(split, tokens=base.tokens, step=64, max_length=base.max_length, seed=1, atoms=atoms))
+    it = iter(
+        Batches(
+            split,
+            tokens=base.tokens,
+            step=64,
+            max_length=base.max_length,
+            seed=1,
+            atoms=atoms,
+        )
+    )
     batches, shapes = [], set()
     while len(batches) < 4:
         b = next(it)
@@ -60,7 +78,10 @@ def main() -> None:
     ref_model = T.build_model(replace(base, backend="pytorch")).cuda().double().train()
     new_cfg = replace(base, length_step=128)
     new = T.Stepper(T.build_model(new_cfg).cuda().train(), new_cfg)
-    old_c = T.Stepper(T.build_model(replace(base, length_step=64, compile=True)).cuda().train(), replace(base, length_step=64, compile=True))
+    old_c = T.Stepper(
+        T.build_model(replace(base, length_step=64, compile=True)).cuda().train(),
+        replace(base, length_step=64, compile=True),
+    )
     print("precapturing 128 buckets:", new.precapture(), "graphs", flush=True)
     for batch in batches:
         batch = dict(batch)
@@ -68,7 +89,10 @@ def main() -> None:
         padded = repad(batch, -(-batch["sequence"].shape[1] // 128) * 128)
         padded128 = padded["sequence"].shape
         outs = {}
-        for tag, stepper, b in (("old(64,compile,on-demand)", old_c, batch), ("new(128,eager,precaptured)", new, padded)):
+        for tag, stepper, b in (
+            ("old(64,compile,on-demand)", old_c, batch),
+            ("new(128,eager,precaptured)", new, padded),
+        ):
             sums = stepper(b).double().cpu()
             outs[tag] = (sums, flat(stepper.model))
         # fp64 reference at the unpadded-to-64 shape
@@ -87,10 +111,16 @@ def main() -> None:
         for tag, (sums, g) in outs.items():
             ls = (sums - ref_s)[0].abs().item() / ref_s[0].abs().item()
             r, m = errors(g, ref_g)
-            print(f"  {tag:22s} loss-sum rel err {ls:.3e}  grad rms {r:.3e}  max {m:.3e}")
+            print(
+                f"  {tag:22s} loss-sum rel err {ls:.3e}  grad rms {r:.3e}  max {m:.3e}"
+            )
         a, b = outs["old(64,compile,on-demand)"], outs["new(128,eager,precaptured)"]
         r, m = errors(b[1], a[1])
-        print(f"  new vs old             loss-sum rel diff {abs((a[0]-b[0])[0].item())/abs(a[0][0].item()):.3e}  grad rms {r:.3e}  max {m:.3e}")
+        print(
+            "  new vs old             loss-sum rel diff "
+            f"{abs((a[0] - b[0])[0].item()) / abs(a[0][0].item()):.3e}  grad rms "
+            f"{r:.3e}  max {m:.3e}"
+        )
     print("EQUIV_DONE")
 
 
