@@ -1,4 +1,3 @@
-# ruff: noqa: T201 - the printed lines are the record
 """Compare two training run directories (log rows and ``last.pt`` tensors).
 
 usage: train_run_compare.py DIR_A DIR_B

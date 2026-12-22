@@ -1,4 +1,3 @@
-# ruff: noqa: T201 - the printed lines are the record
 """AlphaProtein Novo training: loss and gradients against an fp64 reference.
 
 usage: apnovo_train_equiv.py [--blocks N] [--batch B] [--self-cond]
@@ -123,11 +122,11 @@ def main() -> None:
             if hasattr(m, "tf32"):
                 m.tf32 = tf32
         torch.backends.cuda.matmul.allow_tf32 = backward
-        engine_model._TORCH_LN_GRAD[0] = torch_ln  # noqa: SLF001
+        engine_model._TORCH_LN_GRAD[0] = torch_ln
         fused = name.startswith(
             "training default ("
         )  # the fused training ops: the default only
-        switches = engine_model._TRAIN_FUSE  # noqa: SLF001
+        switches = engine_model._TRAIN_FUSE
         switches.update(dict.fromkeys(switches, fused))
         switches.update(dict.fromkeys(args.off.split(",") if args.off else [], False))
         loss, gr = grads(model, batch, cfg, self_cond=args.self_cond)

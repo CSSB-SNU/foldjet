@@ -1,4 +1,3 @@
-# ruff: noqa: T201 - the printed lines are the record
 """AlphaProtein Novo training step time: the captured step, variants, one process.
 
 usage: apnovo_train_bench.py [--batch B] [--blocks N] [--steps N] [--rounds R]
@@ -88,11 +87,11 @@ def main() -> None:
     rounds: dict[str, list[float]] = {}
     for _ in range(args.rounds):
         for name, (changes, torch_ln) in variants.items():
-            engine_model._TORCH_LN_GRAD[0] = torch_ln  # noqa: SLF001
+            engine_model._TORCH_LN_GRAD[0] = torch_ln
             opts = dict(changes)
             disabled = opts.pop("off", [])
-            for key in engine_model._TRAIN_FUSE:  # noqa: SLF001
-                engine_model._TRAIN_FUSE[key] = key not in disabled  # noqa: SLF001
+            for key in engine_model._TRAIN_FUSE:
+                engine_model._TRAIN_FUSE[key] = key not in disabled
             torch.backends.cuda.preferred_blas_library(opts.pop("blas", "cublas"))
             cfg = dataclasses.replace(cfg0, **opts)
             ms, peak = time_variant(cfg, batches, args.steps)

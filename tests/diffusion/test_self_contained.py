@@ -1,6 +1,7 @@
 """``foldjet.diffusion`` must stay movable into its own package.
 
-No import of another foldjet module or of the engine.
+No import of another foldjet module (bar the seed contract, ``SEED_CONTRACT``) or
+of the engine.
 """
 
 from __future__ import annotations
@@ -26,6 +27,12 @@ def _imports(path: Path) -> Iterator[str]:
             yield node.module
 
 
+#: The one dependence outside the package: every seed in FoldJet goes through the
+#: seed contract (``foldjet.utils.seed``: one seeding of torch / numpy / python
+#: for every model), so the samplers take it from there rather than keep a copy.
+SEED_CONTRACT = "foldjet.utils.seed"
+
+
 def test_imports_stay_inside_the_subpackage():
     offenders = []
     for path in sorted(ROOT.rglob("*.py")):
@@ -35,6 +42,7 @@ def test_imports_stay_inside_the_subpackage():
                 if not (
                     module == "foldjet.diffusion"
                     or module.startswith("foldjet.diffusion.")
+                    or module == SEED_CONTRACT
                 ):
                     offenders.append((str(path.relative_to(ROOT)), module))
             elif top in ("foldjet_engine", "miniworld_engine"):

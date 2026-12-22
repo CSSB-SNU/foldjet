@@ -1,4 +1,3 @@
-# ruff: noqa: T201
 """Validate mmCIF outputs: parse, count atoms, no NaN/inf coordinates (stdlib only).
 
 usage: cifcheck.py DIR   -> one line per file and a summary ``cif_ok=N bad=M``
