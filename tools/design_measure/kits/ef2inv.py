@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -31,22 +32,30 @@ TARGET_PDB = HOME / "kitenv/upm/boltzgen/opt/forward/fast_inference/tests/specs/
 FJ_BASE = HOME / "foldjet/.pixi/envs/default"
 CK = HOME / ".cache/foldforge/checkpoints"
 CUDA = "/usr/local/cuda-12.9"
+CU130 = HOME / "foldforge-scratch/anthropic-kits/cu130run.sh"
 
 
-def kit_loop_seconds(out: Path) -> tuple[int, float | None]:
+def kit_loop_seconds(out: Path, log_text: str = "") -> dict:
+    """Kit design-loop timing: steps.jsonl rows with kind=design (wall_s, CUDA-synchronised) + the kit's `[run] ... steady X s/step` line."""
+    ts: list[float] = []
     f = out / "steps.jsonl"
-    if not f.exists():
-        return 0, None
-    ts = []
-    for line in f.read_text().splitlines():
-        try:
-            d = json.loads(line)
-        except ValueError:
-            continue
-        t = d.get("time", d.get("seconds"))
-        if isinstance(t, (int, float)):
-            ts.append(float(t))
-    return len(ts), (round(sum(ts), 2) if ts else None)
+    if f.exists():
+        for line in f.read_text().splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if d.get("kind", "design") == "design" and isinstance(d.get("wall_s"), (int, float)):
+                ts.append(float(d["wall_s"]))
+    res: dict = {"loop_steps": len(ts), "loop_s": round(sum(ts), 2) if ts else None}
+    warm = sorted(ts[2:])
+    res["loop_per_step_s"] = round(warm[len(warm) // 2], 4) if warm else None  # median design call after the first two
+    m = re.search(r"steps (\d+) steady ([0-9.]+) s/step first_calls ([0-9.]+),([0-9.]+) total ([0-9.]+) s", log_text)
+    if m:
+        res.update(kit_steady_s_per_step=float(m.group(2)), kit_first_calls_s=[float(m.group(3)), float(m.group(4))], kit_total_s=float(m.group(5)))
+        res["loop_steps"] = res["loop_steps"] or int(m.group(1))
+        res["loop_per_step_s"] = res["loop_per_step_s"] or float(m.group(2))
+    return res
 
 
 def fj_loop_seconds(out: Path) -> float | None:
@@ -61,6 +70,7 @@ def fj_loop_seconds(out: Path) -> float | None:
 def main() -> None:
     ap = C.common_args(argparse.ArgumentParser(description=__doc__))
     ap.add_argument("--binder-len", type=int, default=80)
+    ap.add_argument("--compat-modes", default="", help="kit modes run under the cu130 forward-compat container (the kit's fast t16 cubin was built with NVRTC 13.0 and segfaults in cuModuleLoadData on driver 575 without it)")
     ap.add_argument("--fjsrc", default=str(Path(__file__).resolve().parents[3] / "src"))
     ap.add_argument("--engsrc", default=str(HOME / "foldjet-engine/src"))
     a = ap.parse_args()
@@ -85,11 +95,13 @@ def main() -> None:
                            "PYTHONNOUSERSITE": "1", "TMPDIR": W / "tmp", "PYTHONHASHSEED": "0"}  # fmt: skip
                     argv = ["bash", str(UPM / "run.sh"), "design", "--config", "h100", "--mode", mode, "--target-name", "pd-l1",
                             "--binder-len", str(a.binder_len), "--seed", str(a.seed), "--out", str(out)]  # fmt: skip
-                    run = C.run_kit_command(argv, cwd=UPM, env=env, log=log)
+                    compat = mode in a.compat_modes.split(",")
+                    if compat:
+                        env["CU130_EXTRA_LD"] = f"{HOME}/foldforge-scratch/anthropic-kits/libstdcxx"
+                    run = C.run_kit_command(argv, cwd=UPM, env=env, wrapper=[str(CU130)] if compat else (), log=log)
                     backend = run.grep("[ef2inv-opt] ACTIVE") or run.grep("NOT ACTIVE") or run.grep("[ef2inv-opt]")
-                    envs = "kit ef2inv (esm 3.4.0 + Biohub transformers fork), venv torch 2.11.0+cu128, flash-attn/TE built with nvcc 12.9 (pin 12.8)"
-                    steps, loop = kit_loop_seconds(out)
-                    extra = {"loop_s": loop, "loop_steps": steps, "loop_per_step_s": round(loop / steps, 4) if loop and steps else None}
+                    envs = ("[cu130 forward-compat container] " if compat else "") + "kit ef2inv (esm 3.4.0 + Biohub transformers fork), venv torch 2.11.0+cu128, flash-attn/TE built with nvcc 12.9 (pin 12.8)"
+                    extra = kit_loop_seconds(out, run.text())
                     n = 1 if (out / "design.pdb").exists() or (out / "design.cif").exists() else 0
                 else:
                     env = {"PATH": f"{FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": FJ_BASE / "lib", "CUDA_HOME": FJ_BASE,
@@ -103,7 +115,8 @@ def main() -> None:
                     run = C.run_foldjet_command(argv, cwd=HOME, env=env, log=log)
                     backend = run.grep("backends:") or run.grep("ef2inv:")
                     envs = "FoldJet design branch + engine, native esmfold2-fast (converted), ESM-C 6B, whole step as one CUDA graph, H100"
-                    extra = {"loop_s": fj_loop_seconds(out)}
+                    _l = fj_loop_seconds(out)
+                    extra = {"loop_s": _l, "loop_steps": 150, "loop_per_step_s": round(_l / 150, 4) if _l else None}
                     n = C.count_files(str(out), "**/*.npz") or C.count_files(str(out), "**/*.pdb")
                 row = C.row_from_run(run, kit="ef2inv", arm=arm, mode=mode, model="ef2inv", input=inp, n=n, backend_line=backend,
                                      env=envs, notes=note, rep=rep, tag=a.tag, **extra)  # fmt: skip
