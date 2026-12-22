@@ -53,6 +53,7 @@ from foldjet.design.structure import (
     BUCKET,
     bucketed,
     host_backbone,
+    is_trace,
     ligand_neighbours,
     nearest_ligand_atoms,
 )
@@ -264,6 +265,12 @@ def _encode_group(
     ) -> torch.Tensor:
         return _up(np.stack([get(s) for s in structures]), device, dtype)
 
+    ca_only = bool(getattr(getattr(model, "config", None), "ca_only", False))
+    if not ca_only:
+        for each in structures:
+            if is_trace(each):
+                message = "a Calpha-only structure (no N, C or O) needs a Calpha-only MPNN checkpoint (--variant ca_v_48_020), not the full-backbone model"
+                raise ValueError(message)
     ligand = {}
     if isinstance(model, LigandMPNN):
         if atoms is None:

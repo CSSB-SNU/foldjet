@@ -182,6 +182,7 @@ is in the repository (the code licences are the ones each upstream repository st
 | RFD4-Proteina | NVIDIA `rfd4-proteina` release (code and weights under the licences of that release) | engine connector and FoldJet's own training / data code (`design/rfd4/`) |
 | ProteinMPNN, LigandMPNN | dauparas/ProteinMPNN, dauparas/LigandMPNN (MIT) | a port of the models, scoring and sampling (`design/mpnn/`), and FoldJet's own training code |
 | ESM-IF1 | facebookresearch/esm (MIT; weights MIT) | a port of the model and its decoding (`design/esmif1/`, module in foldjet-engine) |
+| Caliby | ProteinDesignLab/caliby (Apache-2.0; weights on Hugging Face `ProteinDesignLab/caliby-weights`, licence not checked here); Potts layers and the low-complexity penalty after Chroma, Generate Biomedicines (Apache-2.0) | a port of the model, the DLMC sampler and the penalty gradient (`design/caliby/`); the encoder layers are foldjet-engine MPNN modules |
 | ESM3 open small | EvolutionaryScale / Biohub `esm` (MIT); the weights' licence history is in `docs/guides/LICENSES.md` | a port of the model and its generation loop (`design/esm3/`) |
 | AlphaProtein Novo | google-deepmind/alphaprotein-novo (code Apache-2.0; the generator parameters are under their own terms of use) | **no upstream code or weights are redistributed**: the denoiser and sampler are FoldJet's own implementations (module in foldjet-engine, `design/apnovo/`), checked against the user's own checkout of upstream by the scripts in `tools/design_measure/apnovo_reference/`, which are drivers, not copies |
 
