@@ -3177,6 +3177,42 @@ at positions that carry function tokens, all designs together, with one host rea
 - a first version used `torch.cdist` for the direct distances of the geometric attention: 87 % of the step. Replaced by three
   coordinate-wise differences (same direct formula, no cancellation): 20 steps for 16 designs 7.7 s -> 1.18 s.
 
+### Start-up of the ESM3 and ESM-IF1 commands, and the steady window (2026-12-22)
+
+**Shared start-up helpers** (`foldjet/design/loading.py`, used by both models; no per-model copy):
+
+* `meta_build()` -- `torch.device("meta")` with the random initialisers switched off. A network that receives every value from a checkpoint
+  (`assign=True`) never needed them, and on a meta tensor `nn.init.normal_` (`nn.Embedding`) runs torch's Python reference implementation, which
+  imports `torch._dynamo`, `torch._inductor`, `torch.distributed.tensor` and `sympy`: 1.0 s of the first network built in a process. `load_trunk` and
+  `functions.load_decoder` use it. The state dict is assigned, so the weights (and the designs) are byte-identical.
+* `warm_the_card(device, *loaders)` -- the CUDA context (0.5-0.6 s) and the engine kernels' libraries (`esm3_trunk`, `esm3_fused`, the LayerNorm;
+  the four `esm_if1_step` extensions) are created / loaded on a thread while the main thread builds the network and maps the file. Nothing is
+  computed; a failure there is met again by the main thread where it first needs the card; a card without a prebuilt kernel image (sm120) loads nothing.
+
+`foldjet design generate esm3` (and the older `design esm3`) now also ends with `os._exit` after flushing, like `design sample / score`
+(`cli._EXIT_WITHOUT_FINALISING_COMMANDS`; `design generate` as a whole does not: the other models start workers). Every design file is written and
+closed before the command returns; the one thread (the function-table reader) has delivered its result by then. Interpreter + CUDA teardown was
+0.6-1.2 s of a 5-7 s command.
+
+`Esm3.prepare(designs, tracks)` captures the step graphs of every track of a multi-track run before the first track decodes (the shapes are those
+`_generate_group` asks for; the graphs, hence the designs, are the same). A `--generate sequence --generate structure` run otherwise captured the
+structure graph between the two tracks, 0.1-0.2 s of idle card inside the steady window.
+
+Measured (H100, real weights, real command line through the console entry point; outputs sha256-identical before and after for sequence,
+sequence + structure with a partial batch, sequence + function, and ESM-IF1's stdout): `design generate esm3 --structure 1utn.pdb --generate sequence --num 16`
+wall 8.2 -> 5.8 s, `--length 223 --generate sequence --generate structure --num 16` 8.9 -> 7.0 s (six alternating pairs each, medians); `design sample esmif1 ... --num 4`
+3.92 -> 3.80 s and `--num 64` 3.80 -> 3.60 s (eight alternating pairs, 3-5 %, inside the run-to-run spread of 0.2 s for N = 4).
+
+What the rest of a 16-design ESM3 command is (seconds since process start, `--generate sequence`): `import torch` 1.2-1.4, foldjet import +0.4, model load 1.3-1.7
+(was 2.3-2.7), first prompt 0.2, graph capture 0.2, 16 designs 0.5, write 0.0; the engine package's import (`foldjet_engine.modules`, 0.22 s of the +0.4) is shared by every
+command and was left alone. ESM-IF1 (`--num 4`): `import torch` 1.2, foldjet +0.4, CUDA context + checkpoint 1.2, prologue graph 0.43 (the encoder's first run: the card's lazy
+kernel loading, not ours), step graphs 0.13, call 0.14. The graph is worth it even at N = 4 (graph 0.57 + 0.14 s against 0.87 s for the eager call).
+
+**Steady window of the real ESM3 command** (`tools/design_measure/window.py`, 100 ms `nvidia-smi` samples, the console entry point): a window of 1.8-2 s is too short to
+say anything (a single 0.1 s dip is 5 %), so the honest measurement is `--num 128` (4 s for the sequence track, 8 s with the structure track) and `--num 256` (8 s / 16 s):
+sequence 99.40-99.70 % (8 runs, `min1s` >= 98.4), sequence + structure 99.45-99.76 % (6 runs after `prepare`, `min1s` >= 98.2; 98.32-99.45 % before it, `min1s` 88.8),
+256 designs 99.2-99.6 %. Whole-command utilisation with 128 designs: 44-51 % (sequence), 61-65 % (sequence + structure; two further runs on a busy node, wall 19-22 s instead of 13 s, 37 and 43 %), 63-65 % at 256 designs (sequence).
+
 The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
 `biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
 

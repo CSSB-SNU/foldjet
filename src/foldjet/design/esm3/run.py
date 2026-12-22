@@ -105,6 +105,8 @@ def run(request: Request) -> list[Design]:
     report.say_backends("esm3", report.summarise(model.backends), detail="engine LayerNorm + esm3_trunk ops")
     designs = prompts(request, model)
     t0 = time.perf_counter()
+    if "function" not in request.generate:
+        model.prepare(designs, request.generate, batch_size=request.batch_size)  # every track's graph before the first decodes: no capture between two tracks
     reader = None
     if "function" in request.generate:
         # the function tables and the decoder checkpoint are read (CPU only) while the card decodes the track

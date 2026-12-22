@@ -152,6 +152,11 @@ def main(argv: list[str] | None = None) -> int:
 #: ``fold`` must NOT be here -- its MSA server and ``fold-batch``'s workers are shut
 #: down by exactly the handlers this skips.
 _EXIT_WITHOUT_FINALISING = (("design", "sample"), ("design", "score"), ("design", "sequence"))
+#: ``design generate esm3`` (and its older spelling ``design esm3``): every design
+#: file is written and closed before the command returns, and the only thread (the
+#: function-table reader) has delivered its result by then. ``design generate`` as a
+#: whole is NOT here: the other models start workers.
+_EXIT_WITHOUT_FINALISING_COMMANDS = (("design", "generate", "esm3"), ("design", "esm3"))
 
 
 def console() -> int:
@@ -168,7 +173,9 @@ def console() -> int:
     the test suite calls it in process, so the exit cannot live there.
     """
     code = main()
-    if tuple(sys.argv[1:3]) not in _EXIT_WITHOUT_FINALISING:
+    argv = tuple(sys.argv[1:4])
+    named = any(argv[: len(command)] == command for command in _EXIT_WITHOUT_FINALISING_COMMANDS)
+    if argv[:2] not in _EXIT_WITHOUT_FINALISING and not named:
         return code
     sys.stdout.flush()
     sys.stderr.flush()

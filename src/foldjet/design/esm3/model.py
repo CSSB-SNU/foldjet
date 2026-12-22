@@ -34,6 +34,7 @@ from torch import nn
 
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.frames import frames_from_backbone
+from foldjet.design.loading import meta_build
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -422,7 +423,7 @@ def parameter_names(model: nn.Module) -> Sequence[str]:
 
 def load_trunk(path: str, device: torch.device | str, dtype: torch.dtype = torch.bfloat16) -> ESM3:
     """Build the open small model and read ``esm3_sm_open_v1.pth`` (a state dict) into it, ``strict``."""
-    with torch.device("meta"):
+    with meta_build():
         model = ESM3(**C.TRUNK_CONFIG)
     try:  # memory-mapped: the pages go straight to the card (no second host copy of 2.8 GB)
         state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
