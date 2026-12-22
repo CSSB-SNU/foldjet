@@ -28,7 +28,7 @@ All 16 in-scope design models. "Kit" is the directory in the kit tree; the runne
 | 13 | Mosaic | `mosaic` (escalante-bio `70fec525`, Boltz-2 through `joltz`) | `mosaic.py` (this page); FoldJet side pending kw-mos | kit side ready |
 | 14 | ColabDesign | `colabdesign` (as row 4: the same kit serves both) | `colabdesign.py` | yes |
 | 15 | Caliby | `caliby` (stock 0.1, `sample` / `ensemble_sample`) | agent B (`caliby.py`; RTX 5090 / A5000) | yes |
-| 16 | Genie3 | `genie3` (commit `d77ae5ac`, `genie3 generate`) | `genie3.py` (this page); FoldJet side pending kw-gen3 merge | kit side ready |
+| 16 | Genie3 | `genie3` (commit `d77ae5ac`, `genie3 generate`) | `genie3.py` (this page) | yes (unconditional only) |
 
 Kits that exist in the tree for models outside the in-scope list (`rfdiffusion1`, `rfdiffusion3`, `complexa`, `af2ig`) are **not set up** (user scope).
 Other kits that serve a design-adjacent *predictor* (`boltz2`, `esmfold2`, `esmc`) are not used as stand-ins, because the design model's own loop is what the
@@ -115,16 +115,14 @@ weights `yeqinglin/genie3` v1 via the kit's downloader into `~/kitenv/genie3/wei
 
 ```bash
 sbatch -J kitC_g3 --export=ALL,KIT=genie3,ARGS="--modes off,exact,fast --n 16 --reps 3 --length 100 --foldjet" tools/design_measure/kits/job.sbatch
-# FoldJet's genie3 CLI is on agent kw-gen3's branch until merged: FJ_WT=<that worktree> points the runner at it (smoke only)
+# FoldJet side: `design generate genie3` (merged into `design`); FJ_WT points the runner at another tree
 ```
 
 **Input.** Unconditional generation (`examples/unconditional/experiment.yaml` with one length, default 100, and `n_sample = n`): `n` designs in one batch (kit
 `--batch_size n`, FoldJet `--num n`), seed 0, DDIM sampler at the release's settings (100 sampled steps, eta 1, direction scale 0.8). The kit's own conditional
 examples (binder design, motif scaffolding) have no FoldJet counterpart: FoldJet's Genie 3 is unconditional only.
 
-**What is timed.** Kit arm: `run.sh design --mode M` per pass, `sampling_loop_s / n_designs` from the kit's `timings.json` (`off` writes none: its figure is
-`ready t / n` and the row says so); the `fast` kit compiles per new length and batch size (first pass dropped). FoldJet arm: `design seconds` / n.
-
+**What is timed.** Both arms: fresh processes, `per_design_s` = command wall / n (start-up included, because `design generate` prints no timing); the kit's own `sampling_loop_s / n_designs` (`timings.json`; `off`: `ready t / n`) is in `notes`. The first process is cold and is dropped.
 **Known incomparabilities.** The release builds the pair-quaternion feature with `torch.linalg.eigh`, whose eigenvector sign is arbitrary; FoldJet's default is a
 canonical-sign closed form (same quality statistics, different samples; `quaternion_sign="eigh"` reproduces the release, library only). Kit `exact` is byte-identical to
 `off` at equal batch size; FoldJet is compared by distribution, not by file. TF32/bf16 in kit `fast`; FoldJet's TriMul is its fp32 reference backend for this model.
