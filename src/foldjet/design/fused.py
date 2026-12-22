@@ -491,13 +491,13 @@ class SequenceStage:
             raise mpnn_settings.SettingsError(["out: the directory for the sequences is not set"])
         keywords = resolved.stage_keywords(seed)
         keywords.pop("fix_motif")
-        return cls(**{**keywords, **extra})
+        stage = stage_class(keywords) if cls is SequenceStage else cls
+        return stage(**{**keywords, **extra})
 
     # ------------------------------------------------------------------------------------------------ pull form
 
     def run(self, designs: Iterable[tuple]) -> dict[str, object]:
         """Sample every ``(name, structure[, options])`` of ``designs`` (consumed lazily) and finish the files."""
-        from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
         from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
 
         def stream() -> Iterator[tuple[int, str, Structure]]:
@@ -514,13 +514,19 @@ class SequenceStage:
                 yield index, name, structure
 
         try:
-            self.timing = mpnn_batch.sample_many(self.model, stream(), self.sink, options=self.options, **self.settings)
+            self.timing = self._sample(stream())
             self.sink.wait()
         finally:
             self.table.close()
             if self._own_writer:
                 self.writer.close()
         return self.report()
+
+    def _sample(self, stream: Iterator[tuple[int, str, Structure]]) -> Any:  # noqa: ANN401
+        """Sample the stream into the sink with the sampler of the model the stage runs (MPNN here; :class:`foldjet.design.caliby.run.CalibyStage` overrides)."""
+        from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
+
+        return mpnn_batch.sample_many(self.model, stream, self.sink, options=self.options, **self.settings)
 
     # ------------------------------------------------------------------------------------------------ push form
 
@@ -566,6 +572,14 @@ class SequenceStage:
             "timing": self.timing.as_dict() if self.timing is not None else {},
         }
 
+
+def stage_class(keywords: Any) -> type[SequenceStage]:  # noqa: ANN401
+    """The stage of these keywords: Caliby's (:class:`foldjet.design.caliby.run.CalibyStage`) when they carry its settings, else the MPNN stage."""
+    if "caliby" in keywords:
+        from foldjet.design.caliby.run import CalibyStage  # noqa: PLC0415
+
+        return CalibyStage
+    return SequenceStage
 
 def fixed_entries(structure: Structure, fixed: Any) -> tuple[str, ...]:
     """``CHAIN:n,n,...`` entries (the ``--fix`` / manifest spelling) for the residues of ``structure`` that ``fixed`` ``[L]`` marks."""

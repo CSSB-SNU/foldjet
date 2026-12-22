@@ -1,0 +1,259 @@
+# ruff: noqa: E501, D401, PLC0415
+"""Caliby sequence design: a backbone (or an ensemble of conformations of it) in, sequences and their Potts energies out.
+
+One call is: the Potts model of each conformation (:class:`~foldjet.design.caliby.core.CalibyNetwork`, once per input), the ensemble's models
+averaged into one, then ``sequences`` draws from it in one batch (:class:`~foldjet.design.caliby.sampler.PottsSampler`). A residue kept fixed
+(another chain, ``fixed``, not in ``redesigned``) is an input of the network (its identity enters the node embedding) and never changes; the
+others enter as the gap token. The structure is padded to the design bucket (64 residues) before the network, as every other sequence path pads.
+
+**Ensembles.** Conformations of one chain set, aligned residue for residue (the same residue numbers and chains), share one sequence: the
+original averages their Potts parameters (a geometric mean of the per-conformation distributions). Here the conformations' coupling lists are
+concatenated along the neighbour axis with weight ``1 / M``, which is the same sum as the original's dense ``L x L`` accumulation without
+building it; a position missing from any conformation is masked in all of them, as there.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+
+from foldjet.design.caliby.core import (
+    N_STATES,
+    STATE_LETTERS,
+    UNKNOWN,
+    CalibyNetwork,
+    PottsParameters,
+    gather_nodes,
+    random_released_state,
+    read_state,
+    tokens_of,
+)
+from foldjet.design.caliby.sampler import PottsSampler
+from foldjet.design.generation.sequence_base import (
+    announce_backend,
+    fasta_text,
+    require_positive_temperature,
+)
+from foldjet.design.sequence.core import counted_positions
+from foldjet.design.structure import BUCKET, bucketed, host_backbone
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from foldjet.design.structure import Structure
+
+#: Sweeps, temperature and penalty of the original's ``inference.yaml``.
+DEFAULT_SWEEPS = 500
+DEFAULT_TEMPERATURE = 0.01
+#: ``graph=True`` replays the sweeps as CUDA graphs only up to this many sequences per call, by compute capability (``GRAPH_MAX_SEQUENCES``; default
+#: :data:`GRAPH_MAX_DEFAULT`). Measured (231 residues, 500 sweeps, alternating graph/eager in one process, median of 7, whole `generate` call):
+#: RTX 5090 (sm_120) graph/eager 1.23x at 1, 1.13x at 2, 1.02x at 3, 0.95x at 6, 0.93x at 8, 0.90x at 32; A5000 (sm_86, slower host: eager is launch-bound)
+#: 2.46x at 1, 2.32x at 2, 1.47x at 8, 0.88x at 32, 0.90x at 128. Beyond the limit the card is busy enough that the capture per call costs more than the launches saved.
+GRAPH_MAX_DEFAULT = 2
+GRAPH_MAX_SEQUENCES = {(8, 6): 8}
+
+
+def graph_limit(device: torch.device) -> int:
+    """How many sequences per call still run as CUDA graphs on ``device`` (see :data:`GRAPH_MAX_SEQUENCES`)."""
+    if device.type != "cuda":
+        return 0
+    return GRAPH_MAX_SEQUENCES.get(torch.cuda.get_device_capability(device), GRAPH_MAX_DEFAULT)
+
+
+@dataclass(frozen=True)
+class Design:
+    """One sampled sequence: one letter per residue of the structure (file order), the Potts energy it has under the model (lower is better)."""
+
+    sequence: str
+    designed: np.ndarray
+    energy: float
+    recovery: float
+
+
+def load_model(
+    checkpoint: str | Path | None = None,
+    *,
+    backend: str = "auto",
+    device: str | torch.device = "cuda",
+    precision: str = "fp32",
+    random_seed: int | None = None,
+    dtype: torch.dtype = torch.float32,
+) -> CalibyNetwork:
+    """The released network on ``device``.
+
+    ``precision="fp32"`` (default) runs the encoder in the original's arithmetic on the engine's reference ops; ``"bf16"`` runs it on the
+    engine's MPNN kernels where the card has them (sm_86 / sm_120: ``auto``), the decoder and the Potts head always in fp32 (the Potts
+    energies are divided by a temperature of 0.01). ``random_seed`` builds the released architecture with random weights (tests and weight-free
+    timing); a checkpoint is never needed for the shapes.
+    """
+    from foldjet.design.mpnn_backend import mpnn_backend
+
+    device = torch.device(device)
+    if precision not in {"fp32", "bf16"}:
+        message = f"precision {precision!r}: fp32 or bf16"
+        raise ValueError(message)
+    if precision == "fp32":
+        chosen = "pytorch"
+    else:
+        chosen = mpnn_backend(device) if backend == "auto" else backend
+    network = CalibyNetwork(backend="pytorch")
+    state = random_released_state(random_seed) if checkpoint is None else read_state(checkpoint)
+    if checkpoint is None and random_seed is None:
+        message = "load_model needs a checkpoint, or random_seed for random weights"
+        raise ValueError(message)
+    network.load_released(state)
+    network = network.to(device=device, dtype=dtype)
+    network.set_backend(chosen)
+    announce_backend(
+        "caliby",
+        {"CalibyEncoder": chosen},
+        detail="engine MPNN encoder layers; decoder, Potts head and sampler: torch ops (cuBLAS GEMMs, one CUDA graph per 50 sweeps)",
+        triton_detail="the MPNN family's own engine kernels (RTX 5090 / A5000; Triton by design)" if chosen == "triton" else None,
+    )
+    return network
+
+
+def _arrays(structure: Structure, device: torch.device) -> dict[str, torch.Tensor]:
+    return {
+        "backbone": torch.as_tensor(host_backbone(structure), dtype=torch.float32, device=device),
+        "mask": torch.as_tensor(structure.residue_mask, dtype=torch.float32, device=device),
+        "index": torch.as_tensor(structure.residue_index, dtype=torch.long, device=device),
+        "chain": torch.as_tensor(structure.chain_index, dtype=torch.long, device=device),
+    }
+
+
+def aggregate(members: list[PottsParameters]) -> PottsParameters:
+    """One Potts model from the models of several aligned conformations: fields and couplings averaged (module docstring)."""
+    if len(members) == 1:
+        return members[0]
+    count = len(members)
+    present = torch.stack([m.node_mask for m in members]).prod(0)  # [1, L]: a position every conformation has
+    field = torch.stack([m.field for m in members]).sum(0) / count
+    pair = present.unsqueeze(-1)
+    couplings, indices, masks = [], [], []
+    for member in members:
+        neighbors = gather_nodes(pair, member.neighbor_indices).squeeze(-1)
+        keep = member.edge_mask * present.unsqueeze(-1) * neighbors
+        couplings.append(member.coupling_t * keep[..., None, None] / count)
+        indices.append(member.neighbor_indices)
+        masks.append(keep)
+    return PottsParameters(
+        field=field * present.unsqueeze(-1),
+        coupling_t=torch.cat(couplings, 2),
+        neighbor_indices=torch.cat(indices, 2),
+        node_mask=present,
+        edge_mask=torch.cat(masks, 2),
+    )
+
+
+def _allowed(tokens: np.ndarray, designable: np.ndarray, omit: str) -> np.ndarray:
+    """``[L, 22]`` bool: a designed position may take any of the twenty amino acids not omitted (``X`` and the gap never); another keeps its own."""
+    length = len(tokens)
+    free = np.zeros((length, N_STATES), bool)
+    free[:, :20] = True
+    for letter in omit:
+        if letter in STATE_LETTERS[:20]:
+            free[:, STATE_LETTERS.index(letter)] = False
+    own = np.zeros((length, N_STATES), bool)
+    own[np.arange(length), tokens] = True
+    return np.where(designable[:, None], free, own)
+
+
+@torch.no_grad()
+def generate(
+    model: CalibyNetwork,
+    structure: Structure,
+    *,
+    ensemble: tuple[Structure, ...] = (),
+    sequences: int = 1,
+    temperature: float = DEFAULT_TEMPERATURE,
+    sweeps: int = DEFAULT_SWEEPS,
+    designed_chains: tuple[str, ...] = (),
+    fixed: np.ndarray | None = None,
+    omit: str = "X",
+    bias: dict[str, float] | None = None,
+    regularize: str = "lcp",
+    seed: int = 0,
+    graph: bool = True,
+) -> list[Design]:
+    """``sequences`` designs of ``structure`` (``ensemble``: further conformations of it that condition the same sequence).
+
+    ``designed_chains`` limits the design to those chains (default every chain); ``fixed [L]`` keeps positions; ``omit`` is the amino acids no sample
+    may use; ``bias`` adds ``value`` to the log-odds of a letter at every designed position (the field gets ``-value``); ``regularize`` is the
+    low-complexity penalty (``lcp``) or none. Sample ``s`` of backbone seed ``seed`` is a function of ``(seed, s)`` only.
+    """
+    require_positive_temperature(temperature, name="caliby")
+    if regularize not in {"lcp", "none"}:
+        message = f"regularize {regularize!r}: lcp or none"
+        raise ValueError(message)
+    device = next(model.parameters()).device
+    length = len(structure.sequence)
+    for other in ensemble:
+        if len(other.sequence) != length or not np.array_equal(other.residue_index, structure.residue_index) or not np.array_equal(
+            other.chain_index, structure.chain_index
+        ):
+            message = "an ensemble member must have the primary structure's residues: the same residue numbers and chains, in the same order"
+            raise ValueError(message)
+    designable = counted_positions(structure, designed_chains, fixed=fixed, what="designed")
+    padded = [bucketed(s, BUCKET) for s in (structure, *ensemble)]
+    total = len(padded[0].sequence)
+    pad = total - length
+    token_row = np.array(tokens_of(structure.sequence) + [UNKNOWN] * pad)
+    designable_row = np.concatenate([designable, np.zeros(pad, bool)])
+    conditioned = torch.as_tensor(~designable_row & np.concatenate([structure.residue_mask, np.zeros(pad, bool)]), dtype=torch.float32, device=device)
+    sequence_in = torch.as_tensor(token_row, dtype=torch.long, device=device)
+
+    members = []
+    for item in padded:
+        parts = _arrays(item, device)
+        members.append(
+            model.potts_parameters(
+                parts["backbone"][None], parts["mask"][None], parts["index"][None], parts["chain"][None], sequence_in[None], conditioned[None]
+            )
+        )
+    potts = aggregate(members)
+    field = potts.field[0]
+    if bias:
+        shift = torch.zeros(N_STATES, dtype=field.dtype, device=device)
+        for letter, value in bias.items():
+            shift[STATE_LETTERS.index(letter)] = float(value)
+        field = field - torch.as_tensor(designable_row, device=device).unsqueeze(-1) * shift
+    present = potts.node_mask[0]
+    chain = padded[0].chain_index
+    numbered = torch.as_tensor(chain - chain.min() + 1, dtype=torch.long, device=device) * present.long()
+    sampler = PottsSampler(field, potts.coupling_t[0], potts.neighbor_indices[0], numbered)
+    allowed = torch.as_tensor(_allowed(token_row, designable_row, omit), device=device)
+    start = torch.as_tensor(token_row, dtype=torch.long, device=device)
+    tokens, energy = sampler.sample(
+        start, allowed, sweeps=sweeps, temperature=temperature, penalty=regularize == "lcp",
+        seed=seed, indices=list(range(sequences)), graph=graph and sequences <= graph_limit(device),
+    )
+    tokens, energy = tokens.cpu().numpy(), energy.cpu().numpy()
+    designs = []
+    for row in range(sequences):
+        letters = "".join(STATE_LETTERS[t] for t in tokens[row, :length])
+        recovery = float((np.array(list(letters)) == np.array(list(structure.sequence)))[designable].mean())
+        designs.append(Design(letters, designable, float(energy[row]), recovery))
+    return designs
+
+
+def fasta(structure: Structure, designs: list[Design], *, name: str, temperature: float) -> str:
+    """The designs as FASTA, chains split by ``/``; the header carries the Potts energy as ``score`` (lower is better)."""
+    breaks = np.flatnonzero(np.diff(structure.chain_index)) + 1
+
+    def chained(sequence: str) -> str:
+        parts, start = [], 0
+        for stop in (*breaks, len(sequence)):
+            parts.append(sequence[start:stop])
+            start = stop
+        return "/".join(parts)
+
+    records = [(f"{name}, T={temperature}, native", chained(structure.sequence))]
+    records.extend(
+        (f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}", chained(d.sequence))
+        for i, d in enumerate(designs, start=1)
+    )
+    return fasta_text(records)

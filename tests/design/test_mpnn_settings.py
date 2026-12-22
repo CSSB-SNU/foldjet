@@ -238,3 +238,16 @@ def test_design_sample_still_takes_its_structure_arguments_and_a_settings_file(t
     assert context.params["model"] == "proteinmpnn"
     assert context.params["seed"] == 0  # design sample shows and keeps its own defaults
     assert context.get_parameter_source("seed").name == "DEFAULT"
+
+
+def test_caliby_defaults_and_validation():
+    s = ms.resolve({"model": "caliby"}, fused=False)
+    assert (s.model, s.temperature, s.precision) == ("caliby", 0.01, "fp32") and ms.DEFAULT_VARIANTS["caliby"] == "caliby"
+    assert s.stage_keywords(0)["caliby"] == {"sweeps": s.sweeps, "regularize": s.regularize}
+    assert ms.resolve({"model": "caliby", "temperature": 0.05}, fused=False).temperature == 0.05
+    with pytest.raises(ms.SettingsError):
+        ms.resolve({"model": "proteinmpnn", "sweeps": 10}, fused=False)
+    with pytest.raises(ms.SettingsError):
+        ms.resolve({"model": "caliby", "argmax": True}, fused=False)
+    with pytest.raises(ms.SettingsError):
+        ms.resolve({"model": "caliby", "regularize": "bogus"}, fused=False)
