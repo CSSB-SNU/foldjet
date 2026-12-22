@@ -91,4 +91,5 @@ class Optimiser:
 
 def make_optimiser(name: str, like: Tensor) -> Optimiser | None:
     """The optimiser for ``name`` (``None`` for the identity, plain SGD)."""
-    return None if name == "sgd" else Optimiser(name, like)
+    # simplex_apgm (Mosaic) is its own update inside the loop, not one of these
+    return None if name in ("sgd", "simplex_apgm") else Optimiser(name, like)

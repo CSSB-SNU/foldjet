@@ -162,6 +162,7 @@ class CapturedStep:
             None,
         )
         self.dropout = bool(loop.dropout)
+        self.multi = False
         if sibling is not None:
             self.params = sibling.params
             self.snapshot = sibling.snapshot
@@ -220,8 +221,16 @@ class CapturedStep:
                 from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
 
                 weights = mutable_weights()
+            pool = None
+            if loop.protocol is not None:
+                # the graphs of one run (a graph per recycle count and model count) never run
+                # at once, so they share one memory pool: the peak, not the sum
+                if getattr(loop, "graph_pool", None) is None:
+                    loop.graph_pool = torch.cuda.graph_pool_handle()
+                pool = loop.graph_pool
             graph, self.body = capture_one_graph(
                 self._run,
+                pool=pool,
                 warmup=warmup,
                 stream=side,
                 prepare=prepare,
@@ -255,18 +264,27 @@ class CapturedStep:
             params.grad = None
         seq = loop.sequence(params, self._step_values())
         models = loop.model_numbers()
-        # a swapping run selects its parameter set on the host, before the capture and before
-        # each replay: the copy must not be captured, or every replay would load the capture's
-        with loop.grad_scope():
-            output = loop.forward(
-                seq["pseudo"],
-                models=models,
-                select=not loop.swap_models,
-                hard=seq["hard"],
+        self.multi = len(models) > 1 and loop.protocol is not None
+        if self.multi:
+            # several parameter sets in one step: each is selected (a device copy, captured)
+            # and folded in turn, and the gradients are averaged, as in the eager step
+            output, losses, total, grad = loop._descend(  # noqa: SLF001
+                params, seq, self._step_values(), models
             )
-            losses = loop.losses(output, seq, self.values["temp"])
-            total = weighted_total(losses, loop.spec.weights)
-            (grad,) = torch.autograd.grad(total, params)
+        else:
+            # a swapping run selects its parameter set on the host, before the capture and
+            # before each replay: the copy must not be captured, or every replay would load
+            # the capture's
+            with loop.grad_scope():
+                output = loop.forward(
+                    seq["pseudo"],
+                    models=models,
+                    select=not loop.swap_models,
+                    hard=seq["hard"],
+                )
+                losses = loop.losses(output, seq, self.values["temp"])
+                total = weighted_total(losses, loop.spec.weights)
+                (grad,) = torch.autograd.grad(total, params)
         if loop.previous is not None:
             # simplex APGM: the same update as the eager step, in place; the row is
             # filed against the iterate the step led to (``snapshot``), not the one
@@ -334,7 +352,7 @@ class CapturedStep:
             for name, tensor in self.values.items():
                 tensor.fill_(float(getattr(values, name)))
         models = self.body.models
-        if self.loop.swap_models:
+        if self.loop.swap_models and not self.multi:
             # the graph reads the live parameter storage, so a parameter set drawn on the
             # host is a device-to-device copy into it before the replay
             with phase("step.swap"):

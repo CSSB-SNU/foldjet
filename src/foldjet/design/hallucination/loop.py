@@ -452,7 +452,7 @@ class Hallucination:
         self._bias_host: np.ndarray | None = None
         #: One captured step per parameter shape, empty unless :meth:`capture` ran;
         #: see :mod:`foldjet.design.hallucination.graph`.
-        self.graphs: dict[tuple[tuple[int, ...], bool], Any] = {}
+        self.graphs: dict[tuple[Any, ...], Any] = {}
         self.log: list[StepRecord] = []
         self.best: dict[str, Any] = {}
         self._pending: list[Any] = []
@@ -867,13 +867,15 @@ class Hallucination:
         """
         outputs, all_losses, totals, grads = [], [], [], []
         for index, model in enumerate(models):
+            if index:
+                # a fresh sequence graph per model: retaining the first one would keep
+                # every earlier model's activations alive until the last backward
+                seq = self.sequence(params, values)
             with self.grad_scope():
                 output = self.forward(seq["pseudo"], models=[model], hard=seq["hard"])
                 losses = self.losses(output, seq, values.temp)
                 total = weighted_total(losses, self.spec.weights)
-                (grad,) = torch.autograd.grad(
-                    total, params, retain_graph=index + 1 < len(models)
-                )
+                (grad,) = torch.autograd.grad(total, params)
             outputs.append(output)
             all_losses.append(losses)
             totals.append(total)
@@ -888,9 +890,23 @@ class Hallucination:
             torch.stack(grads).mean(0),
         )
 
+    def _graph_key(self) -> tuple[Any, ...]:
+        """One capture per shape, dropout, recycle count and number of models folded."""
+        key = (tuple(self.params.shape), bool(self.dropout))
+        if self.protocol is None:
+            return key  # the other models keep one capture per (shape, dropout)
+        return (*key, self.num_recycles, self._models_this_stage())
+
     def _needs_eager(self, stage: Stage) -> bool:
-        """Whether a captured step cannot serve this stage (several models, ramped recycles)."""
-        return bool(stage.ramp_recycles or self._models_this_stage() > 1)
+        """A step folding a random subset of several parameter sets cannot be captured.
+
+        The subset is drawn on the host each step; a capture would repeat one draw.
+        Every other stage -- ramped recycles, all models -- is a graph of its own key.
+        """
+        count = self._models_this_stage()
+        if self.protocol is None:  # the other models: one capture per shape, as before
+            return bool(stage.ramp_recycles or count > 1)
+        return bool(self.sample_models and 1 < count < self.model_count)
 
     def update(self, params: Tensor, grad: Tensor, values: StepValues) -> Tensor:
         """The parameters after one step: ColabDesign's normalise, optimiser and ``-lr * g``."""
@@ -917,8 +933,17 @@ class Hallucination:
         If this shape has a captured step (:meth:`capture`), the step is that graph's
         replay -- the same seven lines, issued once.
         """
-        key = (tuple(self.params.shape), bool(self.dropout))
+        key = self._graph_key()
         captured = self.graphs.get(key)
+        if (
+            captured is None
+            and self.protocol is not None
+            and self.graphs
+            and not self._needs_eager(stage)
+        ):
+            # a ColabDesign stage that changes the recycle count or the models folded:
+            # one more graph, sharing the first capture's buffers and stream
+            captured = self.capture(stage, values, warmup=1)
         if captured is not None and not self._needs_eager(stage):
             return captured.step(stage, values, defer=defer)
         params = self.params.detach().requires_grad_(requires_grad=True)
@@ -972,8 +997,22 @@ class Hallucination:
         """
         from foldjet.design.hallucination.graph import capture_step  # noqa: PLC0415
 
-        captured = capture_step(self, stage, values, **kwargs)
-        self.graphs[(tuple(self.params.shape), bool(self.dropout))] = captured
+        saved = None
+        if self.optimiser is not None:
+            saved = [t.clone() for t in (self.optimiser.count, self.optimiser.first, self.optimiser.second)]
+        try:
+            captured = capture_step(self, stage, values, **kwargs)
+        finally:
+            if saved is not None:
+                # the warm-up steps are not steps of the trajectory: put the state back
+                with torch.no_grad():
+                    for tensor, value in zip(
+                        (self.optimiser.count, self.optimiser.first, self.optimiser.second),
+                        saved,
+                        strict=True,
+                    ):
+                        tensor.copy_(value)
+        self.graphs[self._graph_key()] = captured
         return captured
 
     # -- the stages ---------------------------------------------------------------
