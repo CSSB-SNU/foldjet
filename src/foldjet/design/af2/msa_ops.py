@@ -134,6 +134,17 @@ def iter_msa_ops(module: nn.Module) -> Iterator[tuple[str, int, str, nn.Module]]
                     yield kind, i, name, block
 
 
+def iter_msa_transitions(module: nn.Module) -> Iterator[tuple[str, int, nn.Module]]:
+    """Yield ``(kind, block_index, block)`` for every block that holds an MSA transition (``block.msa_transition``)."""
+    for sub in module.modules():
+        kind = next((k for t, k in _STACK_TYPES if isinstance(sub, t)), None)
+        if kind is None:
+            continue
+        for i, block in enumerate(sub.blocks):
+            if hasattr(block, "msa_transition"):
+                yield kind, i, block
+
+
 def iter_opms(module: nn.Module) -> Iterator[tuple[str, int, nn.Module]]:
     """Yield ``(kind, block_index, block)`` for every block that holds an outer product.
 

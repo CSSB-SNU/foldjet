@@ -930,3 +930,37 @@ designs (`design_00000.npz` cmp-equal, same sequences) between the start state a
 
 Memory: peak +7.9 GiB (every block checkpointed) -> +20.8 GiB at 192 (12.9 GiB of kept activations); 448 peaks at about 62 GiB. Switches for an A/B: `FJ_DESIGN_CKPT=always|never|auto`, `FJ_DESIGN_PAIR_ONLY=0`, `FJ_DESIGN_ACT_SHARE`, `FJE_TRIATTN_FUSED_NOWG=0`.
 Real command (`design hallucinate mosaic` / `boltzdesign1`, 150 / 155 steps, `window.py`): design loop 20.9 s -> 14.9 s (Mosaic), 21.5 -> 15.1 s (BoltzDesign1); steady 99.87 / 100.00 / 99.99 % (Mosaic x2, BoltzDesign1), whole 59.5-61.0 %.
+
+## Mosaic / BoltzDesign1 steady util, and the AlphaFold 2 step's copy census (2026-12-23, H100 node01, branches `w-o6pair` / `e-o6pair`; logs `$HOME/kw-o6pair/logs/`)
+
+**Real commands, `window.py`** (`design hallucinate mosaic` / `boltzdesign1`, PDL1 chain A, binder 60, 1 design, seed 0, job 102683; one process each, the o5frozen tree): 
+
+| command | window | steady (`window.py`) | min 1-s bin | idle (< 50 %) | whole command | wall |
+|---|---|---|---|---|---|---|
+| Mosaic (run 1) | 14.0 s | **99.99 %** | 99.8 | 0.00 % | 57.7 % | 24.7 s |
+| BoltzDesign1 | 14.4 s | **99.99 %** | 99.8 | 0.00 % | 59.2 % | 24.7 s |
+| Mosaic (run 2) | 14.0 s | **100.00 %** | 100.0 | 0.00 % | 58.2 % | 24.4 s |
+
+**Mosaic step census** (175 tokens, bucket 192, graph replay, 92.0 ms/step, job 102684): TriMul joint `b7_joint_nowg` 9.6 %, TriAttn backward (`bwd_q8` 8.9 + `bwd_kv` 6.0 + `tri_head_bwd` 5.3 + `tri_gate_bwd` 3.8) 24.0 %, TriAttn forward 7.5 % (+ `tri_front` 3.4, `tri_tail` 2.5), `single_b1_nowg` 6.9 %, Transition fwd+bwd 8.2 %; copies (`direct_copy`, 45 launches) 1.3 %. No copy group reaches 3 % there; the TriAttn family is 37 % of the step and is the only group where >= 5 % needs kernel work.
+
+**BindCraft2 / AF2 step census** (binder 60, bucket 64 = 192 padded, 202.6 ms of kernels per replay, job 102691): the four `aten` copy kernels are 23.5 ms = 11.6 % in 8340 launches. Attribution by an eager step under a `TorchDispatchMode` (`af2_profile.py`, `AF2_COPY=1`, job 102722; est. time = max(2.5 us, bytes / 2.5 TB/s)):
+
+| group | launches | est. | share of the step |
+|---|---|---|---|
+| block entry / exit casts of the pair stream (`connect._run`: fp32 -> bf16 in, bf16 -> fp32 out, forward 96 + 96, backward 52 + 52 + the extra stack) | ~470 | 4.0 ms | ~2.0 % |
+| `TriangleAttention` end-node `out.contiguous()` (transposed output) | 208 | 1.6 ms | 0.8 % |
+| fp32 master -> bf16 weight casts of the shallow-MSA modules under `master_autocast` (msa.py 547-553, 1210-1222) | ~1600 | ~3 ms | ~1.5 % |
+| MSA activation / bias-plane casts (`[1,2,192,8,32]`, `[1,8,192,192]`, ...), forward + backward | ~1500 | ~3 ms | ~1.5 % |
+| bool mask copies, tiny clones (OPM small_s, upstream attention) | ~3000 | ~4 ms | ~2 % |
+
+No group is 3 % alone, and the pair-stream round trip cannot be dropped by a hand-off between blocks: upstream's block adds the outer-product update to the fp32 stream between the two casts. The fp32 GEMMs (6.3 % of the step, 1100 launches) are upstream's `MSATransition` and the MSA attention projections at 384 rows x 256: the two-row MSA stack that is still upstream (`msa_att_col` 13.7 ms, `msa_transition` 7.0 ms per step in the per-op bench) is the one group above 5 %.
+
+**Shallow-MSA column attention + MSA transition on the engine** (`connect.SHALLOW_MSA_ROUTES`, `FJ_AF2_SHALLOW_MSA=col,transition|all`; engine `MSAColumnAttention` `col_small` core (cherry-picked from `e-kaf3-column`), `TransitionAF2` `cuda` at d = 256 / 64, update-only). Same-process alternating CUDA-graph A/B (`af2_profile.py`, `AF2_INPROC=msa`, 9-11 reps, first two dropped, spread < 0.2 ms):
+
+| arm vs upstream statements | step | ratio | job |
+|---|---|---|---|
+| column attention only | 198.67 -> 191.70 ms | 1.036x | 102753 |
+| MSA transition only | 211.73 -> 208.48 ms | 1.016x | 102754 |
+| both | 211.75 -> 201.17 ms / 198.62 -> 188.56 ms | **1.053x / 1.053x** | 102741 / 102760 |
+
+**Not enabled by default.** The design gradient against the float64 port (`GRADBIS=1 GRAD64=load`, job 102767 vs 102768, the same sequence): `connect msa` cosine 0.966 (row attention only, as shipped) -> 0.663 with both routes (|g| 12.7 -> 44.3; column only 0.926, transition only 0.911); `GRADCHK`, 8 random sequences, mean cosine of the connected step vs the unconnected port: 0.265 shipped, 0.051 both routes, -0.015 column only, 0.067 transition only (jobs 102786-102789). The shipped baseline is itself far from 1 on these sequences (the bf16 pair stream), but both routes move the MSA stream, which upstream keeps in float32, through bf16 GEMMs and make it worse, so the 5 % is not kept on; the code stays behind the switch. Unit level (`test_the_shallow_msa_column_and_transition_routes_match_float64`): update error 4.0e-3 (transition) against float64, MSA gradient 4.4e-2 at the bf16 floor, upstream 3e-7.

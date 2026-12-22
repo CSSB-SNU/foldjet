@@ -861,3 +861,54 @@ def test_a_design_model_takes_no_weight_gradient(small_model, feats):
     (out.pair.sum() + out.single.sum()).backward()
     assert soft.grad is not None and soft.grad.abs().max() > 0
     assert all(p.grad is None for p in small_model.parameters())
+
+
+@pytest.mark.skipif(not _ON_H100, reason="H100 (sm_90a): the shallow-MSA routes are the engine's H100 kernels")
+def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
+    """The opt-in shallow-MSA routes (``SHALLOW_MSA``, ``FJ_AF2_SHALLOW_MSA``): an Evoformer block's column attention and MSA transition
+    of a two-row MSA on the engine -- the update and the MSA gradient against float64 at the bf16 floor, and upstream's own module
+    (the switch off, still moved) at the float32 floor. Off by default, so the default connect leaves both upstream."""
+    import importlib
+
+    from foldjet.design.af2.msa_ops import iter_msa_transitions
+
+    C = importlib.import_module("foldjet.design.af2.connect")  # noqa: N806
+    model = copy.deepcopy(live_model).cuda()
+    block = next(b for _, _, b in iter_msa_transitions(model) if hasattr(b.msa_att_col, "_msa_att"))
+    refs = {n: copy.deepcopy(getattr(block, n)).double() for n in ("msa_transition", "msa_att_col")}
+    torch.manual_seed(3)
+    length = 37
+    msa = (torch.randn(1, 2, length, block.msa_transition.c_m, device="cuda") * 2).requires_grad_(True)
+    mask = torch.ones(1, 2, length, device="cuda")
+    mask[:, 1, : length // 3] = 0.0
+    ct = torch.randn(1, 2, length, msa.shape[-1], device="cuda")
+
+    def run(module, mask_, m):
+        out = module(m, mask=mask_)
+        (g,) = torch.autograd.grad(out, [m], ct.to(out.dtype))
+        return out.detach().double(), g.double()
+
+    def rel(a, b):
+        return ((a - b).pow(2).mean().sqrt() / b.pow(2).mean().sqrt()).item()
+
+    report = {}
+    with connect(model, backend="cuda", parts=["msa"], report=report):
+        assert {v for k, v in report.items() if k.endswith("msa_att_col")} == {"upstream"}
+        assert not [k for k in report if k.endswith("msa_transition")]
+    saved = dict(C.SHALLOW_MSA_ROUTES)
+    try:
+        C.SHALLOW_MSA_ROUTES.update(col=True, transition=True)
+        with connect(model, backend="cuda", parts=["msa"], report=report) as moves:
+            assert moves["msa_transition"] == EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS
+            for name, key in (("msa_transition", "transition"), ("msa_att_col", "col")):
+                want = run(refs[name].cuda(), mask.double(), msa.detach().double().requires_grad_(True))
+                errs = {}
+                for on in (True, False):
+                    C.SHALLOW_MSA[key] = on
+                    out, g = run(getattr(block, name), mask, msa)
+                    errs[on] = (rel(out, want[0]), rel(g, want[1]))
+                C.SHALLOW_MSA[key] = True
+                assert max(errs[False]) < 1e-4, (name, errs)  # upstream's float32
+                assert max(errs[True]) < 8e-2, (name, errs)  # the bf16 route
+    finally:
+        C.SHALLOW_MSA_ROUTES.update(saved)
