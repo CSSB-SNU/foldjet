@@ -35,6 +35,8 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
+from foldjet.utils import seed as seeds
+
 try:
     from foldjet_engine.modules.mpnn.layers import (
         EdgeMessageUpdate,
@@ -481,7 +483,7 @@ def random_released_state(seed: int = 0, *, dtype: torch.dtype = torch.float32) 
 
     The couplings are given a scale at which the Potts model is neither flat nor a hard constraint. Not a trained model.
     """
-    generator = torch.Generator().manual_seed(seed)
+    generator = seeds.sample_generator(seed, 0)
 
     def normal(*shape: int, scale: float) -> torch.Tensor:
         return (torch.randn(*shape, generator=generator, dtype=torch.float64) * scale).to(dtype)
