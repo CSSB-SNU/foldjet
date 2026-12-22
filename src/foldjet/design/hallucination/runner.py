@@ -1,7 +1,7 @@
 """``foldjet design hallucinate MODEL``: the one runner all hallucination models share.
 
-BindCraft, BindCraft2, BoltzDesign1 and ef2inv are one procedure
-(:mod:`foldjet.design.hallucination.loop`) over four rows of data
+BindCraft, BindCraft2, BoltzDesign1, ef2inv and Mosaic are one procedure
+(:mod:`foldjet.design.hallucination.loop`) over five rows of data
 (:mod:`foldjet.design.hallucination.spec`). What differs is how a target becomes a
 :class:`~foldjet.design.hallucination.targets.Setup` -- the predictor, its features and
 its connected engine modules -- and that is one entry of :data:`SETUPS`. Everything
@@ -60,6 +60,10 @@ class Options:
     graph: bool = True
     recycles: int = 0
     deterministic: bool = False
+    #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.cli._mpnn_stage`), or ``None`` without it
+    mpnn: dict[str, Any] | None = None
+    #: hand over rejected trajectories too (smoke tests; upstream hands over accepted ones only)
+    mpnn_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,6 +126,28 @@ def _build_boltzdesign1(options: Options, device: Any, lane: int) -> Setup:  # n
     )
 
 
+def _mosaic_requires(options: Options) -> str | None:
+    if len(options.weights) != 1:
+        return "mosaic needs --weights boltz2.miniworld.pt (foldjet weights download boltz2; convert boltz2)"
+    return None
+
+
+def _build_mosaic(options: Options, device: Any, lane: int) -> Setup:  # noqa: ARG001
+    from foldjet.design.hallucination import targets  # noqa: PLC0415
+
+    return targets.mosaic_setup(
+        target=options.target,
+        chain=options.chain,
+        binder_length=options.binder_length,
+        checkpoint=options.weights[0],
+        seed=options.seed,
+        device=device,
+        graph=options.graph,
+        hotspots=options.hotspots,
+        recycles=options.recycles,
+    )
+
+
 def _ef2inv_requires(options: Options) -> str | None:
     if not options.weights or options.ccd is None:
         return "ef2inv needs --weights (an ESMFold2 directory) and --ccd (ccd.pkl)"
@@ -149,11 +175,14 @@ SETUPS: dict[str, ModelEntry] = {
     "bindcraft2": ModelEntry(_af2_requires, _build_bindcraft),
     "boltzdesign1": ModelEntry(_boltz_requires, _build_boltzdesign1),
     "ef2inv": ModelEntry(_ef2inv_requires, _build_ef2inv),
+    "mosaic": ModelEntry(_mosaic_requires, _build_mosaic),
 }
 
 
 def check(options: Options) -> None:
     """Raise a usage error for an option set the model cannot run."""
+    from foldjet.design.hallucination import handoff  # noqa: PLC0415
+
     if options.out is None:
         message = "--target needs --out (the directory the designs are written to)"
         raise click.UsageError(message)
@@ -168,6 +197,9 @@ def check(options: Options) -> None:
         message = (
             "the validation stage needs both --mpnn-weights and --validation-weights"
         )
+        raise click.UsageError(message)
+    if options.mpnn is not None and options.model not in handoff.CONNECTED:
+        message = f"--mpnn is wired for {', '.join(handoff.CONNECTED)}; {handoff.NOT_CONNECTED.get(options.model, 'this model holds no atom37 coordinates')}"
         raise click.UsageError(message)
     if options.mpnn_weights and options.model != "bindcraft2":
         message = (
@@ -219,7 +251,9 @@ def describe(options: Options, *, as_json: bool) -> int:
             ),
         },
         "optimiser": {
+            "name": row.optimiser,
             "learning_rate": row.learning_rate,
+            "momentum": row.momentum,
             "normalise_gradient": row.normalise_gradient,
             "scale_learning_rate": row.scale_learning_rate,
         },
@@ -369,9 +403,11 @@ def run(options: Options) -> int:
         DesignWriter,
         run_designs,
     )
+    from foldjet.design.hallucination import handoff  # noqa: PLC0415
     from foldjet.design.prefetch import prefetch  # noqa: PLC0415
 
     writer = DesignWriter(options.out)  # forked before CUDA exists
+    sequence_stage = None
     ahead = (*options.weights, *([options.esmc] if options.esmc is not None else []))
     read_ahead = prefetch(
         *_weight_files(ahead), *([options.ccd] if options.ccd is not None else [])
@@ -396,6 +432,17 @@ def run(options: Options) -> int:
         raise click.ClickException(str(error)) from error
 
     marks["setup"] = time.time()
+    sequence = None
+    if options.mpnn is not None:
+        from foldjet.design.fused import stage_class  # noqa: PLC0415
+
+        try:
+            sequence_stage = stage_class(options.mpnn).from_keywords(options.mpnn)
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            writer.close()
+            raise click.ClickException(str(error)) from error
+        sequence = handoff.sequence_handoff(sequence_stage, options.out, rejected=options.mpnn_rejected)
+        marks["mpnn_loaded"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()
     for note in setup.notes:
@@ -417,8 +464,12 @@ def run(options: Options) -> int:
         timings=timings,
         lanes=[(s.loop, s.connect) for s in extra],
         validate=validate_stage,
+        sequence=sequence,
     )
     marks["designs"] = time.time()
+    if sequence_stage is not None:
+        click.echo(f"sequences: {json.dumps(handoff.finish(sequence_stage))}", err=True)
+    marks["sequences"] = time.time()
     report = writer.close()
     marks["closed"] = time.time()
     if get_config().design.hallucination.timings:

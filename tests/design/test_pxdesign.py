@@ -646,7 +646,7 @@ def test_ccd_by_the_block_is_the_parsed_files_answers(tmp_path, monkeypatch):
             assert {c: ccd.get_one_letter_code(c) for c in probes} == expected["letter"]
             assert ccd.get_all_ccd_code() == expected["codes"]
         assert ccd.biotite_load_ccd_cif is held
-    assert len(list((tmp_path / "home" / "ccd").glob("components_index.*.npz"))) == 1
+    assert len(list((tmp_path / "home" / "ccd").glob("block_index.*.npz"))) == 1
 
 
 def _toy_denoiser(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN202

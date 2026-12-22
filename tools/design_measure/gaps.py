@@ -1,5 +1,6 @@
-# ruff: noqa: T201, DTZ007, PLR2004, PTH123, SIM115
-"""gaps.py SMI.csv SAMPLES.jsonl STAMPED.log : main-thread stack (innermost 3 frames) per stretch where the GPU is below 50 %."""
+"""gaps.py SMI.csv SAMPLES.jsonl STAMPED.log : main-thread stack (innermost 3 frames)
+per stretch where the GPU is below 50 %."""
+
 import datetime as dt
 import json
 import sys
@@ -8,11 +9,13 @@ smi = {}
 for line in open(sys.argv[1]):
     p = [x.strip() for x in line.split(",")]
     try:
-        smi[dt.datetime.strptime(p[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()] = float(p[1])
+        smi[dt.datetime.strptime(p[0], "%Y/%m/%d %H:%M:%S.%f").timestamp()] = float(
+            p[1]
+        )
     except ValueError:
         pass
 keys = sorted(smi)
-import bisect  # noqa: E402
+import bisect
 
 
 def util(t, w=0.5):
@@ -25,7 +28,9 @@ marks = []
 for line in open(sys.argv[3], errors="replace"):
     h, _, x = line.partition(" ")
     if "Pipeline step" in x or "completed successfully" in x:
-        marks.append((float(h), x.strip()[:60])) if h.replace(".","").isdigit() else None
+        marks.append((float(h), x.strip()[:60])) if h.replace(
+            ".", ""
+        ).isdigit() else None
 t0 = marks[0][0]
 prev, run = None, None
 for line in open(sys.argv[2]):
@@ -35,7 +40,10 @@ for line in open(sys.argv[2]):
         continue
     u = util(t)
     main = r["s"].get("MainThread", [])
-    tag = " < ".join(f.split(":", 1)[0].split("/")[-1] + ":" + f.split(":", 2)[2] for f in reversed(main[-4:]))
+    tag = " < ".join(
+        f.split(":", 1)[0].split("/")[-1] + ":" + f.split(":", 2)[2]
+        for f in reversed(main[-4:])
+    )
     key = (u < 50, tag)
     if u >= 50:
         key = (False, "")

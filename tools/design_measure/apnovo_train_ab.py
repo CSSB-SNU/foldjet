@@ -1,4 +1,3 @@
-# ruff: noqa: T201 - the printed lines are the record
 """AlphaProtein Novo training step: A/B of the engine's fused training ops.
 
 usage: apnovo_train_ab.py [--batch B] [--blocks N] [--reps R] [--steps S]
@@ -25,7 +24,7 @@ from foldjet_engine.modules.apnovo import model as engine_model
 from foldjet.design.apnovo import train as T
 from foldjet.design.apnovo import train_data as D
 
-SWITCHES = tuple(engine_model._TRAIN_FUSE)  # noqa: SLF001
+SWITCHES = tuple(engine_model._TRAIN_FUSE)
 DROPPED = 2  # repetitions dropped: cold and second
 
 
@@ -35,7 +34,7 @@ def build(cfg: T.TrainConfig, spec: str, batch: dict) -> T.Stepper:
     if unknown:
         message = f"unknown switch {sorted(unknown)}: {SWITCHES}"
         raise SystemExit(message)
-    engine_model._TRAIN_FUSE.update({k: k in on for k in SWITCHES})  # noqa: SLF001
+    engine_model._TRAIN_FUSE.update({k: k in on for k in SWITCHES})
     stepper = T.Stepper(T.build_model(cfg), cfg)
     stepper.precapture(batch)
     for _ in range(3):

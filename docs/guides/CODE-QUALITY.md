@@ -62,3 +62,13 @@ appears nowhere else in FoldJet, team-gm, scripts or tests. Two cautions it
 taught: a method a protocol calls implicitly (`seekable`, read by
 `io.BufferedReader`) has no textual caller, and a test can keep dead code alive
 by reaching it through an import string.
+
+## Tests that need more than the shared environment
+
+- The AF2 design tests (`ml_collections`) and the PXDesign tests (`protenix`) run through a private environment recipe:
+  [DESIGN-TEST-ENV.md](DESIGN-TEST-ENV.md) (`tools/design_testenv.sh`).
+- The engine's big-plane GPU tests carry `@pytest.mark.gpu_mem(GiB)` (`tests/conftest.py` in foldjet-engine): on a GPU shared with other
+  jobs they skip, naming the free and the needed memory, instead of dying with an out-of-memory error.
+- `tools/design_measure/**` are operational scripts (printed lines are the record): `pyproject.toml` lists the script idioms they are
+  exempt from (`T201`, `ANN`, ...) once, with the reason; line length, formatting, imports and undefined names stay checked, and there are
+  no file-level `# ruff: noqa` lines.

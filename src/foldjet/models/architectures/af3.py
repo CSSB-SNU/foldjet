@@ -548,6 +548,10 @@ class Evoformer(nn.Module):
             is_ligand=token_features.is_ligand,
             asym_id=token_features.asym_id,
         ).to(dtype=dtype)
+        rewrite = getattr(self, "foldjet_msa_rows", None)
+        if rewrite is not None:
+            # a design loop's differentiable query row (Mosaic's ``set_binder_sequence``)
+            rows = rewrite(rows)
         if self.spec.msa_query_paired is not None:
             flag = torch.zeros_like(rows[..., :1])
             flag[0] = self.spec.msa_query_paired

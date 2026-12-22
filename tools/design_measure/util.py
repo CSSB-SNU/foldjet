@@ -1,12 +1,15 @@
-# ruff: noqa: DTZ007, PLR2004
-"""GPU utilisation of one command from an ``nvidia-smi`` 100 ms sampling log (stdlib only).
+"""GPU utilisation of one command from an ``nvidia-smi`` 100 ms sampling log (stdlib
+only).
 
 usage: util.py SMI.csv T0 T1      (T0, T1: epoch seconds of the command's start and end)
 
 Whole util: mean of the samples inside [T0, T1] (process start to end, zeros included).
-Steady util: mean over the window from the first to the last 1 s bin whose mean is >= 50 %.
-Steady10 util: the same span with its first and last 10 % cut (the ramp and the tail of a command), and ``idle`` = the share of its samples below 50 %.
-Prints ``whole=<pct> steady=<pct> steady_s=<seconds> steady10=<pct> idle10=<pct> wall=<seconds> n=<samples>``.
+Steady util: mean over the window from the first to the last 1 s bin whose mean is >= 50
+%.
+Steady10 util: the same span with its first and last 10 % cut (the ramp and the tail of
+a command), and ``idle`` = the share of its samples below 50 %.
+Prints ``whole=<pct> steady=<pct> steady_s=<seconds> steady10=<pct> idle10=<pct>
+wall=<seconds> n=<samples>``.
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ import sys
 
 def read(path: str) -> list[tuple[float, float]]:
     rows = []
-    for line in open(path):  # noqa: SIM115, PTH123
+    for line in open(path):
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 2:
             continue
@@ -50,9 +53,16 @@ def main(path: str, t0: float, t1: float) -> None:
         steady10 = sum(core) / len(core) if core else float("nan")
         idle10 = 100.0 * sum(u < 50 for u in core) / len(core) if core else float("nan")
     else:
-        steady, span, steady10, idle10, tail50 = 0.0, 0, float("nan"), float("nan"), float("nan")
+        steady, span, steady10, idle10, tail50 = (
+            0.0,
+            0,
+            float("nan"),
+            float("nan"),
+            float("nan"),
+        )
     print(
-        f"whole={whole:.1f} steady={steady:.1f} steady_s={span} steady10={steady10:.1f} idle10={idle10:.1f} tail50={tail50:.1f}"
+        f"whole={whole:.1f} steady={steady:.1f} steady_s={span} "
+        f"steady10={steady10:.1f} idle10={idle10:.1f} tail50={tail50:.1f}"
         f" wall={t1 - t0:.1f} n={len(rows)}"
     )
 
