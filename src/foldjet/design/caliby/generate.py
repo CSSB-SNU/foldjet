@@ -53,8 +53,8 @@ DEFAULT_TEMPERATURE = 0.01
 #: replays). Measured (231 residues, 500 sweeps, 7 reps alternating eager / a graph captured by every call / kept graphs in one process, sessions of 6 calls,
 #: cold and 2nd dropped, medians; ``tools/design_measure/caliby_cache_ab.py``), graph captured by every call over eager: RTX 5090 1.54x at 1, 1.50x at 2, 1.40x at
 #: 4, 1.24x at 8, 1.02x at 16, 0.85x at 32; A5000 (slower host: eager is launch-bound) 2.34x at 1, 2.22x at 2, 1.37x at 8, 0.88x at 32. Kept graphs over eager: 5090 2.52x at 1,
-#: 2.39x at 2, 2.15x at 4, 1.80x at 8, 1.36x at 16, 1.03x at 32; A5000 5.4x, 4.7x, 2.0x (at 8), 1.06x at 32. Beyond 8 sequences a call that captures its own graph loses
-#: to eager (the card is busy enough), so the limit is 8 on every card and a kept graph serves the repeats.
+#: 2.39x at 2, 2.15x at 4, 1.80x at 8, 1.36x at 16, 1.03x at 32; A5000 5.4x, 4.7x, 2.0x (at 8), 1.06x at 32. A call that captures its own graph loses beyond 8 sequences
+#: to eager, but a kept graph does not: 5090 at 106 residues, kept graphs over eager 1.80x at 16 and 1.37x at 32 (354 residues: 1.04x / 1.06x), and the command over 32 backbones (``design sample``) at 16 / 32 sequences went from 80 / 90 % steady (eager is host-bound) to 100 %, 6.07 -> 4.24 s and 7.47 -> 6.17 s; A5000 54 / 80 % -> 100 %, 27 -> 13.6 s and 32 -> 23.9 s. So the limit is 32 on every card (beyond it eager).
 GRAPH_MAX_DEFAULT = 32
 GRAPH_MAX_SEQUENCES: dict[tuple[int, int], int] = {}
 

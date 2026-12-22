@@ -3426,13 +3426,39 @@ in one process, 7 repeats with the cold and the second dropped, median):
 | A5000 | 128 | 3.997 s | 3.586 s | 0.90x |
 
 (upstream, one H100, 8 sequences: 6.80 s; not the same card, and there is no 5090 / A5000 baseline because upstream's environment is not on those
-machines). The graph path draws the same sequences as the eager one (checked at every Q). A graph is kept only where it wins by >= 1.05x, so
+machines). The graph path draws the same sequences as the eager one (checked at every Q). (Earlier text, superseded by the table below: a graph was kept only where it won by >= 1.05x, so
 `generate` replays graphs for up to 2 sequences per call (sm_86: 8) and runs eager above: the capture per call costs more than the launches saved once
-the card is busy. Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
+the card is busy.) Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
 A5000 Q = 1 ... 128: steady 98.04 % (worst 1 s bin 46 %: the small Q are host bound), whole 45.6 % (a 12 s first capture is inside the command).
 **bf16 encoder** (the engine's Triton MPNN kernels, `--precision bf16`): the Potts model is 3.5e-03 (field) and 6.6e-03 (couplings) from float64
 on both cards against 3e-07 / 8e-07 for fp32, and the total time does not move (the encoder is a few percent of a run), so fp32 on the engine's
 reference ops is the default (the energies are divided by T = 0.01, which amplifies the error).
+
+**Utilisation of the command, final code** (`design sample DIR --model caliby`, real weights, 32 backbones of 68 / 93 / 106 / 354 residues, seed 37, 500 sweeps,
+`window.py` over the 100 ms `nvidia-smi` log; the A5000's driver refreshes the counter once a second, so its steady column moves in steps):
+
+| card | Q | steady before | steady now | whole before | whole now | command s before / now |
+|---|---|---|---|---|---|---|
+| RTX 5090 | 1 | 98.50 | 100.00 | 55.1 | 55.6 | 3.56 / 3.50 |
+| RTX 5090 | 2 | 98.29 | 100.00 | 63.7 | 67.1 | 3.54 / 3.49 |
+| RTX 5090 | 8 | 98.79 | 100.00 | 63.7 | 73.7 | 4.41 / 4.07 |
+| RTX 5090 | 16 | 80.38 | 100.00 | 64.3 | 69.9 | 6.80 / 4.90 |
+| RTX 5090 | 32 | 90.50 | 100.00 | 71.9 | 79.4 | 8.23 / 6.80 |
+| A5000 | 1 | 92.00 | 100.00 | 42.2 | 47.8 | - / 6.37 |
+| A5000 | 2 | 93.00 | 100.00 | 44.2 | 46.4 | - / 6.69 |
+| A5000 | 8 | 96.31 | 100.00 | 64.0 | 67.0 | - / 10.20 |
+| A5000 | 16 | 54.08 | 100.00 | 47.3 | 77.5 | - / 15.63 |
+| A5000 | 32 | 79.86 | 99.95 | 70.8 | 84.7 | - / 25.87 |
+
+Two causes, both on the host side. (1) Above 8 sequences a call ran the sweeps eagerly (about 100 small launches a sweep, host bound on the A5000: Q = 16 took 27 s);
+the graphs are kept between calls now, so the limit is 32 on every card (`GRAPH_MAX_DEFAULT`; see the comment at it for the A/B). (2) The backbones ran one after
+the other: each call ended with a blocking `.cpu()` and began with pageable uploads, a masked assignment and a `torch.as_tensor` of a constant, every one of which
+waits until the card has drained (`tools/design_measure/cal_sync.py` lists them). A call is now `generate.start` (everything enqueued, the result copied to pinned
+memory behind the work: `fused.Download`) and `Pending.result()`; `run.Overlap` (used by `design sample` and by `CalibyStage`) enqueues backbone k + 1 before it waits for
+k, so the host work of k + 1 and the files of k run beside the sweeps of k (`Plan.overlap=False` is the old order). Same-process alternating A/B over the 32 backbones
+(`tools/design_measure/cal_pipe_ab.py`, 7 reps, cold and 2nd dropped; identical FASTA files): A5000 1.036x / 1.030x / 1.018x / 1.013x at Q = 1 / 2 / 8 / 16 (steady 92 / 93 / 96 %
+-> 100 %: the idle gaps were the whole gap), RTX 5090 1.01x everywhere (its host is fast enough that the gap was under 2 %). The command stays short (3.5-26 s), so `whole`
+is dominated by process start, the model load and the first captures (about 1.8 s of the 5090's 3.5 s at Q = 1).
 
 **Not in the port:** ligand and nucleic-acid tokens in the graph, side-chain conditioning (`fixed_pos_scn`) and the packer, the distilled students,
 the chromatic Gibbs proposal, symmetry and `pos_restrict_aatype` constraints, `--probs` and `--argmax` (a Potts model has no per-position
