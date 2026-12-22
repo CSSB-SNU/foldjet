@@ -513,15 +513,8 @@ def _swiglu_hidden_dim(expansion_ratio: float, d_model: int) -> int:
 
 
 def swiglu_halves(x: torch.Tensor) -> torch.Tensor:
-    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves: the engine's one launch (forward and backward, bit-equal to the torch ops) for bf16 CUDA,
-    else the torch statements."""
-    if FUSED_ROPE and not os.environ.get("FOLDJET_ESMC_SWIGLU_TORCH") and x.dtype == torch.bfloat16 and x.is_cuda and x.dim() >= 2:
-        try:
-            from foldjet_engine.kernels import design_glue
-        except ImportError:
-            design_glue = None
-        if design_glue is not None and design_glue.supported(x.reshape(-1, 1, 1, x.shape[-1])):
-            return design_glue.swiglu(x)
+    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves. (The engine's one-launch ``design_glue.swiglu`` is not connected: against these torch ops in the ef2inv step it measured 0.994x, CUDA-graph
+    step, alternating in one process, 7 reps.)"""
     x1, x2 = x.chunk(2, dim=-1)
     return F.silu(x1) * x2
 
