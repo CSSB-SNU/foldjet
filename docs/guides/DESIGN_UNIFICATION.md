@@ -199,3 +199,35 @@ the ESM-IF1 checkpoint read-ahead is `prefetch.prefetch`.
 
 Recorded in the report of the unification round (output identity of `generate genie3`, `sample --model caliby` single / many, `generate esm3`
 (+ the old `design esm3` spelling), `--help` text of every `design` command, usage / terms error paths, `foldjet design --help` imports no torch).
+
+## Third pass: function-by-function audit (u5audit, 2026-12-23)
+
+Method: a duplicate-window scan of `src/foldjet/design` (normalised 6- and 8-line windows, vendored `_openfold` excluded, run as a CPU job) plus greps per function
+class (seeds, `torch.load`, streams / captures, readers, run records, option lists) over all 16 models. Most hits of the scan are the vendored OpenFold files and
+`connector.Leaves` tables; the rest is ranked below.
+
+### Found, ranked
+
+| # | function | copies | decision |
+|---|---|---|---|
+| 1 | checkpoint read "memory-mapped, legacy format falls back" | `esm3/model.load_trunk`, `esm3/vqvae.read_state`, `esmif1/core.load` (3 x the same try / except) | **done**: `loading.read_state` |
+| 2 | "`torch.load` of upstream's own paths with `mmap=True` during start-up" | `rfd4/core._fast_ckpt_load`, `rfd4/train._fast_ckpt_load`, `boltzgen/core` (a third, byte-identical) | **done** for RFD4: `loading.mmap_torch_load` (the two names stay as aliases). BoltzGen's copy untouched (frozen): it can switch to the same function the day its area opens |
+| 3 | the `torch.nn.init` draw list a strict checkpoint load makes unnecessary | `rfd4.DRAWS`, `pxdesign.DRAWS`, and `loading._RANDOM_INITIALISERS` (superset) | **done**: `loading.INIT_DRAWS` |
+| 4 | side-stream warm-up + `capture_graph` written by hand | `caliby/sampler._Block` (the last sequence-design model that did) | **done**: `graphs.capture_step(warmup=1, reset=..., static=None)` |
+| 5 | the JSON run record of `sample` / `score` (11 shared keys, one order) | `caliby/run.run`, `mpnn/run.run_sample`, `mpnn/run.run_score` | **done**: `sequence_base.run_record` |
+| 6 | Boltz-1 leaf tables (`_TRIMUL`, `_TRIATTN`, `_TRANSITION`, ...) | `boltzgen/core.py`, `hallucination/boltzdesign.py` (identical), plus the OpenFold `mha` leaves again in `af2/connect.py` | **not done**: moving them touches BoltzGen's connector glue (frozen); candidate for one `connector` table when BoltzGen is open |
+| 7 | tensors-only unpickler for Lightning checkpoints | `genie3/checkpoint._Unpickler` (regex allow-list, inert placeholder), `caliby/core._TensorsOnly` (explicit allow-list, opaque placeholder with container methods) | **kept**: different allow-lists decide which files load at all; a merged list would either refuse a released checkpoint or admit more globals than a model needs |
+| 8 | side-stream warm-up + capture | `rfd4/core._Bundle`, `rfd4/train`, `rfd4/ae_train`, `boltzgen/train`, `pxdesign/core._GraphedStep` | **kept** (see the earlier passes): they hold upstream autocast / RNG / `mutable_weights` state and training's accumulating graphs; `capture_step` has no hook for that |
+| 9 | structure readers `esm3/io.read_complex`, `esmif1/core.read_chains`, `hallucination/targets.read_chain`, `structure.read_structure` | four | **kept**: four different residue filters and chain orders (ESM3 `|`-joined N/CA/C, ESM-IF1 one residue per CA with NaN, BindCraft per-chain atom37); a merge changes the model's input. Common pieces (`THREE_TO_ONE`, `read_atoms`, `_backbone_atoms`) are already shared |
+| 10 | `mpnn/core`, `mpnn/run`, `mpnn/train`, `mpnn/settings` `torch.load(..., weights_only=True)` of the released state | four one-line calls | **kept**: one line each, no fallback logic; MPNN is only run on 5090 / A5000 so no output gate here |
+
+Seeds / RNG: no `manual_seed` outside `foldjet.utils.seed` and upstream's own `seed_everything` wrappers (PXDesign, BoltzGen), which are the models' own streams.
+Option declarations: all through `design/options.py` (pass 1). Weight terms, backends line, bucket, FASTA, summary: already one owner (pass 2).
+
+### Identity evidence (H100)
+
+Old tree = `design` at cedfe0ff (`~/kw-u5audit/base`), new tree = this branch; each run twice with the same seed, every output file sha256-compared
+(`~/u5audit/gate/gate.sbatch`, job 103092: 20 files identical, 4 of 5 commands wrote files; timing values and the old / new directory name normalised): Caliby `sample` (single and many, on the card: the captured graph),
+ESM3 `generate` (sequence + structure: both checkpoint reads), ESM-IF1 `sample` (checkpoint read), RFD4 `generate` (mmap load, `undrawn_weights`).
+PXDesign's `DRAWS` change is covered by `tests/design/test_pxdesign.py`; `run_record` for ProteinMPNN / LigandMPNN by a test against the old literal
+(`tests/design/test_unify_third_pass.py`; no MPNN run on H100 by the standing rule).

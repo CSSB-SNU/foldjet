@@ -34,7 +34,7 @@ from torch import nn
 
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.frames import frames_from_backbone
-from foldjet.design.loading import meta_build
+from foldjet.design.loading import meta_build, read_state
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -430,10 +430,7 @@ def load_trunk(path: str, device: torch.device | str, dtype: torch.dtype = torch
     with meta_build():
         model = ESM3(**C.TRUNK_CONFIG)
     # memory-mapped: the pages go straight to the card (no second host copy of 2.8 GB)
-    try:
-        state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
-        state = torch.load(path, map_location="cpu", weights_only=True)
+    state = read_state(path)
     model.load_state_dict(state, assign=True, strict=True)
     model = model.to(device=device, dtype=dtype)
     model.eval().requires_grad_(False)

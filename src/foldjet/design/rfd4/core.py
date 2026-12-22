@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet.design import loading
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -1426,14 +1427,7 @@ def arguments(
 #: a parameter or a persistent buffer, so each one is a key of the model's state dict;
 #: the deterministic fills (``zeros_``, ``ones_``, ``constant_``) are not here because
 #: they cost nothing to run.
-DRAWS = (
-    "kaiming_uniform_",
-    "kaiming_normal_",
-    "xavier_uniform_",
-    "xavier_normal_",
-    "normal_",
-    "uniform_",
-)
+DRAWS = loading.INIT_DRAWS
 
 
 @contextlib.contextmanager
@@ -1614,24 +1608,7 @@ def deferred_lora() -> Iterator[None]:
             del sys.modules["wandb"]
 
 
-@contextlib.contextmanager
-def _fast_ckpt_load() -> Iterator[None]:
-    """Use ``mmap=True`` for file-based ``torch.load`` calls during generation startup."""
-    orig_load = torch.load
-
-    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
-            try:
-                return orig_load(f, *args, mmap=True, **kwargs)
-            except Exception:  # noqa: BLE001
-                pass
-        return orig_load(f, *args, **kwargs)
-
-    torch.load = fast_load
-    try:
-        yield
-    finally:
-        torch.load = orig_load
+_fast_ckpt_load = loading.mmap_torch_load  # one owner (``foldjet.design.loading``); the name stays for callers
 
 
 @contextlib.contextmanager

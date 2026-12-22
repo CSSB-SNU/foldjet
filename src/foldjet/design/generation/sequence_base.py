@@ -26,6 +26,7 @@ from foldjet.design.generation.sampler_base import BUCKET, announce_backends, ro
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from typing import IO
     from pathlib import Path
 
     import numpy as np
@@ -100,6 +101,45 @@ class SummaryTable:
 
     def close(self) -> None:
         self.file.close()
+
+
+def run_record(  # noqa: PLR0913
+    *,
+    model: str,
+    backend: str,
+    backbones: int,
+    done: int,
+    failed: int,
+    skipped: int,
+    out_dir: Path,
+    summary: IO[str],
+    wall: float,
+    loaded: float,
+    settings: dict[str, object] | None,
+    middle: dict[str, object] | None = None,
+    tail: dict[str, object] | None = None,
+) -> dict[str, object]:
+    """The run summary the ``sample`` / ``score`` commands print (one JSON line): the keys of every sequence-design run, in one order.
+
+    ``middle`` (the sampling plan) goes after ``skipped``, ``tail`` (the model's own timing block) after ``seconds_per_backbone``, and the
+    ``mpnn_settings`` record last when there is one.
+    """
+    return {
+        "model": model,
+        "backend": backend,
+        "backbones": backbones,
+        "done": done,
+        "failed": failed,
+        "skipped": skipped,
+        **(middle or {}),
+        "out_dir": str(out_dir),
+        "summary": str(summary.name),
+        "seconds": round(wall, 3),
+        "model_load_seconds": round(loaded, 3),
+        "seconds_per_backbone": round(wall / max(1, done + failed), 4),
+        **(tail or {}),
+        **({"mpnn_settings": settings} if settings is not None else {}),
+    }
 
 
 def reader_workers(asked: int, *, most: int = 8) -> int:

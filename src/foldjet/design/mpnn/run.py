@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from foldjet.design.generation.sequence_base import SummaryTable, reader_workers
+from foldjet.design.generation.sequence_base import SummaryTable, reader_workers, run_record
 from foldjet.design.inputs import Backbone, Options
 
 import numpy as np
@@ -298,23 +298,21 @@ def run_sample(  # noqa: PLR0913, PLR0915
         writer.shutdown(wait=True)
         table.close()
     wall = time.perf_counter() - started
-    return {
-        "model": type(model).__name__,
-        "backend": backend,
-        "backbones": len(paths) + skipped,
-        "done": sink.ok,
-        "failed": sink.failures,
-        "skipped": skipped,
-        "sequences_per_backbone": num,
-        "temperature": temperature,
-        "out_dir": str(out_dir),
-        "summary": str(table.file.name),
-        "seconds": round(wall, 3),
-        "model_load_seconds": round(loaded, 3),
-        "seconds_per_backbone": round(wall / max(1, sink.ok + sink.failures), 4),
-        "timing": timing.as_dict(),
-        **({"mpnn_settings": record} if record is not None else {}),
-    }
+    return run_record(
+        model=type(model).__name__,
+        backend=backend,
+        backbones=len(paths) + skipped,
+        done=sink.ok,
+        failed=sink.failures,
+        skipped=skipped,
+        out_dir=out_dir,
+        summary=table.file,
+        wall=wall,
+        loaded=loaded,
+        settings=record,
+        middle={"sequences_per_backbone": num, "temperature": temperature},
+        tail={"timing": timing.as_dict()},
+    )
 
 
 def run_score(  # noqa: PLR0913
@@ -450,20 +448,20 @@ def run_score(  # noqa: PLR0913
         writer.shutdown(wait=True)
         table.close()
     wall = time.perf_counter() - started
-    return {
-        "model": type(model).__name__,
-        "backend": backend,
-        "backbones": len(paths) + skipped,
-        "done": ok,
-        "failed": failures,
-        "skipped": skipped,
-        "out_dir": str(out_dir),
-        "summary": str(table.file.name),
-        "seconds": round(wall, 3),
-        "model_load_seconds": round(loaded, 3),
-        "seconds_per_backbone": round(wall / max(1, ok + failures), 4),
-        "timing": timing.as_dict(),
-    }
+    return run_record(
+        model=type(model).__name__,
+        backend=backend,
+        backbones=len(paths) + skipped,
+        done=ok,
+        failed=failures,
+        skipped=skipped,
+        out_dir=out_dir,
+        summary=table.file,
+        wall=wall,
+        loaded=loaded,
+        settings=None,
+        tail={"timing": timing.as_dict()},
+    )
 
 
 def dumps(report: dict[str, object]) -> str:

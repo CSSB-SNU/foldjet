@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
+from foldjet.design import loading
 from foldjet.design.rfd4 import core as rfd4
 from foldjet.design.rfd4 import data as rfd4_data
 from foldjet.design.training import upstream as upstream_run
@@ -510,24 +511,7 @@ def overwritten_init(module: str) -> Iterator[None]:
         owner.get_model_n_ckpt_resume = upstream
 
 
-@contextlib.contextmanager
-def _fast_ckpt_load() -> Iterator[None]:
-    """Use ``mmap=True`` for file-based ``torch.load`` calls during startup."""
-    orig_load = torch.load
-
-    def fast_load(f, *args, **kwargs):  # noqa: ANN001, ANN202
-        if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
-            try:
-                return orig_load(f, *args, mmap=True, **kwargs)
-            except Exception:  # noqa: BLE001
-                pass
-        return orig_load(f, *args, **kwargs)
-
-    torch.load = fast_load
-    try:
-        yield
-    finally:
-        torch.load = orig_load
+_fast_ckpt_load = loading.mmap_torch_load  # one owner (``foldjet.design.loading``); the name stays for callers
 
 
 @contextlib.contextmanager

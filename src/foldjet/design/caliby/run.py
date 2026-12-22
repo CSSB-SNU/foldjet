@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from foldjet.design.fused import SequenceStage
-from foldjet.design.generation.sequence_base import SummaryTable, reader_workers, round_up
+from foldjet.design.generation.sequence_base import SummaryTable, reader_workers, round_up, run_record
 from foldjet.design.inputs import Backbone, Options, backbone_seed
 
 if TYPE_CHECKING:
@@ -233,23 +233,20 @@ def run_sample(
         writer.shutdown(wait=True)
         table.close()
     wall = time.perf_counter() - started
-    return {
-        "model": "caliby",
-        "backend": model.backend,
-        "backbones": len(backbones),
-        "done": sink.ok,
-        "failed": sink.failures,
-        "skipped": len(backbones) - len(pending),
-        "sequences_per_backbone": plan.num,
-        "temperature": plan.temperature,
-        "sweeps": plan.sweeps,
-        "out_dir": str(out_dir),
-        "summary": str(table.file.name),
-        "seconds": round(wall, 3),
-        "model_load_seconds": round(loaded, 3),
-        "seconds_per_backbone": round(wall / max(1, sink.ok + sink.failures), 4),
-        **({"mpnn_settings": record} if record is not None else {}),
-    }
+    return run_record(
+        model="caliby",
+        backend=model.backend,
+        backbones=len(backbones),
+        done=sink.ok,
+        failed=sink.failures,
+        skipped=len(backbones) - len(pending),
+        out_dir=out_dir,
+        summary=table.file,
+        wall=wall,
+        loaded=loaded,
+        settings=record,
+        middle={"sequences_per_backbone": plan.num, "temperature": plan.temperature, "sweeps": plan.sweeps},
+    )
 
 
 class CalibyStage(SequenceStage):

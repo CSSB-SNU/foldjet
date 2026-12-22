@@ -17,7 +17,7 @@ import torch
 
 from foldjet.design import report, terms
 from foldjet.design.generation.sequence_base import round_up
-from foldjet.design.loading import warm_the_card
+from foldjet.design.loading import read_state, warm_the_card
 from foldjet.design.residues import THREE_TO_ONE
 from foldjet.design.structure import (
     BUCKET,
@@ -68,10 +68,7 @@ def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", q
     loaders = (kernels._ext, kernels._attn_ext, kernels._cross_ext, kernels._segment_ext)  # noqa: SLF001
     warming = warm_the_card(device, *loaders)
     torch.serialization.add_safe_globals([argparse.Namespace])
-    try:  # memory-mapped: the tensors are read straight out of the file by the copy to the card (no second host copy of 1.7 GB)
-        data = torch.load(str(checkpoint), map_location="cpu", weights_only=True, mmap=True)
-    except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
-        data = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
+    data = read_state(str(checkpoint))  # memory-mapped: the tensors are read straight out of the file by the copy to the card
     config = ESMIF1Config.from_args(data["args"])
     state = {_rename(k): v for k, v in data["model"].items() if "version" not in k and not k.endswith("._float_tensor")}
     with torch.device(device):  # built on the card: no random initialisation of 142M parameters on the host just to overwrite it

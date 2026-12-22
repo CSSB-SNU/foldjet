@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.config import get_config
-from foldjet.design import connector
+from foldjet.design import connector, loading
 from foldjet.design.generation import sampler_base
 from foldjet.utils import seed as seed_utils
 
@@ -1063,16 +1063,8 @@ def drawn_by_torch() -> Iterator[None]:
             module.trunc_normal_init_ = original
 
 
-#: The ``torch.nn.init`` functions that draw (the same list as RFD4's, which is not
-#: imported here: that module costs a second to import).
-DRAWS = (
-    "kaiming_uniform_",
-    "kaiming_normal_",
-    "xavier_uniform_",
-    "xavier_normal_",
-    "normal_",
-    "uniform_",
-)
+#: The ``torch.nn.init`` functions that draw (RFD4's list too: one owner, ``foldjet.design.loading``).
+DRAWS = loading.INIT_DRAWS
 
 
 @contextlib.contextmanager

@@ -309,19 +309,11 @@ class _Block:
         self.noise = torch.zeros(size, count, sampler.length, N_STATES, dtype=dtype, device=device)
         self.graph = None
         if graph and device.type == "cuda":
-            from foldjet.models.execution import capture_graph
+            from foldjet.design.graphs import capture_step  # noqa: PLC0415
 
-            stream = torch.cuda.Stream()
-            stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(stream):
-                saved = self.tokens.clone()
-                self._body()  # warm-up: allocator, kernels
-                self.tokens.copy_(saved)
-            torch.cuda.current_stream().wait_stream(stream)
-            torch.cuda.synchronize()
-            with capture_graph() as captured:
-                self._body()
-            self.graph = captured
+            saved = self.tokens.clone()
+            # one warm-up (allocator, kernels) on a side stream, the tokens put back; no engine static scopes (the buffers are this block's own)
+            self.graph, _ = capture_step(self._body, warmup=1, reset=lambda: self.tokens.copy_(saved), static=None)
 
     def bind(self, sampler: PottsSampler, field: torch.Tensor, mutable: torch.Tensor) -> None:
         """Make this block's buffers hold ``sampler``'s model (in place: the captured graph reads them)."""

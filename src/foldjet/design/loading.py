@@ -17,14 +17,27 @@ Neither computes anything, so no output and no random stream can change.
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+#: The ``torch.nn.init`` functions that draw from the global stream and write into a parameter or a persistent buffer: the ones a model
+#: whose weights a strict checkpoint load replaces does not need to run (RFD4's and PXDesign's ``undrawn_weights``). The deterministic fills
+#: (``zeros_``, ``ones_``, ``constant_``) cost nothing and are not here.
+INIT_DRAWS = (
+    "kaiming_uniform_",
+    "kaiming_normal_",
+    "xavier_uniform_",
+    "xavier_normal_",
+    "normal_",
+    "uniform_",
+)
 
 _RANDOM_INITIALISERS = (
     "normal_",
@@ -53,6 +66,38 @@ def meta_build() -> Iterator[None]:
     finally:
         for name, function in saved.items():
             setattr(nn.init, name, function)
+
+
+def read_state(path: str | os.PathLike[str], **options: Any) -> Any:  # noqa: ANN401
+    """``torch.load(path, map_location="cpu", weights_only=True)``, memory-mapped when the file allows it.
+
+    The pages go straight to the card with the copy that follows (no second host copy of a multi-GB checkpoint), and it is safe from a thread
+    while the card is busy. A checkpoint in the legacy (non-zip) format cannot be mapped and is read the plain way.
+    """
+    try:
+        return torch.load(path, map_location="cpu", weights_only=True, mmap=True, **options)
+    except RuntimeError:
+        return torch.load(path, map_location="cpu", weights_only=True, **options)
+
+
+@contextlib.contextmanager
+def mmap_torch_load() -> Iterator[None]:
+    """Inside, every ``torch.load`` of a file path (an upstream's, which this code does not call) is tried with ``mmap=True`` first."""
+    orig_load = torch.load
+
+    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
+            try:
+                return orig_load(f, *args, mmap=True, **kwargs)
+            except Exception:  # noqa: BLE001
+                pass
+        return orig_load(f, *args, **kwargs)
+
+    torch.load = fast_load
+    try:
+        yield
+    finally:
+        torch.load = orig_load
 
 
 def create_cuda_context(device: str | torch.device = "cuda") -> None:

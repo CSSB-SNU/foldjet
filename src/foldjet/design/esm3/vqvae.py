@@ -15,6 +15,7 @@ from torch import nn
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.frames import backbone_from_frames, frames_from_backbone, graham_schmidt
 from foldjet.design.esm3.model import GeometricReasoning, Transformer, swiglu_hidden
+from foldjet.design.loading import read_state as mmap_read
 
 _KNN = 16
 
@@ -225,10 +226,7 @@ def read_state(path: str) -> dict[str, torch.Tensor]:
     There is no second host copy, and it is safe to call from a thread while the card
     is busy.
     """
-    try:
-        return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
-        return torch.load(path, map_location="cpu", weights_only=True)
+    return mmap_read(path)
 
 
 def _load(
