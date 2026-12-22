@@ -32,8 +32,8 @@ __all__ = [
     "nearest_ligand_atoms",
     "read_atoms",
     "read_structure",
-    "structure_from_atoms",
     "renumbered",
+    "structure_from_atoms",
 ]
 
 #: The released models' residue alphabet; index 20 is unknown.
@@ -84,7 +84,9 @@ _WATER = ("HOH", "DOD", "WAT", "TIP3", "H2O")
 class Structure:
     """``length`` residues and ``atoms`` ligand atoms, as numpy arrays."""
 
-    backbone: np.ndarray | None  # [length, 4, 3]: N, CA, C, O (``None`` when only ``device_backbone`` holds it: see :func:`host_backbone`)
+    # [length, 4, 3]: N, CA, C, O (``None`` when only ``device_backbone`` holds it: see
+    # :func:`host_backbone`)
+    backbone: np.ndarray | None
     residue_mask: np.ndarray  # [length] bool
     residue_index: np.ndarray  # [length] int
     chain_index: np.ndarray  # [length] int
@@ -92,7 +94,8 @@ class Structure:
     sequence: str
     ligand_coordinates: np.ndarray  # [atoms, 3]
     ligand_types: np.ndarray  # [atoms] atomic numbers
-    device_backbone: Any = field(default=None, compare=False, repr=False)  # [length, 4, 3] float32 on the card, as written (``fused.as_written_device``)
+    # [length, 4, 3] float32 on the card, as written (``fused.as_written_device``)
+    device_backbone: Any = field(default=None, compare=False, repr=False)
 
 
 def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
@@ -122,8 +125,12 @@ def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
     chains = structure.chain_index
     return replace(
         structure,
-        backbone=None if structure.backbone is None else grow(structure.backbone, fill=0.0),
-        device_backbone=None if structure.device_backbone is None else _pad_device(structure.device_backbone, pad),
+        backbone=None
+        if structure.backbone is None
+        else grow(structure.backbone, fill=0.0),
+        device_backbone=None
+        if structure.device_backbone is None
+        else _pad_device(structure.device_backbone, pad),
         residue_mask=grow(structure.residue_mask, fill=False),
         residue_index=grow(structure.residue_index, fill=0),
         chain_index=grow(chains, fill=int(chains.max()) + 1 if chains.size else 0),
@@ -218,7 +225,7 @@ def _backbone_atoms(
 
 
 def renumbered(numbers: np.ndarray) -> np.ndarray:
-    """A repeated residue number (an insertion code) shifts every later number by one."""
+    """Shift every later number by one at a repeated residue number (insertion code)."""
     numbers = np.asarray(numbers).astype(np.int64)
     repeated = np.zeros(len(numbers), bool)
     repeated[1:] = numbers[1:] == numbers[:-1]
@@ -226,9 +233,11 @@ def renumbered(numbers: np.ndarray) -> np.ndarray:
 
 
 def chain_order(chain_id: np.ndarray) -> np.ndarray:
-    """Each residue's chain as the rank of the chain's first appearance (the file's chain order)."""
+    """Return each residue's chain as the rank of its first appearance (file order)."""
     _, first, inverse = np.unique(chain_id, return_index=True, return_inverse=True)
-    return np.argsort(np.argsort(first))[inverse.reshape(len(chain_id))].astype(np.int64)
+    return np.argsort(np.argsort(first))[inverse.reshape(len(chain_id))].astype(
+        np.int64
+    )
 
 
 def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
@@ -236,10 +245,14 @@ def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
     return structure_from_atoms(read_atoms(path), chains, source=str(path))
 
 
-def structure_from_atoms(atoms: AtomTable, chains: tuple[str, ...] = (), *, source: str = "atoms") -> Structure:
-    """The residues and ligand atoms of an atom table (what :func:`read_structure` does once the file is read).
+def structure_from_atoms(
+    atoms: AtomTable, chains: tuple[str, ...] = (), *, source: str = "atoms"
+) -> Structure:
+    """Return the residues and ligand atoms of an atom table.
 
-    One function for the file route and for a generator that holds its atoms (:mod:`foldjet.design.fused`), so the two cannot differ.
+    This is what :func:`read_structure` does once the file is read: one function for
+    the file route and for a generator that holds its atoms
+    (:mod:`foldjet.design.fused`), so the two cannot differ.
     """
     atoms = atoms[atoms.occupancy > 0]
     if chains:
@@ -325,14 +338,16 @@ def nearest_ligand_atoms(
 
 
 def host_backbone(structure: Structure) -> np.ndarray:
-    """The ``[L, 4, 3]`` coordinates on the host: the array itself, or (a device-resident structure) one copy back from the card."""
+    """Return the ``[L, 4, 3]`` host coordinates (one copy back if on the card)."""
     if structure.backbone is not None:
         return structure.backbone
     return structure.device_backbone.detach().cpu().numpy()
 
 
-def _pad_device(coordinates: Any, rows: int) -> Any:  # noqa: ANN401
-    """``coordinates`` with ``rows`` further zero rows (the device twin of ``bucketed``'s padding)."""
+def _pad_device(coordinates: Any, rows: int) -> Any:
+    """Pad ``coordinates`` with ``rows`` zero rows (the device twin of ``bucketed``)."""
     import torch  # noqa: PLC0415
 
-    return torch.cat([coordinates, coordinates.new_zeros((rows, *coordinates.shape[1:]))])
+    return torch.cat(
+        [coordinates, coordinates.new_zeros((rows, *coordinates.shape[1:]))]
+    )

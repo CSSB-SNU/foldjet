@@ -104,7 +104,7 @@ def synthetic_chain(rng: np.random.Generator, n: int) -> dict[str, np.ndarray]:
     binormal = np.cross(direction, normal)
     aatype = ((np.arange(n) // 3) * 7 + rng.integers(0, 2, n)) % 20
     # the fixed side-chain geometry of a residue type
-    table = np.random.default_rng(1234).standard_normal((20, ATOMS, 3)) * 1.6
+    table = seeding.numpy_generator(1234).standard_normal((20, ATOMS, 3)) * 1.6
     off = table[aatype]
     pos = (
         ca[:, None]

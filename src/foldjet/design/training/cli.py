@@ -227,7 +227,9 @@ def rfd4(request: Request) -> int:
         request.model == "autoencoder",
     )
     # the checkpoints are read into the page cache while the imports below run
+    # (the flow command without a recipe starts from the released bundle, ``hf_ckpt_path`` = ``weights``: model.safetensors)
     prefetch(
+        *([] if autoencoder or request.recipe is not None else [weights / "model.safetensors"]),
         weights / "ae_checkpoints" / "rfd4_proteina_ae-ema.ckpt",
         *(
             []
@@ -236,7 +238,8 @@ def rfd4(request: Request) -> int:
         ),
         *([init] if init is not None else []),
     )
-    # PEFT (-> Transformer Engine, ~8 s of imports) is only imported if a run adapts the denoiser (LoRA configured), as in generation;
+    # PEFT (-> Transformer Engine, ~8 s of imports) is only imported if a run adapts the
+    # denoiser (LoRA configured), as in generation;
     # in place before the first import of rfproteina below
     from foldjet.design.rfd4 import core as rfd4_core
 

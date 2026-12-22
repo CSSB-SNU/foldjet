@@ -34,11 +34,14 @@ MODEL = threading.RLock()
 
 @dataclass
 class Staged:
-    """What the host side of a batch has drawn and uploaded (asynchronously) ahead of its replays: the noise of every step and the initial state."""
+    """What the host side of a batch has drawn and uploaded (asynchronously) ahead of its replays: the noise of every step and the initial state.
 
-    nx: torch.Tensor
-    nc: torch.Tensor
-    gu: torch.Tensor
+    ``nx``, ``nc`` and ``gu`` are ``None`` when the noise was drawn straight into the memory of the ``Run`` that replays it (``stage(..., in_place=True)``).
+    """
+
+    nx: torch.Tensor | None
+    nc: torch.Tensor | None
+    gu: torch.Tensor | None
     xt0: torch.Tensor
     aatype0: torch.Tensor
 
@@ -51,30 +54,9 @@ class Result:
     start_step: int
 
 
-def _like(a: object, b: object) -> bool:
-    """Whether ``b`` has the structure of ``a`` with tensors of the same shapes and dtypes (what an in-place :func:`_assign` needs)."""
-    if isinstance(a, torch.Tensor):
-        return isinstance(b, torch.Tensor) and a.shape == b.shape and a.dtype == b.dtype and a.stride() == b.stride()
-    if isinstance(a, (tuple, list)):
-        return isinstance(b, type(a)) and len(a) == len(b) and all(_like(x, y) for x, y in zip(a, b, strict=True))
-    if dataclasses.is_dataclass(a):
-        return type(a) is type(b) and all(_like(getattr(a, f.name), getattr(b, f.name)) for f in dataclasses.fields(a) if f.name != "sig")
-    return True
-
-
-def _assign(dst: object, src: object) -> None:
-    """Copy every tensor of ``src`` into the tensor of ``dst`` at the same place, in place (a captured graph reads ``dst``'s memory). An expanded view (stride 0) is written through its base."""
-    if isinstance(dst, torch.Tensor):
-        if any(st == 0 and sz > 1 for st, sz in zip(dst.stride(), dst.shape, strict=True)):
-            dst, src = dst._base, src._base  # noqa: SLF001
-        dst.copy_(src)
-    elif isinstance(dst, (tuple, list)):
-        for x, y in zip(dst, src, strict=True):
-            _assign(x, y)
-    elif dataclasses.is_dataclass(dst):
-        for f in dataclasses.fields(dst):
-            if f.name != "sig":
-                _assign(getattr(dst, f.name), getattr(src, f.name))
+def _same_side(a: object, b: object) -> bool:
+    """Whether two batches' motif sides (:meth:`bind_static`'s results) can share one captured graph: both absent, or the engine's ``compatible``."""
+    return (a is None and b is None) or (a is not None and b is not None and a.compatible(b))  # type: ignore[attr-defined]
 
 
 class Run:
@@ -104,9 +86,9 @@ class Run:
         if bind is not None:
             shapes = base if base is not None else self
             with MODEL:
-                bind(_model_input(static, State(shapes.xt, shapes.aatype, shapes.self_cond), self.tab.struct_t[:1], self.tab.seq_t[:1]))
-                self.keys = getattr(model, "_static", None)  # what this batch's forwards read: the model holds one slot, the next batch's Run (built beside the card) overwrites it
-        if base is not None and not _like(base.keys, self.keys):
+                # what this batch's forwards read: the model holds one slot, the next batch's Run (built beside the card) overwrites it, so each Run keeps its own
+                self.keys = bind(_model_input(static, State(shapes.xt, shapes.aatype, shapes.self_cond), self.tab.struct_t[:1], self.tab.seq_t[:1]))
+        if base is not None and not _same_side(base.keys, self.keys):
             base = None
             self._allocate()
         self.base: Run = base if base is not None else self
@@ -125,7 +107,7 @@ class Run:
         self.nc = torch.zeros_like(self.nx)
         self.gu = torch.zeros(b, steps, length, 21, **f32)
 
-    def fits(self, static: Static, cfg: SamplingConfig, graph: bool) -> bool:
+    def fits(self, static: Static, cfg: SamplingConfig, graph: bool) -> bool:  # noqa: FBT001
         """Whether a batch of ``static`` and ``cfg`` can replay this ``Run``'s captured graph: the same configuration and the same shapes everywhere."""
         return (
             graph
@@ -148,14 +130,20 @@ class Run:
         self.self_cond.copy_(out.self_cond)
         self.t.add_(1)
 
-    def stage(self, seed: int, indices: list[int], initial_positions: torch.Tensor, initial_aatype: torch.Tensor) -> Staged:
+    def stage(self, seed: int, indices: list[int], initial_positions: torch.Tensor, initial_aatype: torch.Tensor, *, in_place: bool = False) -> Staged:
         """Draw the host side of a batch: the noise of every step and the initial state, all enqueued (nothing waits for the card), so it can run while the previous batch replays.
 
         ``initial_positions`` ``[B, L, A, 3]``: what upstream's ``preprocess_diffusion_input`` hands to ``_init_sampling`` (zeros but the motif for a de novo run,
         the input structure for partial diffusion); ``initial_aatype`` ``[B, L]``: the input residue types (used by partial diffusion only).
+
+        ``in_place``: draw the noise straight into the memory the replays read (the ``Run``'s own buffers, written one design at a time) instead of into a batch of its own that
+        :meth:`replay` copies over: the noise then exists once, not three times (the buffers, the staged copy, the per-design draws), for a card without the memory for that. The
+        caller must not call it until the previous batch of this ``Run`` is *enqueued* in full (stream order then keeps the writes behind its replays): no lookahead.
         """
         cfg, tab = self.cfg, self.tab
-        init, nx, nc, gu = draw_noise(seed, indices, self.t0, cfg, self.length, self.atoms, self.device)
+        buffers = self.base
+        out = (buffers.nx, buffers.nc, buffers.gu) if in_place else tuple(torch.empty_like(t) for t in (buffers.nx, buffers.nc, buffers.gu))
+        init = draw_noise(seed, indices, self.t0, cfg, self.length, self.atoms, self.device, out=out)[0]
         with torch.no_grad():
             sigma0 = tab.struct_t[self.t0]
             xt0 = initial_positions + sigma0 * init
@@ -167,14 +155,15 @@ class Run:
                 aatype0 = torch.where(keep, initial_aatype, torch.full_like(initial_aatype, MASK_TOKEN))
             aatype0 = aatype0 * self.static.sequence_mask.long()
             aatype0 = torch.where(self.static.fixed_seq_mask > 0, self.static.crop_cond_aatype, aatype0)
-        return Staged(nx, nc, gu, xt0, aatype0)
+        return Staged(None, None, None, xt0, aatype0) if in_place else Staged(*out, xt0, aatype0)
 
     def _own_keys(self) -> None:
         if self.bound:
-            self.model._static = self.keys  # noqa: SLF001
+            self.model.use_static(self.keys)
 
     def _load(self, s: Staged) -> None:
-        self.nx.copy_(s.nx), self.nc.copy_(s.nc), self.gu.copy_(s.gu)
+        if s.nx is not None:
+            self.nx.copy_(s.nx), self.nc.copy_(s.nc), self.gu.copy_(s.gu)
         self.xt.copy_(s.xt0), self.aatype.copy_(s.aatype0), self.self_cond.zero_(), self.t.fill_(self.t0)
 
     def _take(self, new: Run) -> None:
@@ -182,9 +171,8 @@ class Run:
         for f in dataclasses.fields(Static):
             getattr(self.static, f.name).copy_(getattr(new.static, f.name))
         if self.bound and self.keys is not None:
-            _assign(self.keys, new.keys)
             state = State(self.xt, self.aatype, self.self_cond)
-            self.keys.sig = self.model._static_signature(_model_input(self.static, state, self.tab.struct_t[:1], self.tab.seq_t[:1]))  # noqa: SLF001
+            self.model.rebind_static(self.keys, new.keys, _model_input(self.static, state, self.tab.struct_t[:1], self.tab.seq_t[:1]))
 
     def replay(self, s: Staged) -> Result:
         """Run the batch: load what :meth:`stage` drew, capture the step on the first batch of a ``Run``, replay it ``num_timesteps`` times, denoise the last state."""
@@ -209,3 +197,33 @@ class Run:
     def sample(self, seed: int, indices: list[int], initial_positions: torch.Tensor, initial_aatype: torch.Tensor) -> Result:
         """:meth:`stage` and :meth:`replay` of one batch."""
         return self.replay(self.stage(seed, indices, initial_positions, initial_aatype))
+
+
+#: Memory the replays and the capture of a batch need beyond the noise buffers (the captured graph's pool, the model's workspaces): lookahead is chosen only when this much stays free after the next batch's noise.
+RESERVE = 3 << 30
+
+
+def free_memory(device: torch.device) -> int:
+    """Bytes a new allocation on ``device`` can still get: the driver's free memory plus what PyTorch's allocator holds cached but unused."""
+    free, _ = torch.cuda.mem_get_info(device)
+    return free + max(torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device), 0)
+
+
+def lookahead_bytes(run: Run) -> int:
+    """What staging the next batch beside this ``Run``'s replays takes: its noise once more, plus one design's draw."""
+    buffers = run.base
+    noise = sum(t.numel() * t.element_size() for t in (buffers.nx, buffers.nc, buffers.gu))
+    return noise + noise // max(run.b, 1)
+
+
+def use_lookahead(mode: str, run: Run, free: int | None = None, reserve: int = RESERVE) -> bool:
+    """Whether the next batch's noise is staged beside the replays (``True``) or drawn into the ``Run``'s own buffers after the previous batch is enqueued (``False``: a single noise buffer, no lookahead).
+
+    ``mode``: ``ahead`` / ``single`` force it; ``auto`` (the default) takes lookahead while ``free`` (default: :func:`free_memory`) keeps ``reserve`` bytes free after it.
+    """
+    if mode not in ("auto", "ahead", "single"):
+        msg = f"noise mode {mode!r}: auto, ahead or single"
+        raise ValueError(msg)
+    if mode != "auto" or run.device.type != "cuda":
+        return mode != "single"
+    return (free_memory(run.device) if free is None else free) >= lookahead_bytes(run) + reserve

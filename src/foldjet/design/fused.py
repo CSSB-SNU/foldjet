@@ -96,7 +96,7 @@ def _host(value: Any, dtype: Any = None) -> np.ndarray:
     return np.asarray(value, dtype)
 
 
-def as_written_device(coordinates: Any, decimals: int | None = FILE_DECIMALS) -> Any:  # noqa: ANN401
+def as_written_device(coordinates: Any, decimals: int | None = FILE_DECIMALS) -> Any:
     """:func:`as_written` on the card: the float32 tensor of the same values, no host copy.
 
     ``torch.round`` rounds half to even like ``np.rint``; the float32 -> float64 widening and the multiplication by ``10**decimals``
@@ -283,7 +283,7 @@ class Ahead:
     def __iter__(self) -> Self:
         return self
 
-    def __next__(self) -> Any:  # noqa: ANN401
+    def __next__(self) -> Any:
         if self._taken:
             self._permits.release()  # the consumer is done with the previous item: room for one more
         item, error = self._queue.get()
@@ -355,7 +355,10 @@ _FUSED_TRITON_CAPABILITIES = {(9, 0)}
 
 
 def stage_backend_for_capability(capability: tuple[int, int] | None) -> str:
-    """The fused stage's MPNN backend: ``triton`` on the H100 (portable kernels, no TMA) and wherever ``mpnn_backend`` says so."""
+    """Return the fused stage's MPNN backend.
+
+    ``triton`` on the H100 (portable kernels, no TMA) and wherever ``mpnn_backend`` says so.
+    """
     from foldjet.design.mpnn_backend import mpnn_backend_for_capability  # noqa: PLC0415
 
     return "triton" if capability in _FUSED_TRITON_CAPABILITIES else mpnn_backend_for_capability(capability)
@@ -419,7 +422,6 @@ class SequenceStage:
         writer_pending: int | None = None,
         record: dict[str, Any] | None = None,
     ) -> None:
-        import torch  # noqa: PLC0415
 
         from foldjet.design.inputs import Options  # noqa: PLC0415
         from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
@@ -462,8 +464,10 @@ class SequenceStage:
         self._started = time.perf_counter()
 
     @classmethod
-    def from_settings(cls, settings: Any = None, *, generator: str | None = None, out_dir: Path | None = None, seed: int = 0, **extra: Any) -> Self:  # noqa: ANN401
-        """The stage of a settings mapping / file / :class:`~foldjet.design.mpnn.settings.MpnnSettings` (the Python twin of ``--mpnn`` and ``--mpnn-config``).
+    def from_settings(cls, settings: Any = None, *, generator: str | None = None, out_dir: Path | None = None, seed: int = 0, **extra: Any) -> Self:
+        """Return the stage of a settings mapping / file / ``MpnnSettings``.
+
+        This is the Python twin of ``--mpnn`` and ``--mpnn-config``.
 
         ``settings``: ``{key: value}`` with the keys of :data:`foldjet.design.mpnn.settings.SETTINGS` (``model``, ``variant``, ``checkpoint``, ``num``,
         ``temperature``, ``chains``, ``fix``, ``redesign``, ``fix_interface``, ``omit``, ``bias``, ``ligand``, ``seed``, ``batch``, ``items``,
@@ -548,7 +552,7 @@ class SequenceStage:
         return self.report()
 
     def report(self) -> dict[str, object]:
-        """Counts, the checkpoint load, the writers' back-pressure and the sampler's own timing."""
+        """Return counts, the checkpoint load, the writers' back-pressure and the sampler's timing."""
         wall = time.perf_counter() - self._started
         return {
             **({"mpnn_settings": self.record} if self.record is not None else {}),
@@ -574,7 +578,7 @@ def fixed_entries(structure: Structure, fixed: Any) -> tuple[str, ...]:
     return tuple(entries)
 
 
-def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> Structure:  # noqa: ANN401
+def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> Structure:
     """Build the stage's input from a ``generation.native.GeneratedDesign`` that carries atom37 coordinates (``coords_atom37`` and ``atom37_mask``).
 
     The generic hand-off of every native ``DesignBackend`` that holds all-atom coordinates; a backend that returns the C-alpha trace only
@@ -593,17 +597,17 @@ def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> 
     )  # fmt: skip
 
 
-def structure_from_columns(  # noqa: PLR0913
-    coord: Any,  # noqa: ANN401
+def structure_from_columns(
+    coord: Any,
     *,
-    chain_id: Any,  # noqa: ANN401
-    res_id: Any,  # noqa: ANN401
-    res_name: Any,  # noqa: ANN401
-    atom_name: Any,  # noqa: ANN401
-    element: Any,  # noqa: ANN401
-    hetero: Any = False,  # noqa: ANN401
-    ins_code: Any = "",  # noqa: ANN401
-    occupancy: Any = 1.0,  # noqa: ANN401
+    chain_id: Any,
+    res_id: Any,
+    res_name: Any,
+    atom_name: Any,
+    element: Any,
+    hetero: Any = False,
+    ins_code: Any = "",
+    occupancy: Any = 1.0,
     chains: tuple[str, ...] = (),
     decimals: int | None = FILE_DECIMALS,
 ) -> Structure:

@@ -52,7 +52,10 @@ def mpnn_input(world: np.ndarray, atom_mask: np.ndarray, residues: np.ndarray, r
     ``run_ligandmpnn.py`` keeps (``--fixed_residues``). Chain letters and numbers are the file's (``chain_index`` 1 -> A, 2 -> B, ...).
     """
     from foldjet.design.apnovo.constants import AA_ONE  # noqa: PLC0415
-    from foldjet.design.apnovo.ligand import INCLUDED_ELEMENTS, NUM_PROTEIN_TYPES  # noqa: PLC0415
+    from foldjet.design.apnovo.ligand import (  # noqa: PLC0415
+        INCLUDED_ELEMENTS,
+        NUM_PROTEIN_TYPES,
+    )
     from foldjet.design.fused import structure_from_atom37  # noqa: PLC0415
 
     lig = raw.is_ligand.astype(bool)
@@ -70,12 +73,18 @@ def mpnn_input(world: np.ndarray, atom_mask: np.ndarray, residues: np.ndarray, r
     return structure, raw.fixed_seq_mask[protein][atom_mask[protein][:, 1] > 0] > 0
 
 
-def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, backend: str = "cuda", compile_: bool = False, ccd: Path | None = None, stage: dict | None = None) -> int:
+def run(  # noqa: C901, PLR0915
+    *, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, backend: str = "cuda", compile_: bool = False, ccd: Path | None = None, stage: dict | None = None, noise: str = "auto") -> int:
     """Design every job of the manifest, ``batch`` designs at a time (each batch is one padded shape, one captured graph).
 
     ``ccd``: the wwPDB ``components.cif[.gz]`` for fixed ligands that are wwPDB components (a ligand the input file describes by SMILES needs nothing).
     ``stage``: the keywords of a :class:`foldjet.design.fused.SequenceStage` (``--mpnn``): the sequence stage then runs in this process on the designs'
-    coordinates as they come out, and the design files are written by a pool beside the card (as they are without it)."""
+    coordinates as they come out, and the design files are written by a pool beside the card (as they are without it).
+    ``noise``: ``auto`` stages the next batch's noise beside the running batch while the card keeps `runner.RESERVE` free after it, else (``single``) draws it into the run's own
+    buffers once the previous batch is enqueued (a third of the memory, no lookahead; same bytes out); ``ahead`` / ``single`` force one."""
+    import threading  # noqa: PLC0415
+
+    from foldjet.design.apnovo import runner  # noqa: PLC0415
     from foldjet.design.fused import Ahead, BoundedWriter, Download, SequenceStage, fixed_entries  # noqa: PLC0415
     from foldjet.design.inputs import Options  # noqa: PLC0415
 
@@ -95,6 +104,9 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
                                   is_ligand=raw.is_ligand, ligand_atom=raw.ligand_atom, ligand_name=names)
         (out / f"{name}.json").write_text(json.dumps(meta))
 
+    previous: list[threading.Event | None] = [None]  # the last batch's "its replays are all enqueued" event (set by the loop below)
+    modes: list[str] = []
+
     def batches():  # noqa: ANN202 -- the host side of every batch, one after another, on the thread of :class:`Ahead`: while the card replays batch k this builds k + 1
         for job in jobs:
             structure = features.read_structure(job.input_file, components)
@@ -108,7 +120,12 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
                 prepared = [features.prepare(job, i, structure, seed, partial) for i in idx]
                 static, init, init_aatype, _ = features.batch(prepared, device, pinned=True)
                 run = last = Run(model, cfg, static, reuse=last)
-                yield job, structure, idx, seeds, prepared, run, run.stage(seed, seeds, init, init_aatype)
+                lookahead = runner.use_lookahead(noise, run)
+                if not lookahead and previous[0] is not None:
+                    previous[0].wait()  # one noise buffer: this draw goes into the memory the previous batch replays from, so it waits until those replays are enqueued (stream order does the rest)
+                modes.append("ahead" if lookahead else "single")
+                enqueued = previous[0] = threading.Event()
+                yield job, structure, idx, seeds, prepared, run, run.stage(seed, seeds, init, init_aatype, in_place=not lookahead), enqueued
                 done += len(idx)
 
     def finish(job: object, structure: object, idx: list[int], seeds: list[int], prepared: list, down: Download, run: Run) -> None:
@@ -139,10 +156,14 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
         if sequence is not None:
             sequence.start()
         with Ahead(batches(), 1, "foldjet-batches") as ahead:
-            for job, structure, idx, seeds, prepared, run, staged in ahead:
-                with timed("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]}"):
-                    res = run.replay(staged)
-                    down = Download(res.coords, res.aatype)  # enqueued behind the sampler: the card is never waited for here
+            for job, structure, idx, seeds, prepared, run, staged, enqueued in ahead:
+                try:
+                    with timed("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]}"):
+                        res = run.replay(staged)
+                        enqueued.set()  # every replay of the batch is enqueued: a single-buffer batch may now draw into its memory
+                        down = Download(res.coords, res.aatype)  # enqueued behind the sampler: the card is never waited for here
+                finally:
+                    enqueued.set()
                 del staged, res
                 finishing.submit(finish, job, structure, idx, seeds, prepared, down, run)  # the run (its graph and buffers) lives until the copy is done
         finishing.wait()
@@ -156,6 +177,8 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
     finally:
         finishing.close()
         writer.close()
+    peak = torch.cuda.max_memory_allocated(device) / 2**30
+    report.say("apnovo", f"noise: {', '.join(f'{m} x{modes.count(m)}' for m in sorted(set(modes)))} (--noise); peak memory {peak:.2f} GiB allocated, {torch.cuda.max_memory_reserved(device) / 2**30:.2f} GiB reserved")
     if sequence is not None:
         report.say("apnovo", f"sequence stage: {report_stage}")
     return 0

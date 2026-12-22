@@ -105,8 +105,11 @@ class TrainConfig:
     tf32_backward: bool = True  # backward GEMMs on TF32 tensor cores
     fresh_grads: bool = True  # gradients are autograd's own tensors, not accumulated
     fused_tail: bool = True  # clip + AdamW + EMA in one engine kernel pass
-    fused_first_pass: bool = True  # the self-conditioning pass without gradient runs the training kernels too
-    async_log: bool = True  # a log row is written one window late, so closing a window does not drain the device queue
+    # the self-conditioning pass without gradient runs the training kernels too
+    fused_first_pass: bool = True
+    # a log row is written one window late, so closing a window does not drain the
+    # device queue
+    async_log: bool = True
     graph: bool = True
     workers: int = 4
     log_every: int = 20
@@ -139,7 +142,7 @@ def build_model(
 
 def initialise(model: APNovoDenoiser, seed: int) -> None:
     """LeCun-normal matrices, zero biases, quiet residual outputs, zero heads."""
-    g = torch.Generator().manual_seed(seeding.derive(seed, "apnovo-init"))
+    g = seeding.make_generator(seeding.derive(seed, "apnovo-init"))
     quiet = ("output_projection", "transition2")
     zero = ("f_theta", "skip", "aatype_head", "motif_head", "coords_unc", "seq_unc")
     with torch.no_grad():
@@ -311,8 +314,11 @@ class Stepper:
             state["step"].zero_()
 
     def _fused_tail(self) -> torch.Tensor | None:
-        """Clip + AdamW + EMA in one pass (engine ``train_ops.optimizer_tail``), or None where it does not apply."""
-        from foldjet_engine.kernels.apnovo_step import train_ops
+        """Clip + AdamW + EMA in one pass, or None where it does not apply.
+
+        This is the engine ``train_ops.optimizer_tail``.
+        """
+        from foldjet_engine.kernels.apnovo_step import train_ops  # noqa: PLC0415
 
         grads = [p.grad for p in self.params]
         if (
@@ -323,7 +329,7 @@ class Stepper:
             return None
         states = [self.opt.state[p] for p in self.params]
         steps = [s["step"] for s in states]
-        torch._foreach_add_(steps, 1.0)  # noqa: SLF001
+        torch._foreach_add_(steps, 1.0)
         return train_ops.optimizer_tail(
             self.params,
             grads,
@@ -359,7 +365,7 @@ class Stepper:
             for p in self.params:
                 p.grad = None
         else:
-            torch._foreach_zero_(self.grads)  # noqa: SLF001
+            torch._foreach_zero_(self.grads)
         loss, stats = forward_loss(self.model, self.buffers, self.cfg, self_cond=sc)
         loss.backward()
         return self._update(stats)
@@ -495,7 +501,8 @@ class ApnovoTrainer(loop.Trainer):
         )
         self.stepper = Stepper(self.model, cfg)
         self.graphs = self.stepper.graphs
-        self._owed: tuple | None = None  # the window closed last, its row not yet written (async_log)
+        # the window closed last, its row not yet written (async_log)
+        self._owed: tuple | None = None
 
     def build_loader(self, step0: int) -> torch.utils.data.DataLoader:
         """Return the batch stream from batch ``step0``."""
@@ -519,8 +526,12 @@ class ApnovoTrainer(loop.Trainer):
         return step % self.cfg.log_every == 0 or step == self.cfg.steps
 
     def row(self, step: int, steps: int, timing: dict[str, float]) -> dict | None:
-        """Close the window without draining the device queue: the window sums are copied to pinned memory behind the queued steps, and the row of the
-        PREVIOUS window (whose copy is long done) is returned; the last one comes from :meth:`flush`. ``cfg.async_log`` False: the row now (a host sync)."""
+        """Close the window without draining the device queue.
+
+        The window sums are copied to pinned memory behind the queued steps, and the
+        row of the PREVIOUS window (whose copy is long done) is returned; the last one
+        comes from :meth:`flush`. ``cfg.async_log`` False: the row now (a host sync).
+        """
         if not self.cfg.async_log:
             return self._close(step, steps, timing, self.stepper.window.tolist())
         pinned = torch.empty(len(STATS), pin_memory=True)
@@ -529,15 +540,24 @@ class ApnovoTrainer(loop.Trainer):
         done.record()
         self.stepper.window.zero_()
         previous, self._owed = self._owed, (step, steps, timing, pinned, done)
-        return None if previous is None else self._close(*previous[:3], self._values(previous))
+        return (
+            None
+            if previous is None
+            else self._close(*previous[:3], self._values(previous))
+        )
 
     @staticmethod
     def _values(owed: tuple) -> list[float]:
         owed[4].synchronize()
         return owed[3].tolist()
 
-    def _close(self, step: int, steps: int, timing: dict[str, float], values: list[float]) -> dict:
-        row = {"step": step, **{n: v / steps for n, v in zip(STATS, values, strict=True)}}
+    def _close(
+        self, step: int, steps: int, timing: dict[str, float], values: list[float]
+    ) -> dict:
+        row = {
+            "step": step,
+            **{n: v / steps for n, v in zip(STATS, values, strict=True)},
+        }
         logs.require_finite(step, row["loss"])
         if not self.cfg.async_log:
             self.stepper.window.zero_()

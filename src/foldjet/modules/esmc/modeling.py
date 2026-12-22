@@ -18,13 +18,13 @@
 """PyTorch ESMC model."""
 
 import math
-import os
 import re
 from dataclasses import dataclass
 from typing import Optional, cast
 
 import torch
 import torch.nn as nn
+from foldjet.config import get_config
 from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss, MSELoss
 from torch.nn import functional as F
 
@@ -290,8 +290,10 @@ def _apply_rotary_emb_torch(
     )
 
 
-#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal).
-FUSED_ROPE = not os.environ.get("FOLDJET_ESMC_ROPE_TORCH")
+#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal); ``FOLDJET_OFF=esmcrope``
+#: (``esmcswiglu`` for the SwiGLU) switches them for a process.
+FUSED_ROPE = "esmcrope" not in get_config().runtime.off
+FUSED_SWIGLU = "esmcswiglu" not in get_config().runtime.off
 
 
 def _fused_rope_serves(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, interleaved: bool) -> bool:
@@ -513,15 +515,11 @@ def _swiglu_hidden_dim(expansion_ratio: float, d_model: int) -> int:
 
 
 def swiglu_halves(x: torch.Tensor) -> torch.Tensor:
-    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves: the engine's one launch (forward and backward, bit-equal to the torch ops) for bf16 CUDA,
-    else the torch statements."""
-    if FUSED_ROPE and not os.environ.get("FOLDJET_ESMC_SWIGLU_TORCH") and x.dtype == torch.bfloat16 and x.is_cuda and x.dim() >= 2:
-        try:
-            from foldjet_engine.kernels import design_glue
-        except ImportError:
-            design_glue = None
-        if design_glue is not None and design_glue.supported(x.reshape(-1, 1, 1, x.shape[-1])):
-            return design_glue.swiglu(x)
+    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves.
+
+    The engine's one-launch ``design_glue.swiglu`` is not connected: against these torch ops it measured 0.994x on the ef2inv step
+    (CUDA-graph step, alternating in one process, 7 reps).
+    """
     x1, x2 = x.chunk(2, dim=-1)
     return F.silu(x1) * x2
 

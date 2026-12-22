@@ -17,6 +17,7 @@ import torch
 
 from foldjet.design import report, terms
 from foldjet.design.generation.sequence_base import round_up
+from foldjet.design.loading import warm_the_card
 from foldjet.design.structure import (
     BUCKET,
     _backbone_atoms,
@@ -61,6 +62,11 @@ def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", q
     (only its argparse namespace is allowed besides tensors)."""
     if not quiet:  # MIT weights: the notice is printed, nothing has to be accepted (foldjet.design.terms)
         terms.require("esmif1", accepted=True, weights=Path(checkpoint).parent, once=True)
+    from foldjet_engine.kernels import esm_if1_step as kernels  # noqa: PLC0415
+
+    # the CUDA context and the four libraries come up beside the file read
+    loaders = (kernels._ext, kernels._attn_ext, kernels._cross_ext, kernels._segment_ext)  # noqa: SLF001
+    warming = warm_the_card(device, *loaders)
     torch.serialization.add_safe_globals([argparse.Namespace])
     try:  # memory-mapped: the tensors are read straight out of the file by the copy to the card (no second host copy of 1.7 GB)
         data = torch.load(str(checkpoint), map_location="cpu", weights_only=True, mmap=True)
@@ -71,6 +77,8 @@ def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", q
     with torch.device(device):  # built on the card: no random initialisation of 142M parameters on the host just to overwrite it
         model = ESMIF1(config)
     model.load_state_dict(state, strict=True)
+    if warming is not None:
+        warming.join()
     model.eval().requires_grad_(False)
     backend = model.connect(device)  # the decoding step runs on the engine kernels where the card has them
     if not quiet:

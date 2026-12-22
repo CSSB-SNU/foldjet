@@ -25,7 +25,7 @@ DECIMALS = 3
 
 
 @contextlib.contextmanager
-def sequence_handoff(stage: Any) -> Iterator[None]:  # noqa: ANN401
+def sequence_handoff(stage: Any) -> Iterator[None]:
     """Enter once RFD4's package can be imported; before :func:`foldjet.design.rfd4.overlap.overlapped_host_work` is not required."""
     from rfproteina.metrics.utils import metrics_utils  # noqa: PLC0415
 
@@ -35,11 +35,11 @@ def sequence_handoff(stage: Any) -> Iterator[None]:  # noqa: ANN401
     to_cif = metrics_utils.to_cif_file
     caught: dict[str, Any] = {}  # destination file name -> the array its CIF was written from (the workers may run in threads: one spy, keyed)
 
-    def spy(array: Any, target: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    def spy(array: Any, target: Any, *args: Any, **kwargs: Any) -> Any:
         caught[Path(target).name] = array
         return to_cif(array, target, *args, **kwargs)
 
-    def staged(payload: dict, generated_structure_mm: Any = None) -> Any:  # noqa: ANN401
+    def staged(payload: dict, generated_structure_mm: Any = None) -> Any:
         path = payload.get("generated_output_path")
         if path is None or payload.get("reuse_existing_structure", False):
             return written(payload, generated_structure_mm)

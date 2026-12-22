@@ -376,3 +376,45 @@ def test_graphs_follow_recycling_noise_candidates_and_checkpointing(tmp_path):
     upstream = _losses(tmp_path / "off", *options, overrides=overrides)
     graph = _losses(tmp_path / "graph", overrides=overrides)
     assert graph == pytest.approx(upstream, rel=5e-3)
+
+
+def test_direct_checkpoint_write_matches_upstream_atomic_save(tmp_path):
+    torch = pytest.importorskip("torch")
+    cloud_io = pytest.importorskip("lightning.fabric.utilities.cloud_io")
+    import zipfile
+
+    state = {"state_dict": {"w": torch.arange(12.0).reshape(3, 4), "b": torch.ones(3)}, "epoch": 3}
+    cloud_io._atomic_save(state, tmp_path / "upstream.ckpt")  # noqa: SLF001
+    with rfd4_train._direct_checkpoint_write():  # noqa: SLF001
+        from lightning.fabric.plugins.io import torch_io
+
+        torch_io._atomic_save(state, tmp_path / "direct.ckpt")  # noqa: SLF001
+    assert cloud_io._atomic_save.__name__ == "_atomic_save"  # noqa: SLF001  (restored)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["direct.ckpt", "upstream.ckpt"]  # no temporary left behind
+    a, b = zipfile.ZipFile(tmp_path / "upstream.ckpt"), zipfile.ZipFile(tmp_path / "direct.ckpt")
+    assert [(i.filename, i.file_size) for i in a.infolist()] == [(i.filename, i.file_size) for i in b.infolist()]
+    crc = lambda z: {i.filename: i.CRC for i in z.infolist() if not i.filename.endswith("serialization_id")}  # noqa: E731
+    assert crc(a) == crc(b)
+
+
+def test_overwritten_init_skips_draws_only_when_a_strict_load_follows(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import sys
+    import types
+
+    seen = []
+
+    def build(cfg, *rest):
+        seen.append(torch.nn.init.kaiming_uniform_.__name__)
+        return cfg
+
+    owner = types.ModuleType("fake_rfproteina_train")
+    owner.get_model_n_ckpt_resume = build
+    monkeypatch.setitem(sys.modules, "fake_rfproteina_train", owner)
+    with rfd4_train.overwritten_init("fake_rfproteina_train"):
+        owner.get_model_n_ckpt_resume({"hf_ckpt_path": "bundle"})  # strict full load follows
+        owner.get_model_n_ckpt_resume({})  # from scratch: the draws are the weights
+        owner.get_model_n_ckpt_resume({"hf_ckpt_path": "bundle", "lora": {"r": 8}})  # adapters are drawn
+        owner.get_model_n_ckpt_resume({"pretrain_ckpt_path": "p", "weight_loading": {"x": 1}})  # policy re-initialises
+    assert owner.get_model_n_ckpt_resume is build  # restored
+    assert seen == ["_undrawn", "kaiming_uniform_", "kaiming_uniform_", "kaiming_uniform_"]
