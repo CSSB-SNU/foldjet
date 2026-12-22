@@ -54,10 +54,11 @@ Known incomparabilities:
 * **Small input.** The whole 4-backbone command is a few seconds and is dominated by start-up (the kit documents about 3.5 s); the speed gain
   shows over many backbones per call, so final rows use a directory of dozens of backbones.
 
-## Caliby (`caliby.py`) — RTX 5090 and A5000; FoldJet side pending
+## Caliby (`caliby.py`) — RTX 5090 and A5000
 
-The Caliby port is in progress in another worktree (`kw-cal`). The kit side is complete; the FoldJet arm is a `PENDING` row until
-`foldjet.design.caliby` exists in the FoldJet tree, at which point only `foldjet_cmd()` in `caliby.py` has to be filled in (same input,
+The FoldJet arm is `foldjet design sample STRUCTURE --model caliby --checkpoint caliby.ckpt --num N --seed S --out-dir OUT` (the native port merged in
+`design`: 500 sweeps, temperature 0.01, low-complexity penalty, the defaults of both sides) on the same input and seed, with the kit's own
+`caliby.ckpt`. `ensemble32` has no FoldJet counterpart (the 32 Protpardelle-1c conformers): that row is `PENDING` with the reason; compare `single`.
 `--n` sequences per backbone, same seed).
 
 Input: the PDB entry the kit ships (`opt/forward/xattempt_addon/tests/public_inputs/7xhz.cif`, `--input` for another), `--n` sequences,
@@ -131,7 +132,7 @@ users' work before any run started.
 **ProteinMPNN, score** (`--task score`, 16 decoding orders of the native sequences; 5090 only): kit `off` (stock `--score_only 1`) 2.70 s,
 kit `exact` exit 3 (the kit does not implement `--score_only`: "run those with --mode off"), FoldJet `design score` 1.54 s.
 
-**Caliby** (7xhz.cif, `single`, 8 sequences; FoldJet side `PENDING`: no `foldjet.design.caliby` yet)
+**Caliby** (7xhz.cif, `single`, 8 sequences; the kit wall includes upstream's structure cleaning and model load, FoldJet's includes its own start-up)
 
 | card | mode | wall s | `design_call_s` (kit timing.json) | `clean_s` | steady % |
 |---|---|---|---|---|---|
@@ -139,6 +140,8 @@ kit `exact` exit 3 (the kit does not implement `--score_only`: "run those with -
 | 5090 | kit `fast` | 11.9 | 1.59 | 4.56 | - |
 | A5000 | kit `off` | 37.5 | 14.76 | 10.51 | - |
 | A5000 | kit `fast` | 25.8 | 3.76 | 10.53 | 97 |
+| 5090 | FoldJet | 1.49 | (whole command) | - | - |
+| A5000 | FoldJet | 3.10 | (whole command) | - | - |
 
 **ESM-IF1** (H100, 5YH2 chain C, 64 samples, T 1.0, fp32)
 

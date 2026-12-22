@@ -1,8 +1,8 @@
 # ruff: noqa: T201
-"""Caliby: Anthropic kit (``off`` = stock, ``fast``; ``ensemble32``: ``off`` / ``exact``) against FoldJet's Caliby, FoldJet side PENDING.
+"""Caliby: Anthropic kit (``off`` = stock, ``fast``; ``ensemble32``: ``off`` / ``exact``) against FoldJet's Caliby (``design sample --model caliby``).
 
-FoldJet's Caliby is being ported in kw-cal; ``foldjet_cmd`` below returns None until ``foldjet.design.caliby`` exists in ``FJ_SRC`` and is
-filled in then (same input, ``--n`` sequences per backbone, same seed). The kit side is complete and smoke-tested alone.
+FoldJet: ``design sample STRUCTURE --model caliby --checkpoint caliby.ckpt --num N --seed S --out-dir OUT`` (500 sweeps, T 0.01, lcp: the defaults of both).
+`ensemble32` has no FoldJet counterpart (Protpardelle-1c conformers): a PENDING row says so.
 Kit:   ``run.sh design --config h100 --mode M --variant V --input X --out_dir OUT --num_seqs_per_pdb N --batch_size B --seed S``
 Input: ``--input`` (default the PDB entry the kit ships, 7xhz.cif). A single small input is mostly upstream's cleaning (~15 s) and model load, so the
 row reports the kit's own ``timing.json`` (design part) in the notes next to the whole-command wall.
@@ -25,11 +25,19 @@ FJ_SRC = Path(os.environ.get("FJ_SRC", KITENV / "fj" / "src"))
 CARD_CONFIG = os.environ.get("KIT_CONFIG", "a100")
 
 
-def foldjet_cmd(a) -> tuple[list[str] | None, str]:  # noqa: ARG001
-    """FoldJet command line for the same input, or (None, reason) while the port is not in the tree."""
+FJ_PYTHON = os.environ.get("FJ_PYTHON", str(VENV / "bin" / "python"))  # the interpreter FoldJet runs in on this host
+FJ_PYTHONPATH = os.environ.get("FJ_PYTHONPATH", f"{KITENV}/fj/src:{KITENV}/engine/src:{Path.home()}/mwe/design/fj_deps")
+FJ_CLI = "from foldjet.cli import console; raise SystemExit(console())"
+
+
+def foldjet_cmd(a, weights: Path) -> tuple[list[str] | None, str]:
+    """FoldJet's Caliby (``design sample --model caliby``) on the same input, or (None, reason)."""
     if not (FJ_SRC / "foldjet" / "design" / "caliby").exists():
-        return None, f"no foldjet.design.caliby in {FJ_SRC} (port in progress in kw-cal); fill foldjet_cmd() when its CLI exists"
-    return None, "foldjet.design.caliby exists but its CLI is not wired into this runner yet: add the command here"
+        return None, f"no foldjet.design.caliby in {FJ_SRC}: sync the worktree (the port is merged in `design`)"
+    if a.variant != "single":
+        return None, "variant ensemble32 conditions on 32 Protpardelle-1c conformers (a kit-side generator FoldJet does not have): compare `single` only"
+    ck = weights / "caliby" / "caliby.ckpt"
+    return [FJ_PYTHON, "-c", FJ_CLI, "design", "sample", str(a.input), "--model", "caliby", "--checkpoint", str(ck), "--num", str(a.n), "--seed", str(a.seed), "--out-dir", "{OUT}/fj"], ""
 
 
 def extend(p) -> None:
@@ -59,8 +67,10 @@ def build(a):
         cmd = ["bash", str(KIT / "run.sh"), "design", "--config", CARD_CONFIG, "--mode", mode, "--variant", a.variant, "--input", str(a.input), "--out_dir", "{OUT}/kit",
                "--num_seqs_per_pdb", str(a.n), "--batch_size", str(a.batch_size), "--seed", str(a.seed)]
         arms.append(Arm("caliby", mode, "Caliby", cmd, env, backend_pattern="STOCK" if mode == "off" else "ACTIVE", notes=f"kit {mode} variant={a.variant}; --config {CARD_CONFIG}"))
-    cmd, why = foldjet_cmd(a)
-    arms.append(Arm("caliby", "foldjet", "Caliby", cmd, {}, pending=why))
+    cmd, why = foldjet_cmd(a, WEIGHTS)
+    fj_env = {"PYTHONPATH": FJ_PYTHONPATH, "PATH": path, "PYTHONUNBUFFERED": "1", "XDG_CACHE_HOME": str(KITENV / "jit_fj"), "TRITON_CACHE_DIR": str(KITENV / "jit_fj" / "triton")}
+    arms.append(Arm("caliby", "foldjet", "Caliby", cmd, fj_env, backend_pattern="backends:", pending=why,
+                    notes="foldjet design sample --model caliby (500 sweeps, T 0.01, lcp: both arms' defaults); Gumbel streams differ so sequences differ; the kit also cleans the entry and loads the model inside its wall"))
     return f"{a.input.name} {a.variant} x{a.n}", arms, a.n
 
 
