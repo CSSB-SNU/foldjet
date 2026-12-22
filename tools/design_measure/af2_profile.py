@@ -13,11 +13,18 @@ from foldjet.design.hallucination import loop as L
 
 import importlib
 _conn = importlib.import_module("foldjet.design.af2.connect")
+if os.environ.get("AF2_RESIDUAL"):   # run the production step with this residual mode ("fp32": update-only modules into an fp32 stream)
+    import foldjet.design.af2 as _A2
+    _orig_connect = _A2.connect
+    _A2.connect = lambda model, **kw: _orig_connect(model, **{**kw, "residual": os.environ["AF2_RESIDUAL"]})
 _ab = os.environ.get("AF2_BASE", "")   # "1": the connector as it was before the shallow-MSA routes; "opm_only" / "row_only": only that route is new
 if _ab in ("1", "row_only"):
     _conn.opm_backend_for = lambda d, b, rows=1: "pytorch"
 if _ab in ("1", "opm_only"):
     _conn.msa_backend_for = lambda rows, column=False: "pytorch"
+if os.environ.get("AF2_COLOFF"):   # BASE for the column route: the column attention stays upstream, every other route as in NEW
+    _mb = _conn.msa_backend_for
+    _conn.msa_backend_for = lambda rows, column=False: "pytorch" if column else _mb(rows, column=column)
 
 def dev(e): return getattr(e, "self_device_time_total", getattr(e, "self_cuda_time_total", 0.0))
 
@@ -158,7 +165,70 @@ def cmp(name, g, ref):
 
 orig_capture = L.Hallucination.capture
 def capture(self, stage, values, **kw):
+    if os.environ.get("AF2_WGRAD"): self.model.requires_grad_(True)   # BASE: weights require grad as before
     sync = torch.cuda.synchronize
+    if os.environ.get("GRADBIS"):
+        # bisect the descent cosine: every config is the eager step with a different set of connected parts, against the fp64 port
+        models = [0]; self.dropout = False
+        ref, tot = grad_vec(self, stage, values, models)
+        path64 = os.path.expanduser(f"~/kw-af3/logs/ref64_{os.environ.get('BL', '0')}.pt")
+        if os.path.exists(path64): ref64 = torch.load(path64)["p64"].to(ref.device)
+        else:
+            ref64 = grad64(self, stage, values, models); torch.save({"p32": ref.cpu(), "p64": ref64.cpu()}, path64)
+        cmp("port fp32 vs fp64 port", ref, ref64)
+        def fwd_loss(grad):
+            seq = self.sequence(self.params.detach(), values)
+            with torch.set_grad_enabled(grad):
+                out = self.forward(seq["pseudo"].detach().requires_grad_(grad), models=models, hard=seq["hard"])
+                return float(L.weighted_total(self.losses(out, seq, values.temp), self.spec.weights))
+        def report(name):
+            g, t = grad_vec(self, stage, values, models); g2, _ = grad_vec(self, stage, values, models)
+            la, lb = fwd_loss(True), fwd_loss(False)
+            print(f"GRAD [{name}] loss {t:.5f} (fp32 port {tot:.5f}) fwd grad-mode {la:.5f} no_grad {lb:.5f}", flush=True)
+            cmp(f"[{name}] vs fp64 port", g, ref64); cmp(f"[{name}] repeat", g2, g)
+        # bf16 rounding of the activations at every Evoformer block output, on the fp32 port (is the loss chaotic?)
+        import contextlib
+        def rounding(which, dt=torch.bfloat16):
+            hs = []
+            for n, m in self.model.named_modules():
+                if type(m).__name__ in ("EvoformerBlock", "ExtraMSABlock"):
+                    def hk(mod, a, kw_, out, which=which):
+                        mm, zz = out
+                        if "m" in which: mm = mm.to(dt).to(mm.dtype)
+                        if "z" in which: zz = zz.to(dt).to(zz.dtype)
+                        return mm, zz
+                    hs.append(m.register_forward_hook(hk, with_kwargs=True))
+            return hs
+        def _seeded(device, seed):
+            g = torch.Generator(device=device); g.manual_seed(seed); return g
+        def noise_hooks(k):
+            hs = []
+            gen = torch.Generator(device=self.params.device); gen.manual_seed(5)
+            for n, m in self.model.named_modules():
+                if type(m).__name__ in ("EvoformerBlock", "ExtraMSABlock"):
+                    def hk(mod, a, kw_, out, k=k, idx=len(hs)):
+                        return tuple(o * (1 + 2.0 ** -k * torch.randn(o.shape, generator=_seeded(o.device, 100 * idx + j), device=o.device, dtype=o.dtype)) for j, o in enumerate(out))
+                    hs.append(m.register_forward_hook(hk, with_kwargs=True))
+            return hs
+        for k in [int(x) for x in os.environ.get("GRADNOISE", "").split(",") if x]:
+            hs = noise_hooks(k)
+            report(f"port + relative noise 2^-{k} (std) on m and z per block")
+            for h in hs: h.remove()
+        for which in os.environ.get("GRADROUND", "z,m,mz").split(","):
+            hs = rounding(which)
+            report(f"port + bf16 rounding of {which} per block")
+            for h in hs: h.remove()
+        for cfg in os.environ.get("GRADPARTS", "evoformer;extra_msa;template;outer_product_mean;msa;ipa").split(";"):
+            parts = [p for p in cfg.split("+") if p]
+            with _conn.connect(self.model, backend="auto", parts=parts):
+                report("connect " + "+".join(parts))
+        with _conn.connect(self.model, backend="auto"):
+            report("connect ALL")
+        with _conn.connect(self.model, backend="pytorch"):
+            report("connect ALL on the engine pytorch reference (the seam alone)")
+        with _conn.connect(self.model, backend="auto", residual="fp32"):
+            report("connect ALL, residual=fp32 (update-only modules, fp32 stream)")
+        sys.stdout.flush(); os._exit(0)
     if os.environ.get("GRADCHK"):
         models = [0]; self.dropout = False
         if os.environ.get("CKPT"): self.model.set_activation_checkpointing(1 if os.environ["CKPT"] == "on" else None)
@@ -166,7 +236,7 @@ def capture(self, stage, values, **kw):
         print(f"GRAD port (unconnected fp32) total loss {tot:.5f}; repeat-vs-repeat:", flush=True); cmp("port repeat", ref2, ref)
         self.dropout = False
         ref64 = None
-        path64 = os.path.expanduser(f"~/kw-af2/logs/ref64_{os.environ.get('BL', '0')}.pt")
+        path64 = os.path.expanduser(f"~/kw-af3/logs/ref64_{os.environ.get('BL', '0')}.pt")
         if os.environ.get("GRAD64") == "save":   # the fp64 reference, kept for the connected jobs (same seed: same sequence, same loss)
             ref64 = grad64(self, stage, values, models)
             cmp("port fp32 vs fp64 port", ref, ref64)
@@ -240,6 +310,22 @@ def capture(self, stage, values, **kw):
         print(f"PROF replay kern {t/1e3:8.3f} ms {100*t/tot:5.1f} % n={c:6.1f} {k[:110]}")
     sys.stdout.flush(); os._exit(0)
 if not os.environ.get("AF2_NOPROF"): L.Hallucination.capture = capture
+elif os.environ.get("AF2_WGRAD") or os.environ.get("AF2_STEPTIME"):
+    def _wg_capture(self, stage, values, **kw):
+        if os.environ.get("AF2_WGRAD"): self.model.requires_grad_(True)   # BASE: weights require grad as before
+        cap = orig_capture(self, stage, values, **kw)
+        if os.environ.get("AF2_STEPTIME"):   # the captured step alone: median of 5 blocks of 20 replays, ms per step, then exit
+            for _ in range(10): self.gradient_step(stage, values)
+            torch.cuda.synchronize(); ts = []
+            for _ in range(7):
+                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                a.record()
+                for _ in range(20): self.gradient_step(stage, values)
+                b.record(); torch.cuda.synchronize(); ts.append(a.elapsed_time(b) / 20)
+            ts = sorted(ts[2:]); print(f"STEP wgrad={bool(os.environ.get('AF2_WGRAD'))} median {ts[len(ts)//2]:.2f} ms/step (spread {ts[0]:.2f}-{ts[-1]:.2f})", flush=True)
+            os._exit(0)
+        return cap
+    L.Hallucination.capture = _wg_capture
 from foldjet.cli import console
 sys.argv = ["foldjet"] + sys.argv[1:]
 sys.exit(console())

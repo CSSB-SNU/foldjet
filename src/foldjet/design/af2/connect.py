@@ -912,6 +912,18 @@ def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa:
     return forward
 
 
+def _msa_shallow_column_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
+    """Upstream's column attention on the engine's shallow route: the MSA in the kernels' dtype, the UPDATE back in the stream's dtype."""
+
+    def forward(m: torch.Tensor, mask: torch.Tensor | None = None, **kwargs: object) -> torch.Tensor:
+        del kwargs
+        key = None if mask is None else mask.bool()
+        out = engine(m if dtype is None else m.to(dtype), key)
+        return out if out.dtype == m.dtype else out.to(m.dtype)
+
+    return forward
+
+
 def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
     """Give upstream's MSA attention the UPDATE, as OpenFold's block adds it itself.
 
@@ -1199,6 +1211,9 @@ def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
             # shallow MSA: the engine hands back the update (the residual stays in the stream's own dtype), on bf16 activations
             engine.update_only = True
             wrap = _msa_shallow_forward(engine, connector.activation_dtype(backend))
+        elif want == "cuda" and name == "msa_att_col" and _msa_rows(block) < 128:
+            engine.update_only = True
+            wrap = _msa_shallow_column_forward(engine, connector.activation_dtype(backend))
         else:
             wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
         move.take(target, wrap, engine)
