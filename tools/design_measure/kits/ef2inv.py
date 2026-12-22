@@ -70,7 +70,7 @@ def fj_loop_seconds(out: Path) -> float | None:
 def main() -> None:
     ap = C.common_args(argparse.ArgumentParser(description=__doc__))
     ap.add_argument("--binder-len", type=int, default=80)
-    ap.add_argument("--compat-modes", default="", help="kit modes run under the cu130 forward-compat container (the kit's fast t16 cubin was built with NVRTC 13.0 and segfaults in cuModuleLoadData on driver 575 without it)")
+    ap.add_argument("--compat-modes", default="fast,big", help="kit modes run under the cu130 forward-compat container (the kit's fast t16 cubin was built with NVRTC 13.0 and segfaults in cuModuleLoadData on driver 575 without it)")
     ap.add_argument("--fjsrc", default=str(Path(__file__).resolve().parents[3] / "src"))
     ap.add_argument("--engsrc", default=str(HOME / "foldjet-engine/src"))
     a = ap.parse_args()
