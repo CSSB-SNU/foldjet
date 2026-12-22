@@ -221,6 +221,10 @@ class DesignWriter:
 
     def __init__(self, write: Callable[[Any, Path], Path] = write_design_cif) -> None:
         self._write = write
+        # imported here, before the card has work: left to the first writer thread the import (native libraries, ~0.2 s) holds the GIL while the next
+        # batch is being prepared, and the card idles for as long
+        from foldjet.structure import build_atom_table, write_cif  # noqa: F401, PLC0415
+
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="foldjet-cif")
         self._futures: list[concurrent.futures.Future[Path]] = []
 
