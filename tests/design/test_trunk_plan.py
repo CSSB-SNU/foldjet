@@ -1,4 +1,4 @@
-"""The distogram folds' trunk plan: how many Pairformer blocks keep their activations (the others are checkpointed)."""
+"""The distogram folds' trunk plan: how many Pairformer blocks keep their activations."""
 
 from foldjet.design.hallucination import targets
 
@@ -13,11 +13,15 @@ def test_large_fold_keeps_only_what_fits() -> None:
     kept = targets.trunk_kept_blocks(448, 64, 70 * GIB)
     per_block = targets.SAVED_BYTES_PER_PAIR_ENTRY * 448 * 448
     assert 0 < kept < 64
-    assert kept * per_block <= targets.ACTIVATION_SHARE * 70 * GIB < (kept + 1) * per_block
+    assert (
+        kept * per_block <= targets.ACTIVATION_SHARE * 70 * GIB < (kept + 1) * per_block
+    )
 
 
 def test_recycle_passes_each_keep_their_own_activations() -> None:
-    assert targets.trunk_kept_blocks(320, 64, 70 * GIB, passes=2) < targets.trunk_kept_blocks(320, 64, 70 * GIB, passes=1)
+    assert targets.trunk_kept_blocks(
+        320, 64, 70 * GIB, passes=2
+    ) < targets.trunk_kept_blocks(320, 64, 70 * GIB, passes=1)
 
 
 def test_no_memory_checkpoints_everything() -> None:
