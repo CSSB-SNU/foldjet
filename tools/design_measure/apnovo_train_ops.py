@@ -1,5 +1,5 @@
-# ruff: noqa: T201, E501, SLF001, PLC0415 - the printed lines are the record
-"""Eager profile of the AlphaProtein Novo training step by aten op and input shapes (random init)."""
+"""Eager profile of the AlphaProtein Novo training step by aten op and input shapes
+(random init)."""
 
 from __future__ import annotations
 
@@ -21,10 +21,19 @@ def main() -> None:
     for i in range(3):
         stepper(batches[i])
     torch.cuda.synchronize()
-    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True) as prof:
+    with profile(
+        activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True
+    ) as prof:
         stepper(batches[0])
         torch.cuda.synchronize()
-    print(prof.key_averages(group_by_input_shape=True).table(sort_by="cuda_time_total", row_limit=400, max_name_column_width=40, max_shapes_column_width=70))
+    print(
+        prof.key_averages(group_by_input_shape=True).table(
+            sort_by="cuda_time_total",
+            row_limit=400,
+            max_name_column_width=40,
+            max_shapes_column_width=70,
+        )
+    )
 
 
 if __name__ == "__main__":

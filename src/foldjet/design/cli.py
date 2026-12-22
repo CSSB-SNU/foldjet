@@ -108,7 +108,7 @@ def design() -> None:
 
     ``score``/``sample`` MODEL: sequence design on a fixed backbone (ProteinMPNN,
     LigandMPNN, esmif1).
-    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, apnovo, esm3).
+    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, genie3, apnovo, esm3).
     ``hallucinate`` MODEL: design by gradient descent on a sequence (BindCraft,
     BoltzDesign1, ef2inv).
 
@@ -442,6 +442,70 @@ def score_command(
     return 0
 
 
+def _caliby_sample(  # noqa: PLR0913
+    resolved: Any,  # noqa: ANN401
+    *,
+    structures: tuple[Path, ...],
+    inputs: tuple[str, ...],
+    listings: tuple[Path, ...],
+    manifests: tuple[Path, ...],
+    out: Path | None,
+    probs: Path | None,
+    read_workers: int,
+    skip_existing: bool,
+) -> int:
+    """`design sample` for Caliby (Potts sampling): the same files as the MPNN route, :mod:`foldjet.design.caliby.run`."""
+    from foldjet.design.caliby import generate as caliby_generate
+    from foldjet.design.caliby import run as caliby_run
+    from foldjet.design.inputs import Options
+
+    if probs:
+        message = "--probs: Caliby has no per-position probability table (it samples a Potts model); the energy of each sequence is in the FASTA header and summary.tsv"
+        raise click.UsageError(message)
+    ensemble = tuple(Path(p) for p in resolved.ensemble)
+    plan = caliby_run.Plan(
+        seed=resolved.seed or 0, per_backbone_seed=True, num=resolved.num, temperature=resolved.temperature,
+        sweeps=resolved.sweeps or caliby_generate.DEFAULT_SWEEPS, regularize=resolved.regularize or "lcp", chains=resolved.chains,
+        fixed=resolved.fix, redesign=resolved.redesign, fix_interface=resolved.fix_interface, omit=resolved.omit, bias=dict(resolved.bias),
+        graph=resolved.graph,
+    )
+    backend = "auto" if resolved.sources.get("backend") == "default" else resolved.backend
+    paths = _backbones(structures, inputs, listings, resolved.out, manifests)
+    try:
+        if paths is not None:
+            if ensemble:
+                message = "--ensemble holds the conformations of ONE structure; give that structure alone"
+                raise click.UsageError(message)  # noqa: TRY301
+            report = caliby_run.run_sample(
+                paths, checkpoint=resolved.checkpoint, out_dir=resolved.out, summary=resolved.summary, skip_existing=skip_existing,
+                read_workers=read_workers, device=resolved.device, precision=resolved.precision, backend=backend, plan=plan,
+                warm=None, record=resolved.record(),
+            )  # fmt: skip
+            click.echo(json.dumps(report, indent=2, default=str))
+            return 0
+        from foldjet.design.structure import read_structure
+
+        structure = read_structure(structures[0])
+        members = tuple(read_structure(p) for p in ensemble)
+        model = caliby_generate.load_model(resolved.checkpoint, backend=backend, device=resolved.device, precision=resolved.precision)
+        name = structures[0].stem
+        designs, heat, _ = caliby_run.design_one(model, structure, name, Options(), dataclasses.replace(plan, per_backbone_seed=False), members)
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    if out is not None:
+        out.write_text(caliby_generate.fasta(structure, designs, name=name, temperature=heat))
+    click.echo(
+        json.dumps(
+            {
+                "model": "caliby", "backend": model.backend, "residues": len(structure.sequence),
+                "designed_residues": int(designs[0].designed.sum()), "ensemble": len(members) + 1, "temperature": heat, "sweeps": plan.sweeps,
+                "designs": [{"sequence": d.sequence, "energy": d.energy, "sequence_recovery": d.recovery} for d in designs],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
 def _sample_settings(function):  # noqa: ANN001, ANN202
     """Add the MPNN settings as options of `design sample`.
 
@@ -539,6 +603,11 @@ def sample_command(
         resolved.summary,
         resolved.items,
     )
+    if resolved.model == "caliby":
+        return _caliby_sample(
+            resolved, structures=structures, inputs=inputs, listings=listings, manifests=manifests, out=out, probs=probs,
+            read_workers=read_workers, skip_existing=skip_existing,
+        )
     paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if out or probs:
@@ -573,6 +642,7 @@ def sample_command(
                 redesign=resolved.redesign,
                 ligand=resolved.ligand,
                 fix_interface=resolved.fix_interface,
+                interface=resolved.interface,
                 record=resolved.record(),
             )
         except (ImportError, OSError, ValueError, RuntimeError) as error:
@@ -1063,10 +1133,24 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 #: generators whose designs reach the sequence stage in this process (``--mpnn``); the
 #: others write files for ``design sample``.
-_MPNN_CONNECTED = ("apnovo",)
+_MPNN_CONNECTED = ("apnovo", "bindcraft", "bindcraft2", "genie3")
 #: generators run through the program driver whose sampled coordinates FoldJet holds
 #: (``GenerationSpec.handoff``).
 _HANDOFF_MODELS = ("pxdesign", "rfd4")
+#: native generators with no sequence stage to hand designs to, and why (none now: Genie 3 and the native RFD4 hand their C-alpha traces to the
+#: C-alpha-only MPNN checkpoint)
+_NO_MPNN: dict[str, str] = {}
+
+
+def _calpha_stage(model: str, settings: dict) -> bool:
+    """Whether the sequence stage reads a C-alpha trace: the native generators (Genie 3, RFD4's native path) hold nothing else.
+
+    Genie 3 has no other route; RFD4 has its upstream program (full atoms) and takes the native path only when the settings name a C-alpha-only
+    checkpoint (``--mpnn-variant ca_v_48_020``).
+    """
+    if model == "genie3":
+        return True
+    return Path(str(settings.get("checkpoint", ""))).name.startswith("ca_")
 
 
 def _output_of(arguments: tuple[str, ...]) -> Path | None:
@@ -1084,11 +1168,9 @@ def _sequence_stage(settings: dict | None) -> object | None:
     """
     if settings is None:
         return None
-    from foldjet.design.fused import SequenceStage
+    from foldjet.design.fused import stage_class
 
-    return SequenceStage(
-        **{key: value for key, value in settings.items() if key != "fix_motif"}
-    )
+    return stage_class(settings).from_keywords(settings)
 
 
 def _mpnn_stage(
@@ -1127,7 +1209,7 @@ def _mpnn_stage(
             row = None
         if row is None or row.handoff is None:
             why = (
-                row.no_handoff if row is not None else ""
+                row.no_handoff if row is not None else _NO_MPNN.get(model, "")
             ) or f"{model} writes structure files that `foldjet design sample` reads"
             wired = f"{', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}"
             message = f"--mpnn is wired for {wired}; {why}"
@@ -1152,6 +1234,13 @@ def _mpnn_stage(
     keywords = resolved.stage_keywords(seed)
     click.echo(f"mpnn settings: {json.dumps(keywords['record'])}", err=True)
     return keywords
+
+
+def _mpnn_given() -> bool:
+    """Whether any --mpnn-* setting was typed (so ``_mpnn_stage`` can refuse it without --mpnn)."""
+    from foldjet.design.mpnn import settings as mpnn_settings
+
+    return bool(mpnn_settings.given(fused=True))
 
 
 def _mpnn_settings(function):  # noqa: ANN001, ANN202
@@ -1335,7 +1424,7 @@ def generate_command(
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
     # Native generation path (--spec/--weights/--out, no passthrough arguments)
-    native = model in generation.NATIVE_MODELS and not arguments and stage is None
+    native = model in generation.NATIVE_MODELS and not arguments and (stage is None or _calpha_stage(model, stage))
     if model in generation.NOT_NATIVE and not arguments and (spec_file is not None or weights is not None):
         msg = (
             f"{model} has no native generation path: {generation.NOT_NATIVE[model]}. "
@@ -1352,7 +1441,10 @@ def generate_command(
                 num_designs=num,
                 seed=seed,
             )
-            paths = generation.run_native_generation(task, device="cuda")
+            native_stage = _sequence_stage(stage)
+            paths = generation.run_native_generation(task, device="cuda", stage=native_stage)
+            if native_stage is not None:
+                click.echo(f"sequences: {json.dumps(native_stage.report())}", err=True)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         click.echo(f"native {model}: wrote {len(paths)} CIF(s) to {out}", err=True)
@@ -1857,6 +1949,28 @@ def binder_command(
 )
 @click.option("--json", "as_json", is_flag=True, help="Print the procedure as JSON.")
 @click.option(
+    "--mpnn",
+    "mpnn",
+    is_flag=True,
+    help="Run ProteinMPNN on each ACCEPTED design in THIS process, on the loop's card, from the coordinates the loop holds (the same hand-off `design generate MODEL --mpnn` uses); "
+    "writes what `design sample` writes into OUT/sequences. Settings: --mpnn-* (the table of `design sample`) or --mpnn-config FILE; the model's own pipeline gives the defaults "
+    "(bindcraft: soluble v_48_020, T 0.1, 20 sequences, interface fixed; bindcraft2: negative v_48_020, T 0.1, 10 sequences). Wired for bindcraft and bindcraft2.",
+)
+@_mpnn_settings
+@click.option(
+    "--mpnn-config",
+    "mpnn_config",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="A settings file (.yaml / .toml / .json) with the --mpnn-* settings under the names without the prefix; the command line wins.",
+)
+@click.option(
+    "--mpnn-rejected",
+    "mpnn_rejected",
+    is_flag=True,
+    hidden=True,
+    help="With --mpnn: also hand over the trajectories the filters rejected (upstream does not); for smoke tests of a model whose filters pass nothing at a small budget.",
+)
+@click.option(
     "--deterministic/--no-deterministic",
     default=None,
     show_default=True,
@@ -1886,10 +2000,14 @@ def hallucinate_command(
     graph: bool,
     recycles: int,
     dry_run: bool,
+    mpnn: bool,
+    mpnn_config: Path | None,
+    mpnn_rejected: bool = False,
+    **_mpnn: object,
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
-    MODEL is bindcraft (the default), bindcraft2, boltzdesign1 or ef2inv. They are one
+    MODEL is bindcraft (the default), bindcraft2, boltzdesign1, ef2inv or mosaic. They are one
     procedure over rows of data (``foldjet.design.hallucination.spec``), and this
     prints the procedure the chosen row describes: every stage with the options that
     ramp over it, the loss terms and their weights, and the sequence parameterisation.
@@ -1910,7 +2028,14 @@ def hallucinate_command(
     :func:`foldjet.design.hallucination.ef2inv.predictor`, :func:`foldjet.design.hallucination.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
-    from foldjet.design.hallucination import runner
+    from foldjet.design.hallucination import handoff, runner
+
+    stage = None
+    if mpnn or mpnn_config is not None or _mpnn_given():
+        if mpnn and model not in handoff.CONNECTED:
+            message = f"--mpnn is wired for {', '.join(handoff.CONNECTED)}; {handoff.NOT_CONNECTED.get(model, 'this model holds no atom37 coordinates')}"
+            raise click.UsageError(message)
+        stage = _mpnn_stage(model, mpnn, mpnn_config, out, seed)
 
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
@@ -1919,7 +2044,7 @@ def hallucinate_command(
         weights=weights, esmc=esmc, ccd=ccd, out=out, settings=settings, hotspots=hotspots,
         lanes=lanes, length_bucket=length_bucket, mpnn_weights=mpnn_weights,
         validation_weights=validation_weights, num_designs=num_designs, graph=graph,
-        recycles=recycles, deterministic=deterministic,
+        recycles=recycles, deterministic=deterministic, mpnn=stage, mpnn_rejected=mpnn_rejected,
     )
     if target is not None and not dry_run:
         return runner.run(options)

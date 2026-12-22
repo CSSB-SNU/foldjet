@@ -69,6 +69,10 @@ class DistogramBins:
     ``linspace(first, last, bins - 1)``, put ``below`` in front and ``above`` behind,
     and the bin values are the midpoints of that ladder.
 
+    ``kind="linspace"`` is Mosaic's reading of Boltz-2: ``linspace(first, last, bins)``,
+    the bin index read straight as a distance (``DISTOGRAM_BINS = np.linspace(2, 22,
+    64)``), which is neither of the two above.
+
     A contact cutoff is then compared against :meth:`values`, and nothing downstream
     has to know which release it came from.
     """
@@ -131,7 +135,14 @@ class DistogramBins:
                 ]
             )
             return (ladder[:-1] + ladder[1:]) / 2
-        msg = f"unknown distogram bin kind {self.kind!r}; expected edges or midpoints"
+        if self.kind == "linspace":
+            return torch.linspace(
+                self.first, self.last, self.bins, device=device, dtype=dtype
+            )
+        msg = (
+            f"unknown distogram bin kind {self.kind!r}; "
+            "expected edges, midpoints or linspace"
+        )
         raise ValueError(msg)
 
 
@@ -145,6 +156,9 @@ ALPHAFOLD_TEMPLATE_BINS = DistogramBins(bins=39, first=4.5, last=52.0, kind="edg
 BOLTZ1_BINS = DistogramBins(
     bins=64, first=2.0, last=22.0, kind="midpoints", below=1.0, above=27.0
 )
+
+#: Boltz-2's 64 bins as Mosaic reads them (``mosaic.models.boltz2.DISTOGRAM_BINS``).
+MOSAIC_BOLTZ2_BINS = DistogramBins(bins=64, first=2.0, last=22.0, kind="linspace")
 
 #: ESMFold2's 128 bins, 2 to 52 A, as the ESM cookbook's ``get_mid_points`` builds them.
 ESMFOLD2_BINS = DistogramBins(

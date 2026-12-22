@@ -59,6 +59,9 @@ from foldjet.design.af2.pair_ops import (
     replace_pair_stacks,
 )
 
+#: Whether the engine's H100 shallow-MSA routes (row attention, outer product) are live.
+_ON_H100 = torch.cuda.is_available() and torch.cuda.get_device_capability() == (9, 0)
+
 #: A trunk short enough to build and run on a CPU, at the released widths.
 EVOFORMER_BLOCKS, EXTRA_MSA_BLOCKS, TEMPLATE_BLOCKS = 2, 1, 1
 
@@ -445,7 +448,9 @@ def test_msa_depths_count_the_template_row(feats):
 def test_the_msa_backend_follows_the_depth_not_the_card():
     # at a design run's depth the call is launch-bound, and the engine's column
     # attention refuses an MSA below 128 rows outright
-    assert msa_backend_for(2) == "pytorch"
+    # ... except the ROW attention of a shallow MSA on an H100, which takes the engine's
+    # fused pair-bias pass (msa_ops.SHALLOW_ROW_MAX); the column attention stays upstream
+    assert msa_backend_for(2) == ("cuda" if _ON_H100 else "pytorch")
     assert msa_backend_for(2, column=True) == "pytorch"
     assert msa_backend_for(64) == "pytorch"
     assert msa_backend_for(MSA_KERNEL_MIN_ROWS) == "cuda"
@@ -740,8 +745,14 @@ def test_an_msa_attention_no_kernel_serves_is_left_upstream(small_model):
     # buys nothing and costs time (DESIGN.md): connect leaves it where it is, unless the
     # caller asked for the reference explicitly, which is the verification mode
     _, _, name, block = next(iter_msa_ops(small_model))
-    assert _msa_op_backend(block, name, "cuda") == "pytorch"
+    # (the one exception: the row attention of a shallow MSA on an H100, which has the
+    # engine's fused pair-bias route)
+    assert name == "msa_att_row"
+    assert _msa_op_backend(block, name, "cuda") == ("cuda" if _ON_H100 else "pytorch")
     assert _msa_op_backend(block, name, "pytorch") == "pytorch"
+    for _, _, n, b in iter_msa_ops(small_model):
+        if n == "msa_att_col":
+            assert _msa_op_backend(b, n, "cuda") == "pytorch"
     blocks = {id(b): b for _, _, _, b in iter_msa_ops(small_model)}.values()
     for b in blocks:  # a folding-depth MSA, where the row attention's kernel is reached
         b._foldjet_msa_rows = MSA_KERNEL_MIN_ROWS
@@ -756,8 +767,12 @@ def test_an_msa_attention_no_kernel_serves_is_left_upstream(small_model):
 
     report = {}
     with connect(small_model, backend="cuda", parts=["msa"], report=report) as moves:
-        assert moves == {"msa": 0}
-        assert set(report.values()) == {"upstream"}
+        if _ON_H100:  # only the row attentions are moved, onto the shallow route
+            assert moves == {"msa": EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS}
+            assert set(report.values()) == {"upstream", "cuda"}
+        else:
+            assert moves == {"msa": 0}
+            assert set(report.values()) == {"upstream"}
     with connect(small_model, backend="pytorch", parts=["msa"], report=report) as moves:
         assert moves["msa"] == 2 * (EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS)
         assert set(report.values()) == {"pytorch"}
@@ -781,8 +796,12 @@ def test_the_outer_product_runs_on_the_engine_and_ties_upstreams_parameters(live
     # the backend is not the card's: AlphaFold 2's biased projections are a shape the
     # engine's H100 route refuses, and the speed comes from fp32 masters under a bf16
     # activation instead
-    assert opm_backend_for(256, "cuda") == "pytorch"
-    assert opm_backend_for(64, "cuda") == "pytorch"
+    # ... except for a SHALLOW MSA (1-4 rows, a design run's) on an H100, which takes the
+    # engine's small-S route (both widths); a deep MSA stays on the reference
+    expected = "cuda" if _ON_H100 else "pytorch"
+    assert opm_backend_for(256, "cuda") == expected
+    assert opm_backend_for(64, "cuda") == expected
+    assert opm_backend_for(256, "cuda", rows=64) == "pytorch"
 
     _, _, block = next(iter_opms(live_model))
     up = getattr(block, OPM_OP)

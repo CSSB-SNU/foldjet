@@ -7,9 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet.utils import seed as seedlib
 from pydantic import BaseModel
 from scipy.spatial.transform import Rotation
+
+import foldjet.utils.seed as seedlib
 
 if TYPE_CHECKING:
     from jaxtyping import Float

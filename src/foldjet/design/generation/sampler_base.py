@@ -145,11 +145,13 @@ def plan_designs(
     return plan
 
 
-def group_by_bucket(plan: Sequence[tuple[int, int, int]]) -> dict[tuple[int, int], list[int]]:
-    """``{(bucket_len, binder_len): [design_idx, ...]}`` in plan order, for a backend that samples a group as one batch."""
+def group_by_bucket(plan: Sequence[tuple[int, int, int]], *, across_lengths: bool = False) -> dict[tuple[int, int], list[int]]:
+    """``{(bucket_len, binder_len): [design_idx, ...]}`` in plan order, for a backend that samples a group as one batch.
+
+    ``across_lengths``: a backend that pads its designs to the bucket and masks them (Genie 3) batches every design of a bucket together; the key is ``(bucket_len, 0)``."""
     groups: dict[tuple[int, int], list[int]] = {}
     for bucket_len, design_idx, binder_len in plan:
-        groups.setdefault((bucket_len, binder_len), []).append(design_idx)
+        groups.setdefault((bucket_len, 0 if across_lengths else binder_len), []).append(design_idx)
     return groups
 
 

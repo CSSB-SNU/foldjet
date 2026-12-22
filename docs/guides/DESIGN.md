@@ -12,7 +12,7 @@ Connected today (the CLI is `foldjet design generate | sequence score|sample | h
 
 Numbers: [../design_benchmark_results.md](../design_benchmark_results.md) (one unified table, steady and whole GPU utilisation).
 Licences and weights terms: [LICENSES.md](LICENSES.md), [../../licenses/THIRD_PARTY_NOTICES.md](../../licenses/THIRD_PARTY_NOTICES.md); the seed
-contract: [DESIGN_SEED.md](DESIGN_SEED.md); the `FOLDJET_*` switches: [ENV_FLAGS.md](ENV_FLAGS.md). Not connected: Caliby, and BindCraft through JAX
+contract: [DESIGN_SEED.md](DESIGN_SEED.md); the `FOLDJET_*` switches: [ENV_FLAGS.md](ENV_FLAGS.md). Caliby is connected natively (see "Sequence design by Potts sampling"). Not connected: BindCraft through JAX
 (BindCraft itself is reimplemented natively, see "Design binders by hallucination (BindCraft, reimplemented)"); the reasons are under "Looked at and
 not connected".
 
@@ -24,7 +24,7 @@ implementation; a model is a row of that spec plus a file for whatever is genuin
 
 | capability | package | spec rows | one implementation |
 |---|---|---|---|
-| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv` | `loop.py` + `losses.py` |
+| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv`, `mosaic` | `loop.py` + `losses.py` |
 | design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` (AlphaProtein Novo and ESM3 have packages of their own: `design/apnovo`, `design/esm3`) | `driver.py` |
 | sequence design | `foldjet.design.sequence` | — (the checkpoint is the model) | `core.py` |
 
@@ -1287,6 +1287,28 @@ config turns it off), and the engine then recomputes every trunk block:
 Losses are the same with and without it; forward + backward of 8 elements took 144 ms instead of 125 ms (eager).
 
 Not checked yet: more than one GPU, other cards, long runs, and the quality of a trained model.
+
+## Generate (Genie 3)
+
+```bash
+foldjet design generate genie3 --spec in.yaml --weights /path/to/genie3/v1 --out runs/g3 --num 16
+```
+
+Unconditional C-alpha backbones with Genie 3 (`v1`) or Genie 2 (`legacy`, picked from the checkpoint). `in.yaml` is `length: 50-100` (a range, or one number);
+`--weights` is a directory holding `step=N.ckpt` (the release's `pretrained/` layout) or the file. Written natively: no upstream package is imported.
+The release (Apache-2.0; weights `yeqinglin/genie3`, Apache-2.0) is yours to download; FoldJet prints the terms on every run and ships nothing.
+The checkpoint is read by a restricted unpickler (tensors only; the Lightning checkpoint also pickles a data module, which is never imported).
+
+The DDIM sampler is the release's (1000 cosine steps, 100 sampled, eta 1, direction scale 0.8 up to 300 residues, 0 above), one CUDA graph per step,
+designs of different lengths in one bucket (64) sharing a batch (masked). The structure net's IPA is the engine's fused H100 `InvariantPointAttention`
+(multimer variant, `scalar_bias=True`); the latent triangle multiplications and transitions are the engine's `TriangleMultiplicationAF2` / `TransitionAF2`
+(fp32 reference backend: the H100 kernels are bf16 only); the pair geometry is PyTorch.
+
+- Not wired: motif scaffolding and binder conditioning (the release's conditioning features); (`--mpnn` is wired since the fourth round: Calpha-only ProteinMPNN, see there).
+- The release builds the pair-quaternion feature with `torch.linalg.eigh` of N^2 4x4 matrices, whose eigenvector sign is arbitrary (CPU and GPU agree on
+  about half of the pairs, and fp32 and fp64 runs of the release differ by ~1 A rms for that reason). `load_model(..., quaternion_sign="eigh")` (library only) reproduces the release
+  (not graph-capturable, ~10 % slower); the default `"canonical"` picks w >= 0 in closed form and gives the same quality statistics with a different sample per noise.
+
 
 ## Design binders (PXDesign)
 
@@ -3292,21 +3314,88 @@ whole util 3-7 % for `--num 64` / `256`, 21-23 % for `--num 1024` (wall 4.6-5.0 
 The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
 `biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
 
+## Sequence design by Potts sampling (Caliby, `foldjet.design.caliby`)
+
+Caliby (Shuai et al., ProteinDesignLab; code Apache-2.0) is not an autoregressive decoder. `CalibyMPNN` (3.9 M parameters: 3 encoder and 3 decoder
+layers, 128 channels, 48 neighbours) reads a backbone once and writes a **Potts model** over 22 states (20 amino acids, UNK, gap): a field `h_i(a)`
+and couplings `J_ij(a, b)` on the neighbour graph. Sequences are then drawn from `exp(-U/T)`, `U(S) = sum_i h_i(S_i) + 1/2 sum_ij J_ij(S_i, S_j)`,
+by 500 sweeps of discrete Langevin (DLMC, sigmoid balancing, dt = 0.1) with a temperature annealed linearly from 1 to `--temperature` (default 0.01)
+over the first 80 % of the sweeps and Chroma's low-complexity penalty (`--regularize lcp`, window 30, entropy_min 2.32, coverage 0.9) on the proposals.
+It is a model of the MPNN family (its encoder is the engine's MPNN encoder), so it is measured on the RTX 5090 and the A5000 only, and the H100 is
+not used for it. Weights: `ProteinDesignLab/caliby-weights` on Hugging Face (a Lightning `.ckpt`; read by a restricted unpickler that executes
+nothing); they are not shipped and their licence is for the user to check (`--checkpoint`, the file is named `<variant>.ckpt`).
+
+```
+foldjet design sample STRUCTURE... --model caliby --checkpoint caliby.ckpt [--num N] [--sweeps 500] [--temperature 0.01] [--regularize lcp|none]
+                                   [--ensemble CONFORMER.pdb ...] [--chains A,B] [--fix ...] [--redesign ...] [--omit X] [--bias ...] [--out F.fa | --out-dir D]
+foldjet design generate ... --mpnn --mpnn-model caliby --mpnn-checkpoint caliby.ckpt
+```
+
+**What is shared and what is new.** Shared: the engine's `MPNNEncoder` layers (`EncoderLayer`, leaf for leaf), `NodeMessageUpdate`,
+`EdgeMessageUpdate` and `ResidualTransition` (the decoder layer is the same three modules with Caliby's wider edge input), the settings table
+(`design/mpnn/settings.py`: `--model caliby` plus the rows `sweeps`, `regularize`, `ensemble`), the structure reader and 64-residue bucketing, the
+read-ahead, the writer pool and summary table of `design sample`, `fused.SequenceStage` (its pull and push forms, back-pressure and report; a new
+`_sample` hook and `fused.stage_class` select `CalibyStage`), `foldjet.utils.seed` and `foldjet.models.execution.capture_graph`. New: the edge
+features (the 23x23 atom-slot RBF block of the released `Linear(8481, 128)` *folds* to 272 columns for backbone-only input), the Potts head
+(`J = L R^T` from two `Linear(384, 1024)`, scale `exp(log_scale)`, zero-sum gauge, slice to 22 states, symmetrised over the neighbour graph), the
+DLMC sampler (`Q` sequences batched over one model, one Gumbel stream per sample from `sample_generator(seed, index)`, so sample `i` is a function of
+(seed, i) only), the **closed-form low-complexity gradient** (entropy updated incrementally per candidate substitution instead of autograd through
+a differentiable surrogate: ~22x fewer entropy terms), and ensemble conditioning (`--ensemble`: the Potts models of aligned conformers are averaged;
+implemented as the concatenation of the members' coupling lists with weight 1/M, which is the dense mean).
+
+**Checked** (released weights, 7xhz protein chain, 231 residues; upstream arm in its own environment on CPU; `tools/design_measure/caliby_check.py`,
+job 100438; relative to the upstream value, rms / max):
+
+| quantity | FoldJet fp64 | FoldJet fp32 |
+|---|---|---|
+| graph (neighbour indices) | identical | identical |
+| field `h` | 1.2e-06 / 2.2e-06 | 1.6e-06 / 3.3e-06 |
+| couplings `J` | 1.6e-06 / 1.3e-06 | 2.0e-06 / 1.5e-06 |
+| energy function `U` on upstream's own Potts model, 16 sequences | max abs diff 3.6e-05 (U about -608) | |
+| low-complexity gradient vs upstream autograd, 8 sequences | 4.0e-06 / 3.4e-06 | |
+
+The sampler cannot be compared sequence for sequence (the random streams differ), so the energy distribution is: FoldJet 16 sequences x 500 sweeps
+U mean -605.8 (std 1.6), upstream 8 sequences -607.3 (std 0.96), sequence recovery 0.37. FoldJet's mean is 1.5 above upstream's with 16 vs 8 samples;
+whether that is more than sampling noise was **not** established (a longer comparison, or `--regularize none` on both arms, would settle it). Tests:
+`tests/design/test_caliby.py` (CPU, random weights: penalty gradient vs an autograd restatement of Chroma's, the folded embedding, the checkpoint
+reader including a malicious pickle, Potts symmetry/zero-sum/padding, fixed positions, determinism by (seed, index), ensembles, the fused stage).
+
+**Speed** (random weights, 231 residues, 500 sweeps, whole `generate` call = network + sampling; `tools/design_measure/caliby_bench.py`, alternating
+in one process, 7 repeats with the cold and the second dropped, median):
+
+| card | Q | CUDA graph | eager | graph / eager |
+|---|---|---|---|---|
+| RTX 5090 | 1 | 0.160 s | 0.196 s | 1.23x |
+| RTX 5090 | 2 | 0.177 s | 0.200 s | 1.13x |
+| RTX 5090 | 8 | 0.225 s | 0.208 s | 0.93x |
+| RTX 5090 | 32 | 0.392 s | 0.354 s | 0.90x |
+| RTX 5090 | 128 | 2.268 s | 2.082 s | 0.92x |
+| A5000 | 1 | 0.255 s | 0.627 s | 2.46x |
+| A5000 | 8 | 0.432 s | 0.634 s | 1.47x |
+| A5000 | 32 | 1.115 s | 0.981 s | 0.88x |
+| A5000 | 128 | 3.997 s | 3.586 s | 0.90x |
+
+(upstream, one H100, 8 sequences: 6.80 s; not the same card, and there is no 5090 / A5000 baseline because upstream's environment is not on those
+machines). The graph path draws the same sequences as the eager one (checked at every Q). A graph is kept only where it wins by >= 1.05x, so
+`generate` replays graphs for up to 2 sequences per call (sm_86: 8) and runs eager above: the capture per call costs more than the launches saved once
+the card is busy. Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
+A5000 Q = 1 ... 128: steady 98.04 % (worst 1 s bin 46 %: the small Q are host bound), whole 45.6 % (a 12 s first capture is inside the command).
+**bf16 encoder** (the engine's Triton MPNN kernels, `--precision bf16`): the Potts model is 3.5e-03 (field) and 6.6e-03 (couplings) from float64
+on both cards against 3e-07 / 8e-07 for fp32, and the total time does not move (the encoder is a few percent of a run), so fp32 on the engine's
+reference ops is the default (the energies are divided by T = 0.01, which amplifies the error).
+
+**Not in the port:** ligand and nucleic-acid tokens in the graph, side-chain conditioning (`fixed_pos_scn`) and the packer, the distilled students,
+the chromatic Gibbs proposal, symmetry and `pos_restrict_aatype` constraints, `--probs` and `--argmax` (a Potts model has no per-position
+conditional to read out). There is no Triton or CUDA kernel for the Potts head or the sampler: they are cuBLAS GEMMs and torch element-wise ops, which
+at Q >= 8 already keep the card at 99 % steady; a fused sweep kernel is the next step if it has to go faster. `design generate` for apnovo builds its
+stage directly (`SequenceStage(...)`), so `--mpnn-model caliby` is wired through `fused.stage_class` for the generators that use `from_settings`,
+not for apnovo. Weights terms (`foldjet.design.terms`) have no Caliby entry yet.
+
 ## Looked at and not connected
 
-Two models were taken as far as a measurement and then left upstream's (BindCraft only as the JAX bridge). The reasons are recorded because they are
+One model was taken as far as a measurement and then left upstream's (BindCraft only as the JAX bridge; Caliby was here until it was connected natively, see above). The reasons are recorded because they are
 properties of the models, not of a day's work, and the measurements are what would have to change for the answer to change.
-None of them has a `foldjet.design` module.
-
-**Caliby.** The whole release is 3.9 M parameters and all of it is `CalibyMPNN`: a small network in front of a very heavy
-discrete sampler. On an H100, over a 231-residue complex with upstream's defaults, 92.8 % of a 6.80 s run is the Potts DLMC
-sweep (the chroma low-complexity penalty 37.7 %, the Potts energy 12.4 %, the sweep body and its per-sweep host sync the
-rest). The model runs once an input; the sampler runs five hundred times a sequence, so no setting makes the network hot --
-at one sequence instead of eight the sweep is still 69.2 %. The three encoder layers are the only module the engine can
-take, they map onto `mpnn.layers.EncoderLayer` leaf for leaf and agree with upstream's fp32 to 3.2e-07, and they are
-**0.015 % of the run**: 231 tokens over 48 neighbours is launch-bound for the engine's kernels, which come out 0.81x
-(`triton` 0.35x). The engine's MPNN family has no sm_90 build either, so on an H100 the only backend is the one this guide
-calls a bug. Connecting Caliby means giving the engine a Potts sweep kernel family, which is engine work, not a connector.
+It has no `foldjet.design` module of its own.
 
 **BindCraft (through JAX; superseded: the model is now reimplemented natively, see "Design binders by hallucination (BindCraft, reimplemented)").** 95.6 % of a 211.9 s hallucination trajectory (PD-L1, a 100-residue binder, 215 tokens) is AlphaFold2 under
 JAX, and 61.2 % of it is XLA compilation, which no kernel replaces. The engine's pair kernels are genuinely faster than
@@ -3518,6 +3607,59 @@ replay, from the device tensors the capture wrote. And the capture must be **war
 then capturing on the default one is the same trap under a different name -- the autograd nodes hold whichever stream
 warmed them.
 
+
+## Design binders by gradient descent on the simplex (Mosaic, over Boltz-2)
+
+`foldjet design hallucinate mosaic --target T.pdb --chain A --binder-length 60 --weights boltz2.miniworld.pt --out DIR`
+runs [escalante-bio/mosaic](https://github.com/escalante-bio/mosaic) (MIT) as the fifth row of the hallucination family
+(`design/hallucination/spec.py: MOSAIC`). Mosaic is a JAX framework: a zoo of predictors and property models (Boltz-2,
+AlphaFold2, ESMFold2, ProteinMPNN, ESM2, a stability model, ...) behind one `LossTerm` interface, a sum of weighted terms as the
+objective, and optimisers over a relaxed sequence. What FoldJet takes from it is the part that is the same procedure as
+BindCraft / BoltzDesign1 / ef2inv -- gradient descent on a per-position sequence through a differentiable predictor -- with
+its three differences as data, not as a second loop:
+
+| | Mosaic | where it is here |
+|---|---|---|
+| parameter | `x` on the simplex, `[L, 20]`, `softmax(0.5 * Gumbel)` | `spec.init = "softmax_gumbel"`; the loop projects it (`optimiser.project_simplex`) |
+| optimiser | `simplex_APGM`: loss read at `v = x + 0.9 (x - x_prev)`, gradient centred over the 20 columns and clipped to `sqrt(L)`, `x <- project(v - 0.1 g)`, best design = the `x` the lowest-loss `v` led to | `spec.optimiser = "simplex_apgm"`, `optimiser.apgm_input / apgm_next`; eager `Hallucination.gradient_step` and the CUDA-graph step run the same function (`graph.py`), `Hallucination.previous` is the extrapolation buffer |
+| terms | `BinderTargetContact` (4), `DistogramRadiusOfGyration(target_radius=15)` (1), `WithinBinderContact` (1), `HelixLoss` (0.3) | the shared `con` / `i_con` (`ContactSpec(25, 14 A, seqsep 9)` and `(3, 20 A)`), `rg="distogram_mean"` + `rg_target`, `helix_mode="log_elu"` in `losses.py`; a hotspot restricts the target columns (`epitope_idx`), `hotspot_rows=False` |
+| predictor | Boltz-2 on jfold (JAX), binder = first chain, `"X" * L` placeholder, `recycling_steps=1` | FoldJet's native Boltz-2 on the engine (`boltz2.miniworld.pt`), binder = last chain (the family's convention), `G` placeholder, one trunk pass |
+
+The Boltz-2 side is `targets._boltz_distogram_setup`, the same function BoltzDesign1 runs (`boltzdesign1_setup` is now a call to
+it): featuriser, loader, engine connection, backend line, `Hallucination`. Mosaic's differences are two arguments. The
+designed sequence reaches the family's residue inputs **by value** (`sequence_inputs=True`): the `summed` input embedder's
+residue type and MSA profile (`SummedInputEmbedder.foldjet_sequence`) and the MSA query row (`Evoformer.foldjet_msa_rows`)
+are replaced for the binder's tokens by the relaxed sequence, which is Mosaic's `set_binder_sequence`; both hooks are
+`None` outside a design step. And the complex is padded to a multiple of **128** tokens, because Boltz-2's single track takes
+whole tiles of 128 in `AttentionPairBias` and at a 64-multiple that call is turned away to Triton (`connector.SINGLE_TRACK_BUCKET`).
+
+**Not here**, because it is not the same procedure: the terms that read a *sampled structure* (`PLDDTLoss`, the PAE / ipTM /
+ipSAE family: they need Boltz-2's diffusion sampler and confidence head differentiated, which FoldJet's dense model does not
+expose under autograd), the second (monomer) Boltz-2 fold of the README's objective, and the non-structural models (ESM2,
+ProteinMPNN recovery, the stability model, the n-gram). `spec.weights` is therefore the README objective's distogram part only.
+
+### Checked (H100, node02; PD-L1 chain A of Mosaic's own `PDL1.pdb`, 115 residues + a 60-residue binder; upstream = the repository at its HEAD of 2026-12-22, jfold 0.1.0, JAX 0.12.2, fp32, `use_msa=False`, binder `G * 60` so both sides see the same placeholder)
+
+| | upstream (JAX) | here | |
+|---|---|---|---|
+| distogram logits, rel-rms of ours against upstream | | bf16 4.0e-2, fp32 3.5e-2 | binder-first vs binder-last order compared by permuting |
+| `i_con` / `rg` / `con` / `helix`, one fixed sequence | 4.357 / 2.431 / 4.910 / -0.613 | bf16 4.413 / 2.492 / 4.926 / -0.586 | |
+| gradient of each term wrt the sequence, cosine / rel-rms | | 0.980 / 0.21, 0.995 / 0.11, 0.996 / 0.09, 0.991 / 0.17 | bf16; fp32: 0.978, 0.995, 0.997, 0.994 |
+| the four terms against NumPy float64 transcriptions of Mosaic's code | | rel 1e-9 | `tests/design/test_mosaic.py` |
+| `project_simplex` / one APGM step against upstream's NumPy | | 1e-12 (float64) | same file |
+| 12-step loop trajectory against the literal Mosaic loop on a stub predictor | | 1e-10 | same file |
+| 150 APGM steps from upstream's own `x0`: loss at steps 0, 15, ..., 135 | 25.75, 14.96, 18.82, 12.00, 11.03, 10.17, 9.99, 15.73, 12.35, 12.03 (min 9.91) | 25.93, 14.44, 13.30, 11.34, 10.88, 10.90, 10.69, 10.71, 10.86, 10.95 (min 10.53) | eager and graph identical |
+| step, PD-L1 + 60 | 347.9 ms (fp32, p10-p90 347.5-348.8), 254.8 ms (`accelerate()`, bf16) at 175 tokens | **183.0 ms** (bf16 engine, CUDA graph) at 256 tokens | 1.90x / 1.39x |
+| the same step eagerly | | 744.9 ms (spread 29.3) -> graph 183.0 (spread 0.1) | 4.07x, same process alternating, 5 warm reps after cold + 2nd |
+| `foldjet design hallucinate mosaic`, 4 designs, 150 steps each | | window 109.5 s: **steady 99.95 %**, min 1 s bin 99.8 %, **whole 90.6 %** (121.4 s) | nvidia-smi 100 ms, `tools/design_measure/window.py` |
+
+What the check found that is worth keeping. (1) Mosaic's `"X"` placeholder cannot be copied: FoldJet's featuriser turns it into a
+token the trunk answers with one constant distogram -- every binder pair at E[d] = 9.619 A and logits spanning 535 -- so the
+contact terms sit at 1e-11 and no sequence changes anything. A real residue (`G`) gives logits of mean |6.5|. (2) The
+optimiser is noisy by nature: upstream's own 150 steps end at 12 to 15 on one seed and at 9.8 on another, from the same code.
+(3) BoltzDesign1's predictor (`_native_af3_distogram_fold` with `sequence_inputs=False`) writes the relaxed sequence into the
+first 20 *channels* of the `summed` embedder's output with a straight-through blend, which is the forward value of the placeholder
+and a gradient into hidden channels (read off the code, not run here): it was left as it was, and is the default of that function.
 ## The network: AlphaFold2-Multimer in PyTorch (`foldjet.design.af2`)
 
 The section above needs a network. This is it: AlphaFold2-Multimer as a PyTorch module over the released multimer v3
@@ -3961,6 +4103,53 @@ That the transition alone does not help either is the measurement the switch was
 to make: with the chain re-rounded to bf16 by the very next operation, one exact update
 out of five buys nothing. The mode is worth re-measuring when the two triangle modules
 land -- and not before. **It stays off by default.**
+
+*Re-measured on the real command (all three update-only modules now take `residual=False`; `residual="fp32"` runs
+`StreamAddCast` x54 for the fp32 add + the next cast).* `foldjet design hallucinate bindcraft2`, hPDL1 + binder 141
+(L = 256), five parameter sets, the same ten design seeds (`--num-designs 10 --seed 0`) in both arms, final loss and
+pLDDT of each design (BindCraft2 has no further success metric in this port: the summary carries `loss` and `plddt`):
+
+| | mean loss (sd) | mean pLDDT (sd) | design seconds |
+|---|---|---|---|
+| `residual="engine"` (default) | 4.11 (0.96) | 0.817 (0.07) | 34.7 |
+| `residual="fp32"` | 4.03 (1.80) | 0.752 (0.19) | 39.1 (+12.6 %) |
+
+The difference of the means (loss -0.08, pLDDT -0.065) is at most one standard error (Welch t 0.1 and 1.0), and
+the fp32 arm's spread is twice as large: ten seeds cannot tell the two apart, and the fp32 stream costs 12.6 % of the
+step. So the default stays `"engine"`; flipping it is a decision for the user, not for a measurement this size.
+
+#### Frozen model weights: no `dW`, in the model and in every engine op
+
+A design run descends the sequence only. `AF2Multimer.__init__` therefore ends with `self.requires_grad_(False)`: no
+parameter of the folded model is a leaf that needs a gradient, and `test_a_design_model_takes_no_weight_gradient` pins
+it (every `p.grad` stays `None`, the sequence gradient is still there). That is not cosmetic. An engine module decides
+whether to compute a weight gradient from `ctx.needs_input_grad`, and a weight that requires grad makes every connected
+op pay for it -- the weight-gradient GEMMs and reductions of the triangle attention, the MSA pair bias (`dgamma` / `dW`), the
+transitions and the outer product mean (`dW_out`). With the weights frozen those passes are never launched, and the engine's
+H100 triangle-attention and transition backwards additionally skip their parameter-gradient work when no parameter requires grad
+(`TriangleAttentionAF2` / `TransitionAF2` `backend_versions` 12 / 3), so a pair gradient is all that is left to compute.
+
+Measured on the captured step (BindCraft2, hPDL1 + binder, five parameter sets, H100, process-alternating, median of the
+warm replays): L = 256 263.6 ms with the weights frozen against 308.4 ms with `requires_grad_(True)` (1.17x); L = 384
+500.5 ms against 585-600 ms (1.17-1.20x). The sequence gradient is unchanged (the weight-gradient passes are separate
+launches, the pair/MSA gradient chain does not read them). Only a *training* run of the AF2 model (none exists here) would
+need the weights unfrozen; `AF2_WGRAD=1` in `tools/design_measure/af2_profile.py` restores the old behaviour for an A/B.
+
+#### Shallow-MSA attention cores: measured, and not kept
+
+With one or two MSA rows the attention *core* of the two MSA attentions is a small part of the step, which bounds what a
+fused kernel can give (H100, CUDA-graph replay of the captured step, both graphs captured in one process and replayed
+alternately, the first two reps dropped, spread in brackets; `tools/design_measure/af2_profile.py` with `AF2_INPROC=col`; the row micro-benchmark is in the history of `w-r4af2`, commit 45527b59):
+
+| candidate | L = 256 | L = 384 / 512 | verdict |
+|---|---|---|---|
+| row attention: fused flash-style SIMT core with the bias gradient summed once (engine branch `e-r4af2-rowattempt`) | OFF/ON 0.992 (264.8 vs 267.0 ms) | 0.971 at L = 512 (838 vs 863 ms) | slower: per call fwd+bwd 142 vs 95 us (L 256), 540 vs 213 us (L 512) -- the module's own fp32 einsum/softmax statements already run on tensor cores, and the whole core is 2.7 % (L 256) / 1.9 % (L 512) of the step, so even a free core would give at most 1.027x / 1.019x |
+| column attention: fused warp-per-(column, head) core (engine branch `e-kaf3-column`, commit 389ed2d8f) | 1.033 (256.2 vs 264.6 ms) | 1.019 at L = 384 (492.1 vs 501.2 ms) | below the 1.05x bar; its trajectories differ from the base's, so the 20-seed distribution test was not needed |
+
+The remaining elementwise glue of the AF2 step is spread over hundreds of sites: the attributed audit at L = 256 puts the
+largest single site (`tensor_utils.add` in the OPM block) at 1.3 %, the pair-stream casts in the connector at about 2.8 %
+together, and the elementwise-class kernels inside `_attend` (the q/k/v fp32 casts, the scale, the gate) at 3.7 % of the
+step, which as a whole could give at most 1.038x.
 
 #### The step captures, and the kernels reach it
 
@@ -4715,3 +4904,13 @@ no `h100_sm90.json` table was touched).
   once the previous batch is enqueued. Same bytes in all modes (48 designs; 16 designs of L 264-280). Peak allocated is **not** set by the noise (5.74 GiB both ways at B 8, L 320; 4.2 GiB at the default
   manifest); reserved memory falls 8.53 -> 7.21 GiB. A ballast leaving 6.5 GiB switched the run to `single` for 3 of 6 batches. The apnovo step kernels do not build on an A5000 (sm86, `nvcc` on that node refuses torch's headers), so no A5000 / 5090 peak was measured.
 * **PXDesign at N 128, 200 steps, bf16** (chunk 4): generation window steady 99.99 % (fused) / 99.92 % (plain), whole 66 / 73 %, wall 29.3 / 26.8 s warm; the stage costs 2.5 s after the dumper. Nothing to change in PXDesign's loop.
+
+**Fourth round (2026-12-22): every generator that has an MPNN stage upstream, on one hand-off.** (H100, MPNN stage Triton.)
+* **Hallucination runner** (`generate bindcraft|bindcraft2 --mpnn`): `hallucination/handoff.py` offers each accepted trajectory (no `failures`) to the shared `SequenceStage`
+  as a `Structure` built from the same `atom_table` that writes the PDB (3 decimals), designed chain `B`, target `A`; `design.sequence` is a phase of `run_designs`. The stage thread starts at the first offer so its capture never overlaps the loop's.
+  Upstream rows in `fused.UPSTREAM_DEFAULTS`: BindCraft v1 = SolubleMPNN `v_48_020`, T 0.1, 20 samples, omit `XC`, binder interface fixed at 4 Å heavy-atom; BindCraft2 = Haiku `negative` weights (`.npz`, read by `mpnn/haiku.py`), T 0.1, 10 samples, omit `X`, 4 Å.
+* **Atom interface rule** (`--mpnn-interface atoms`): any heavy atom within the cutoff of another chain's heavy atom or ligand (BindCraft `hotspot_residues`); the default stays `cbeta`.
+* **Cα-only ProteinMPNN** (engine `CABackboneFeatures`, `ProteinMPNNConfig.ca_only`, detected from `W_v.weight`): Genie 3 (`ca_v_48_020`, T 0.1, 8 samples, omit `X`) and the native RFD4 path with a `ca_*` checkpoint are connected. A Cα trace (no N/C/O) is a `Structure` with `is_trace`; a full-backbone model refuses it with a message naming the Cα checkpoint.
+* **Not connected, with the reason**: BoltzDesign1 (FoldJet optimises on the distogram only, no coordinates exist; upstream folds each design with Boltz first, which is a separate stage, not an MPNN hand-off); ef2inv (no MPNN upstream, the sequence is the argmax of the soft logits); ESM3 (no MPNN upstream); ESM-IF1 and Caliby are sequence designers themselves;
+  BoltzGen (its in-process SolubleMPNN uses its own Gumbel seeding, symmetry ties, per-position constraints and design mask, and its coordinates exist only in forked writer processes; swapping in the shared stage would change sequences and touch the frozen inference path).
+* **Plug-in rows for ports**: `mosaic` (SolubleMPNN, T 0.1, 1 sample, omit `XC`) and `colabdesign` (`v_48_020`, T 0.1, 8 samples, omit `X`) exist in `UPSTREAM_DEFAULTS`; a port calls `fused.structure_from_*` and `run_designs(..., sequence=handoff.sequence_handoff(stage, out))`.

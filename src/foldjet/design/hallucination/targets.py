@@ -17,6 +17,7 @@ Three rows, and what each needs on the machine:
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import time
@@ -34,7 +35,7 @@ from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.mpnn_backend import mpnn_backend
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
     from foldjet.design.hallucination.loop import Trajectory
     from foldjet.design.hallucination.spec import Stage
@@ -74,6 +75,7 @@ __all__ = [
     "boltzdesign1_setup",
     "checkpoint_blocks",
     "ef2inv_setup",
+    "mosaic_setup",
     "read_chain",
 ]
 
@@ -296,7 +298,11 @@ def bindcraft_setup(
         report.say_backends(
             label,
             af2_connect_modules(taken),
-            detail="AlphaFold 2 pair stack on engine kernels; OuterProductMean and MSA attention by design on the reference / upstream",
+            detail=(
+                "AlphaFold 2 pair stack, outer product mean and MSA row attention "
+                "on engine kernels (the shallow-MSA routes); MSA column attention "
+                "upstream by design"
+            ),
         )
 
     if graph:
@@ -383,6 +389,7 @@ def _native_featurise_chains(
     seed: int = 0,
     atom_keys_subset: int = 128,
     spec: Any = None,
+    bucket: int | None = None,
 ) -> dict[str, torch.Tensor]:
     """Featurise protein chains natively via ``foldjet.data.featurise`` (no boltz/esm)."""
     from foldjet.data.featurise.pipeline import featurise  # noqa: PLC0415
@@ -399,7 +406,8 @@ def _native_featurise_chains(
     from foldjet.models.bucketing import design_token_bucket  # noqa: PLC0415
 
     total_toks = sum(len(s) for _, s in sequences)
-    example = featurise(query, ccd, buckets=(design_token_bucket(total_toks),))[0].example
+    padded = design_token_bucket(total_toks) if bucket is None else -(-total_toks // bucket) * bucket
+    example = featurise(query, ccd, buckets=(padded,))[0].example
     if spec is not None:
         # the family's own input conventions, as a prediction applies them (``models/io/dense_atoms.py``): the release's reference
         # conformers, no terminal OXT, the self-MSA once, the atom key window
@@ -446,13 +454,59 @@ def _native_af3_distogram_fold(
     target_len: int,
     binder_len: int,
     fresh_batches: bool = False,
+    sequence_inputs: bool = False,
 ) -> Callable[..., Any]:
-    """Differentiable distogram predictor over FoldJet's native ``AlphaFold3``."""
+    """Differentiable distogram predictor over FoldJet's native ``AlphaFold3``.
+
+    ``sequence_inputs`` hands the designed sequence to the places the family reads a residue
+    from -- the input embedder's residue type and MSA profile, and the MSA query row --
+    **by value**, as Mosaic's ``set_binder_sequence`` does (Boltz-2's ``summed`` embedder
+    has no target-feature slice to blend into, which is what the default branch writes).
+    """
     from foldjet.design.readout import Prediction  # noqa: PLC0415
     from foldjet.data.features import dense_batch as feat_batch  # noqa: PLC0415
 
     total_len = target_len + binder_len
     cached_batch: dict[int, Any] = {}
+
+    @contextlib.contextmanager
+    def sequence_hooks(soft_sequence: torch.Tensor) -> Iterator[None]:
+        """Replace the binder's residue inputs by ``soft_sequence``'s rows, in the family's own layout."""
+        import torch.nn.functional as F  # noqa: PLC0415
+
+        from foldjet.data.constants import residue_names  # noqa: PLC0415
+
+        classes = residue_names.POLYMER_TYPES_NUM_WITH_UNKNOWN_AND_GAP
+        first, last = target_len, total_len
+        binder = soft_sequence[first:last]
+
+        def put(rows: torch.Tensor, columns: int) -> torch.Tensor:
+            """``rows`` with the binder's first ``columns`` replaced (rest of the binder's columns zeroed)."""
+            new = F.pad(binder, (0, columns - binder.shape[-1])).to(rows.dtype)
+            return torch.cat([rows[:first], new, rows[last:]], dim=0)
+
+        def embedder(res_type: torch.Tensor, profile: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+            # profile = [31 classes | mean deletion]: the profile classes follow the residue type,
+            # the deletion column is the featuriser's
+            keep = profile[first:last, classes:]
+            mixed = torch.cat([F.pad(binder, (0, classes - binder.shape[-1])).to(profile.dtype), keep], dim=-1)
+            return put(res_type, classes), torch.cat([profile[:first], mixed, profile[last:]], dim=0)
+
+        def msa_rows(rows: torch.Tensor) -> torch.Tensor:
+            width = classes + 1  # the residue classes of ``create_msa_feat`` and the mask class
+            query = F.pad(binder, (0, width - binder.shape[-1])).to(rows.dtype)
+            head = torch.cat([rows[0, :first, :width], query, rows[0, last:, :width]], dim=0)
+            row0 = torch.cat([head, rows[0, :, width:]], dim=-1)
+            return torch.cat([row0[None], rows[1:]], dim=0)
+
+        net = model
+        net.input_embedder.foldjet_sequence = embedder
+        net.evoformer.foldjet_msa_rows = msa_rows
+        try:
+            yield
+        finally:
+            net.input_embedder.foldjet_sequence = None
+            net.evoformer.foldjet_msa_rows = None
 
     def fold(
         feats: dict[str, torch.Tensor],
@@ -473,18 +527,22 @@ def _native_af3_distogram_fold(
                 cached_batch[fid] = batch_data
         # Inject differentiable soft_sequence into token target_feat via straight-through
         model.num_recycles = num_recycles + 1
-        with torch.set_grad_enabled(True), torch.autocast("cuda", dtype=torch.bfloat16):
+        hooks = sequence_hooks(soft_sequence) if sequence_inputs else contextlib.nullcontext()
+        with torch.set_grad_enabled(True), torch.autocast("cuda", dtype=torch.bfloat16, enabled=model.activation_dtype == torch.bfloat16), hooks:
             target_feat, structure_feat = model.create_target_feat_embedding(batch_data)
-            # Blend differentiable sequence gradient onto the restype slice of target_feat
-            width = min(soft_sequence.shape[-1], target_feat.shape[-1])
-            seq_pad = target_feat.clone()
-            seq_pad[:total_len, :width] = (
-                soft_sequence[:total_len, :width].to(target_feat.dtype)
-                + (
-                    target_feat[:total_len, :width]
-                    - soft_sequence[:total_len, :width].detach().to(target_feat.dtype)
+            if sequence_inputs:
+                seq_pad = target_feat
+            else:
+                # Blend differentiable sequence gradient onto the restype slice of target_feat
+                width = min(soft_sequence.shape[-1], target_feat.shape[-1])
+                seq_pad = target_feat.clone()
+                seq_pad[:total_len, :width] = (
+                    soft_sequence[:total_len, :width].to(target_feat.dtype)
+                    + (
+                        target_feat[:total_len, :width]
+                        - soft_sequence[:total_len, :width].detach().to(target_feat.dtype)
+                    )
                 )
-            )
             embeddings = {
                 "pair": (_ssm_state_in_graph if fresh_batches else _ssm_state)(model, batch_data.num_res, seq_pad.device),
                 "single": torch.zeros(
@@ -549,13 +607,25 @@ def boltzdesign1_setup(
     recycles: int = 0,
 ) -> Setup:
     """BoltzDesign1 on FoldJet's native ``AlphaFold3`` + ``foldjet-engine`` (no boltz pkg)."""
+    del ccd
+    seq_entries, chains = _boltz_yaml_chains(target)
+    return _boltz_distogram_setup(
+        "boltzdesign1",
+        seq_entries,
+        chains,
+        binder_length=binder_length,
+        checkpoint=checkpoint,
+        seed=seed,
+        device=device,
+        graph=graph,
+        recycles=recycles,
+    )
+
+
+def _boltz_yaml_chains(target: Path) -> tuple[list[tuple[str, str]], list[str]]:
+    """The protein chains of a Boltz yaml as ``(id, sequence)`` and every chain id it names."""
     import yaml  # noqa: PLC0415
 
-    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
-    from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
-
-    del ccd
-    notes = [f"native FoldJet Boltz distogram, {recycles} recycles, engine trunk"]
     data = yaml.safe_load(target.read_text())
     seq_entries: list[tuple[str, str]] = []
     chains: list[str] = []
@@ -568,13 +638,47 @@ def boltzdesign1_setup(
         else:
             kind = entry[next(iter(entry))]
             chains.extend(_ids(kind["id"]))
+    return seq_entries, chains
+
+
+def _boltz_distogram_setup(
+    model_name: str,
+    seq_entries: list[tuple[str, str]],
+    chains: list[str],
+    *,
+    binder_length: int,
+    checkpoint: Path,
+    seed: int,
+    device: torch.device,
+    graph: bool,
+    recycles: int,
+    placeholder: str = "G",
+    hotspot: torch.Tensor | None = None,
+    residue_index: torch.Tensor | None = None,
+    sequence_inputs: bool = False,
+    bucket: int | None = None,
+    activation: torch.dtype = torch.bfloat16,
+) -> Setup:
+    """A distogram hallucination over FoldJet's native Boltz-family ``AlphaFold3``.
+
+    The one setup BoltzDesign1 and Mosaic share: the binder is the last chain, the model is
+    the engine-connected dense network, and the predictor reads its distogram. What each
+    model adds is its spec row (``model_name``), the residue its placeholder binder is
+    featurised as, and whether the designed sequence reaches the family's residue inputs by
+    value (``sequence_inputs``: see :func:`_native_af3_distogram_fold`).
+    """
+    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+    from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
+
+    tag = {"boltzdesign1": "bd1"}.get(model_name, model_name)
+    notes = [f"native FoldJet Boltz distogram, {recycles} recycles, engine trunk"]
     binder_id = _free_chain_id(chains)
     target_seq = "".join(s for _, s in seq_entries)
-    seq_entries.append((binder_id, "G" * binder_length))
-    _mark("bd1.yaml")
+    seq_entries = [*seq_entries, (binder_id, placeholder * binder_length)]
+    _mark(f"{tag}.yaml")
 
-    feats = _native_featurise_chains(seq_entries, device=device, seed=seed)
-    _mark("bd1.featurised")
+    feats = _native_featurise_chains(seq_entries, device=device, seed=seed, bucket=bucket)
+    _mark(f"{tag}.featurised")
     aa_to_idx = {c: i for i, c in enumerate(AA_ALPHABET)}
     target_aatype = torch.tensor(
         [aa_to_idx.get(ch, 0) for ch in target_seq], dtype=torch.long, device=device
@@ -586,17 +690,20 @@ def boltzdesign1_setup(
         checkpoint,
         backend="miniworld",
         device=device,
-        dtype=torch.bfloat16,
+        dtype=activation,
         recycles=recycles + 1,
     )
     model.eval()
-    _mark("bd1.model_loaded")
-    _say_engine_backends("boltzdesign1", "Boltz trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected", model)
-    spec = dataclasses.replace(spec_for("boltzdesign1"), num_recycles=recycles)
+    _mark(f"{tag}.model_loaded")
+    _say_engine_backends(model_name, "Boltz trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected", model)
+    spec = dataclasses.replace(spec_for(model_name), num_recycles=recycles)
     stages = [s for s in spec.stages if s.kind != "semigreedy"]
     notes.append("native FoldJet model (zero boltz package dependency)")
     predict = _native_af3_distogram_fold(
-        model, target_len=target_len, binder_len=binder_length
+        model,
+        target_len=target_len,
+        binder_len=binder_length,
+        sequence_inputs=sequence_inputs,
     )
     loop = Hallucination(
         predict,
@@ -604,11 +711,71 @@ def boltzdesign1_setup(
         spec=spec,
         target_aatype=target_aatype,
         binder_len=binder_length,
+        hotspot=hotspot,
+        residue_index=residue_index,
         seed=seed,
         device=device,
         dtype=torch.float32,
     )
     return Setup(loop, stages, None, None, None, graph, notes, keep=[model])
+
+
+def mosaic_setup(
+    *,
+    target: Path,
+    chain: str,
+    binder_length: int,
+    checkpoint: Path,
+    seed: int,
+    device: torch.device,
+    graph: bool,
+    hotspots: str | None = None,
+    recycles: int = 0,
+    activation: torch.dtype = torch.bfloat16,
+    placeholder: str = "G",
+) -> Setup:
+    """Mosaic (escalante-bio) on FoldJet's native Boltz-2: the distogram objective, native APGM.
+
+    ``target`` is a structure (PDB / mmCIF, chain ``chain``) or a Boltz yaml; the binder is
+    featurised as ``G`` placeholders and takes the last chain. Mosaic's ``binder_features`` uses ``X``; through
+    FoldJet's featuriser that gives a Boltz-2 trunk whose distogram is one constant for every binder pair
+    (measured on PD-L1 + 60: E[d] = 9.619 A for all of them, logits of range 535, so the contact terms sit
+    at 1e-11 and the sequence has no effect), which is why the placeholder is a real residue here.
+    ``recycles`` is 0 for one trunk pass, ``design_recycling_steps = 1`` upstream.
+    ``hotspots`` restricts the cross-chain contact term's target columns to those residues,
+    as Mosaic's ``BinderTargetContact(epitope_idx=...)`` does.
+    """
+    if target.suffix.lower() in {".yaml", ".yml"}:
+        seq_entries, chains = _boltz_yaml_chains(target)
+        numbering = None
+    else:
+        atoms = read_chain(target, chain)
+        seq_entries, chains = [(chain, str(atoms["sequence"]))], [chain]
+        numbering = torch.as_tensor(atoms["residue_index"])
+    mask = None
+    if hotspots:
+        if numbering is None:
+            message = "--hotspots names residues by the structure's numbering; give a PDB/mmCIF target"
+            raise ValueError(message)
+        mask = _hotspot_mask(hotspots, numbering, device)
+    return _boltz_distogram_setup(
+        "mosaic",
+        seq_entries,
+        chains,
+        binder_length=binder_length,
+        checkpoint=checkpoint,
+        seed=seed,
+        device=device,
+        graph=graph,
+        recycles=recycles,
+        placeholder=placeholder,
+        hotspot=mask,
+        sequence_inputs=True,
+        # Boltz-2 has a single track: its pair-biased attention takes whole tiles of 128 tokens,
+        # and at a 64-multiple that is not one the call falls to Triton (connector.SINGLE_TRACK_BUCKET)
+        bucket=128,
+        activation=activation,
+    )
 
 
 def _ids(value: Any) -> list[str]:
