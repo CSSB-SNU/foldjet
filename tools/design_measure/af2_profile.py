@@ -52,7 +52,7 @@ if os.environ.get(
 ):
     _mc = _conn.msa_backend_for
     _conn.msa_backend_for = lambda rows, column=False: (
-        "cuda" if (column and rows <= 4) else _mc(rows, column=column)  # noqa: PLR2004
+        "cuda" if (column and rows <= 4) else _mc(rows, column=column)
     )
 if os.environ.get(
     "AF2_COLOFF"
@@ -630,7 +630,9 @@ elif (
         call. Both graphs are replayed alternately (the order flips every rep);
         the first two reps are dropped.
         """
-        from foldjet_engine.modules.msa import MSAColumnAttention as col  # noqa: PLC0415
+        import foldjet_engine.modules.msa as msa_module
+
+        col = msa_module.MSAColumnAttention
 
         col.COL_ON = True
         shipped = col._forward_cuda
