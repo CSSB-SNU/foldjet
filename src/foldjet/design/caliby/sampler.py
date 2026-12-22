@@ -250,11 +250,6 @@ class PottsSampler:
             position += size
         return state, self.energy(state)
 
-    def graph_cached(self, count: int, *, sweeps: int = 500, penalty: bool = True, per_graph: int = SWEEPS_PER_GRAPH) -> bool:
-        """Whether a call of ``count`` samples would replay kept graphs (no capture) for every block size it needs."""
-        sizes = {min(per_graph, sweeps - p) for p in range(0, sweeps, per_graph)}
-        return GRAPH_CACHE and all(self._key(size, count, penalty) in _BLOCKS for size in sizes)
-
     def _key(self, size: int, count: int, penalty: bool) -> tuple:  # noqa: FBT001
         return (self.field.device, self.field.dtype, self.length, self.neighbor_indices.shape[1], self.windows.size, size, count, penalty)
 

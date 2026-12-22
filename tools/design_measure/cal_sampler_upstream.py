@@ -15,6 +15,8 @@ p.add_argument("dump")
 p.add_argument("--num", type=int, default=64)
 p.add_argument("--device", default="cuda")
 p.add_argument("--sweeps", type=int, default=500)
+p.add_argument("--regs", default="lcp,none")
+p.add_argument("--offset", type=int, default=0)
 a = p.parse_args()
 dev = torch.device(a.device)
 d = np.load(a.dump)
@@ -38,12 +40,12 @@ def stats(name, u):  # noqa: ANN001, ANN202
     print(f"[{name}] n={len(u)} U mean {u.mean():.3f} std {u.std(ddof=1):.3f} sem {u.std(ddof=1) / np.sqrt(len(u)):.3f}", flush=True)
 
 
-for reg in ("lcp", "none"):
+for reg in a.regs.split(","):
     penalty = (lambda s: complexity.complexity_lcp(s, C)) if reg == "lcp" else None  # noqa: E731
     us = []
     t0 = time.perf_counter()
     for i in range(a.num):
-        torch.manual_seed(1000 + i)
+        torch.manual_seed(1000 + a.offset + i)
         s, u = potts.sample_potts(h, J, edge, mask_i, mask_ij, S=S0, mask_sample=allowed, num_sweeps=a.sweeps, temperature=0.01, penalty_func=penalty, proposal="dlmc", verbose=False)
         us.append(float(u))
     print(f"upstream {reg}: {time.perf_counter() - t0:.1f} s", flush=True)
