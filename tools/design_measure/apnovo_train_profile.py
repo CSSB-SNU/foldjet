@@ -22,8 +22,29 @@ def main() -> None:
     parser.add_argument("--blocks", type=int, default=32)
     parser.add_argument("--steps", type=int, default=10)
     parser.add_argument("--sc", type=int, default=0)
+    parser.add_argument("--shapes", action="store_true", help="eager step, aten ops with input shapes and their CUDA time")
     args = parser.parse_args()
     cfg = T.TrainConfig(out="", batch=args.batch, blocks=args.blocks)
+    if args.shapes:
+        import dataclasses
+
+        cfg = dataclasses.replace(cfg, graph=False)
+        maker = D.Batches(D.SyntheticSource(8, 128, 0), D.DataConfig(), args.batch, 0)
+        batches = [maker.make(i) for i in range(4)]
+        for b in batches:
+            b["self_cond"] = bool(args.sc)
+        stepper = T.Stepper(T.build_model(cfg), cfg)
+        for i in range(3):
+            stepper(batches[i % 4])
+        torch.cuda.synchronize()
+        with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True) as prof:
+            stepper(batches[0])
+            torch.cuda.synchronize()
+        rows = [e for e in prof.key_averages(group_by_input_shape=True) if e.device_time_total > 20 and not e.key.startswith("autograd::")]
+        rows.sort(key=lambda e: -e.device_time_total)
+        for e in rows[:70]:
+            print(f"{e.device_time_total:9.1f} us n={e.count:4d} {e.key[:50]:50s} {str(e.input_shapes)[:110]}")
+        return
     maker = D.Batches(D.SyntheticSource(8, 128, 0), D.DataConfig(), args.batch, 0)
     batches = [maker.make(i) for i in range(4)]
     for b in batches:
