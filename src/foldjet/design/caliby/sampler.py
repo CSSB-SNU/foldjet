@@ -24,6 +24,7 @@ Only the DLMC proposal is here (the original's default); the chromatic Gibbs pro
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass
 
@@ -41,6 +42,17 @@ DT = 0.1
 _ENTROPY_EPS = 1e-11
 #: Sweeps per captured graph; a run of 500 sweeps replays it 10 times.
 SWEEPS_PER_GRAPH = 50
+#: Captured blocks are kept between calls (the data they read is copied into their own buffers): a call of the same shape (residues, neighbours, samples,
+#: sweeps per graph, penalty) replays a graph instead of capturing one. ``False``: every call captures its own (the A/B reference of the cache).
+GRAPH_CACHE = True
+#: Blocks kept at most (the oldest is dropped first); each holds its model copy (``L * K * 22 * 22`` floats) and its noise buffer.
+GRAPH_CACHE_SIZE = 6
+_BLOCKS: dict[tuple, _Block] = {}
+
+
+def clear_graph_cache() -> None:
+    """Drop every kept block (and with it its captured graph)."""
+    _BLOCKS.clear()
 
 
 def energies(
@@ -233,10 +245,32 @@ class PottsSampler:
             size = min(per_graph, sweeps - position)
             block = runs.get(size)
             if block is None:
-                block = runs[size] = _Block(self, size, count, dtype, device, field, mutable, penalty=penalty, graph=graph)
+                block = runs[size] = self._block(size, count, field, mutable, penalty=penalty, graph=graph)
             block.run(state, schedule[position : position + size], generators)
             position += size
         return state, self.energy(state)
+
+    def graph_cached(self, count: int, *, sweeps: int = 500, penalty: bool = True, per_graph: int = SWEEPS_PER_GRAPH) -> bool:
+        """Whether a call of ``count`` samples would replay kept graphs (no capture) for every block size it needs."""
+        sizes = {min(per_graph, sweeps - p) for p in range(0, sweeps, per_graph)}
+        return GRAPH_CACHE and all(self._key(size, count, penalty) in _BLOCKS for size in sizes)
+
+    def _key(self, size: int, count: int, penalty: bool) -> tuple:  # noqa: FBT001
+        return (self.field.device, self.field.dtype, self.length, self.neighbor_indices.shape[1], self.windows.size, size, count, penalty)
+
+    def _block(self, size: int, count: int, field: torch.Tensor, mutable: torch.Tensor, *, penalty: bool, graph: bool) -> _Block:
+        """The block of ``size`` sweeps for this model: a kept one bound to this model's data, else a new one (kept when it is a graph)."""
+        key = self._key(size, count, penalty)
+        block = _BLOCKS.get(key) if GRAPH_CACHE and graph else None
+        if block is None:
+            block = _Block(self, size, count, field.dtype, field.device, field, mutable, penalty=penalty, graph=graph)
+            if GRAPH_CACHE and graph and block.graph is not None:
+                _BLOCKS[key] = block
+                while len(_BLOCKS) > GRAPH_CACHE_SIZE:
+                    _BLOCKS.pop(next(iter(_BLOCKS)))
+        else:
+            block.bind(self, field, mutable)
+        return block
 
 
 class _Block:
@@ -255,7 +289,16 @@ class _Block:
         penalty: bool,
         graph: bool,
     ) -> None:
-        self.sampler, self.size, self.field, self.mutable, self.penalty = sampler, size, field, mutable, penalty
+        # a private copy of the model's tensors: the captured graph reads THESE, a later call of the same shape copies its model in (``bind``)
+        windows = sampler.windows
+        sampler = copy.copy(sampler)
+        sampler.field = sampler.field.clone()
+        sampler.coupling_rows = sampler.coupling_rows.clone()
+        sampler.neighbor_indices = sampler.neighbor_indices.clone()
+        sampler.chain = sampler.chain.clone()
+        sampler.windows = Windows(windows.index.clone(), windows.weight.clone(), windows.chain.clone(), windows.size)
+        self.sampler, self.size, self.penalty = sampler, size, penalty
+        self.field, self.mutable = field.clone(), mutable.clone()
         self.tokens = torch.zeros(count, sampler.length, dtype=torch.long, device=device)
         self.temperature = torch.ones(size, dtype=dtype, device=device)
         self.noise = torch.zeros(size, count, sampler.length, N_STATES, dtype=dtype, device=device)
@@ -274,6 +317,19 @@ class _Block:
             with capture_graph() as captured:
                 self._body()
             self.graph = captured
+
+    def bind(self, sampler: PottsSampler, field: torch.Tensor, mutable: torch.Tensor) -> None:
+        """Make this block's buffers hold ``sampler``'s model (in place: the captured graph reads them)."""
+        mine = self.sampler
+        mine.field.copy_(sampler.field)
+        mine.coupling_rows.copy_(sampler.coupling_rows)
+        mine.neighbor_indices.copy_(sampler.neighbor_indices)
+        mine.chain.copy_(sampler.chain)
+        mine.windows.index.copy_(sampler.windows.index)
+        mine.windows.weight.copy_(sampler.windows.weight)
+        mine.windows.chain.copy_(sampler.windows.chain)
+        self.field.copy_(field)
+        self.mutable.copy_(mutable)
 
     def _body(self) -> None:
         tokens = self.tokens

@@ -229,7 +229,8 @@ def generate(
     start = torch.as_tensor(token_row, dtype=torch.long, device=device)
     tokens, energy = sampler.sample(
         start, allowed, sweeps=sweeps, temperature=temperature, penalty=regularize == "lcp",
-        seed=seed, indices=list(range(sequences)), graph=graph and sequences <= graph_limit(device),
+        seed=seed, indices=list(range(sequences)),
+        graph=graph and (sequences <= graph_limit(device) or sampler.graph_cached(sequences, sweeps=sweeps, penalty=regularize == "lcp")),
     )
     tokens, energy = tokens.cpu().numpy(), energy.cpu().numpy()
     designs = []

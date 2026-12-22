@@ -1302,8 +1302,28 @@ The checkpoint is read by a restricted unpickler (tensors only; the Lightning ch
 The DDIM sampler is the release's (1000 cosine steps, 100 sampled, eta 1, direction scale 0.8 up to 300 residues, 0 above), one CUDA graph per step,
 designs of different lengths in one bucket (64) sharing a batch (masked). The structure net's IPA is the engine's fused H100 `InvariantPointAttention`
 (multimer variant, `scalar_bias=True`); the latent triangle multiplications and transitions are the engine's `TriangleMultiplicationAF2` / `TransitionAF2`
-(fp32 reference backend: the H100 kernels are bf16 only); the pair geometry is PyTorch.
+(`precision: bf16`, the default on an H100: bf16 operands on the engine's kernels, the pair stream and every other part fp32; see "Pair-stack precision" below); the pair geometry is PyTorch.
 
+
+**Pair-stack precision** (spec key `precision`: `bf16` default on an H100, `tf32`, `fp32`). The latent stack's triangle multiplications and pair transitions are about three quarters of an fp32
+step (fp32 GEMMs 33 % + the reference statements' elementwise glue). `bf16` runs them on the engine's AlphaFold 2 H100 kernels (`TriangleMultiplicationAF2`,
+`TransitionAF2`, `cuda`) with bf16 operands and an **fp32 pair stream**: each kernel returns the *update* (`residual=False`, rounded once from its fp32 accumulator),
+and the engine's `StreamAddCast` adds it to the fp32 stream and casts the stream for the next operation in one pass (the other parts, the IPAs, the geometry, the
+single stream, stay fp32). The batched TriMul kernel needs `L % 16 == 0`, so the latent tokens (10 global + the bucket) get a masked tail (74 -> 80, 138 -> 144),
+which changes nothing. `tf32` runs the reference statements with TF32 matmuls in the pair stack only (the IPA point projections stay fp32: the engine's IPA identity is a
+cancellation). Measured on one H100, B = 16, L = 100 (bucket 128), 100 DDIM steps, CUDA graph, same process, alternating, 6 warm reps (`tools/design_measure/g3_ab.py`):
+
+| mode | s / 16 designs | vs fp32 | denoiser output vs float64, rms Angstrom, steps 0 / 50 / 99 |
+|---|---|---|---|
+| fp32 (reference statements) | 7.97 | 1.00x | 1e-7 / 3e-6 / 5e-5 |
+| tf32 | 6.15 | 1.30x | 4e-5 / 1.4e-4 / 1.5e-3 |
+| bf16, ops + torch glue | 2.38 | 3.36x | 3e-4 / 1.5e-3 / 1.5e-2 |
+| bf16 + `StreamAddCast` | 2.02 | 3.94x | same (bit-identical to the line above) |
+| bf16 + lean glue (default) | 1.89 | 4.22x | same (bit-identical) |
+
+The sampler amplifies a per-step difference: the finished structures of fp32 and bf16 from the same noise differ by 1.8 A rms (fp32 against float64: 0.35 A; the release's
+eigh sign: 1.2 A), with the same statistics (CA-CA 3.851 +- 0.017 A in every mode, radius of gyration 14.05-14.09 A, closest non-bonded CA pair 4.19 A in bf16 against 4.33 A
+in fp32 on the mean of 16). `precision: fp32` keeps the previous numerics.
 - Not wired: motif scaffolding and binder conditioning (the release's conditioning features); (`--mpnn` is wired since the fourth round: Calpha-only ProteinMPNN, see there).
 - The release builds the pair-quaternion feature with `torch.linalg.eigh` of N^2 4x4 matrices, whose eigenvector sign is arbitrary (CPU and GPU agree on
   about half of the pairs, and fp32 and fp64 runs of the release differ by ~1 A rms for that reason). `load_model(..., quaternion_sign="eigh")` (library only) reproduces the release
