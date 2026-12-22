@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from foldjet.utils import seed as seeding
 from foldjet.design.hallucination._nvtx import phase
+from foldjet.design.residues import ONE_TO_THREE, atom37_columns
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -43,19 +44,6 @@ if TYPE_CHECKING:
 
 __all__ = ["DesignWriter", "run_designs"]
 
-#: AlphaFold's atom37 names and the one-letter -> three-letter residue names, spelled
-#: out so the writer process needs neither torch nor the AF2 package.
-_ATOM37 = (
-    "N CA C CB O CG CG1 CG2 OG OG1 SG CD CD1 CD2 ND1 ND2 OD1 OD2 SD CE CE1 CE2 CE3 NE "
-    "NE1 NE2 OE1 OE2 CH2 NH1 NH2 OH CZ CZ2 CZ3 NZ OXT"
-).split()
-_THREE = dict(
-    zip(
-        "ARNDCQEGHILKMFPSTWYV",
-        "ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL".split(),
-        strict=True,
-    )
-)
 
 _FIELDS = (
     "design",
@@ -91,31 +79,26 @@ def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
     lengths = [int(n) for n in payload.get("chain_lengths") or (target_len, len(aatype) - target_len)]
     starts = np.cumsum([0, *lengths])
     names = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    coord, chain_id, res_id, res_name, atom_name = [], [], [], [], []
-    for r, letter in enumerate(aatype):
-        which = int(np.searchsorted(starts, r, side="right")) - 1
-        chain = names[which % len(names)]
-        number = r - int(starts[which]) + 1
-        three = _THREE.get(letter, "UNK")
-        for a, name in enumerate(_ATOM37):
-            if not mask[r, a]:
-                continue
-            coord.append(positions[r, a])
-            chain_id.append(chain)
-            res_id.append(number)
-            res_name.append(three)
-            atom_name.append(name)
-    coords = np.asarray(coord, np.float32).reshape(-1, 3)
+    residues = np.arange(len(aatype))
+    which = np.searchsorted(starts, residues, side="right") - 1
+    atoms = atom37_columns(
+        positions[: len(aatype)],
+        mask[: len(aatype)],
+        [ONE_TO_THREE.get(letter, "UNK") for letter in aatype],
+        [names[w % len(names)] for w in which],
+        residues - starts[which] + 1,
+    )
+    coords = atoms["coord"]
     if decimals is not None:
         from foldjet.design.fused import as_written  # noqa: PLC0415
 
         coords = as_written(coords, decimals)
     return build_atom_table(
         coord=coords,
-        chain_id=np.asarray(chain_id),
-        res_id=np.asarray(res_id, np.int32),
-        res_name=np.asarray(res_name),
-        atom_name=np.asarray(atom_name),
+        chain_id=atoms["chain_id"],
+        res_id=atoms["res_id"],
+        res_name=atoms["res_name"],
+        atom_name=atoms["atom_name"],
     )
 
 
