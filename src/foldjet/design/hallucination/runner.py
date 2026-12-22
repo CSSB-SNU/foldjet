@@ -407,10 +407,10 @@ def run(options: Options) -> int:
     marks["setup"] = time.time()
     sequence = None
     if options.mpnn is not None:
-        from foldjet.design.fused import SequenceStage  # noqa: PLC0415
+        from foldjet.design.fused import stage_class  # noqa: PLC0415
 
         try:
-            sequence_stage = SequenceStage.from_keywords(options.mpnn)
+            sequence_stage = stage_class(options.mpnn).from_keywords(options.mpnn)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             writer.close()
             raise click.ClickException(str(error)) from error
