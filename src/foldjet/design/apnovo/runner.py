@@ -93,7 +93,7 @@ class Run:
             self._allocate()
         self.base: Run = base if base is not None else self
         if base is None:
-            self.loop = StepGraph(self._body, device=self.device, graph=graph)
+            self.loop = StepGraph(self._body, device=self.device, graph=graph, model="apnovo")
 
     def _allocate(self) -> None:
         b, length, atoms = self.b, self.length, self.atoms

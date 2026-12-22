@@ -76,12 +76,18 @@ class StepGraph:
     """One step body replayed from a captured CUDA graph, or called eagerly (no card, or ``graph=False``).
 
     ``body`` reads and writes the model's static buffers (the state, the step counter, this step's noise row) and takes
-    no arguments, so a replay is the step. :meth:`prepare` warms it up on a side stream and captures it
+    no arguments, so a replay is the step. The state changes at every replay, so a step loop is declared static for the WEIGHTS at most (``static="weights"``:
+    the engine's weight packs are the eager ones); measured on AlphaProtein Novo and Genie 3 it changes nothing (no pack is re-run in a replay:
+    1.0007x / 1.0001x), so the default is ``None`` (the scopes off). A model whose step reads nothing but conditioning that is fixed for the life
+    of the graph passes ``static="inputs"`` (and calls :meth:`refresh` after refilling it); ``model`` names it for the ``FOLDJET_STATIC_<MODEL>`` switches. :meth:`prepare` warms it up on a side stream and captures it
     (:func:`foldjet.design.graphs.capture_step`); :meth:`run` replays it ``steps`` times.
     """
 
-    def __init__(self, body: Callable[[], Any], *, device: torch.device, graph: bool = True) -> None:
+    def __init__(
+        self, body: Callable[[], Any], *, device: torch.device, graph: bool = True, model: str = "", static: str | None = None
+    ) -> None:
         self.body = body
+        self.model, self.static = model, static
         self.enabled = graph and device.type == "cuda"
         self.graph: torch.cuda.CUDAGraph | None = None
 
@@ -94,7 +100,13 @@ class StepGraph:
         from foldjet.design.graphs import capture_step  # noqa: PLC0415 -- the models.execution import waits for the first capture
 
         with torch.no_grad():
-            self.graph, _ = capture_step(self.body)
+            self.graph, _ = capture_step(self.body, static=self.static, model=self.model)
+
+    def refresh(self) -> int:
+        """After the buffers the step reads (its conditioning / pair inputs) were refilled in place for a new batch: re-make the engine tables hoisted from them."""
+        from foldjet.design.graphs import refresh_static  # noqa: PLC0415
+
+        return 0 if self.graph is None else refresh_static(self.graph)
 
     def run(self, steps: int) -> None:
         """``steps`` steps: a replay each when captured, the eager body otherwise."""

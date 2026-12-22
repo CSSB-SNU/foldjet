@@ -23,6 +23,7 @@ import numpy as np
 import torch
 import yaml
 
+from foldjet.design import registry
 from foldjet.design.generation.sampler_base import DesignWriter, group_by_bucket, plan_designs, write_design_cif
 from foldjet.models.bucketing import DESIGN_TOKEN_BUCKET_SIZE
 from foldjet.utils.seed import sample_seed, seed_all
@@ -103,19 +104,10 @@ class DesignBackend(Protocol):
 
 #: Models the native path (--spec/--weights/--out) serves.  PXDesign and BoltzGen are not here: their releases are not
 #: AF3 folding models (see :data:`NOT_NATIVE`), so they run through their own command line.
-NATIVE_MODELS = frozenset({"rfd4", "genie3"})
+NATIVE_MODELS = registry.native_models()
 
 #: Why a model has no native path (checked against the release checkpoints, 2026-12-18).
-NOT_NATIVE = {
-    "pxdesign": (
-        "pxdesign_v0.1.0.pt holds a design-condition embedder and a Protenix diffusion module only (732 tensors, no trunk), "
-        "which no registered folding family (protenix1 has the trunk) can load"
-    ),
-    "boltzgen": (
-        "boltzgen1_*.ckpt is BoltzGen's own design model (4739 tensors: contact conditioning, design-mask and binding-type "
-        "embeddings), not the boltz2 folding family; folding a poly-G binder with a folding model is not design"
-    ),
-}
+NOT_NATIVE = registry.native_refusals()
 
 _BACKENDS: dict[str, type[Any]] = {}
 

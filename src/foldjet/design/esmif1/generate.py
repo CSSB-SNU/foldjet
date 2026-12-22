@@ -142,11 +142,11 @@ class _Run:
 
     def capture(self) -> None:
         # one eager call on a side stream: cuBLAS / SDPA selection and workspaces are made outside the capture (the inputs are loaded)
-        self.prologue_graph, _ = capture_step(self.prologue, warmup=1, reset=self.reset)
+        self.prologue_graph, _ = capture_step(self.prologue, warmup=1, reset=self.reset, static=None, model="esmif1")
         pool = torch.cuda.graph_pool_handle()
         for block in range(self.cache // BUCKET):
             self.limit = (block + 1) * BUCKET
-            graph, _ = capture_step(self.body, warmup=1, reset=self.reset, pool=pool)
+            graph, _ = capture_step(self.body, warmup=1, reset=self.reset, pool=pool, static=None, model="esmif1")
             self.graphs.append(graph)
         self.limit = None
 

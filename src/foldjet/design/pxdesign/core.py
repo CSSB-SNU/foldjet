@@ -492,18 +492,108 @@ def _one_sample_encoder(encoder: torch.nn.Module):
     ``encoder_atom`` and ``decoder_atom``, the two that read them.
     """
     inner = encoder.forward
+    kept: dict[str, Any] = {}
 
     def forward(input_feature_dict, r_l=None, s=None, z=None, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        return inner(
-            input_feature_dict,
-            r_l,
-            _one_sample(s, "the trunk single"),
-            _one_sample(z, "the trunk pair"),
-            *args,
-            **kwargs,
+        one_s, one_z = _one_sample(s, "the trunk single"), _one_sample(z, "the trunk pair")
+        if not (ENCODER_ONCE and _encoder_reusable(encoder, r_l, s, z)):
+            kept.clear()
+            return inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
+        # The atom conditioning ``c_l`` and the trunked atom pair ``p_lm`` are built from
+        # the reference features and the trunk single / pair only (Algorithm 5 lines 1-6,
+        # 9-10, and the pair's MLP): neither the noisy coordinates nor the noise level
+        # reaches them, so they are the same at every step of a call. The first step
+        # runs upstream's whole encoder and keeps what it hands the atom transformer;
+        # the others run what is left of it (the noisy positions, the transformer, the
+        # aggregation) on the kept tensors. Same ops on the same values.
+        from protenix.model.utils import aggregate_atom_to_token  # noqa: PLC0415
+
+        key = (*_storage_key(s), *_storage_key(z))
+        hit = (
+            kept.get("key") == key
+            and kept["dict"] is input_feature_dict
+            and kept["c"]._version == kept["c_version"]  # noqa: SLF001
+            and kept["p"]._version == kept["p_version"]  # noqa: SLF001
         )
+        chunk_size = kwargs.get("chunk_size", args[1] if len(args) > 1 else None)
+        if not hit:
+            if torch.cuda.is_current_stream_capturing():
+                # a capture must not own the tensors a later replay reads
+                return inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
+            kept.clear()
+            seen: list[torch.Tensor] = []
+
+            def record(module, call_args):  # noqa: ANN001, ANN202, ARG001
+                seen.extend(call_args[1:3])
+
+            handle = encoder.atom_transformer.register_forward_pre_hook(record)
+            try:
+                out = inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
+            finally:
+                handle.remove()
+            if len(seen) == 2 and seen[0] is out[2] and seen[1] is out[3]:  # noqa: PLR2004
+                kept.update(
+                    key=key,
+                    dict=input_feature_dict,
+                    held=(s, z),  # their storage stays allocated: the key's address names it
+                    c=seen[0],
+                    p=seen[1],
+                    c_version=seen[0]._version,  # noqa: SLF001
+                    p_version=seen[1]._version,  # noqa: SLF001
+                )
+            return out
+        c_l, p_lm = kept["c"], kept["p"]
+        q_l = c_l + encoder.linear_no_bias_r(r_l)
+        q_l = encoder.atom_transformer(q_l, c_l, p_lm, chunk_size=chunk_size)
+        a = aggregate_atom_to_token(
+            x_atom=torch.nn.functional.relu(encoder.linear_no_bias_q(q_l)),
+            atom_to_token_idx=input_feature_dict["atom_to_token_idx"],
+            n_token=s.size(-2),
+            reduce="mean",
+        )
+        if a.shape[-2] > _EMPTY_CACHE_TOKENS or q_l.shape[-2] > _EMPTY_CACHE_ATOMS:
+            torch.cuda.empty_cache()  # upstream's own, at upstream's thresholds
+        return a, q_l, c_l, p_lm
 
     return forward
+
+
+#: Whether the atom encoder builds its noise-independent atom conditioning and trunked
+#: pair once a call (``FOLDJET_PX_ENCODER_ONCE=0``: at every step, as upstream; the A/B
+#: tools flip it).
+ENCODER_ONCE = os.environ.get("FOLDJET_PX_ENCODER_ONCE", "1") != "0"
+
+#: Upstream's own empty-cache threshold of the encoder, in atoms.
+_EMPTY_CACHE_ATOMS = 20000
+
+
+def _storage_key(x: torch.Tensor | None) -> tuple:
+    """What names the data of ``x`` across the fresh views the sampler makes of it every step:
+    its storage, layout and version (views share their base's version counter)."""
+    if x is None:
+        return (None,)
+    return (
+        x.untyped_storage().data_ptr(),
+        x.storage_offset(),
+        tuple(x.shape),
+        tuple(x.stride()),
+        x.dtype,
+        x._version,  # noqa: SLF001
+    )
+
+
+def _encoder_reusable(
+    encoder: torch.nn.Module, r_l: torch.Tensor | None, s: torch.Tensor | None, z: torch.Tensor | None
+) -> bool:
+    """Inference with coordinates, on the card, outside torch.compile: the encoder's tail can run on kept tensors."""
+    return (
+        not encoder.training
+        and not torch.is_grad_enabled()
+        and getattr(encoder, "has_coords", False)
+        and all(isinstance(t, torch.Tensor) for t in (r_l, s, z))
+        and r_l.is_cuda  # pyright: ignore[reportOptionalMemberAccess]
+        and not torch.compiler.is_compiling()
+    )
 
 
 def _one_sample(x: torch.Tensor | None, what: str) -> torch.Tensor | None:
@@ -600,8 +690,15 @@ def _hoisted_conditioning(
             )
             kept["from"], kept["pair"], kept["single"] = _held(inputs), pair, single
         pair, single = kept["pair"], kept["single"]
+        # the sampler hands every sample of a step the one noise level (an expand
+        # of a scalar), so the single conditioning the noise reaches is the same
+        # for all of them: its transitions and the token embedding run on one
+        # sample row and the consumers broadcast it (:func:`_same_noise_level`)
+        level = t_hat_noise_level
+        if _SAME_NOISE_LEVEL and ONE_NOISE_ROW:
+            level = level[..., :1]
         noise = module.fourier_embedding(
-            t_hat_noise_level=torch.log(input=t_hat_noise_level / module.sigma_data) / 4
+            t_hat_noise_level=torch.log(input=level / module.sigma_data) / 4
         ).to(single.dtype)
         single = single.unsqueeze(dim=-3) + module.linear_no_bias_n(
             module.layernorm_n(noise)
@@ -619,6 +716,33 @@ def _hoisted_conditioning(
         return single, pair
 
     return forward
+
+
+#: Whether the conditioning computes its noise-dependent single once for the
+#: samples of a step when the sampler says they share one noise level
+#: (``FOLDJET_PX_ONE_NOISE=0``: per sample, as upstream; the A/B tools flip it).
+ONE_NOISE_ROW = os.environ.get("FOLDJET_PX_ONE_NOISE", "1") != "0"
+
+#: Whether the step graph is captured under the engine's ``static_weights`` + ``static_inputs``
+#: (the weight packs and the pair's bias come from the eager steps; ``FOLDJET_PX_STATIC=0``: a
+#: replay re-makes them, as before; the A/B tools flip it).
+HOIST_STATIC = os.environ.get("FOLDJET_PX_STATIC", "1") != "0"
+
+#: Set by :func:`_same_noise_level` while the sampler runs a step: every row of
+#: ``t_hat_noise_level`` is the same number.
+_SAME_NOISE_LEVEL = False
+
+
+@contextlib.contextmanager
+def _same_noise_level() -> Iterator[None]:
+    """Around the sampler's denoiser call: ``t_hat_noise_level`` is one scalar
+    expanded over the sample axis (the sampler builds it so)."""
+    global _SAME_NOISE_LEVEL  # noqa: PLW0603
+    held, _SAME_NOISE_LEVEL = _SAME_NOISE_LEVEL, True
+    try:
+        yield
+    finally:
+        _SAME_NOISE_LEVEL = held
 
 
 #: Upstream frees its cache inside the conditioning past this many tokens.
@@ -666,6 +790,8 @@ class _GraphedStep:
         #: Why the graphs are off, once a capture has failed.
         self.off: str = ""
         self.stream: torch.cuda.Stream | None = None
+        #: The engine's handle of the hoisted tables the graph reads (:data:`HOIST_STATIC`).
+        self.tables: Any = None
 
     def __repr__(self) -> str:
         state = f"off ({self.off})" if self.off else f"{self.captured} captures"
@@ -688,10 +814,14 @@ class _GraphedStep:
         """``run()`` eagerly, or a replay of it once the step has settled."""
         if not self._usable(varying):
             return run()
-        key = (*(((*t.shape,), t.dtype) for t in varying), *fixed[len(fixed) - 3 :])
+        key = (
+            *(((*t.shape,), t.dtype) for t in varying),
+            *fixed[len(fixed) - 3 :],
+            _SAME_NOISE_LEVEL and ONE_NOISE_ROW,
+        )
         same = key == self.key and _same_call(self.held, fixed[: len(fixed) - 3])
         if not same:
-            self.graph, self.out, self.statics = None, None, ()
+            self.graph, self.out, self.statics, self.tables = None, None, (), None
             self.key, self.held, self.hits = key, _held(fixed[: len(fixed) - 3]), 0
         if self.graph is None:
             self.hits += 1
@@ -707,18 +837,29 @@ class _GraphedStep:
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
         try:
-            self.stream.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(self.stream):
-                for _ in range(_STEP_WARMUPS):
-                    run(statics)
-            torch.cuda.current_stream().wait_stream(self.stream)
-            torch.cuda.synchronize()
-            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+            from foldjet.models.execution import (  # noqa: PLC0415
+                _static_inputs,
+                capture_graph,
+            )
 
-            # thread_local for the same reason the BoltzGen connector needs it: a
-            # global capture mode fails any other thread's CUDA call for the duration
-            with capture_graph(stream=self.stream) as graph:
-                out = run(statics)
+            # the engine's hoists (weight packs, the pair's bias) are made by the eager
+            # steps and read by the capture, so a replay re-runs none of them: the
+            # weights and the trunk pair are fixed for the life of the graph (the key
+            # of :meth:`__call__` re-captures on a new call), and a tensor of the step
+            # itself (the conditioning) is never served from an eager entry (the engine
+            # checks the storage of its input)
+            with _static_inputs(HOIST_STATIC) as tables:
+                self.stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(self.stream):
+                    for _ in range(_STEP_WARMUPS):
+                        run(statics)
+                torch.cuda.current_stream().wait_stream(self.stream)
+                torch.cuda.synchronize()
+                # thread_local for the same reason the BoltzGen connector needs it: a
+                # global capture mode fails any other thread's CUDA call for the duration
+                with capture_graph(stream=self.stream) as graph:
+                    out = run(statics)
+            self.tables = tables  # the graph reads what the handle holds
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
             # eager from here: a replay is an optimisation, never the arithmetic
             self.off = f"{type(exc).__name__}: {exc}"
@@ -1787,16 +1928,17 @@ def unblocked_sampler() -> Iterator[None]:
                     .expand(*batch_shape, width)
                     .to(dtype)
                 )
-                x_denoised = denoise_net(
-                    x_noisy=x_noisy,
-                    t_hat_noise_level=t_hat,
-                    input_feature_dict=input_feature_dict,
-                    s_inputs=s_inputs,
-                    s_trunk=s_trunk,
-                    z_trunk=z_trunk,
-                    chunk_size=attn_chunk_size,
-                    inplace_safe=inplace_safe,
-                )
+                with _same_noise_level():
+                    x_denoised = denoise_net(
+                        x_noisy=x_noisy,
+                        t_hat_noise_level=t_hat,
+                        input_feature_dict=input_feature_dict,
+                        s_inputs=s_inputs,
+                        s_trunk=s_trunk,
+                        z_trunk=z_trunk,
+                        chunk_size=attn_chunk_size,
+                        inplace_safe=inplace_safe,
+                    )
                 delta = (x_noisy - x_denoised) / t_hat[..., None, None]
                 dt = c_tau - t_hat
                 if ahead:
