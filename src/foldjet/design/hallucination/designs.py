@@ -71,16 +71,16 @@ _FIELDS = (
 )
 
 
-def _pdb_text(payload: dict[str, Any]) -> str:
-    """Atom37 positions as PDB text: the target as chain A, the binder as chain B.
+def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
+    """Atom37 positions as an atom table: the target as chain A, the binder as chain B.
 
-    FoldJet's own writer formats the records (:func:`foldjet.structure.pdb_bytes` over a
-    table from :func:`foldjet.structure.build_atom_table`), as every other design model's
-    output does; neither it nor this module needs torch or the AF2 package.
+    The one table both the PDB file (:func:`_pdb_text`) and the in-process sequence hand-off
+    (:mod:`foldjet.design.hallucination.handoff`) are made from, so they cannot differ. ``decimals``: round
+    the coordinates as the file's text holds them (:func:`foldjet.design.fused.as_written`).
     """
     import numpy as np  # noqa: PLC0415
 
-    from foldjet.structure import build_atom_table, pdb_bytes  # noqa: PLC0415
+    from foldjet.structure import build_atom_table  # noqa: PLC0415
 
     positions = np.asarray(payload["positions"])
     mask = np.asarray(payload["atom_mask"]) > 0.5
@@ -99,14 +99,28 @@ def _pdb_text(payload: dict[str, Any]) -> str:
             res_id.append(number)
             res_name.append(three)
             atom_name.append(name)
-    table = build_atom_table(
-        coord=np.asarray(coord, np.float32).reshape(-1, 3),
+    coords = np.asarray(coord, np.float32).reshape(-1, 3)
+    if decimals is not None:
+        from foldjet.design.fused import as_written  # noqa: PLC0415
+
+        coords = as_written(coords, decimals)
+    return build_atom_table(
+        coord=coords,
         chain_id=np.asarray(chain_id),
         res_id=np.asarray(res_id, np.int32),
         res_name=np.asarray(res_name),
         atom_name=np.asarray(atom_name),
     )
-    return pdb_bytes(table).decode()
+
+
+def _pdb_text(payload: dict[str, Any]) -> str:
+    """Atom37 positions as PDB text, written by FoldJet's own writer (:func:`foldjet.structure.pdb_bytes`), as every other design model's output is.
+
+    Neither it nor this module needs torch or the AF2 package.
+    """
+    from foldjet.structure import pdb_bytes  # noqa: PLC0415
+
+    return pdb_bytes(atom_table(payload)).decode()
 
 
 def _serve(queue: Any, out: str, conn: Any) -> None:
@@ -283,6 +297,7 @@ def run_designs(
     timings: dict[str, float] | None = None,
     lanes: Sequence[tuple[Hallucination, Callable[[], Any] | None]] = (),
     validate: Callable[[int, Trajectory, Hallucination, int], Any] | None = None,
+    sequence: Callable[[int, dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run ``count`` designs back to back against ``loop``'s one target.
 
@@ -293,6 +308,9 @@ def run_designs(
     ``target_sequence``: the target's one-letter sequence, for the structure files.
     ``validate``: BindCraft2's validation stage, called with ``(index, trajectory, loop, seed)`` for each
     design whose trajectory passed its verdict.
+    ``sequence``: the hand-off to the MPNN stage (:mod:`foldjet.design.hallucination.handoff`), called with ``(index, payload)`` for each
+    design whose trajectory passed its verdict, right after its payload is built (before the files are queued, so the stage and the
+    writer work on the same values).
     Returns the summary rows, in design order.
     """
     seeding.seed_all(seeding.derive(seed, "process"))
@@ -367,6 +385,9 @@ def run_designs(
                     alphabet_complex=target_sequence,
                 )
             t_payload = time.perf_counter()
+            if sequence is not None:  # the hook keeps accepted designs only (handoff.sequence_handoff)
+                with phase("design.sequence"):
+                    sequence(i, row)
             with phase("design.submit"):
                 writer.submit(i, row)
             if timings is not None:

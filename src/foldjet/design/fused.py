@@ -68,6 +68,7 @@ __all__ = [
     "structure_from_backbone",
     "structure_from_columns",
     "structure_from_design",
+    "structure_from_trace",
 ]
 
 #: Decimals of a coordinate in the structure files FoldJet's writers produce (PDB ``%8.3f``, mmCIF ``%.3f``).
@@ -83,6 +84,11 @@ UPSTREAM_DEFAULTS: dict[str, dict[str, Any]] = {
     "pxdesign": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.0001, "num": 1, "omit": "XC", "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4"},
     "boltzgen": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "SolubleMPNN, T 0.1, 1 sequence"},
     "apnovo": {"model": "ligandmpnn", "variant": "v_32_030_25", "temperature": 0.1, "num": 1, "omit": "X", "note": "run_ligandmpnn.py: T 0.1, 1 sequence, motif fixed"},
+    "bindcraft": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 20, "omit": "XC", "fix_interface": 4.0, "interface": "atoms", "note": "BindCraft mpnn_gen_sequence: soluble v_48_020, T 0.1, 20 sampled, target + binder interface (heavy atoms <= 4 A) fixed, omit C; its keep 2 follows AlphaFold validation"},
+    "bindcraft2": {"model": "proteinmpnn", "variant": "bindcraft2_negative_v_48_020.npz", "temperature": 0.1, "num": 10, "omit": "X", "fix_interface": 4.0, "interface": "atoms", "note": "BindCraft2 MPNN_stage: negative v_48_020, T 0.1, 10 candidates, binder residues within 4 A of the target held"},
+    "mosaic": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 1, "omit": "XC", "note": "Mosaic boltzgen_pipeline example: SolubleMPNN, T 0.1, one sequence per backbone, C biased out (-1e6), target decoded first (the binder is the designed chain); a row for the port (kw-mos) to plug into the shared stage"},
+    "colabdesign": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.1, "num": 8, "omit": "X", "note": "ColabDesign rf/designability_test.py: original weights (--use_soluble: soluble), mpnn_sampling_temp 0.1, num_seqs 8; a row for the port (kw-cdz) to plug into the shared stage"},
+    "genie3": {"model": "proteinmpnn", "variant": "ca_v_48_020", "temperature": 0.1, "num": 8, "omit": "X", "note": "Genie 3 evaluation (ProteinMPNNWrapper): C-alpha-only v_48_020, T 0.1, 8 sequences, chain A, omit X"},
     "rfd4": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "no upstream stage: ProteinMPNN defaults (ours)"},
 }
 
@@ -417,6 +423,7 @@ class SequenceStage:
         summary: Path | None = None,
         redesigned: tuple[str, ...] = (),
         fix_interface: float = 0.0,
+        interface: str = "cbeta",
         ligand: bool = True,
         writer_threads: int | None = None,
         writer_pending: int | None = None,
@@ -427,7 +434,7 @@ class SequenceStage:
         from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
         from foldjet.design.mpnn import run as mpnn_run  # noqa: PLC0415
 
-        self._layer = {"ligand": ligand, "redesign": tuple(redesigned), "fix_interface": fix_interface, "chains": tuple(chains)}
+        self._layer = {"ligand": ligand, "redesign": tuple(redesigned), "fix_interface": fix_interface, "interface": interface, "chains": tuple(chains)}
         self.record = record  # the effective settings (``MpnnSettings.record()``), written next to the summary and in the report
         self.settings: dict[str, Any] = {
             "seed": seed, "sequences": num, "temperature": temperature, "designed_chains": chains, "fixed": fixed, "omit": omit,
@@ -493,6 +500,11 @@ class SequenceStage:
         keywords.pop("fix_motif")
         stage = stage_class(keywords) if cls is SequenceStage else cls
         return stage(**{**keywords, **extra})
+
+    @classmethod
+    def from_keywords(cls, settings: dict[str, Any]) -> Self:
+        """Return the stage of the keywords ``MpnnSettings.stage_keywords`` made (``fix_motif`` is apnovo's and not a keyword here)."""
+        return cls(**{key: value for key, value in settings.items() if key != "fix_motif"})
 
     # ------------------------------------------------------------------------------------------------ pull form
 
@@ -599,8 +611,7 @@ def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> 
     (``coords_ca``, RFD4's native path) has no N, C or O for MPNN and is refused.
     """
     if design.coords_atom37 is None or design.atom37_mask is None:
-        message = f"{design.design_id}: the design has no atom37 coordinates (a C-alpha trace has no N, C and O for MPNN)"
-        raise ValueError(message)
+        return structure_from_trace(design, decimals)
     count = len(design.coords_atom37)
     return structure_from_atom37(
         design.coords_atom37, design.atom37_mask,
@@ -609,6 +620,28 @@ def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> 
         sequence=design.sequence if len(design.sequence) == count else "G" * count,
         decimals=decimals,
     )  # fmt: skip
+
+
+def structure_from_trace(design: Any, decimals: int | None = FILE_DECIMALS) -> Structure:
+    """Build the stage's input from a design that holds a C-alpha trace only (Genie 3, the native RFD4): what the writer's CA-only mmCIF gives back.
+
+    The backbone has the C-alpha in slot 1 and zeros elsewhere; every residue counts (the file route's reader takes the C-alpha for the residue when a file
+    holds no N, C or O: :func:`foldjet.design.structure.structure_from_atoms`), so only a C-alpha-only MPNN checkpoint (``ca_v_48_020``) accepts it.
+    Residue names are the writer's: the design's letter, ``G`` for anything it has no name for.
+    """
+    from foldjet.design.generation.sampler_base import _AA1_TO_AA3 as AA1_TO_AA3  # noqa: PLC0415, PLC2701
+
+    count = len(design.coords_ca)
+    backbone = np.zeros((count, 4, 3), np.float32)
+    backbone[:, 1] = _host(design.coords_ca, np.float32)
+    letters = design.sequence if len(design.sequence) == count else "G" * count
+    return structure_from_backbone(
+        backbone,
+        chain_id=np.asarray(design.chain_ids if design.chain_ids and len(design.chain_ids) == count else ["A"] * count),
+        residue_number=design.residue_indices if design.residue_indices is not None and len(design.residue_indices) == count else np.arange(1, count + 1),
+        sequence="".join(c if c in AA1_TO_AA3 else "G" for c in letters),
+        decimals=decimals,
+    )
 
 
 def structure_from_columns(

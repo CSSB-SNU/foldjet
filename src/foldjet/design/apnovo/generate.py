@@ -85,7 +85,7 @@ def run(  # noqa: C901, PLR0915
     import threading  # noqa: PLC0415
 
     from foldjet.design.apnovo import runner  # noqa: PLC0415
-    from foldjet.design.fused import Ahead, BoundedWriter, Download, SequenceStage, fixed_entries  # noqa: PLC0415
+    from foldjet.design.fused import Ahead, BoundedWriter, Download, fixed_entries, stage_class  # noqa: PLC0415
     from foldjet.design.inputs import Options  # noqa: PLC0415
 
     terms.require("apnovo", accepted=accepted, weights=weights)
@@ -97,7 +97,7 @@ def run(  # noqa: C901, PLR0915
     stage = dict(stage) if stage else None
     writer = BoundedWriter((stage or {}).pop("writer_threads", 2), (stage or {}).pop("writer_pending", 32), "foldjet-pdb")  # the generator's own pool (--mpnn-writer-threads, --mpnn-queue)
     fix_motif = stage.pop("fix_motif", True) if stage else False  # upstream's run_ligandmpnn.py keeps the motif residues
-    sequence = SequenceStage(writer=writer, source=lambda name: out / f"{name}.pdb", **stage) if stage else None
+    sequence = stage_class(stage)(writer=writer, source=lambda name: out / f"{name}.pdb", **stage) if stage else None
 
     def write_files(name: str, world: np.ndarray, atom_mask: np.ndarray, residues: np.ndarray, raw: object, names: dict, meta: dict) -> None:
         postprocess.write_complex(out / f"{name}.pdb", positions=world, atom_mask=atom_mask, aatype=residues, residue_index=raw.residue_index, chain_index=raw.chain_index,

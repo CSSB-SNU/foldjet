@@ -251,3 +251,12 @@ def test_caliby_defaults_and_validation():
         ms.resolve({"model": "caliby", "argmax": True}, fused=False)
     with pytest.raises(ms.SettingsError):
         ms.resolve({"model": "caliby", "regularize": "bogus"}, fused=False)
+
+
+def test_a_haiku_npz_checkpoint_is_read_through_the_released_state(monkeypatch, tmp_path):
+    from foldjet.design.mpnn import haiku, run
+
+    seen = []
+    monkeypatch.setattr(haiku, "released_state", lambda path: seen.append(path) or {"model_state_dict": {}})
+    assert run._load_checkpoint_state(tmp_path / "negative_v_48_020.npz") == {"model_state_dict": {}}
+    assert seen == [str(tmp_path / "negative_v_48_020.npz")]

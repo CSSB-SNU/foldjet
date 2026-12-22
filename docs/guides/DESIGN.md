@@ -1259,8 +1259,7 @@ designs of different lengths in one bucket (64) sharing a batch (masked). The st
 (multimer variant, `scalar_bias=True`); the latent triangle multiplications and transitions are the engine's `TriangleMultiplicationAF2` / `TransitionAF2`
 (fp32 reference backend: the H100 kernels are bf16 only); the pair geometry is PyTorch.
 
-- Not wired: motif scaffolding and binder conditioning (the release's conditioning features); `--mpnn` (designs are C-alpha traces; upstream scores them with
-  C-alpha-only ProteinMPNN, which FoldJet does not have).
+- Not wired: motif scaffolding and binder conditioning (the release's conditioning features); (`--mpnn` is wired since the fourth round: Calpha-only ProteinMPNN, see there).
 - The release builds the pair-quaternion feature with `torch.linalg.eigh` of N^2 4x4 matrices, whose eigenvector sign is arbitrary (CPU and GPU agree on
   about half of the pairs, and fp32 and fp64 runs of the release differ by ~1 A rms for that reason). `load_model(..., quaternion_sign="eigh")` (library only) reproduces the release
   (not graph-capturable, ~10 % slower); the default `"canonical"` picks w >= 0 in closed form and gives the same quality statistics with a different sample per noise.
@@ -4730,3 +4729,13 @@ no `h100_sm90.json` table was touched).
   once the previous batch is enqueued. Same bytes in all modes (48 designs; 16 designs of L 264-280). Peak allocated is **not** set by the noise (5.74 GiB both ways at B 8, L 320; 4.2 GiB at the default
   manifest); reserved memory falls 8.53 -> 7.21 GiB. A ballast leaving 6.5 GiB switched the run to `single` for 3 of 6 batches. The apnovo step kernels do not build on an A5000 (sm86, `nvcc` on that node refuses torch's headers), so no A5000 / 5090 peak was measured.
 * **PXDesign at N 128, 200 steps, bf16** (chunk 4): generation window steady 99.99 % (fused) / 99.92 % (plain), whole 66 / 73 %, wall 29.3 / 26.8 s warm; the stage costs 2.5 s after the dumper. Nothing to change in PXDesign's loop.
+
+**Fourth round (2026-12-22): every generator that has an MPNN stage upstream, on one hand-off.** (H100, MPNN stage Triton.)
+* **Hallucination runner** (`generate bindcraft|bindcraft2 --mpnn`): `hallucination/handoff.py` offers each accepted trajectory (no `failures`) to the shared `SequenceStage`
+  as a `Structure` built from the same `atom_table` that writes the PDB (3 decimals), designed chain `B`, target `A`; `design.sequence` is a phase of `run_designs`. The stage thread starts at the first offer so its capture never overlaps the loop's.
+  Upstream rows in `fused.UPSTREAM_DEFAULTS`: BindCraft v1 = SolubleMPNN `v_48_020`, T 0.1, 20 samples, omit `XC`, binder interface fixed at 4 Å heavy-atom; BindCraft2 = Haiku `negative` weights (`.npz`, read by `mpnn/haiku.py`), T 0.1, 10 samples, omit `X`, 4 Å.
+* **Atom interface rule** (`--mpnn-interface atoms`): any heavy atom within the cutoff of another chain's heavy atom or ligand (BindCraft `hotspot_residues`); the default stays `cbeta`.
+* **Cα-only ProteinMPNN** (engine `CABackboneFeatures`, `ProteinMPNNConfig.ca_only`, detected from `W_v.weight`): Genie 3 (`ca_v_48_020`, T 0.1, 8 samples, omit `X`) and the native RFD4 path with a `ca_*` checkpoint are connected. A Cα trace (no N/C/O) is a `Structure` with `is_trace`; a full-backbone model refuses it with a message naming the Cα checkpoint.
+* **Not connected, with the reason**: BoltzDesign1 (FoldJet optimises on the distogram only, no coordinates exist; upstream folds each design with Boltz first, which is a separate stage, not an MPNN hand-off); ef2inv (no MPNN upstream, the sequence is the argmax of the soft logits); ESM3 (no MPNN upstream); ESM-IF1 and Caliby are sequence designers themselves;
+  BoltzGen (its in-process SolubleMPNN uses its own Gumbel seeding, symmetry ties, per-position constraints and design mask, and its coordinates exist only in forked writer processes; swapping in the shared stage would change sequences and touch the frozen inference path).
+* **Plug-in rows for ports**: `mosaic` (SolubleMPNN, T 0.1, 1 sample, omit `XC`) and `colabdesign` (`v_48_020`, T 0.1, 8 samples, omit `X`) exist in `UPSTREAM_DEFAULTS`; a port calls `fused.structure_from_*` and `run_designs(..., sequence=handoff.sequence_handoff(stage, out))`.
