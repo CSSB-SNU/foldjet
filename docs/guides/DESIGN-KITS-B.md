@@ -1,0 +1,113 @@
+# Design kits, part B: ProteinMPNN, Caliby, ESM-IF1, ESM-C against the Anthropic optimisation kits
+
+This is the part of the design-kit comparison (the repository `uplifting-biomolecular-modeling`, pinned `f4f62fa6`; kit modes
+`off` = stock, `exact` = identical outputs, `fast` = small documented differences) that covers the MPNN family, Caliby, ESM-IF1 and ESM-C.
+The generator kits (BoltzGen, PXDesign, EF2-inv, ...) are part A. **This is a setup**: every comparison runs end to end on a small
+input and the rows below are **SMOKE, not final numbers** (3 repeats, one process each; final rows need >= 5 repeats, cold + 2nd dropped).
+
+Common to all four runners (`tools/design_measure/kits/{proteinmpnn,caliby,esm_if1,esmc}.py`, shared loop `_arms.py`, shared plumbing
+`common.py` of part A):
+
+* one process per repeat, each under a 100 ms `nvidia-smi` sampler; the row's `wall_s` is the **median wall of the warm repeats** of the whole
+  command (interpreter, imports, weights, work: both arms pay their own start-up, nothing is subtracted), `steady` / `whole` come from
+  `tools/design_measure/window.py` (never edited) on the repeat nearest that median. `steady` is `null` when no 0.5 s busy run exists
+  (a command of a few seconds on a small input, honestly not measurable).
+* one JSON line per arm and mode in `$HOME/kit-results/<kit>.jsonl` with the schema of `common.py` (`kit, arm, mode, model, input, n, wall_s,
+  per_design_s, steady, whole, backend_line, env, notes`); `backend_line` is the kit's `ACTIVE` / `NOT ACTIVE` line or FoldJet's backend line.
+  A kit that refuses a mode (exit 3) or fails writes a row with the log tail, never a silent skip. A FoldJet arm that cannot be built yet is a
+  `PENDING` row with the reason.
+* `--dry-run` prints the exact command lines; `--modes`, `--arms`, `--reps`, `--n`, `--tag` (`smoke` rows say SMOKE in the notes).
+* kit weights come from each kit's own downloader (`run.sh install --weights DIR`) into the private `~/kitenv/weights` (mode 700, outside git,
+  never copied or committed); non-commercial / licence terms of the weights stay with their providers (ESM-IF1 and ESM C: MIT + the provider's
+  acceptable-use policy; ProteinMPNN: MIT; Caliby: the kit's `THIRD_PARTY_NOTICES.md`).
+* private installs live in `~/kitenv/<kit>-venv` (never the shared pixi env); the kit trees are copied to `~/kitenv/anthropic` because
+  `run.sh install` installs editable.
+
+## ProteinMPNN (`proteinmpnn.py`) — RTX 5090 (cssb-rtx) and A5000 (cssb)
+
+Input: a directory of PDB files (`--input-dir`, default `~/kitenv/inputs/mpnn_set` = 1BC8, 4GYT, 5L33, 6MRR; `mpnn_big` holds 2GFB, 3464 residues),
+`--n` sequences per backbone (default 8) at `--temperature` 0.1, seed 37 (never 0: upstream reads 0 as "random").
+
+| arm | command |
+|---|---|
+| kit `off` / `exact` | `run.sh design --config a100 --mode M --input DIR --out OUT --seed 37 --num_seq_per_target N --batch_size N --sampling_temp 0.1` |
+| kit `exact_nohybrid` | the same with `--hybrid_gemm 0` (see below) |
+| FoldJet | `foldjet design sample --input DIR --out-dir OUT --checkpoint v_48_020.pt --num N --temperature 0.1 --seed 37 --backend triton` |
+
+Both read the same `v_48_020.pt` (the kit's clone of dauparas/ProteinMPNN at `8907e667`; FoldJet is pointed at it with `--checkpoint`).
+Setup: `run.sh install --weights ~/kitenv/ProteinMPNN` (clone + digest check), then the runner.
+
+Known incomparabilities:
+
+* **The kit has no 5090 / A5000 config** (`configs/` ships h100, a100, h200): `--config a100` is used and the `ACTIVE` line says `match=no`
+  (reported by the kit, never a refusal).
+* **Torch on the 5090.** The kit pins torch 2.5.1+cu124 / triton 3.1.0; an RTX 5090 (sm_120) needs a CUDA >= 12.8 build, so the 5090 venv has
+  torch 2.13.0+cu129 / triton 3.7.1 (the other pins as locked). The A5000 venv is the lock as pinned (cu124).
+* **`exact` is refused on the 5090**: the start-up probe `hybrid_gemm` finds the batched GEMM not bit-identical to stock there
+  (max|d| 1.37e-6) and exits 3 (`NOT ACTIVE ... hybrid_gemm: PROBE FAIL`). That is a result. The kit's own documented way round is
+  `--hybrid_gemm 0` (the line without that one optimisation, named `opted_out=hybrid_gemm`); it is the separate mode `exact_nohybrid`
+  and is not the kit's `exact`.
+* **Numerics and RNG.** The kit `exact` reproduces stock's `.fa` byte for byte (fp32); FoldJet's decoder runs bf16 autocast with its own RNG stream
+  (decoding orders from `--seed`, draws on the card), so sequences differ by design; compare speed, not sequences.
+* **Batching.** The kit designs 16 backbones per forward pass (`--bb_batch`); FoldJet batches the backbones of one 64-residue bucket
+  (`--batch-size 0` = about 256 sequences). Neither is forced to the other's value.
+* **Small input.** The whole 4-backbone command is a few seconds and is dominated by start-up (the kit documents about 3.5 s); the speed gain
+  shows over many backbones per call, so final rows use a directory of dozens of backbones.
+
+## Caliby (`caliby.py`) — RTX 5090 and A5000; FoldJet side pending
+
+The Caliby port is in progress in another worktree (`kw-cal`). The kit side is complete; the FoldJet arm is a `PENDING` row until
+`foldjet.design.caliby` exists in the FoldJet tree, at which point only `foldjet_cmd()` in `caliby.py` has to be filled in (same input,
+`--n` sequences per backbone, same seed).
+
+Input: the PDB entry the kit ships (`opt/forward/xattempt_addon/tests/public_inputs/7xhz.cif`, `--input` for another), `--n` sequences,
+`--variant single` (kit modes `off`, `fast`) or `ensemble32` (modes `off`, `exact`). Kit line: `run.sh design --config a100 --mode M --variant V
+--input X --out_dir OUT --num_seqs_per_pdb N --batch_size 16 --seed 37`. The kit writes `timing.json` (`clean_s`, `model_load_s`, `design_call_s`,
+`total_s`); the row quotes it in the notes, because a single small input is mostly upstream's cleaning and model load in every mode: the
+comparison that matters is `design_call_s`, and final rows use a directory of many backbones.
+
+Known incomparabilities: the 5090 venv has torch 2.13.0+cu129 / triton 3.7.1 instead of the lock's 2.6.0+cu124 / 3.2.0 (sm_120); no 5090 / A5000
+config (`--config a100`, `MISMATCH` printed by the kit); `fast` has small documented numeric differences from stock.
+
+## ESM-IF1 (`esm_if1.py`) — H100
+
+Input: upstream's example `5YH2.pdb` chain C (extracted from the kit's own `stock/fair-esm-2b369911.tar.gz`), `--n` samples (default 64) at
+temperature 1.0, one process per repeat.
+
+| arm | command |
+|---|---|
+| kit `off` | `run.sh design --mode off 5YH2.pdb --chain C --temperature 1.0 --num-samples N --outpath OUT` (stock `sample_sequences.py`, unseeded) |
+| kit `fast` | the same with `--seed 37 --batch_size 64` (one process, model loaded once, batched seeded sampling) |
+| FoldJet | `foldjet design sample esmif1 5YH2.pdb --checkpoint esm_if1_gvp4_t16_142M_UR50.pt --chain C --num N --temperature 1.0 --seed 37 --precision fp32` |
+
+Both arms use the same checkpoint file (the kit's `install --weights` download, digest-checked against `stock/PINS.json`). Precision is fp32 with
+TF32 off on all three (the kit's stated numerics; FoldJet `--precision fp32`). Known incomparabilities: the three RNG streams differ (stock
+unseeded one-sequence-per-forward; kit `fast` same distribution, other draws; FoldJet its own Gumbel stream) so sequences differ and only speed is
+compared; torch 2.4.0+cu121 in the kit venv, the FoldJet pixi env elsewhere.
+
+## ESM-C (`esmc.py`, `esmc_driver.py`) — H100
+
+ESM-C has no inference command; the comparable op is **one masked-LM forward of a batch** (`--batch` 8 x `--length` 256 + cls/eos tokens, the
+same random amino-acid ids on both arms from `--seed`), bf16, `inference_mode`, warm, `--fwd-reps` calls in one process; the row's
+`per_design_s` is the warm median forward / batch, `wall_s` the whole process (import, weights, loop), the notes carry cold / min / max / tok/s / peak.
+
+* kit `off` = `ESMC_OPT` unset (stock `ESMC.from_pretrained(esmc_<v>)`, `client.model(...)` under bf16 autocast); kit `exact` = `ESMC_OPT=exact`.
+  The kit's stack is CUDA 13 (torch 2.11.0+cu130); the cluster driver is 575 (CUDA <= 12.9), so the kit arm runs inside the existing Ubuntu 22.04
+  container with CUDA 13 forward-compat libcuda (`~/kitenv/cu130run.sh`, a copy of the folding side's wrapper that also passes `ESMC_*` and `KIT_*`).
+* FoldJet = `foldjet.modules.language_model.load_esmc_masked_lm(path, cuda, bf16)`, the vendored Biohub ESMC that ef2inv's pseudo-perplexity
+  term drives. Its weights are the user's own HF-layout copy of the same release (`~/esmc-6b`); the kit arm reads its private downloaded snapshot.
+  The smoke variant is `600m` (kit downloader; FoldJet loads the same snapshot with `--fj-weights`), the real one `6b`.
+* Incomparability: the kit's `exact` replaces the residual + LayerNorm and attention glue (`levers_applied=pipe,fused` on the `APPLIED` line);
+  FoldJet's op is the vendored model with its own backends; only the forward is compared, not the pseudo-perplexity loss or the backward.
+
+## Cards, drivers and shared-GPU caveats
+
+* RTX 5090 box (`cssb-rtx`, driver 595, shared, no Slurm): every command through `~/mwe/gpu.sh` (16 GB RAM cap, lock). Other users' processes
+  can run on the same card; `whole` / `steady` there include whatever else the card did, which is why final 5090 rows are repeated and
+  the `nvidia-smi` memory / util at start are recorded.
+* A5000 (`cssb`, Slurm `-p gpu --gres=gpu:A5000:1`, one job at a time).
+* H100 (`-p h100 --qos=normal_h100`, driver 575).
+
+## SMOKE results
+
+(see the table appended at the end of this file by the setup run; **not final numbers**)
