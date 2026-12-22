@@ -103,7 +103,7 @@ class DesignBackend(Protocol):
 
 #: Models the native path (--spec/--weights/--out) serves.  PXDesign and BoltzGen are not here: their releases are not
 #: AF3 folding models (see :data:`NOT_NATIVE`), so they run through their own command line.
-NATIVE_MODELS = frozenset({"rfd4"})
+NATIVE_MODELS = frozenset({"rfd4", "genie3"})
 
 #: Why a model has no native path (checked against the release checkpoints, 2026-12-18).
 NOT_NATIVE = {
@@ -134,11 +134,15 @@ def get_backend(name: str) -> DesignBackend:
             from foldjet.design.generation import rfd4_native  # noqa: PLC0415
 
             register_backend("rfd4", rfd4_native.NativeRFD4Backend)
+        elif key == "genie3":
+            from foldjet.design.genie3 import backend as genie3_backend  # noqa: PLC0415
+
+            register_backend("genie3", genie3_backend.NativeGenie3Backend)
         elif key in NOT_NATIVE:
             msg = f"{key} has no native generation path: {NOT_NATIVE[key]}. Use: foldjet design generate {key} -- <its own command line>"
             raise ValueError(msg)
     if key not in _BACKENDS:
-        available = ", ".join(sorted(_BACKENDS)) or "rfd4"
+        available = ", ".join(sorted({*_BACKENDS, *NATIVE_MODELS}))
         msg = f"Unknown native design model {name!r} (available: {available})"
         raise ValueError(msg)
     return _BACKENDS[key]()
@@ -230,7 +234,7 @@ def parse_design_spec(
         if "target_chains" in data:
             target_chains = [str(c) for c in data["target_chains"]]
 
-    default_steps = {"rfd4": 60, "pxdesign": 200, "boltzgen": 200}.get(model.lower(), 60)
+    default_steps = {"rfd4": 60, "pxdesign": 200, "boltzgen": 200, "genie3": 100}.get(model.lower(), 60)
     return DesignTask(
         model=model.lower(),
         weights=weights,
@@ -289,8 +293,11 @@ def run_native_generation(
     with DesignWriter() as writer:
         if hasattr(backend, "sample_batch"):
             # identical (bucket_len, binder_len) form batched GPU diffusion chunks
-            chunk_size = int(task.extra.get("batch_size", 64))
-            for (bucket_len, binder_len), idxs in group_by_bucket(plan).items():
+            chunk_size = int(task.extra.get("batch_size", getattr(backend, "batch_size", 64)))
+            # a backend that masks its padding (``pad_across_lengths``) batches the designs of one bucket whatever their lengths
+            across = bool(getattr(backend, "pad_across_lengths", False))
+            length_of = {design_idx: binder_len for _, design_idx, binder_len in plan}
+            for (bucket_len, binder_len), idxs in group_by_bucket(plan, across_lengths=across).items():
                 for start in range(0, len(idxs), chunk_size):
                     sub = idxs[start : start + chunk_size]
                     seed_all(sample_seed(task.seed, sub[0]))
@@ -300,6 +307,7 @@ def run_native_generation(
                         binder_len=binder_len,
                         bucket_len=bucket_len,
                         device=dev,
+                        **({"binder_lens": [length_of[i] for i in sub]} if across else {}),
                     )
                     for design in designs:
                         emit(design, writer)
