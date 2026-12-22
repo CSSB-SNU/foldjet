@@ -26,6 +26,7 @@ draws[:, :, L:] = 0
 models = {m: load_model(W, dev, precision=m[:4])[0] for m in modes}
 for m in modes:  # suffix u: unfused stream; g: reference glue (mask multiply, sliced latent pair)
     models[m].engine.fused_stream = "u" not in m[4:]
+    models[m].engine.fused_prologue = "p" not in m[4:]  # suffix p: the unfused pair prologue
     models[m].engine.reference_glue = "g" in m[4:]
 runs = {m: Run(models[m], build_static(models[m], [L] * B, N, dev), cfg, graph=True) for m in modes}
 for r in runs.values():
