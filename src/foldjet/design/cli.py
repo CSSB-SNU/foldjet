@@ -108,7 +108,7 @@ def design() -> None:
 
     ``score``/``sample`` MODEL: sequence design on a fixed backbone (ProteinMPNN,
     LigandMPNN, esmif1).
-    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, apnovo, esm3).
+    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, genie3, apnovo, esm3).
     ``hallucinate`` MODEL: design by gradient descent on a sequence (BindCraft,
     BoltzDesign1, ef2inv).
 
@@ -442,6 +442,70 @@ def score_command(
     return 0
 
 
+def _caliby_sample(  # noqa: PLR0913
+    resolved: Any,  # noqa: ANN401
+    *,
+    structures: tuple[Path, ...],
+    inputs: tuple[str, ...],
+    listings: tuple[Path, ...],
+    manifests: tuple[Path, ...],
+    out: Path | None,
+    probs: Path | None,
+    read_workers: int,
+    skip_existing: bool,
+) -> int:
+    """`design sample` for Caliby (Potts sampling): the same files as the MPNN route, :mod:`foldjet.design.caliby.run`."""
+    from foldjet.design.caliby import generate as caliby_generate
+    from foldjet.design.caliby import run as caliby_run
+    from foldjet.design.inputs import Options
+
+    if probs:
+        message = "--probs: Caliby has no per-position probability table (it samples a Potts model); the energy of each sequence is in the FASTA header and summary.tsv"
+        raise click.UsageError(message)
+    ensemble = tuple(Path(p) for p in resolved.ensemble)
+    plan = caliby_run.Plan(
+        seed=resolved.seed or 0, per_backbone_seed=True, num=resolved.num, temperature=resolved.temperature,
+        sweeps=resolved.sweeps or caliby_generate.DEFAULT_SWEEPS, regularize=resolved.regularize or "lcp", chains=resolved.chains,
+        fixed=resolved.fix, redesign=resolved.redesign, fix_interface=resolved.fix_interface, omit=resolved.omit, bias=dict(resolved.bias),
+        graph=resolved.graph,
+    )
+    backend = "auto" if resolved.sources.get("backend") == "default" else resolved.backend
+    paths = _backbones(structures, inputs, listings, resolved.out, manifests)
+    try:
+        if paths is not None:
+            if ensemble:
+                message = "--ensemble holds the conformations of ONE structure; give that structure alone"
+                raise click.UsageError(message)  # noqa: TRY301
+            report = caliby_run.run_sample(
+                paths, checkpoint=resolved.checkpoint, out_dir=resolved.out, summary=resolved.summary, skip_existing=skip_existing,
+                read_workers=read_workers, device=resolved.device, precision=resolved.precision, backend=backend, plan=plan,
+                warm=None, record=resolved.record(),
+            )  # fmt: skip
+            click.echo(json.dumps(report, indent=2, default=str))
+            return 0
+        from foldjet.design.structure import read_structure
+
+        structure = read_structure(structures[0])
+        members = tuple(read_structure(p) for p in ensemble)
+        model = caliby_generate.load_model(resolved.checkpoint, backend=backend, device=resolved.device, precision=resolved.precision)
+        name = structures[0].stem
+        designs, heat, _ = caliby_run.design_one(model, structure, name, Options(), dataclasses.replace(plan, per_backbone_seed=False), members)
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise click.ClickException(str(error)) from error
+    if out is not None:
+        out.write_text(caliby_generate.fasta(structure, designs, name=name, temperature=heat))
+    click.echo(
+        json.dumps(
+            {
+                "model": "caliby", "backend": model.backend, "residues": len(structure.sequence),
+                "designed_residues": int(designs[0].designed.sum()), "ensemble": len(members) + 1, "temperature": heat, "sweeps": plan.sweeps,
+                "designs": [{"sequence": d.sequence, "energy": d.energy, "sequence_recovery": d.recovery} for d in designs],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
 def _sample_settings(function):  # noqa: ANN001, ANN202
     """Add the MPNN settings as options of `design sample`.
 
@@ -539,6 +603,11 @@ def sample_command(
         resolved.summary,
         resolved.items,
     )
+    if resolved.model == "caliby":
+        return _caliby_sample(
+            resolved, structures=structures, inputs=inputs, listings=listings, manifests=manifests, out=out, probs=probs,
+            read_workers=read_workers, skip_existing=skip_existing,
+        )
     paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if out or probs:
@@ -1067,6 +1136,11 @@ _MPNN_CONNECTED = ("apnovo",)
 #: generators run through the program driver whose sampled coordinates FoldJet holds
 #: (``GenerationSpec.handoff``).
 _HANDOFF_MODELS = ("pxdesign", "rfd4")
+#: native generators with no sequence stage to hand designs to, and why
+_NO_MPNN = {
+    "genie3": "Genie 3 designs are C-alpha traces; the sequence stage needs N, CA, C, O backbones "
+    "(upstream scores Genie designs with C-alpha-only ProteinMPNN, which FoldJet does not have)",
+}
 
 
 def _output_of(arguments: tuple[str, ...]) -> Path | None:
@@ -1084,9 +1158,9 @@ def _sequence_stage(settings: dict | None) -> object | None:
     """
     if settings is None:
         return None
-    from foldjet.design.fused import SequenceStage
+    from foldjet.design.fused import stage_class
 
-    return SequenceStage(
+    return stage_class(settings)(
         **{key: value for key, value in settings.items() if key != "fix_motif"}
     )
 
@@ -1127,7 +1201,7 @@ def _mpnn_stage(
             row = None
         if row is None or row.handoff is None:
             why = (
-                row.no_handoff if row is not None else ""
+                row.no_handoff if row is not None else _NO_MPNN.get(model, "")
             ) or f"{model} writes structure files that `foldjet design sample` reads"
             wired = f"{', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}"
             message = f"--mpnn is wired for {wired}; {why}"

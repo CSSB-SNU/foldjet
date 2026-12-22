@@ -119,6 +119,11 @@ class AF2Multimer(nn.Module):
         #: pad the complex to a multiple of this many residues (0 = run at its own
         #: length); see :func:`pad_features`
         self.length_bucket = 0
+        # a design run descends the sequence only: no weight gradient is ever read, and a
+        # parameter that requires grad makes every connected engine op compute it anyway
+        # (the weight-gradient GEMMs and reductions of the triangle attention, the MSA
+        # pair bias, the transitions, the outer product mean, ...)
+        self.requires_grad_(requires_grad=False)
         # read by the vendored structure module; see config.design_config
         self.af.structure_module.stop_rot_gradient = bool(
             self.config.globals.get("stop_rot_gradient", True)

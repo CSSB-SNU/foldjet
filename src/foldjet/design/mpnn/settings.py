@@ -48,13 +48,13 @@ __all__ = [
     "resolve",
 ]
 
-MODELS = ("proteinmpnn", "ligandmpnn")
+MODELS = ("proteinmpnn", "ligandmpnn", "caliby")
 BACKENDS = ("auto", "triton", "cuda", "pytorch")
 PRECISIONS = ("bf16", "fp32")
 _AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWYX")
 
 #: The released variant each model uses when nothing says otherwise (``design sample``'s documented ones).
-DEFAULT_VARIANTS = {"proteinmpnn": "v_48_020", "ligandmpnn": "v_32_010_25"}
+DEFAULT_VARIANTS = {"proteinmpnn": "v_48_020", "ligandmpnn": "v_32_010_25", "caliby": "caliby"}
 
 
 class SettingsError(ValueError):
@@ -85,7 +85,7 @@ class Setting:
 
 
 SETTINGS: tuple[Setting, ...] = (
-    Setting("model", "choice", "ProteinMPNN or LigandMPNN. Default: the generator's own pipeline (`--mpnn`; apnovo: ligandmpnn, PXDesign / RFD4: proteinmpnn), else what --checkpoint is.", ("--model",), choices=MODELS, upstream=True),
+    Setting("model", "choice", "ProteinMPNN, LigandMPNN or Caliby (Potts sampling; see the caliby-only settings --sweeps, --regularize, --ensemble). Default: the generator's own pipeline (`--mpnn`; apnovo: ligandmpnn, PXDesign / RFD4: proteinmpnn), else what --checkpoint is.", ("--model",), choices=MODELS, upstream=True),
     Setting("variant", "str", "Released variant of --model, e.g. v_48_020 (ProteinMPNN) or v_32_010_25 (LigandMPNN); resolved to <checkpoints>/<model>/<file>. Default: the generator's upstream variant, else v_48_020 / v_32_010_25.", ("--variant",), upstream=True),
     Setting("checkpoint", "path", "Released ProteinMPNN or LigandMPNN .pt file (its contents say which model it is). Without it --model / --variant are looked up in FoldJet's checkpoint directory.", ("--checkpoint",)),
     Setting("num", "int", "Sequences per design.", ("--num",), default=1, minimum=1, aliases=("--mpnn-samples",), upstream=True),
@@ -108,6 +108,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("out", "path", "Where the FASTA files and summary.tsv go (--mpnn default: OUT/sequences).", ("--out-dir",), aliases=("--mpnn-out",), sample_dest="out_dir", declared_elsewhere=True),
     Setting("tables", "path", "Also write each design's per-position probability table (<name>.npz) here.", ("--tables-dir",), sample_dest="tables_dir", declared_elsewhere=True),
     Setting("summary", "path", "The summary table (default OUT/summary.tsv).", ("--summary",), sample_dest="summary", declared_elsewhere=True),
+    Setting("sweeps", "int", "caliby: DLMC sweeps per sequence (default 500, the original's).", ("--sweeps",), minimum=1),
+    Setting("regularize", "choice", "caliby: low-complexity penalty on the proposals (lcp, the original's default) or none.", ("--regularize",), choices=("lcp", "none")),
+    Setting("ensemble", "list", "caliby: further conformations of the structure (aligned residue for residue) whose Potts models are averaged with its own; one structure only. Repeatable.", ("--ensemble",)),
     Setting("fix_motif", "bool", "apnovo: keep the manifest's motif residues fixed (what the release's run_ligandmpnn.py does).", ("--fix-motif/--no-fix-motif",), default=True, fused_only=True),
     Setting("writer_threads", "int", "Writer threads of the generator's file pool (default: the generator's own: apnovo 2, others 1).", ("--writer-threads",), minimum=1, fused_only=True),
     Setting("queue", "int", "Bound of the queues: designs waiting for the stage and jobs waiting for the writers (default: apnovo 32 writer jobs, 64 designs).", ("--queue",), minimum=1, fused_only=True),
@@ -143,6 +146,9 @@ class MpnnSettings:
     out: Path | None = None
     tables: Path | None = None
     summary: Path | None = None
+    sweeps: int | None = None
+    regularize: str | None = None
+    ensemble: tuple[str, ...] = ()
     fix_motif: bool = True
     writer_threads: int | None = None
     queue: int | None = None
@@ -167,6 +173,8 @@ class MpnnSettings:
             "backend": None if self.backend == "auto" else self.backend, "fix_motif": self.fix_motif,
             "record": self.record(),
         }  # fmt: skip
+        if self.model == "caliby" or str(self.checkpoint or "").endswith(".ckpt"):
+            keywords["caliby"] = {"sweeps": self.sweeps, "regularize": self.regularize}
         if self.writer_threads is not None:
             keywords["writer_threads"] = self.writer_threads
         if self.queue is not None:
@@ -328,6 +336,12 @@ def resolve(  # noqa: C901, PLR0912
     if sources["variant"] == "upstream" and (values.get("checkpoint") is not None or values.get("model") != (upstream or {}).get("model")):
         del values["variant"]  # the generator's variant belongs to its own model / is replaced by an explicit file
         sources["variant"] = "default"
+    if values.get("model") == "caliby" or (values.get("checkpoint") is not None and str(values["checkpoint"]).endswith(".ckpt")):
+        # Caliby samples a Potts model at its own temperature and runs its encoder in fp32 unless asked: the MPNN defaults do not apply
+        if sources["temperature"] in {"default", "upstream"}:  # a generator's MPNN temperature is not a Potts temperature
+            values["temperature"] = 0.01
+        if sources["precision"] == "default":
+            values["precision"] = "fp32"
     _validate(values, errors)
     if errors:
         raise SettingsError(errors)
@@ -344,6 +358,12 @@ def _validate(values: dict[str, Any], errors: list[str]) -> None:
         errors.append(f"bias: {''.join(unknown)!r} are not amino acid letters")
     if values.get("variant") and values.get("checkpoint"):
         errors.append("variant and checkpoint both set: the checkpoint is the file; drop one of them")
+    caliby = values.get("model") == "caliby" or str(values.get("checkpoint") or "").endswith(".ckpt")
+    for key in ("sweeps", "regularize", "ensemble"):
+        if values.get(key) and not caliby:
+            errors.append(f"{key} is a Caliby setting (--model caliby); ProteinMPNN / LigandMPNN have no such option")
+    if caliby and values.get("argmax"):
+        errors.append("argmax: Caliby draws from a Potts model at a temperature; there is no argmax decoding")
     for entry in (*values.get("fix", ()), *values.get("redesign", ())):
         chain, colon, numbers = str(entry).partition(":")
         if not colon or not chain or not numbers:
@@ -355,6 +375,8 @@ def _validate(values: dict[str, Any], errors: list[str]) -> None:
 
 def checkpoint_file(model: str, variant: str) -> str:
     """Return the released file name of ``variant``: ``v_48_020`` -> ``v_48_020.pt``, ``v_32_010_25`` -> ``ligandmpnn_v_32_010_25.pt``; a name ending in .pt is kept."""
+    if model == "caliby":
+        return variant if variant.endswith(".ckpt") else f"{variant}.ckpt"
     if variant.endswith(".pt"):
         return variant
     if model == "ligandmpnn" and not variant.startswith("ligandmpnn_"):
@@ -364,6 +386,8 @@ def checkpoint_file(model: str, variant: str) -> str:
 
 def checkpoint_kind(path: Path) -> str:
     """``proteinmpnn`` or ``ligandmpnn``, from the checkpoint's contents."""
+    if path.suffix == ".ckpt":  # the released Caliby file is a Lightning checkpoint (ProteinMPNN / LigandMPNN ship .pt)
+        return "caliby"
     import torch  # noqa: PLC0415
 
     state = torch.load(path, map_location="cpu", weights_only=True)
