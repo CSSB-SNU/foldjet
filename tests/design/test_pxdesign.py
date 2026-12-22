@@ -445,6 +445,130 @@ def test_one_noise_row_is_upstreams_single_for_the_samples_of_a_step(monkeypatch
             assert torch.equal(off, theirs), "the switch off: every sample row"
 
 
+def _encoder_model() -> torch.nn.Module:
+    """A model with upstream's atom attention encoder (small, every weight random: its zero-initialised projections would make the trunk terms vanish) and the parts ``connect`` needs around it."""
+
+    class Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.diffusion_module = torch.nn.Module()
+            encoder = upstream.AtomAttentionEncoder(
+                has_coords=True,
+                c_token=32,
+                c_atom=D_ATOM,
+                c_atompair=D_ATOMPAIR,
+                c_s=16,
+                c_z=12,
+                n_blocks=BLOCKS,
+                n_heads=ATOM_HEADS,
+            )
+            generator = torch.Generator("cuda").manual_seed(71)
+            self.diffusion_module.atom_attention_encoder = encoder.cuda()
+            for parameter in encoder.parameters():
+                parameter.data = 0.3 * torch.randn(
+                    parameter.shape, device="cuda", generator=generator
+                )
+            decoder = torch.nn.Module()
+            decoder.atom_transformer = _atom_module()
+            self.diffusion_module.atom_attention_decoder = decoder
+
+    return Model().eval()
+
+
+def _encoder_inputs(seed: int, atoms: int = 96, tokens: int = 24):
+    generator = torch.Generator("cuda").manual_seed(seed)
+    kw = {"device": "cuda", "generator": generator}
+    features = {
+        "ref_pos": torch.randn(atoms, 3, **kw),
+        "ref_charge": torch.randn(atoms, **kw),
+        "ref_mask": torch.ones(atoms, device="cuda"),
+        "ref_element": torch.randn(atoms, 128, **kw),
+        "ref_atom_name_chars": torch.randn(atoms, 256, **kw),
+        "ref_space_uid": torch.arange(atoms, device="cuda") // 40,
+        "atom_to_token_idx": torch.arange(atoms, device="cuda") * tokens // atoms,
+    }
+    single = torch.randn(1, tokens, 16, **kw)
+    pair = torch.randn(1, tokens, tokens, 12, **kw)
+    return features, single, pair
+
+
+def test_the_encoders_trunk_terms_are_built_once_a_call(monkeypatch):
+    """The atom conditioning and trunked pair of the encoder do not see the noisy coordinates.
+
+    From the second step of a call the encoder runs its tail (noisy positions, atom
+    transformer, aggregation) on the kept ``c_l`` / ``p_lm``: the four outputs are
+    those of the encoder run whole at every step (``ENCODER_ONCE`` off), bit for bit,
+    and the trunk terms are built once. A new trunk, a write into the old one, and the
+    switch off each build them again.
+    """
+    model = _encoder_model()
+    encoder = model.diffusion_module.atom_attention_encoder
+    built = 0
+    inner_z = encoder.linear_no_bias_z.forward
+
+    def counting(*args: object, **kwargs: object) -> torch.Tensor:
+        nonlocal built
+        built += 1
+        return inner_z(*args, **kwargs)
+
+    encoder.linear_no_bias_z.forward = counting
+    generator = torch.Generator("cuda").manual_seed(79)
+
+    def step(trunk: tuple, r_l: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        features, single, pair = trunk
+        # fresh broadcast views every step, as the sampler's expand_at_dim makes them
+        args = (features, r_l, single.expand(SAMPLES, -1, -1))
+        return encoder(*args, pair.expand(SAMPLES, -1, -1, -1))
+
+    def whole(trunk: tuple, r_ls: list[torch.Tensor]) -> list[tuple[torch.Tensor, ...]]:
+        """The steps with the encoder run whole each time (what upstream does)."""
+        with monkeypatch.context() as patch:
+            patch.setattr(pxdesign.core, "ENCODER_ONCE", False)
+            return [step(trunk, r_l) for r_l in r_ls]
+
+    def noisy(n: int) -> list[torch.Tensor]:
+        return [
+            torch.randn(SAMPLES, 96, 3, device="cuda", generator=generator)
+            for _ in range(n)
+        ]
+
+    def same(ours: list, theirs: list) -> bool:
+        """The kept conditioning and pair are the whole run's bit for bit; the token
+        and atom outputs sit on the atomics of the aggregation and the engine's
+        pytorch blocks, so they are compared to rounding."""
+        return all(
+            torch.equal(a[2], b[2])
+            and torch.equal(a[3], b[3])
+            and _relative(a[0], b[0]) < 1e-5
+            and _relative(a[1], b[1]) < 1e-5
+            for a, b in zip(ours, theirs, strict=True)
+        )
+
+    trunk, r_ls = _encoder_inputs(73), noisy(4)
+    with torch.no_grad(), pxdesign.connect(
+        model,
+        backend="pytorch",
+        parts=["encoder_atom", "decoder_atom", "encoder_pair"],
+    ):
+        theirs = whole(trunk, r_ls)
+        assert built == 4
+        ours = [step(trunk, r_l) for r_l in r_ls]
+        assert built == 5, "one build for the 4 steps"
+        assert same(ours, theirs)
+
+        other, r_ls = _encoder_inputs(83), noisy(2)
+        built = 0
+        ours = [step(other, r_l) for r_l in r_ls]
+        assert built == 1, "another trunk is another call, built once"
+        assert same(ours, whole(other, r_ls))
+
+        other[1].add_(0.5)  # a write into the trunk single
+        built = 0
+        ours = [step(other, r_l) for r_l in r_ls]
+        assert built == 1, "a written trunk is built again"
+        assert same(ours, whole(other, r_ls))
+
+
 def test_a_replayed_step_is_the_eager_step():
     """``_graphed_step`` replays the module call and nothing else.
 
