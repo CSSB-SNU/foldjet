@@ -1898,13 +1898,7 @@ which turns the eight initialisers into no-ops for the duration of a load that i
 **0.6 s**. 13.2 s off the start of every design run, and nothing else changes: what the parameters hold until the
 checkpoint lands is `torch.nn.Linear`'s own initialisation.
 
-**The bucket: 64 for a pair-only stack, 128 where there is a single track.** Padding a design's tokens to 64 rather than
-128 is the rule the other connectors follow, and the engine's row-padded TriMul training route (`update_rowpadded`) makes
-it free for the pair track. It does **not** carry here: Boltz-1's Pairformer layer updates the single track, and the H100
-`AttentionPairBias` kernel takes whole tiles of 128 with no padded route of its own -- at L = 150 and 192 a bucket of 64
-is refused by name ("`single_attention` (AttentionPairBias): L 192: a multiple of 128 only"). So `_install` reads the
-stack: `no_update_s` set means the design bucket, otherwise `SINGLE_TRACK_BUCKET`. ef2inv's trunk has `d_single = 0` and
-gets 64; this one gets 128 until that kernel takes a ragged length, and then it is one line here.
+**The bucket: 64 for every stack.** Padding a design's tokens to 64 rather than 128 is the rule the other connectors follow; the engine's row-padded TriMul training route makes it free for the pair track, and since engine `AttentionPairBias` `cuda:h100_sm90` 8 the single track trains a ragged length too (the call pads to the kernel's 128 tile with a differentiable pad / cut instead of being turned away to Triton: at L = 150 and 192 it was refused by name, "L 192: a multiple of 128 only"). `SINGLE_TRACK_BUCKET` is gone; ef2inv's trunk (`d_single = 0`) and the Boltz stacks all take `BUCKET`.
 
 ## Design binders (BoltzGen)
 
@@ -3723,8 +3717,7 @@ it): featuriser, loader, engine connection, backend line, `Hallucination`. Mosai
 designed sequence reaches the family's residue inputs **by value** (`sequence_inputs=True`): the `summed` input embedder's
 residue type and MSA profile (`SummedInputEmbedder.foldjet_sequence`) and the MSA query row (`Evoformer.foldjet_msa_rows`)
 are replaced for the binder's tokens by the relaxed sequence, which is Mosaic's `set_binder_sequence`; both hooks are
-`None` outside a design step. And the complex is padded to a multiple of **128** tokens, because Boltz-2's single track takes
-whole tiles of 128 in `AttentionPairBias` and at a 64-multiple that call is turned away to Triton (`connector.SINGLE_TRACK_BUCKET`).
+`None` outside a design step. And the complex is padded to the design bucket of **64** tokens (the engine's `AttentionPairBias` trains a ragged length since `cuda:h100_sm90` 8; the TriangleAttention training kernels take the 64-multiples unpadded since `cuda:h100_sm90` 14).
 
 **Not here**, because it is not the same procedure: the terms that read a *sampled structure* (`PLDDTLoss`, the PAE / ipTM /
 ipSAE family: they need Boltz-2's diffusion sampler and confidence head differentiated, which FoldJet's dense model does not
