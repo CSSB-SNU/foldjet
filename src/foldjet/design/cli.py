@@ -1964,6 +1964,13 @@ def binder_command(
     help="A settings file (.yaml / .toml / .json) with the --mpnn-* settings under the names without the prefix; the command line wins.",
 )
 @click.option(
+    "--mpnn-rejected",
+    "mpnn_rejected",
+    is_flag=True,
+    hidden=True,
+    help="With --mpnn: also hand over the trajectories the filters rejected (upstream does not); for smoke tests of a model whose filters pass nothing at a small budget.",
+)
+@click.option(
     "--deterministic/--no-deterministic",
     default=None,
     show_default=True,
@@ -1995,6 +2002,7 @@ def hallucinate_command(
     dry_run: bool,
     mpnn: bool,
     mpnn_config: Path | None,
+    mpnn_rejected: bool = False,
     **_mpnn: object,
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
@@ -2036,7 +2044,7 @@ def hallucinate_command(
         weights=weights, esmc=esmc, ccd=ccd, out=out, settings=settings, hotspots=hotspots,
         lanes=lanes, length_bucket=length_bucket, mpnn_weights=mpnn_weights,
         validation_weights=validation_weights, num_designs=num_designs, graph=graph,
-        recycles=recycles, deterministic=deterministic, mpnn=stage,
+        recycles=recycles, deterministic=deterministic, mpnn=stage, mpnn_rejected=mpnn_rejected,
     )
     if target is not None and not dry_run:
         return runner.run(options)

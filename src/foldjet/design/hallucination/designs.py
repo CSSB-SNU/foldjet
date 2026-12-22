@@ -385,7 +385,7 @@ def run_designs(
                     alphabet_complex=target_sequence,
                 )
             t_payload = time.perf_counter()
-            if sequence is not None and not trajectory.failures:
+            if sequence is not None:  # the hook keeps accepted designs only (handoff.sequence_handoff)
                 with phase("design.sequence"):
                     sequence(i, row)
             with phase("design.submit"):

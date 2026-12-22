@@ -49,12 +49,12 @@ def structure_of(payload: dict[str, Any]) -> Any:
     return structure_from_atoms(atom_table(payload, decimals=3))
 
 
-def sequence_handoff(stage: SequenceStage, out: Path) -> Callable[[int, dict[str, Any]], None]:
+def sequence_handoff(stage: SequenceStage, out: Path, *, rejected: bool = False) -> Callable[[int, dict[str, Any]], None]:
     """Return the hook ``run_designs`` calls with each accepted design's ``(index, payload)``; it offers it to the running ``stage``."""
     from foldjet.design.inputs import Options  # noqa: PLC0415
 
     def offer(index: int, payload: dict[str, Any]) -> None:
-        if payload.get("positions") is None:
+        if payload.get("positions") is None or (payload.get("failures") and not rejected):
             return
         if stage._pushed is None:  # noqa: SLF001 -- the stage's thread starts at the first design: its graph capture then never overlaps the loop's own
             stage.start()

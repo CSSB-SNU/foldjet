@@ -62,6 +62,8 @@ class Options:
     deterministic: bool = False
     #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.cli._mpnn_stage`), or ``None`` without it
     mpnn: dict[str, Any] | None = None
+    #: hand over rejected trajectories too (smoke tests; upstream hands over accepted ones only)
+    mpnn_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -414,7 +416,7 @@ def run(options: Options) -> int:
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             writer.close()
             raise click.ClickException(str(error)) from error
-        sequence = handoff.sequence_handoff(sequence_stage, options.out)
+        sequence = handoff.sequence_handoff(sequence_stage, options.out, rejected=options.mpnn_rejected)
         marks["mpnn_loaded"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()
