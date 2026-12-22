@@ -135,6 +135,17 @@ def temperatures(sweeps: int, final: float, initial: float = 1.0, annealing_frac
     return np.concatenate([np.linspace(initial, final, annealed), np.full(sweeps - annealed, final)])
 
 
+_SCHEDULES: dict[tuple, torch.Tensor] = {}
+
+
+def _schedule(sweeps: int, final: float, initial: float, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    """:func:`temperatures` on ``device`` (kept: a run of many backbones uses one, and an upload from pageable memory would wait for the card)."""
+    key = (sweeps, final, initial, dtype, device)
+    if key not in _SCHEDULES:
+        _SCHEDULES[key] = torch.as_tensor(temperatures(sweeps, final, initial), dtype=dtype, device=device)
+    return _SCHEDULES[key]
+
+
 class PottsSampler:
     """DLMC sampling of ``Q`` sequences from one Potts model on one device.
 
@@ -222,9 +233,8 @@ class PottsSampler:
         dtype = self.field.dtype
         indices = list(range(1)) if indices is None else list(indices)
         count = len(indices)
-        allowed = allowed.clone()
-        lonely = allowed.sum(-1) == 0
-        allowed[lonely] = F.one_hot(tokens, N_STATES).bool()[lonely]
+        # a position that allows nothing keeps its own state (a ``where``, not a masked assignment: that would read the mask back to the host)
+        allowed = torch.where((allowed.sum(-1) == 0)[:, None], F.one_hot(tokens, N_STATES).bool(), allowed)
         mutable = allowed.sum(-1) > 1
         # the initial draw: from softmax(-h) over the allowed states, where a position may change
         start = torch.empty(count, self.length, dtype=torch.long, device=device)
@@ -235,7 +245,7 @@ class PottsSampler:
             start[row] = torch.where(mutable, drawn, tokens)
         forbidden = self.field.max() + 1e3 * max(1.0, temperature)
         field = torch.where(allowed, self.field, forbidden)
-        schedule = torch.as_tensor(temperatures(sweeps, temperature, temperature_initial), dtype=dtype, device=device)
+        schedule = _schedule(sweeps, temperature, temperature_initial, dtype, device)
 
         generators = [seeds.sample_generator(seed, index, device, stream="caliby-sweeps") for index in indices]
         state = start.clone()

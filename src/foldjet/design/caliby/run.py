@@ -26,7 +26,7 @@ from foldjet.design.inputs import Backbone, Options, backbone_seed
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from foldjet.design.caliby.generate import Design
+    from foldjet.design.caliby.generate import Design, Pending
     from foldjet.design.structure import Structure
 
 SUMMARY_COLUMNS = (
@@ -52,6 +52,7 @@ class Plan:
     omit: str = "X"
     bias: dict[str, float] = field(default_factory=dict)
     graph: bool = True
+    overlap: bool = True  # enqueue backbone k + 1 before waiting for k (False: one backbone at a time, the A/B reference)
 
 
 def held_positions(structure: Structure, options: Options, plan: Plan) -> np.ndarray:
@@ -71,17 +72,15 @@ def held_positions(structure: Structure, options: Options, plan: Plan) -> np.nda
         chains = options.chains if options.chains is not None else plan.chains
         held |= interface_mask(structure, chains, plan.fix_interface)
     return held
-
-
-def design_one(
+def start_one(
     model: Any, structure: Structure, name: str, options: Options, plan: Plan, members: tuple[Structure, ...]
-) -> tuple[list[Design], float, int]:
-    """Design ``structure``: ``(designs, the temperature used, the seed used)``."""
+) -> tuple[Pending, float, int]:
+    """Enqueue the design of ``structure`` on the card: ``(the pending designs, the temperature used, the seed used)``."""
     from foldjet.design.caliby import generate
 
     seed = options.seed if options.seed is not None else (backbone_seed(plan.seed, name) if plan.per_backbone_seed else plan.seed)
     heat = options.temperature or plan.temperature
-    designs = generate.generate(
+    pending = generate.start(
         model,
         structure,
         ensemble=members,
@@ -96,7 +95,15 @@ def design_one(
         seed=seed,
         graph=plan.graph,
     )
-    return designs, heat, seed
+    return pending, heat, seed
+
+
+def design_one(
+    model: Any, structure: Structure, name: str, options: Options, plan: Plan, members: tuple[Structure, ...]
+) -> tuple[list[Design], float, int]:
+    """Design ``structure``: ``(designs, the temperature used, the seed used)``."""
+    pending, heat, seed = start_one(model, structure, name, options, plan, members)
+    return pending.result(), heat, seed
 
 
 class Sink:
@@ -132,6 +139,46 @@ class Sink:
     def wait(self) -> None:
         for future in self.futures:
             future.result()
+
+
+class Overlap:
+    """Designs the backbones one behind the other with the next one enqueued before the previous one is waited for.
+
+    :meth:`submit` enqueues a backbone (its uploads, Potts model, sampling and the copy of its sequences are all stream-ordered, nothing blocks the host) and
+    only then finishes the one before it, so the host work of backbone k + 1 (and the files of k) runs while the card still samples k. Rows reach the sink in
+    submission order; a backbone that fails to start is recorded after the ones before it. :meth:`flush` finishes the last one.
+    """
+
+    def __init__(self, model: Any, plan: Plan, members: tuple[Structure, ...], sink: Sink) -> None:
+        self.model, self.plan, self.members, self.sink = model, plan, members, sink
+        self._held: tuple[Any, ...] | None = None
+
+    def submit(self, index: int, name: str, where: object, structure: Structure, options: Options) -> None:
+        try:
+            started = start_one(self.model, structure, name, options, self.plan, self.members)
+        except (ValueError, RuntimeError) as error:
+            self.flush()
+            self.sink.failure(index, name, where, error)
+            return
+        held, self._held = self._held, (index, name, where, structure, *started)
+        self._finish(held)
+        if not self.plan.overlap:
+            self.flush()
+
+    def flush(self) -> None:
+        held, self._held = self._held, None
+        self._finish(held)
+
+    def _finish(self, held: tuple[Any, ...] | None) -> None:
+        if held is None:
+            return
+        index, name, where, structure, pending, heat, seed = held
+        try:
+            designs = pending.result()
+        except (ValueError, RuntimeError) as error:
+            self.sink.failure(index, name, where, error)
+            return
+        self.sink.success(index, name, where, structure, designs, heat, seed)
 
 
 def run_sample(
@@ -171,17 +218,15 @@ def run_sample(
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
     sink = Sink(table, writer, out_dir, plan, len(members))
     try:
+        overlap = Overlap(model, plan, members, sink)
         for index, parsed in reading:
             backbone = pending[index]
             if isinstance(parsed, ReadError):
+                overlap.flush()
                 sink.failure(index, backbone.name, backbone.path, parsed)
                 continue
-            try:
-                designs, heat, seed = design_one(model, parsed, backbone.name, backbone.options, plan, members)
-            except (ValueError, RuntimeError) as error:
-                sink.failure(index, backbone.name, backbone.path, error)
-                continue
-            sink.success(index, backbone.name, backbone.path, parsed, designs, heat, seed)
+            overlap.submit(index, backbone.name, backbone.path, parsed, backbone.options)
+        overlap.flush()
         sink.wait()
     finally:
         reading.close()
@@ -238,14 +283,10 @@ class CalibyStage(SequenceStage):
         self.stage_name = "caliby"
 
     def _sample(self, stream: Iterator[tuple[int, str, Any]]) -> None:
+        overlap = Overlap(self.model, self.plan, (), self.caliby_sink)
         for index, name, structure in stream:
-            try:
-                designs, heat, seed = design_one(self.model, structure, name, self.options[name], self.plan, ())
-            except (ValueError, RuntimeError) as error:
-                self.caliby_sink.failure(index, name, self.where.get(index), error)
-                continue
-            self.caliby_sink.success(index, name, self.where.get(index), structure, designs, heat, seed)
-        return
+            overlap.submit(index, name, self.where.get(index), structure, self.options[name])
+        overlap.flush()
 
     def report(self) -> dict[str, object]:
         out = super().report()

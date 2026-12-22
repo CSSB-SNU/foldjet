@@ -1319,7 +1319,27 @@ cancellation). Measured on one H100, B = 16, L = 100 (bucket 128), 100 DDIM step
 | tf32 | 6.15 | 1.30x | 4e-5 / 1.4e-4 / 1.5e-3 |
 | bf16, ops + torch glue | 2.38 | 3.36x | 3e-4 / 1.5e-3 / 1.5e-2 |
 | bf16 + `StreamAddCast` | 2.02 | 3.94x | same (bit-identical to the line above) |
-| bf16 + lean glue (default) | 1.89 | 4.22x | same (bit-identical) |
+| bf16 + lean glue (the default before the two fusions below) | 1.89 | 4.22x | same (bit-identical) |
+
+**Pair prologue and pair input on the engine** (the next two groups of the step, 1.9 and 1.5 ms of the 18.4 ms of device kernels at B = 16, L = 100: the broadcast
+adds, masks, casts and the pad around the pair stack were separate memory-bound passes over the `[B, N, N, 128]` fp32 stream). `PairPrologueCast` (engine, new family
+`pair_prologue`) is `p + (left_i + right_j)` and the bf16 copy the first TriMul reads in one pass (bit-identical to the unfused statements); `TemplatePairInput` (new family
+`pair_input`) is the template term (distance-bin row, the quaternion's four columns), the sum with the single stream's projections and the static pair features, the pair
+mask and the zero pad of the global tokens / TriMul tail in one pass (it skips the reads where the pair mask is 0; equal to the statements to fp32 rounding, the quaternion
+Linear's four products added in order). Same process, alternating, CUDA graph, 6 warm reps (`g3_ab.py 16 100 bf16ip+bf16i+bf16`, suffixes `p` / `i` = that fusion off), H100:
+
+| mode | s / 16 designs | vs unfused | denoiser output vs float64, rms Angstrom, steps 0 / 50 / 99 |
+|---|---|---|---|
+| bf16, prologue and input unfused | 1.874 | 1.000x | 3.3e-4 / 1.5e-3 / 1.5e-2 |
+| + `PairPrologueCast` | 1.759 | 1.065x | same (bit-identical) |
+| + `TemplatePairInput` (default) | 1.656 | 1.132x | 2.9e-4 / 1.5e-3 / 1.5e-2 |
+
+(spread of the warm reps <= 2 ms in each row). What is left of the step (eager census, `g3_prof.py census`, `g3_gemm.py`): the engine's own kernels (TriMul 3.4 ms, stream add 2.4,
+Transition 2.1, structure IPA 1.9 + 1.7 for its pair kernels), and the **fp32 GEMMs, about 4.2 ms (23 %)**: the structure IPA's projections (`[2048, 2112] x [2112, 384]` x8: 0.66 ms,
+`[2048, 384] x [384, 1152]` x8: 0.48), the single-stream Linears (`384 x 384` x44: 1.1), the reduced IPA's read-out (`[2304, 1728] x [1728, 384]` x5: 0.49) and its pair bias /
+read-out (`[331776, 128] x [128, 12]` and a `bmm` over `[B*N, 12, 144] x [B*N, 144, 128]`, 0.94 ms together, two reads of the fp32 pair). The big GEMMs run at about 40 of the
+H100's 67 fp32 TFLOP/s (SIMT, cuBLAS `sm80_xmma ... ffma`); only a different arithmetic (3xTF32 for the projections, which keeps fp32 accuracy) or a fused reduced-IPA pair kernel
+(one read of the pair for the bias and the read-out) would move them. Neither is built.
 
 The sampler amplifies a per-step difference: the finished structures of fp32 and bf16 from the same noise differ by 1.8 A rms (fp32 against float64: 0.35 A; the release's
 eigh sign: 1.2 A), with the same statistics (CA-CA 3.851 +- 0.017 A in every mode, radius of gyration 14.05-14.09 A, closest non-bonded CA pair 4.19 A in bf16 against 4.33 A
@@ -3420,13 +3440,39 @@ in one process, 7 repeats with the cold and the second dropped, median):
 | A5000 | 128 | 3.997 s | 3.586 s | 0.90x |
 
 (upstream, one H100, 8 sequences: 6.80 s; not the same card, and there is no 5090 / A5000 baseline because upstream's environment is not on those
-machines). The graph path draws the same sequences as the eager one (checked at every Q). A graph is kept only where it wins by >= 1.05x, so
+machines). The graph path draws the same sequences as the eager one (checked at every Q). (Earlier text, superseded by the table below: a graph was kept only where it won by >= 1.05x, so
 `generate` replays graphs for up to 2 sequences per call (sm_86: 8) and runs eager above: the capture per call costs more than the launches saved once
-the card is busy. Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
+the card is busy.) Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
 A5000 Q = 1 ... 128: steady 98.04 % (worst 1 s bin 46 %: the small Q are host bound), whole 45.6 % (a 12 s first capture is inside the command).
 **bf16 encoder** (the engine's Triton MPNN kernels, `--precision bf16`): the Potts model is 3.5e-03 (field) and 6.6e-03 (couplings) from float64
 on both cards against 3e-07 / 8e-07 for fp32, and the total time does not move (the encoder is a few percent of a run), so fp32 on the engine's
 reference ops is the default (the energies are divided by T = 0.01, which amplifies the error).
+
+**Utilisation of the command, final code** (`design sample DIR --model caliby`, real weights, 32 backbones of 68 / 93 / 106 / 354 residues, seed 37, 500 sweeps,
+`window.py` over the 100 ms `nvidia-smi` log; the A5000's driver refreshes the counter once a second, so its steady column moves in steps):
+
+| card | Q | steady before | steady now | whole before | whole now | command s before / now |
+|---|---|---|---|---|---|---|
+| RTX 5090 | 1 | 98.50 | 100.00 | 55.1 | 53.1 | 3.56 / 3.53 |
+| RTX 5090 | 2 | 98.29 | 100.00 | 63.7 | 56.7 | 3.54 / 3.52 |
+| RTX 5090 | 8 | 98.79 | 100.00 | 63.7 | 70.6 | 4.41 / 4.06 |
+| RTX 5090 | 16 | 80.38 | 100.00 | 64.3 | 77.6 | 6.80 / 4.91 |
+| RTX 5090 | 32 | 90.50 | 100.00 | 71.9 | 85.3 | 8.23 / 6.79 |
+| A5000 | 1 | 92.00 | 100.00 | 42.2 | 44.0 | - / 6.50 |
+| A5000 | 2 | 93.00 | 100.00 | 44.2 | 46.0 | - / 6.63 |
+| A5000 | 8 | 96.31 | 100.00 | 64.0 | 64.4 | - / 9.97 |
+| A5000 | 16 | 54.08 | 100.00 | 47.3 | 77.0 | - / 15.31 |
+| A5000 | 32 | 79.86 | 100.00 | 70.8 | 87.3 | - / 25.62 |
+
+Two causes, both on the host side. (1) Above 8 sequences a call ran the sweeps eagerly (about 100 small launches a sweep, host bound on the A5000: Q = 16 took 27 s);
+the graphs are kept between calls now, so the limit is 32 on every card (`GRAPH_MAX_DEFAULT`; see the comment at it for the A/B). (2) The backbones ran one after
+the other: each call ended with a blocking `.cpu()` and began with pageable uploads, a masked assignment and a `torch.as_tensor` of a constant, every one of which
+waits until the card has drained (`tools/design_measure/cal_sync.py` lists them). A call is now `generate.start` (everything enqueued, the result copied to pinned
+memory behind the work: `fused.Download`) and `Pending.result()`; `run.Overlap` (used by `design sample` and by `CalibyStage`) enqueues backbone k + 1 before it waits for
+k, so the host work of k + 1 and the files of k run beside the sweeps of k (`Plan.overlap=False` is the old order). Same-process alternating A/B over the 32 backbones
+(`tools/design_measure/cal_pipe_ab.py`, 7 reps, cold and 2nd dropped; identical FASTA files): A5000 1.036x / 1.030x / 1.018x / 1.013x at Q = 1 / 2 / 8 / 16 (steady 92 / 93 / 96 %
+-> 100 %: the idle gaps were the whole gap), RTX 5090 1.01x everywhere (its host is fast enough that the gap was under 2 %). The command stays short (3.5-26 s), so `whole`
+is dominated by process start, the model load and the first captures (about 1.6-1.9 s of the 5090's 3.5 s at Q = 1); whole at Q = 1 / 2 on the 5090 read 55.6 / 67.1 in an earlier run of the same code (53.1 / 56.7 above), the spread of a 3.5 s command under a 1 s counter, so no whole-util gain is claimed there.
 
 **Not in the port:** ligand and nucleic-acid tokens in the graph, side-chain conditioning (`fixed_pos_scn`) and the packer, the distilled students,
 the chromatic Gibbs proposal, symmetry and `pos_restrict_aatype` constraints, `--probs` and `--argmax` (a Potts model has no per-position

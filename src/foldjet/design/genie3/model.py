@@ -308,6 +308,7 @@ class LatentBlock(nn.Module):
 
     def forward(self, s: torch.Tensor | None, p: torch.Tensor, mask: torch.Tensor, pair_mask: torch.Tensor) -> tuple[torch.Tensor | None, torch.Tensor]:
         pair_op = self.engine.pair_op
+        cast = None  # the bf16 copy of the stream when the prologue already made it
         if self.has_single:
             assert s is not None
             s = self.ipa_layer_norm(s + self.ipa(s, p, mask))
@@ -315,11 +316,16 @@ class LatentBlock(nn.Module):
             # linear_p(linear_pi(s)_i + linear_pj(s)_j) is linear in the sum: two per-token projections and a broadcast add, not an N x N GEMM
             w = self.linear_p.weight
             left, right = F.linear(s, w @ self.linear_pi.weight), F.linear(s, w @ self.linear_pj.weight)
-            p = p + (left[:, :, None, :] + right[:, None, :, :])
+            fused = self.engine.pair_bf16 and self.engine.pair_backend == "cuda" and self.engine.fused_stream and self.engine.fused_prologue
+            if fused:
+                # ONE pass: the stream plus the broadcast sum of the two projections, and its bf16 copy for the first TriMul (the engine's PairPrologueCast)
+                p, cast = self.engine.prologue(p, left, right)
+            else:
+                p = p + (left[:, :, None, :] + right[:, None, :, :])
         if self.engine.pair_bf16 and self.engine.pair_backend == "cuda" and self.engine.fused_stream:
             # fp32 stream, bf16 operands: each update is added to the stream and the stream cast for the next operation in ONE pass (the engine's StreamAddCast)
             stream_add = self.engine.stream_add
-            update = self.tri_out(p.to(torch.bfloat16), mask, 0.0, False)
+            update = self.tri_out(p.to(torch.bfloat16) if cast is None else cast, mask, 0.0, False)
             p, cast = stream_add(p, update)
             update = self.tri_in(cast, mask, 0.0, False)
             p, cast = stream_add(p, update)
@@ -377,9 +383,15 @@ class _Engine:
         self.pair_bf16 = precision == "bf16"
         self.reference_glue = False  # True: the block ends with ``* pair_mask`` and the latent pair is handed over as a slice (the A/B reference of the lean glue)
         self.fused_stream = True  # False: the update, the add and the cast as separate torch ops (the A/B reference of the fused stream)
+        self.fused_prologue = True  # False: the pair prologue (stream + projections, then the bf16 cast) as separate torch ops (the A/B reference of the fused prologue)
+        self.fused_input = True  # False: the pair input (template term, broadcast sum, pair mask, pad) as separate torch ops (the A/B reference of the fused input)
+        from foldjet_engine.modules.pair_input import TemplatePairInput  # noqa: PLC0415
+        from foldjet_engine.modules.pair_prologue import PairPrologueCast  # noqa: PLC0415
         from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
 
         self.stream_add = StreamAddCast(128, backend="cuda" if h100 and precision == "bf16" else "pytorch")
+        self.prologue = PairPrologueCast(128, backend="cuda" if h100 and precision == "bf16" else "pytorch")
+        self.pair_input = TemplatePairInput(128, n_bins=65, n_global=10, backend="cuda" if h100 and precision == "bf16" else "pytorch")
         self.pair_tf32 = precision == "tf32"
 
     def pair_op(self, module: nn.Module, p: torch.Tensor, *args: object) -> torch.Tensor:
@@ -507,6 +519,18 @@ class Genie3Denoiser(nn.Module):
         # the template's mask columns: token_struct_pair_mask, token_struct_frame_pair_mask (both = struct_pair here); the two cond columns are 0
         return relpos + struct_pair[..., None] * (w[:, n_bins + 4] + w[:, n_bins + 5])
 
+    def _template_tables(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The template Linear's distance-bin columns as rows ``[n_bins, c_z]`` and its four quaternion columns as ``[4, c_z]`` (the engine's TemplatePairInput layout); kept
+        until the weight changes."""
+        w = self.linear_template.weight
+        key = (w.data_ptr(), w._version)  # noqa: SLF001
+        if getattr(self, "_tables_key", None) != key:
+            n_bins = self.cfg.bins[2]
+            self._tables = (w[:, :n_bins].t().contiguous(), w[:, n_bins : n_bins + 4].t().contiguous())
+            self._tables_key = key
+        return self._tables
+
+
     def _template(self, trans: torch.Tensor, rots: torch.Tensor, static: Static) -> torch.Tensor:
         """The template term of the pair input for the noisy frames: binned distance and pair quaternion through their columns of the projection."""
         cfg = self.cfg
@@ -532,17 +556,27 @@ class Genie3Denoiser(nn.Module):
         rots, trans = self.frames(xl, static)
         s0 = (static.single + self.ts_table.index_select(0, timestep_index.reshape(1))[0]) * mf[..., None]
         zi, zj = self.linear_zi(s0), self.linear_zj(s0)
-        z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + self._template(trans, rots, static)
-        z = z * static.pair_mask[..., None]
+        tail = 0
+        if cfg.n_global and self.engine.pair_bf16 and self.engine.pair_backend == "cuda":
+            tail = -(cfg.n_global + s0.shape[1]) % 16  # the engine's batched TriMul kernel takes L % 16 == 0: masked tokens at the end change nothing
+        fused_input = bool(cfg.n_global) and not cfg.legacy and self.engine.pair_bf16 and self.engine.pair_backend == "cuda" and self.engine.fused_input
+        if fused_input:
+            # the template term, the broadcast sum, the pair mask and the pad of the global tokens / tail in ONE pass (the engine's TemplatePairInput)
+            lo, hi, n_bins = cfg.bins
+            table, w4 = self._template_tables()
+            bins = distance_bins(trans, lo, hi, n_bins)
+            quat = pair_quaternion(rots, legacy=cfg.legacy, sign=self.quaternion_sign)
+            z = self.engine.pair_input(zi, zj, static.pair, static.pair_mask, bins, quat, table, w4, cfg.n_global, tail)
+        else:
+            z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + self._template(trans, rots, static)
+            z = z * static.pair_mask[..., None]
 
         s = s0
-        tail = 0
         if cfg.n_global:
             b = s.shape[0]
-            if self.engine.pair_bf16 and self.engine.pair_backend == "cuda":
-                tail = -(cfg.n_global + s.shape[1]) % 16  # the engine's batched TriMul kernel takes L % 16 == 0: masked tokens at the end change nothing
             s = torch.cat([s.new_zeros(b, cfg.n_global, cfg.c_s), s, s.new_zeros(b, tail, cfg.c_s)], dim=1)
-            z = F.pad(z, (0, 0, cfg.n_global, tail, cfg.n_global, tail))
+            if not fused_input:
+                z = F.pad(z, (0, 0, cfg.n_global, tail, cfg.n_global, tail))
             lmask = torch.cat([mask.new_ones(b, cfg.n_global), mask, mask.new_zeros(b, tail)], dim=1)
         else:
             lmask = mask
