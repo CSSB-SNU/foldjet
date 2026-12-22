@@ -149,7 +149,7 @@ kit `exact` exit 3 (the kit does not implement `--score_only`: "run those with -
 |---|---|---|---|---|
 | kit `off` | 132.9 | 2.08 | - | stock: one sequence per forward, unseeded |
 | kit `fast` | 10.8 | 0.169 | 99.4 | `ACTIVE mode=fast route=kit levers_applied=batched_sampling batch_size=64 seed=37` |
-| FoldJet | FOLDJET_ESMIF1 | | | |
+| FoldJet | 4.60 | 0.072 | 100 | `esmif1: backends: decoding step=cuda (engine esm_if1_step kernels; Triton: none)`; the cold repeat (199 s) JIT-builds the engine's four ESM-IF1 CUDA extensions (no prebuilt cache in this environment) and is dropped |
 
 **ESM-C** (H100, 600M, B 8 x L 256 + 2 tokens, bf16; `per_design_s` = warm forward / batch; kit weights = the pinned snapshot `a7e82012`, digest-checked)
 
@@ -157,7 +157,7 @@ kit `exact` exit 3 (the kit does not implement `--score_only`: "run those with -
 |---|---|---|---|---|---|
 | kit `off` | 24.70 (24.53-24.94) | 7434 | 83 546 | 2.2 | `ESMC_OPT` unset |
 | kit `exact` | 9.01 (8.83-9.56) | 28 | 228 998 | 1.4 | `[esmc-opt] APPLIED model#1 variant=600m regime=b1 levers_applied=pipe,fused levers_fallback=none` |
-| FoldJet | FOLDJET_ESMC | | | | |
+| FoldJet | 9.87 (9.83-10.01) | cold 201 121 (JIT build of the engine's ESM-C glue extension) | 209 057 | 1.2 | `attn=sdpa`; bf16 weights from the same pinned snapshot; one repeat only (cold in-process, 20 forwards) |
 
 Setup facts worth keeping (all of them are results, none was worked around silently):
 
@@ -170,3 +170,7 @@ Setup facts worth keeping (all of them are results, none was worked around silen
 * The container needs a libstdc++ with `CXXABI_1.3.15` (`CU130_EXTRA_LD=~/foldforge-scratch/anthropic-kits/libstdcxx:...`), as for ESMFold2.
 * Hugging Face's `hf_xet` downloader fails inside the container (no CA bundle): `HF_HUB_DISABLE_XET=1`.
 * ESM-IF1 stock `off` costs 2 s per sample (one forward per sequence): final ESM-IF1 rows should use `--n 16` for `off` or accept the 2 min per repeat.
+
+Not smoked, on purpose: ESM-C 6B (the weights are fetched and digest-checked, 25.4 GB in `~/kitenv/weights/esmc`; the runner takes `--variant 6b`, and a 6B
+run needs its own 25-minute H100 job: three arms each load 25 GB), the kit `exact` of ProteinMPNN on either card (refused, above), Caliby `ensemble32`
+(no FoldJet counterpart), `design score` on the A5000, and every row with >= 5 repeats (final numbers).
