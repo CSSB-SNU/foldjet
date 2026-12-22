@@ -600,8 +600,15 @@ def _hoisted_conditioning(
             )
             kept["from"], kept["pair"], kept["single"] = _held(inputs), pair, single
         pair, single = kept["pair"], kept["single"]
+        # the sampler hands every sample of a step the one noise level (an expand
+        # of a scalar), so the single conditioning the noise reaches is the same
+        # for all of them: its transitions and the token embedding run on one
+        # sample row and the consumers broadcast it (:func:`_same_noise_level`)
+        level = t_hat_noise_level
+        if _SAME_NOISE_LEVEL and ONE_NOISE_ROW:
+            level = level[..., :1]
         noise = module.fourier_embedding(
-            t_hat_noise_level=torch.log(input=t_hat_noise_level / module.sigma_data) / 4
+            t_hat_noise_level=torch.log(input=level / module.sigma_data) / 4
         ).to(single.dtype)
         single = single.unsqueeze(dim=-3) + module.linear_no_bias_n(
             module.layernorm_n(noise)
@@ -619,6 +626,28 @@ def _hoisted_conditioning(
         return single, pair
 
     return forward
+
+
+#: Whether the conditioning computes its noise-dependent single once for the
+#: samples of a step when the sampler says they share one noise level
+#: (``FOLDJET_PX_ONE_NOISE=0``: per sample, as upstream; the A/B tools flip it).
+ONE_NOISE_ROW = os.environ.get("FOLDJET_PX_ONE_NOISE", "1") != "0"
+
+#: Set by :func:`_same_noise_level` while the sampler runs a step: every row of
+#: ``t_hat_noise_level`` is the same number.
+_SAME_NOISE_LEVEL = False
+
+
+@contextlib.contextmanager
+def _same_noise_level() -> Iterator[None]:
+    """Around the sampler's denoiser call: ``t_hat_noise_level`` is one scalar
+    expanded over the sample axis (the sampler builds it so)."""
+    global _SAME_NOISE_LEVEL  # noqa: PLW0603
+    held, _SAME_NOISE_LEVEL = _SAME_NOISE_LEVEL, True
+    try:
+        yield
+    finally:
+        _SAME_NOISE_LEVEL = held
 
 
 #: Upstream frees its cache inside the conditioning past this many tokens.
@@ -688,7 +717,11 @@ class _GraphedStep:
         """``run()`` eagerly, or a replay of it once the step has settled."""
         if not self._usable(varying):
             return run()
-        key = (*(((*t.shape,), t.dtype) for t in varying), *fixed[len(fixed) - 3 :])
+        key = (
+            *(((*t.shape,), t.dtype) for t in varying),
+            *fixed[len(fixed) - 3 :],
+            _SAME_NOISE_LEVEL and ONE_NOISE_ROW,
+        )
         same = key == self.key and _same_call(self.held, fixed[: len(fixed) - 3])
         if not same:
             self.graph, self.out, self.statics = None, None, ()
@@ -1787,16 +1820,17 @@ def unblocked_sampler() -> Iterator[None]:
                     .expand(*batch_shape, width)
                     .to(dtype)
                 )
-                x_denoised = denoise_net(
-                    x_noisy=x_noisy,
-                    t_hat_noise_level=t_hat,
-                    input_feature_dict=input_feature_dict,
-                    s_inputs=s_inputs,
-                    s_trunk=s_trunk,
-                    z_trunk=z_trunk,
-                    chunk_size=attn_chunk_size,
-                    inplace_safe=inplace_safe,
-                )
+                with _same_noise_level():
+                    x_denoised = denoise_net(
+                        x_noisy=x_noisy,
+                        t_hat_noise_level=t_hat,
+                        input_feature_dict=input_feature_dict,
+                        s_inputs=s_inputs,
+                        s_trunk=s_trunk,
+                        z_trunk=z_trunk,
+                        chunk_size=attn_chunk_size,
+                        inplace_safe=inplace_safe,
+                    )
                 delta = (x_noisy - x_denoised) / t_hat[..., None, None]
                 dt = c_tau - t_hat
                 if ahead:
