@@ -140,27 +140,19 @@ class _Orders:
 
     def _capture(self, tokens: torch.Tensor, order: torch.Tensor) -> None:
         from foldjet.design.mpnn.generate import uncached_autocast  # noqa: PLC0415
-        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415
 
         self.order = order[0:1].clone()
         self.tokens = tokens.clone()
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            for _ in range(3):  # the kernels compile and their configs are read here
-                warm = log_probabilities(
-                    self.model, self.encoded, self.tokens, self.order, self.patch
-                )
-        torch.cuda.current_stream().wait_stream(stream)
-        torch.cuda.synchronize()
-        self.total = torch.zeros_like(warm)
-        with uncached_autocast(), capture_graph() as graph:
-            self.total.add_(
-                log_probabilities(
-                    self.model, self.encoded, self.tokens, self.order, self.patch
-                )
+        def warm(_index: int) -> None:  # the kernels compile and their configs are read here
+            self.total = torch.zeros_like(
+                log_probabilities(self.model, self.encoded, self.tokens, self.order, self.patch)
             )
-        self.graph = graph
+
+        def body() -> None:
+            self.total.add_(log_probabilities(self.model, self.encoded, self.tokens, self.order, self.patch))
+
+        self.graph, _ = capture_step(body, warmup=3, warm=warm, around=uncached_autocast())
 
     def __call__(self, tokens: torch.Tensor, order: torch.Tensor) -> torch.Tensor:
         """Sum the teacher-forced passes of ``tokens`` over every row of ``order``."""

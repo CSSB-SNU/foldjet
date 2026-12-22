@@ -45,6 +45,8 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
+from foldjet.design.generation.sequence_base import SummaryTable
+from foldjet.design import registry
 from foldjet.design.mpnn.settings import MpnnSettings as StageSettings
 from foldjet.design.mpnn.settings import SettingsError
 from foldjet.design.structure import ATOMIC_NUMBER, Structure, chain_order, renumbered
@@ -80,17 +82,7 @@ ATOM37_BACKBONE = (0, 1, 2, 4)
 #: What each generator's own pipeline does after it (``~/design-refs/mpnn_handoff.md``): the defaults of ``--mpnn``. ``None`` entries
 #: for a generator whose upstream has no MPNN stage (RFD4-Proteina co-designs the sequence): there the stage is our addition and
 #: the ProteinMPNN defaults apply.
-UPSTREAM_DEFAULTS: dict[str, dict[str, Any]] = {
-    "pxdesign": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.0001, "num": 1, "omit": "XC", "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4"},
-    "boltzgen": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "SolubleMPNN, T 0.1, 1 sequence"},
-    "apnovo": {"model": "ligandmpnn", "variant": "v_32_030_25", "temperature": 0.1, "num": 1, "omit": "X", "note": "run_ligandmpnn.py: T 0.1, 1 sequence, motif fixed"},
-    "bindcraft": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 20, "omit": "XC", "fix_interface": 4.0, "interface": "atoms", "note": "BindCraft mpnn_gen_sequence: soluble v_48_020, T 0.1, 20 sampled, target + binder interface (heavy atoms <= 4 A) fixed, omit C; its keep 2 follows AlphaFold validation"},
-    "bindcraft2": {"model": "proteinmpnn", "variant": "bindcraft2_negative_v_48_020.npz", "temperature": 0.1, "num": 10, "omit": "X", "fix_interface": 4.0, "interface": "atoms", "note": "BindCraft2 MPNN_stage: negative v_48_020, T 0.1, 10 candidates, binder residues within 4 A of the target held"},
-    "mosaic": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 1, "omit": "XC", "note": "Mosaic boltzgen_pipeline example: SolubleMPNN, T 0.1, one sequence per backbone, C biased out (-1e6), target decoded first (the binder is the designed chain); a row for the port (kw-mos) to plug into the shared stage"},
-    "colabdesign": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.1, "num": 8, "omit": "X", "note": "ColabDesign rf/designability_test.py: original weights (--use_soluble: soluble), mpnn_sampling_temp 0.1, num_seqs 8; a row for the port (kw-cdz) to plug into the shared stage"},
-    "genie3": {"model": "proteinmpnn", "variant": "ca_v_48_020", "temperature": 0.1, "num": 8, "omit": "X", "note": "Genie 3 evaluation (ProteinMPNNWrapper): C-alpha-only v_48_020, T 0.1, 8 sequences, chain A, omit X"},
-    "rfd4": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "no upstream stage: ProteinMPNN defaults (ours)"},
-}
+UPSTREAM_DEFAULTS: dict[str, dict[str, Any]] = registry.upstream_mpnn_defaults()
 
 _ONE_LETTER = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
@@ -454,7 +446,7 @@ class SequenceStage:
         self.where: dict[int, object] = {}  # the summary's ``path`` column: the file route says where the structure was read from
         if record is not None:
             (out_dir / "mpnn_settings.json").write_text(json.dumps(record, indent=2) + "\n")
-        self.table = mpnn_run._Table(summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)  # noqa: SLF001
+        self.table = SummaryTable(summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)
         self.sink = mpnn_run.SampleSink(
             self.table, self.writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature,
             options=self.options, where=self.where,

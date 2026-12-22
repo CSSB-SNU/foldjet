@@ -55,6 +55,17 @@ def meta_build() -> Iterator[None]:
             setattr(nn.init, name, function)
 
 
+def create_cuda_context(device: str | torch.device = "cuda") -> None:
+    """Create the primary CUDA context now (driver init, the context, torch's allocator): the one statement every warm-up thread starts with."""
+    torch.zeros(1, device=device)
+
+
+def warm_cublas(device: str | torch.device) -> None:
+    """Load cuBLAS with one matmul (a loader for :func:`warm_the_card`); it draws from the device's default generator, as the hallucination runner always did."""
+    a = torch.randn(256, 256, device=device)
+    (a @ a).sum().item()
+
+
 def warm_the_card(
     device: str | torch.device, *loaders: Callable[[], object]
 ) -> threading.Thread | None:
@@ -72,7 +83,7 @@ def warm_the_card(
 
     def work() -> None:
         try:
-            torch.zeros(1, device=device)
+            create_cuda_context(device)
             from foldjet_engine.kernels._device import card_supported  # noqa: PLC0415
 
             if not card_supported(device):
@@ -119,7 +130,7 @@ def warm_first_step(device: str | torch.device) -> threading.Thread | None:
     def warm() -> None:
         try:
             with torch.no_grad():
-                torch.zeros(1, device=device)
+                create_cuda_context(device)
                 width, rows, vocabulary = 128, 8, 21
                 nodes = torch.zeros((rows, width), device=device)
                 torch.nn.functional.linear(nodes, torch.zeros((width, width), device=device))
