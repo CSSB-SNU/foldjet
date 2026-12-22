@@ -107,7 +107,7 @@ class Run:
         self.nc = torch.zeros_like(self.nx)
         self.gu = torch.zeros(b, steps, length, 21, **f32)
 
-    def fits(self, static: Static, cfg: SamplingConfig, graph: bool) -> bool:
+    def fits(self, static: Static, cfg: SamplingConfig, graph: bool) -> bool:  # noqa: FBT001
         """Whether a batch of ``static`` and ``cfg`` can replay this ``Run``'s captured graph: the same configuration and the same shapes everywhere."""
         return (
             graph

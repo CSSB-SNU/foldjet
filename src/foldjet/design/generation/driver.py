@@ -168,7 +168,7 @@ def with_seed(spec: GenerationSpec, command: Sequence[str], seed: int) -> list[s
     return [*command, flag, str(seed)]
 
 
-def generate(
+def generate(  # noqa: C901
     spec: GenerationSpec,
     argv: Sequence[str] = (),
     /,
@@ -232,7 +232,10 @@ def generate(
                     )
                 if stage is not None:
                     if spec.handoff is None:
-                        raise ValueError(spec.no_handoff or f"{spec.model} has no hand-off to the sequence stage")
+                        raise ValueError(
+                            spec.no_handoff
+                            or f"{spec.model} has no hand-off to the sequence stage"
+                        )
                     stack.enter_context(spec.handoff(stage))
                     stage.start()
                 try:
@@ -241,8 +244,8 @@ def generate(
                     elif spec.invoke == "argv":
                         entry()
                     else:
-                        msg = f"unknown invocation {spec.invoke!r}; expected click or argv"
-                        raise ValueError(msg)
+                        msg = f"unknown invocation {spec.invoke!r}; use click or argv"
+                        raise ValueError(msg)  # noqa: TRY301
                 except BaseException:
                     if stage is not None:
                         with contextlib.suppress(Exception):

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -681,7 +680,9 @@ def ef2inv_setup(
     cache: dict[str, dict[str, torch.Tensor]] = {}
     lm_cache: dict[str, Any] = {}  # the ESM-C tower and the shim, loaded once
     if lm is not None:
-        # the folding tower and the masked LM are the same release: build the tower on the LM's storage instead of reading 12.7 GB twice
+        # the folding tower and the masked LM are the same release: build the tower on
+        # the LM's storage instead of reading 12.7 GB twice
+        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
         from foldjet.models import checkpoints  # noqa: PLC0415
         from foldjet.models.io.language import _install_plan  # noqa: PLC0415
         from foldjet.modules import language_model as _lm_mod  # noqa: PLC0415
@@ -690,13 +691,15 @@ def ef2inv_setup(
             same = _lm_mod.same_esmc_weights(esmc, checkpoints.resolve("esmc-6b"))
         except (OSError, FileNotFoundError, ValueError):
             same = False
-        if same and not os.environ.get("FOLDJET_ESMC_NO_SHARE"):
+        if same and not switched_off("esmcshare"):
             lm_cache["tower"] = _install_plan(
                 _lm_mod.load_esmc_sharing(lm, esmc, device, torch.bfloat16),
                 getattr(nets[0], "foldjet_backend_plan", None),
                 device,
             )
-            notes.append("ESM-C tower shares the masked LM's weights (one read, one copy)")
+            notes.append(
+                "ESM-C tower shares the masked LM's weights (one read, one copy)"
+            )
         _mark("ef2.esmc_shared")
     letters = np.array(list(AA_ALPHABET))
 

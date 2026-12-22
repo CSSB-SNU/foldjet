@@ -165,20 +165,33 @@ def _expand(encoded: EncodedMPNN, batch: int) -> EncodedMPNN:
 
 @contextlib.contextmanager
 def uncached_autocast() -> Iterator[None]:
-    """Keep autocast's weight-cast cache out of a CUDA-graph capture (and of the warm-up before it).
+    """Keep autocast's weight-cast cache out of a CUDA-graph capture.
 
-    ``torch.autocast`` caches the bf16 copy of every fp32 weight it casts, for the life of the OUTERMOST autocast context. A cast made while a
-    graph is captured is allocated from that graph's private pool; the cache then hands the same tensor to a LATER capture (another bucket,
-    another width) as an operand, and when the outer context ends the cache is cleared and the tensor freed -- the earlier graphs still read
-    it on every replay, from a block the pool has given back (compute-sanitizer: "Invalid __global__ read ... in nvjet_tst_64x8_..._bias"
-    inside ``cuGraphLaunch``; an illegal memory access after the first groups of a ``design sample --num 8`` run on the H100, where the pytorch
-    backend casts fp32 weights per call). Inside this context casts are neither stored nor reused, so a graph owns its casts. It keeps the
+    The warm-up before it is covered too.
+
+    ``torch.autocast`` caches the bf16 copy of every fp32 weight it casts, for the life
+    of the OUTERMOST autocast context. A cast made while a
+    graph is captured is allocated from that graph's private pool; the cache then hands
+    the same tensor to a LATER capture (another bucket,
+    another width) as an operand, and when the outer context ends the cache is cleared
+    and the tensor freed -- the earlier graphs still read
+    it on every replay, from a block the pool has given back (compute-sanitizer:
+    "Invalid __global__ read ... in nvjet_tst_64x8_..._bias"
+    inside ``cuGraphLaunch``; an illegal memory access after the first groups of a
+    ``design sample --num 8`` run on the H100, where the pytorch
+    backend casts fp32 weights per call). Inside this context casts are neither stored
+    nor reused, so a graph owns its casts. It keeps the
     caller's autocast (enabled, dtype) as it is, and does nothing when there is none.
     """
     if not torch.is_autocast_enabled("cuda"):
         yield
         return
-    with torch.autocast("cuda", dtype=torch.get_autocast_dtype("cuda"), enabled=True, cache_enabled=False):
+    with torch.autocast(
+        "cuda",
+        dtype=torch.get_autocast_dtype("cuda"),
+        enabled=True,
+        cache_enabled=False,
+    ):
         yield
 
 

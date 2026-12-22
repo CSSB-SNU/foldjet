@@ -443,7 +443,11 @@ def score_command(
 
 
 def _sample_settings(function):  # noqa: ANN001, ANN202
-    """The MPNN settings as options of `design sample` (the table of :mod:`foldjet.design.mpnn.settings`, shared with `generate --mpnn`)."""
+    """Add the MPNN settings as options of `design sample`.
+
+    The table is that of :mod:`foldjet.design.mpnn.settings`, shared with
+    `generate --mpnn`.
+    """
     from foldjet.design.mpnn import settings as mpnn_settings
 
     return mpnn_settings.click_options(function, fused=False)
@@ -452,7 +456,13 @@ def _sample_settings(function):  # noqa: ANN001, ANN202
 @design.command("sample", cls=_dispatching(_SAMPLE_MODELS))
 @click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
 @_sample_settings
-@click.option("--config", "config", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A settings file (.yaml / .toml / .json) with the keys of the options above (same names, `-` or `_`); the command line wins over it.")
+@click.option(
+    "--config",
+    "config",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="A settings file (.yaml / .toml / .json) with the keys of the options above "
+    "(same names, `-` or `_`); the command line wins over it.",
+)
 @click.option(
     "--out",
     type=click.Path(dir_okay=False, path_type=Path),
@@ -486,20 +496,49 @@ def sample_command(
 
     This is the original's autoregressive sampling: a random decoding order per
     sequence, the positions that are not designed first and kept at the structure's own
-    residue. Prints the sequences and their scores as JSON. The settings (model, checkpoint,
-    number, temperature, chains, residues, bias, backend, ...) are the table `foldjet design
-    generate MODEL --mpnn` shares (there with the prefix --mpnn-); --config FILE holds them.
+    residue. Prints the sequences and their scores as JSON. The settings (model,
+    checkpoint,
+    number, temperature, chains, residues, bias, backend, ...) are the table `foldjet
+    design
+    generate MODEL --mpnn` shares (there with the prefix --mpnn-); --config FILE holds
+    them.
     """
     from foldjet.design.mpnn import settings as mpnn_settings
 
     try:
-        resolved = mpnn_settings.locate(mpnn_settings.resolve(mpnn_settings.given(fused=False), file=config, fused=False))
+        resolved = mpnn_settings.locate(
+            mpnn_settings.resolve(
+                mpnn_settings.given(fused=False), file=config, fused=False
+            )
+        )
     except mpnn_settings.SettingsError as error:
         raise click.UsageError(str(error)) from error
-    checkpoint, num, temperature, chains, fixed = resolved.checkpoint, resolved.num, resolved.temperature, resolved.chains, resolved.fix
-    omit, seed, batch, argmax, graph = resolved.omit, resolved.seed, resolved.batch, resolved.argmax, resolved.graph
-    backend, precision, device, amino_acids = resolved.backend, resolved.precision, resolved.device, resolved.bias
-    out_dir, tables_dir, summary, batch_size = resolved.out, resolved.tables, resolved.summary, resolved.items
+    checkpoint, num, temperature, chains, fixed = (
+        resolved.checkpoint,
+        resolved.num,
+        resolved.temperature,
+        resolved.chains,
+        resolved.fix,
+    )
+    omit, seed, batch, argmax, graph = (
+        resolved.omit,
+        resolved.seed,
+        resolved.batch,
+        resolved.argmax,
+        resolved.graph,
+    )
+    backend, precision, device, amino_acids = (
+        resolved.backend,
+        resolved.precision,
+        resolved.device,
+        resolved.bias,
+    )
+    out_dir, tables_dir, summary, batch_size = (
+        resolved.out,
+        resolved.tables,
+        resolved.summary,
+        resolved.items,
+    )
     paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if out or probs:
@@ -541,7 +580,10 @@ def sample_command(
         click.echo(mpnn_run.dumps(report))
         return 0
     if resolved.redesign or not resolved.ligand or resolved.fix_interface > 0:
-        message = "--redesign, --no-ligand and --fix-interface act per backbone: give --out-dir (the many-backbone route writes <name>.fa there)"
+        message = (
+            "--redesign, --no-ligand and --fix-interface act per backbone: give "
+            "--out-dir (the many-backbone route writes <name>.fa there)"
+        )
         raise click.UsageError(message)
     structure = structures[0]
     try:
@@ -1019,14 +1061,16 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
         prefetch(weights / "model.safetensors" if weights.is_dir() else weights)
 
 
-#: generators whose designs reach the sequence stage in this process (``--mpnn``); the others write files for ``design sample``.
+#: generators whose designs reach the sequence stage in this process (``--mpnn``); the
+#: others write files for ``design sample``.
 _MPNN_CONNECTED = ("apnovo",)
-#: generators run through the program driver whose sampled coordinates FoldJet holds (``GenerationSpec.handoff``).
+#: generators run through the program driver whose sampled coordinates FoldJet holds
+#: (``GenerationSpec.handoff``).
 _HANDOFF_MODELS = ("pxdesign", "rfd4")
 
 
 def _output_of(arguments: tuple[str, ...]) -> Path | None:
-    """The ``-o``/``--out``/``--dump_dir`` directory of a passthrough command line, if it has one."""
+    """Return the ``-o``/``--out``/``--dump_dir`` directory of a command, if any."""
     for position, word in enumerate(arguments[:-1]):
         if word in ("-o", "--out", "--out_dir", "--dump_dir"):
             return Path(arguments[position + 1])
@@ -1034,20 +1078,37 @@ def _output_of(arguments: tuple[str, ...]) -> Path | None:
 
 
 def _sequence_stage(settings: dict | None) -> object | None:
-    """The :class:`foldjet.design.fused.SequenceStage` of the driver's ``--mpnn`` keywords (``fix_motif`` is apnovo's)."""
+    """Return the stage (:class:`~foldjet.design.fused.SequenceStage`) of ``--mpnn``.
+
+    ``fix_motif`` is apnovo's.
+    """
     if settings is None:
         return None
     from foldjet.design.fused import SequenceStage
 
-    return SequenceStage(**{key: value for key, value in settings.items() if key != "fix_motif"})
+    return SequenceStage(
+        **{key: value for key, value in settings.items() if key != "fix_motif"}
+    )
 
 
-def _mpnn_stage(model: str, wanted: bool, config: Path | None, out: Path | None, seed: int, arguments: tuple[str, ...] = ()) -> dict | None:  # noqa: FBT001
-    """The keywords of the generator's :class:`foldjet.design.fused.SequenceStage` for ``--mpnn``, or ``None`` without it.
+def _mpnn_stage(
+    model: str,
+    wanted: bool,  # noqa: FBT001
+    config: Path | None,
+    out: Path | None,
+    seed: int,
+    arguments: tuple[str, ...] = (),
+) -> dict | None:
+    """Return the keywords of the generator's sequence stage.
 
-    One settings table with `design sample` (:mod:`foldjet.design.mpnn.settings`): built-in defaults < the generator's upstream pipeline
-    (``fused.UPSTREAM_DEFAULTS``) < ``--mpnn-config`` < the ``--mpnn-*`` options. Every problem is reported at once; the effective settings
-    (checkpoint resolved, sources named) are printed once and recorded next to the sequences (``mpnn_settings.json``) and in the stage's report.
+    These are the keywords for ``--mpnn``, or ``None`` without it.
+
+    One settings table with `design sample` (:mod:`foldjet.design.mpnn.settings`):
+    built-in defaults < the generator's upstream pipeline
+    (``fused.UPSTREAM_DEFAULTS``) < ``--mpnn-config`` < the ``--mpnn-*`` options. Every
+    problem is reported at once; the effective settings
+    (checkpoint resolved, sources named) are printed once and recorded next to the
+    sequences (``mpnn_settings.json``) and in the stage's report.
     """
     from foldjet.design.mpnn import settings as mpnn_settings
 
@@ -1065,18 +1126,25 @@ def _mpnn_stage(model: str, wanted: bool, config: Path | None, out: Path | None,
         except KeyError:
             row = None
         if row is None or row.handoff is None:
-            why = (row.no_handoff if row is not None else "") or f"{model} writes structure files that `foldjet design sample` reads"
-            message = f"--mpnn is wired for {', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}; {why}"
+            why = (
+                row.no_handoff if row is not None else ""
+            ) or f"{model} writes structure files that `foldjet design sample` reads"
+            wired = f"{', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}"
+            message = f"--mpnn is wired for {wired}; {why}"
             raise click.UsageError(message)
         if out is None:
             out = _output_of(arguments)
     from foldjet.design.fused import UPSTREAM_DEFAULTS
 
     try:
-        resolved = mpnn_settings.resolve(given, file=config, upstream=UPSTREAM_DEFAULTS[model])
+        resolved = mpnn_settings.resolve(
+            given, file=config, upstream=UPSTREAM_DEFAULTS[model]
+        )
         if resolved.out is None:
             if out is None:
-                raise mpnn_settings.SettingsError(["--mpnn needs --out (or --mpnn-out DIR) for the sequences"])
+                raise mpnn_settings.SettingsError(  # noqa: TRY301
+                    ["--mpnn needs --out (or --mpnn-out DIR) for the sequences"]
+                )
             resolved = dataclasses.replace(resolved, out=out / "sequences")
         resolved = mpnn_settings.locate(resolved)
     except mpnn_settings.SettingsError as error:
@@ -1087,7 +1155,10 @@ def _mpnn_stage(model: str, wanted: bool, config: Path | None, out: Path | None,
 
 
 def _mpnn_settings(function):  # noqa: ANN001, ANN202
-    """The MPNN settings as ``--mpnn-*`` options of `design generate` (the table `design sample` shares)."""
+    """Add the MPNN settings as ``--mpnn-*`` options of `design generate`.
+
+    The table is the one `design sample` shares.
+    """
     from foldjet.design.mpnn import settings as mpnn_settings
 
     return mpnn_settings.click_options(function, fused=True)
@@ -1189,12 +1260,25 @@ def _mpnn_settings(function):  # noqa: ANN001, ANN202
     "--mpnn",
     "mpnn",
     is_flag=True,
-    help="Run ProteinMPNN / LigandMPNN on each design in THIS process, on the generator's card, from the coordinates the generator holds "
-    "(no structure file written and read back between them); writes what `design sample` writes into --mpnn-out. The settings are `design sample`'s, with the prefix --mpnn- (or --mpnn-config FILE); the generator's own pipeline gives the defaults. "
+    help="Run ProteinMPNN / LigandMPNN on each design in THIS process, on the "
+    "generator's card, from the coordinates the generator holds "
+    "(no structure file written and read back between them); writes what "
+    "`design sample` writes into --mpnn-out. The settings are `design sample`'s, "
+    "with the prefix --mpnn- (or --mpnn-config FILE); the generator's own pipeline "
+    "gives the defaults. "
     "Wired for apnovo, pxdesign and rfd4.",
 )
 @_mpnn_settings
-@click.option("--mpnn-config", "mpnn_config", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A settings file (.yaml / .toml / .json) holding the --mpnn-* settings under the same names without the prefix (model, variant, checkpoint, num, temperature, chains, fix, redesign, fix_interface, omit, bias, ligand, seed, batch, items, argmax, graph, backend, precision, device, out, tables, summary, fix_motif, writer_threads, queue); the command line wins over it; unknown keys are refused.")
+@click.option(
+    "--mpnn-config",
+    "mpnn_config",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="A settings file (.yaml / .toml / .json) holding the --mpnn-* settings under "
+    "the same names without the prefix (model, variant, checkpoint, num, temperature, "
+    "chains, fix, redesign, fix_interface, omit, bias, ligand, seed, batch, items, "
+    "argmax, graph, backend, precision, device, out, tables, summary, fix_motif, "
+    "writer_threads, queue); the command line wins over it; unknown keys are refused.",
+)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
@@ -1241,7 +1325,9 @@ def generate_command(
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     if model == "apnovo":
-        return _apnovo_generate(spec_file, weights, out, seed, accept_terms, arguments, stage)
+        return _apnovo_generate(
+            spec_file, weights, out, seed, accept_terms, arguments, stage
+        )
 
     from foldjet.design import generation
 
@@ -1295,7 +1381,12 @@ def generate_command(
     if through:
         try:
             moved = generation.generate(
-                row, arguments, backend=backend, seed=seed, deterministic=deterministic, stage=live
+                row,
+                arguments,
+                backend=backend,
+                seed=seed,
+                deterministic=deterministic,
+                stage=live,
             )
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
@@ -1835,7 +1926,15 @@ def hallucinate_command(
     return runner.describe(options, as_json=as_json)
 
 
-def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...], stage: dict | None = None) -> int:
+def _apnovo_generate(
+    manifest: Path | None,
+    weights: Path | None,
+    out: Path | None,
+    seed: int,
+    accepted: bool,  # noqa: FBT001
+    arguments: tuple[str, ...],
+    stage: dict | None = None,
+) -> int:
     """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz --noise auto|ahead|single]: AlphaProtein Novo natively (terms shown, flag required)."""
     from foldjet.design import terms  # noqa: PLC0415
     from foldjet.design.apnovo import features, generate  # noqa: PLC0415
@@ -1852,8 +1951,24 @@ def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | No
     if options["--noise"] not in ("auto", "ahead", "single"):
         raise click.UsageError("apnovo: --noise is auto, ahead or single")
     try:
-        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None, stage=stage, noise=options["--noise"])
-    except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
+        return generate.run(
+            manifest=manifest,
+            weights=weights,
+            out=out,
+            accepted=accepted,
+            seed=seed,
+            batch=options["--batch"],
+            steps=options["--steps"],
+            ccd=Path(options["--ccd"]) if options["--ccd"] else None,
+            stage=stage,
+            noise=options["--noise"],
+        )
+    except (
+        terms.TermsNotAccepted,
+        features.NotPorted,
+        FileNotFoundError,
+        ValueError,
+    ) as error:
         raise click.ClickException(str(error)) from error
 
 

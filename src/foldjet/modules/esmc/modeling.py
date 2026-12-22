@@ -18,13 +18,13 @@
 """PyTorch ESMC model."""
 
 import math
-import os
 import re
 from dataclasses import dataclass
 from typing import Optional, cast
 
 import torch
 import torch.nn as nn
+from foldjet.config import get_config
 from torch.nn import BCEWithLogitsLoss, CrossEntropyLoss, MSELoss
 from torch.nn import functional as F
 
@@ -290,8 +290,10 @@ def _apply_rotary_emb_torch(
     )
 
 
-#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal).
-FUSED_ROPE = not os.environ.get("FOLDJET_ESMC_ROPE_TORCH")
+#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal); ``FOLDJET_OFF=esmcrope``
+#: (``esmcswiglu`` for the SwiGLU) switches them for a process.
+FUSED_ROPE = "esmcrope" not in get_config().runtime.off
+FUSED_SWIGLU = "esmcswiglu" not in get_config().runtime.off
 
 
 def _fused_rope_serves(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, interleaved: bool) -> bool:

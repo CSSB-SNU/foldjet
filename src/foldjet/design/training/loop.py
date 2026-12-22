@@ -94,8 +94,11 @@ class Trainer:
         raise NotImplementedError
 
     def row(self, step: int, steps: int, timing: dict[str, float]) -> dict | None:
-        """Return the window's log row (``steps`` steps) and reset the window; ``None``: the row follows later (:meth:`flush`, or the next call), so the
-        device queue is not drained here."""
+        """Return the window's log row (``steps`` steps) and reset the window.
+
+        ``None``: the row follows later (:meth:`flush`, or the next call), so the
+        device queue is not drained here.
+        """
         raise NotImplementedError
 
     def flush(self) -> list[dict]:

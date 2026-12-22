@@ -105,10 +105,13 @@ def _ligand_hook(checkpoint: Path, state: dict | None = None):  # noqa: ANN202
 
 
 class SampleSink:
-    """What a finished backbone becomes on disk: ``<name>.fa``, ``<name>.npz`` (with ``--probs``) and a ``summary.tsv`` row.
+    """Write what a finished backbone becomes on disk.
 
-    One writer for the command over files (:func:`run_sample`) and for the sequence stage that follows a generator in the same
-    process (:mod:`foldjet.design.fused`), so both write the same bytes. The FASTA and the tables are written by ``writer`` (any
+    That is ``<name>.fa``, ``<name>.npz`` (with ``--probs``) and a ``summary.tsv`` row:
+    one writer for the command over files (:func:`run_sample`) and for the sequence
+    stage that follows a generator in the same process (:mod:`foldjet.design.fused`),
+    so both write the same bytes. The FASTA and the tables are written by ``writer``
+    (any
     object with ``submit(fn, *args)``), the summary row on the calling thread.
     """
 
@@ -123,20 +126,31 @@ class SampleSink:
         options: dict[str, Options],
         where: dict[int, object],
     ) -> None:
-        self.table, self.writer, self.out_dir, self.tables_dir = table, writer, out_dir, tables_dir
+        self.table, self.writer, self.out_dir, self.tables_dir = (
+            table,
+            writer,
+            out_dir,
+            tables_dir,
+        )
         self.temperature, self.options, self.where = temperature, options, where
         self.futures: list = []
         self.ok = 0
         self.failures = 0
 
     @staticmethod
-    def write_fasta(target: Path, structure: object, designs: list, name: str, temp: float) -> None:
+    def write_fasta(
+        target: Path, structure: object, designs: list, name: str, temp: float
+    ) -> None:
+        """Write the FASTA of one backbone."""
         from foldjet.design.mpnn import generate as mpnn_generate  # noqa: PLC0415
 
-        target.write_text(mpnn_generate.fasta(structure, designs, name=name, temperature=temp))
+        target.write_text(
+            mpnn_generate.fasta(structure, designs, name=name, temperature=temp)
+        )
 
     @staticmethod
     def write_tables(target: Path, structure: object, designs: list) -> None:
+        """Write the probability tables of one backbone."""
         from foldjet.design.structure import ALPHABET  # noqa: PLC0415
 
         np.savez(
@@ -151,11 +165,14 @@ class SampleSink:
         )
 
     def __call__(self, result: object) -> None:
+        """Queue the writes of one result and add its summary row."""
         from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
 
         row: dict[str, object] = {
-            "index": result.index, "name": result.name, "path": self.where[result.index],
-        }  # fmt: skip
+            "index": result.index,
+            "name": result.name,
+            "path": self.where[result.index],
+        }
         if isinstance(result, mpnn_batch.Failure):
             self.failures += 1
             self.table.add(row | {"status": "error", "error": result.reason})
@@ -164,10 +181,22 @@ class SampleSink:
         structure, designs = result.structure, result.designs
         fasta = self.out_dir / f"{result.name}.fa"
         temperature = self.options[result.name].temperature or self.temperature
-        self.futures.append(self.writer.submit(self.write_fasta, fasta, structure, designs, result.name, temperature))
+        self.futures.append(
+            self.writer.submit(
+                self.write_fasta, fasta, structure, designs, result.name, temperature
+            )
+        )
         if self.tables_dir:
-            self.futures.append(self.writer.submit(self.write_tables, self.tables_dir / f"{result.name}.npz", structure, designs))
+            self.futures.append(
+                self.writer.submit(
+                    self.write_tables,
+                    self.tables_dir / f"{result.name}.npz",
+                    structure,
+                    designs,
+                )
+            )
         scores = [d.negative_log_likelihood for d in designs]
+        recovery = sum(d.recovery for d in designs) / len(designs)
         self.table.add(
             row
             | {
@@ -181,12 +210,13 @@ class SampleSink:
                 "sequences": len(designs),
                 "nll_min": f"{min(scores):.4f}",
                 "nll_mean": f"{sum(scores) / len(scores):.4f}",
-                "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}",
+                "recovery_mean": f"{recovery:.4f}",
                 "fasta": fasta,
             }
         )
 
     def wait(self) -> None:
+        """Block until every queued write is done."""
         for future in self.futures:
             future.result()
 
@@ -248,10 +278,27 @@ def run_sample(  # noqa: PLR0913, PLR0915
         warming.join(timeout=60)  # type: ignore[attr-defined]
     loaded = time.perf_counter() - loading
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
-    sink = SampleSink(table, writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature, options=opts, where=where)
+    sink = SampleSink(
+        table,
+        writer,
+        out_dir=out_dir,
+        tables_dir=tables_dir,
+        temperature=temperature,
+        options=opts,
+        where=where,
+    )
 
     try:
-        stream = ((i, backbones[i].name, _layered(opts, backbones[i].name, s, ligand, redesign, fix_interface, chains)) for i, s in reading)
+        stream = (
+            (
+                i,
+                backbones[i].name,
+                _layered(
+                    opts, backbones[i].name, s, ligand, redesign, fix_interface, chains
+                ),
+            )
+            for i, s in reading
+        )
         timing = mpnn_batch.sample_many(
             model,
             stream,
@@ -450,11 +497,30 @@ def dumps(report: dict[str, object]) -> str:
     return json.dumps(report, indent=2, default=str)
 
 
-def _layered(opts: dict[str, Options], name: str, structure: Structure, ligand: bool, redesign: tuple[str, ...], fix_interface: float, chains: tuple[str, ...]) -> Structure:  # noqa: PLR0913
-    """Put the run's per-design settings (ligand off, redesign mask, interface fixing) under the backbone's own options; ``structure`` unchanged."""
+def _layered(
+    opts: dict[str, Options],
+    name: str,
+    structure: Structure,
+    ligand: bool,  # noqa: FBT001
+    redesign: tuple[str, ...],
+    fix_interface: float,
+    chains: tuple[str, ...],
+) -> Structure:
+    """Put the run's per-design settings under the backbone's own options.
+
+    The settings are: ligand off, redesign mask, interface fixing. ``structure`` is
+    returned unchanged.
+    """
     if ligand and not redesign and fix_interface <= 0:
         return structure
     from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
 
-    opts[name] = mpnn_settings.layer_options(opts[name], structure, ligand=ligand, redesign=redesign, fix_interface=fix_interface, chains=chains)
+    opts[name] = mpnn_settings.layer_options(
+        opts[name],
+        structure,
+        ligand=ligand,
+        redesign=redesign,
+        fix_interface=fix_interface,
+        chains=chains,
+    )
     return structure

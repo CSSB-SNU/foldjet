@@ -220,25 +220,50 @@ class StructureDecoder(nn.Module):
 
 
 def read_state(path: str) -> dict[str, torch.Tensor]:
-    """The checkpoint on the host, memory-mapped (no second host copy; safe to call from a thread while the card is busy)."""
+    """Return the checkpoint on the host, memory-mapped.
+
+    There is no second host copy, and it is safe to call from a thread while the card
+    is busy.
+    """
     try:
         return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
         return torch.load(path, map_location="cpu", weights_only=True)
 
 
-def _load(make, path: str, device: torch.device | str, state: dict | None = None) -> nn.Module:  # noqa: ANN001
-    """The network built on ``device`` (no host initialisation), the checkpoint copied as stored and widened to fp32 on the card."""
+def _load(
+    make,  # noqa: ANN001
+    path: str,
+    device: torch.device | str,
+    state: dict | None = None,
+) -> nn.Module:
+    """Return the network built on ``device`` with the checkpoint as stored, in fp32.
+
+    There is no host initialisation; the checkpoint is copied as stored and widened
+    to fp32 on the card.
+    """
     state = read_state(path) if state is None else state
     with torch.device(device):
         model = make()
-    model.load_state_dict({k: v.to(device).float() if v.is_floating_point() else v.to(device) for k, v in state.items()}, strict=True)
-    return model.eval().requires_grad_(False)
+    model.load_state_dict(
+        {
+            k: v.to(device).float() if v.is_floating_point() else v.to(device)
+            for k, v in state.items()
+        },
+        strict=True,
+    )
+    return model.eval().requires_grad_(requires_grad=False)
 
 
-def load_encoder(path: str, device: torch.device | str, state: dict | None = None) -> StructureEncoder:
+def load_encoder(
+    path: str, device: torch.device | str, state: dict | None = None
+) -> StructureEncoder:
+    """Load the structure encoder from the checkpoint at ``path``."""
     return _load(lambda: StructureEncoder(**C.ENCODER_CONFIG), path, device, state)  # type: ignore[return-value]
 
 
-def load_decoder(path: str, device: torch.device | str, state: dict | None = None) -> StructureDecoder:
+def load_decoder(
+    path: str, device: torch.device | str, state: dict | None = None
+) -> StructureDecoder:
+    """Load the structure decoder from the checkpoint at ``path``."""
     return _load(lambda: StructureDecoder(**C.DECODER_CONFIG), path, device, state)  # type: ignore[return-value]

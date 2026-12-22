@@ -238,7 +238,8 @@ def rfd4(request: Request) -> int:
         ),
         *([init] if init is not None else []),
     )
-    # PEFT (-> Transformer Engine, ~8 s of imports) is only imported if a run adapts the denoiser (LoRA configured), as in generation;
+    # PEFT (-> Transformer Engine, ~8 s of imports) is only imported if a run adapts the
+    # denoiser (LoRA configured), as in generation;
     # in place before the first import of rfproteina below
     from foldjet.design.rfd4 import core as rfd4_core
 
