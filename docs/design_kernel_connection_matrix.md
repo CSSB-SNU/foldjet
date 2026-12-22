@@ -190,3 +190,25 @@ kernel first (a row no backend serves is RED), and the connection cells are in f
   (194.20 vs 193.03 ms, 7 reps) -> disconnected, ESM-C runs `silu(x1) * x2` in torch (`design_glue.swiglu` stays in the engine, unconnected).
 * TriMul row-padded pad / cut copies (624 `[1,192,192,256]` copies, 7.8 %): strided views in and out of `update_rowpadded` (bit-equal, call-level
   ideal without any copy 13 % of the call, strided 4.3 %) measured 1.054x (7 reps) and 1.022x (9 reps) on the step: not reproducibly >= 1.05x, not kept.
+
+### ef2inv round 4 (2026-12-22, H100, `w-r4ef2` / engine `e-r4ef2`; one CUDA-graph step, same process, alternating, cold + 2nd dropped)
+
+- **ESM-C masked-LM block glue (kept).** New engine extension `design_glue_esmc_v1` (`design_glue/esmc_block.cu`):
+  add+LN, LN backward (+residual), QK-LN + rotary (+v copy), vectorised SwiGLU, forward and backward, one CTA per row
+  (`D % 256 == 0`, `D <= 4096`). `esmc/modeling.py` uses it when the input is bf16 with grad, no parameter needs grad
+  and no TE / flash rotary (`FOLDJET_OFF=esmcblock` switches it off). Accuracy vs fp64 on the first 6 real blocks:
+  out rms 5.91e-3 (torch 5.95e-3), dx rms 1.232e-2 (torch 1.224e-2). LM term in a graph 30.31 -> 20.24 ms (1.497x);
+  step 191.5 -> 179.97 ms, per-rep 1.063x (1.056-1.075, 6 reps) before the vectorised SwiGLU.
+- **GEMM lever closed.** With the glue, the LM term is 21.0 ms device: GEMMs 14.4 ms, SDPA 3 ms, glue 3.7 ms.
+  The GEMM bandwidth floor is about 7.6 ms, so perfect GEMMs would save at most about 6.8 ms (3.5 % of the step),
+  below the 1.05x bar on their own. No custom GEMM and no FP8/FP16 weight copies.
+- **Overlap of the extra gradient on a side stream (dropped).** 9 reps, 180.31 vs 177.49 ms, 1.023x (1.013-1.041).
+  `graph.py` is unchanged.
+- **Rope fused launch (kept).** `design_glue.esmc_rope` is bit-equal to the torch statements (forward and gradient);
+  both are at rms 2.1-2.3e-3 relative / max 2.2-3.0e-2 absolute vs fp64 (reference max about 5). Step 1.042x.
+- **TriMul masked tail (not built).** The ceiling is real: removing all four pad/cut copies (cached buffers,
+  timing only) gives 175.89 -> 158.24 ms, 1.113x (min 1.065, 9 reps; 1.117x with random data, n=5).
+  A real implementation needs a new K3 file (3D TMA maps), new unpadded `gate_bwd`/`lnin_bwd` kernels,
+  host plumbing in `_run_forward`/`backward` and new prebuild loaders, with every existing `.cu` left
+  untouched (prebuild keys). It was not written in this round: each debug cycle of a new sm90a kernel costs
+  one H100 queue wait (2-3 h this day).

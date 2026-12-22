@@ -919,6 +919,12 @@ class UnifiedTransformerBlock(nn.Module):
         return x, attn_weights
 
 
+#: ``True``: a stack run for its INPUT gradient (frozen weights, bf16 stream: the masked-LM gradient of a design run) takes the engine's block glue --
+#: residual add + LayerNorm, QK norm + rotary, SwiGLU, each one launch forward and backward (``design_glue``) -- between the block's four GEMMs and the
+#: attention. ``False`` (or ``FOLDJET_OFF=esmcblock``): the torch statements (a same-process A/B switch).
+FUSED_BLOCK = "esmcblock" not in get_config().runtime.off
+
+
 class TransformerStack(nn.Module):
     """Stack of :class:`UnifiedTransformerBlock` layers with a final LayerNorm.
 
@@ -967,6 +973,79 @@ class TransformerStack(nn.Module):
         )
         self.norm = nn.LayerNorm(d_model, bias=False)
 
+    def _fused_serves(self, x: torch.Tensor) -> bool:
+        """Whether the block glue serves this call: a bf16 CUDA stream that requires a gradient, every block of the pure-torch layout (no Transformer Engine,
+        no flash-attention rotary / variant), and no parameter that needs a gradient (the glue computes the input gradient only)."""
+        if (
+            x.dim() != 3
+            or x.dtype != torch.bfloat16
+            or not x.requires_grad
+            or not torch.is_grad_enabled()
+            or _te_available
+            or _flash_attn_rotary_available
+        ):
+            return False
+        try:
+            from foldjet_engine.kernels import design_glue
+        except ImportError:
+            return False
+        if not design_glue.esmc_block_supported(x, x.shape[-1]):
+            return False
+        for block in self.blocks:
+            attn = block.attn
+            if (
+                type(attn) is not MultiHeadAttention
+                or not isinstance(attn.layernorm_qkv, _PyTorchLayerNormLinear)
+                or not isinstance(block.ffn, _PyTorchLayerNormMLP)
+                or not isinstance(attn.q_ln, nn.LayerNorm)
+                or not isinstance(attn.k_ln, nn.LayerNorm)
+                or attn.rotary.interleaved
+                or attn.rotary.scale is not None
+                or attn.d_head % 2
+                or any(p.requires_grad for p in block.parameters())
+                or attn.layernorm_qkv.weight.dtype != torch.bfloat16
+                or attn.q_ln.weight.dtype != attn.k_ln.weight.dtype
+                or attn.q_ln.eps != attn.k_ln.eps
+            ):
+                return False
+        return not any(p.requires_grad for p in self.norm.parameters())
+
+    def _forward_fused(self, x: torch.Tensor) -> torch.Tensor:
+        """The blocks of :meth:`forward` for an input gradient: the same statements, with the casts / LayerNorms / residual adds / QK norm + rotary / SwiGLU
+        around each GEMM and the attention one engine launch each (and their backwards)."""
+        from foldjet_engine.kernels import design_glue
+
+        batch, length, width = x.shape
+        blocks = self.blocks
+        first = blocks[0].attn.layernorm_qkv
+        xn = design_glue.esmc_ln(x, first.layer_norm_weight, first.layer_norm_bias, first.eps)
+        for index, block in enumerate(blocks):
+            attn, ffn = block.attn, block.ffn
+            qkv = F.linear(xn, attn.layernorm_qkv.weight)
+            rotary = attn.rotary
+            rotary._update_cos_sin_cache(length, device=x.device, dtype=x.dtype)
+            q, k, v = design_glue.esmc_qk_rope(
+                qkv.view(batch * length, 3 * width),
+                attn.q_ln.weight,
+                attn.k_ln.weight,
+                rotary._cos_cached[:length],
+                rotary._sin_cached[:length],
+                batch,
+                length,
+                attn.d_head,
+                attn.q_ln.eps,
+            )
+            context = _scaled_dot_product_attention(q, k, v, n_heads=attn.n_heads, d_head=attn.d_head, seq_id=None)
+            x, xn = design_glue.esmc_add_ln(x, F.linear(context, attn.out_proj.weight), ffn.layer_norm_weight, ffn.layer_norm_bias, block.scaling_factor, ffn.eps)
+            hidden = design_glue.esmc_swiglu(F.linear(xn, ffn.fc1_weight))
+            update = F.linear(hidden, ffn.fc2_weight)
+            if index + 1 < len(blocks):
+                following = blocks[index + 1].attn.layernorm_qkv
+                x, xn = design_glue.esmc_add_ln(x, update, following.layer_norm_weight, following.layer_norm_bias, block.scaling_factor, following.eps)
+            else:
+                x = x + update / block.scaling_factor
+        return x
+
     def forward(
         self,
         x: torch.Tensor,
@@ -998,6 +1077,16 @@ class TransformerStack(nn.Module):
         """
         if layers_to_collect is None:
             layers_to_collect = []
+
+        if (
+            FUSED_BLOCK
+            and not layers_to_collect
+            and sequence_id is None
+            and not output_attentions
+            and self._fused_serves(x)
+        ):
+            x = self._forward_fused(x)
+            return self.norm(x), x, (), None
 
         collected: list[torch.Tensor] = []
         all_attentions: list[torch.Tensor] = []
