@@ -1,4 +1,95 @@
-# Design kits: FoldJet against Anthropic's optimization kits
+# Design kits: FINAL comparison (round 5, 2026-12-23)
+
+This section replaces the SMOKE numbers below for every pair that works. All rows: >= 5 repeats per arm (separate processes; the first = cold and the 2nd are dropped, the
+median of the rest is shown; `off` of Mosaic/ColabDesign compiles in every process, so all its repeats are equally "cold" and the same rule is applied), `steady` / `whole` =
+`tools/design_measure/window.py` on a 100 ms `nvidia-smi` log of the whole command. H100 (driver 575) via sbatch, RTX 5090 (`cssb-rtx`, driver 595, shared card: its `whole` is
+not usable) and A5000 (`cssb`, Slurm). Table produced by `tools/design_measure/kits/aggregate.py` from the `final` rows of `~/kit-results/**/*.jsonl` (kept in `~/kit-results/FINAL_TABLE.md`).
+"speedup" = kit time / FoldJet time of the same column (> 1: FoldJet faster); the **comparable time** column is wall / designs (start-up included on both arms) except where noted:
+ColabDesign / Mosaic / ef2inv compare **s per step** (ColabDesign / BindCraft trajectories end at different gates, ef2inv's kit runs critic folds FoldJet does not), ESM-C is one
+warm forward / batch of 8 x 256 tokens (s per sequence).
+Inputs: BoltzGen = upstream `example/vanilla_protein/1g13prot.yaml` (CIF target, binder length fixed to 100), N=8, steps `design inverse_folding folding design_folding`; PXDesign = PDL1 quick start, N=16, 200 steps, bf16;
+ef2inv = PD-L1 IgV, binder 80, 150 steps (kit `fast`/`big` inside the cu130 forward-compat container, see below); ColabDesign/BindCraft = PDL1 chain A, binder 65, 4-stage multimer; Mosaic = barstar, binder 80, 75+50 steps;
+Genie3 = unconditional L=100, 16 designs; ESM-IF1 = 5YH2 chain C, 16 samples, fp32; ESM-C = 600M and 6B, B=8, L=256, bf16; ProteinMPNN = 32 backbones x 8 sequences (4 PDBs copied 8 times), T 0.1; Caliby = 7xhz, 16 sequences.
+
+## What changed this round
+
+* **BoltzGen FoldJet arm fixed.** Both arms now read the same CIF-based spec (`1g13prot.yaml` with a fixed binder length `100`, made by `kits/boltzgen.py` under `~/kit-runs/boltzgen_spec`). The FoldJet arm runs in `~/boltzgen-env` (newer upstream) with no kit package on `PYTHONPATH` (the pinned 0.3.2 package gave the circular import in `boltzgen.data.write.mmcif`, the old PDB spec gave `KeyError 'Axp'`). BoltzGen inference code and timing were not touched (FoldJet row: steady/whole are what the frozen inference path gives).
+* **ef2inv kit `fast` (and `big`) segfault: cause found.** `run.sh check` passes (ACTIVE) and the crash comes right after `[opt_core] t16 loader: ... cubin ... built with nvrtc 13.0`: the kit's shipped `sm_90a` transition cubin was built with **NVRTC 13.0** and `cuModuleLoadData` of it **segfaults on this cluster's driver 575 (CUDA 12.9)**. Reproduced stand-alone, without any kit code: `kits/diag_ef2inv_t16.sh` (load of the cubin through `cuda.bindings` 12.9.7 -> `Fatal Python error: Segmentation fault`; the kit's own `test_ef2_t16_transition` crashes at the same call, job 101557). It is not the nvcc 12.9 vs 12.8 build of flash-attn / TE (kit `exact` and `off` with the same build run fine; `exact` does not use the t16 cubin). The kit pins CUDA 12.8 + driver >= 570, but ships that CUDA-13 cubin, which needs a driver that loads CUDA 13 binaries. **Fix used here (no kit change):** run kit modes `fast` and `big` inside the cu130 forward-compat container (`kits/cu130run_cuda12.sh`, the folding side's wrapper plus the cluster CUDA 12.9 toolkit libs for TransformerEngine and a gcc for Triton); then they run (rc=0). `exact` and `off` run natively.
+* **ef2inv loop time parsed.** `steps.jsonl` rows with `kind=design` (`wall_s`) and the kit's `[run] ... steady X s/step` line; the row carries `loop_s, loop_steps, loop_per_step_s` (median design call after the first two), `kit_steady_s_per_step`, `kit_first_calls_s`, `kit_total_s`. The table uses the kit's own steady s/step; FoldJet's value is `summary.csv seconds / 150` (includes its graph capture, so it overstates FoldJet's steady step).
+* **Missing modes smoked:** BoltzGen `big` (rc=0, 131 s N=4), PXDesign `exact` and `big` (rc=0), ef2inv `exact`, `big` (rc=0 after the container fix; native `big` segfaults like `fast`), Mosaic `big` (rc=0, first process 818 s compiling). Kit `big` is not offered by Genie3, ColabDesign, ESM-IF1, ESM-C, ProteinMPNN, Caliby.
+
+## Final table (one merged table)
+
+| kit / model | card | arm / mode | reps | wall s | per design s (comparable time) | s per step | steady util % | whole util % | speedup FoldJet vs this | backend / ACTIVE line |
+|---|---|---|---|---|---|---|---|---|---|---|
+| boltzgen | H100 | kit off | 5 | 259.0 | 32.375 | - | 49.3 | 43.2 | 5.74x | [boltzgen-opt] NOT ACTIVE: mode off: stock — upstream alone in a pristine process |
+| boltzgen | H100 | kit exact | 5 | 188.5 | 23.558 | - | 67.8 | 53.7 | 4.18x | [boltzgen-opt] ACTIVE mode=exact form=process switches=BG_GRAPH=graph,XA_FAST_INIT=1,XA_HOIST=1,HL_ASYNC_WRITER=1 boltzgen=0.3.2 gpu=NVIDIA H100 80GB  |
+| boltzgen | H100 | kit fast | 5 | 183.7 | 22.964 | - | 67.1 | 48.8 | 4.07x | [boltzgen-opt] ACTIVE mode=fast form=process switches=BG_GRAPH=graph,XA_FAST_INIT=1,XA_HOIST=1,HL_ASYNC_WRITER=1,FL_COND_DEDUP=1,FL_ATTN_BF16=1,FL_ATT |
+| boltzgen | H100 | kit big | 5 | 172.0 | 21.505 | - | 74.3 | 64.2 | 3.81x | [boltzgen-opt] ACTIVE mode=big form=process switches=BG_GRAPH=off,XA_FAST_INIT=1,XA_HOIST=0,SZ_TD_CHUNK=64,PYTORCH_CUDA_ALLOC_CONF=expandable_segments |
+| boltzgen | H100 | FoldJet | 5 | 45.1 | 5.638 | - | 84.0 | 41.1 | - | boltzgen: backends: token_distance=cuda, trunk=cuda, msa=cuda (engine Pairformer blocks; Triton: none) |
+| caliby | A5000 | kit off | 5 | 45.4 | 2.836 | - | n/a | 17.0 | 13.83x | [caliby-opt] STOCK mode=off variant=single tree=stock digest=f59cfc9bc9293c09 switches=none |
+| caliby | A5000 | kit fast | 5 | 26.7 | 1.667 | - | 97.0 | 4.1 | 8.13x | [caliby-opt] ACTIVE mode=fast variant=single tier=2 row=X source=modes.py:single/serial tree=exact gpu=NVIDIA RTX A5000 sm=8.6 stack=torch2.6.0-cu124- |
+| caliby | A5000 | FoldJet | 5 | 3.3 | 0.205 | - | n/a | 1.5 | - | caliby: backends: CalibyEncoder=pytorch (engine MPNN encoder layers; decoder, Potts head and sampler: torch ops (cuBLAS GEMMs, one CUDA graph per 50 s |
+| caliby | RTX 5090 | kit off | 5 | 16.1 | 1.005 | - | n/a | 20.4 | 12.22x | [caliby-opt] STOCK mode=off variant=single tree=stock digest=f59cfc9bc9293c09 switches=none |
+| caliby | RTX 5090 | kit fast | 5 | 10.3 | 0.646 | - | n/a | 0.5 | 7.84x | [caliby-opt] ACTIVE mode=fast variant=single tier=2 row=X source=modes.py:single/serial tree=exact gpu=NVIDIA GeForce RTX 5090 sm=12.0 stack=torch2.13 |
+| caliby | RTX 5090 | FoldJet | 5 | 1.3 | 0.082 | - | n/a | 6.0 | - | caliby: backends: CalibyEncoder=pytorch (engine MPNN encoder layers; decoder, Potts head and sampler: torch ops (cuBLAS GEMMs, one CUDA graph per 50 s |
+| colabdesign | H100 | kit off | 5 | 175.4 | 171.500 | 0.3240 | 91.1 | 22.4 | 18.01x (s/step 1.70x) | [colabdesign-opt] ACTIVE mode=off route=subprocess tier=none class=stock colabdesign=1.1.3@e31a56fe jax=0.6.0 haiku=0.0.17 gpu=NVIDIA-H100-80GB-HBM3(s |
+| colabdesign | H100 | kit exact | 5 | 70.6 | 66.500 | 0.3040 | 95.9 | 55.1 | 6.98x (s/step 1.60x) | [colabdesign-opt] ACTIVE mode=exact route=subprocess tier=1 class=exact colabdesign=1.1.3@e31a56fe jax=0.6.0 haiku=0.0.17 gpu=NVIDIA-H100-80GB-HBM3(sm |
+| colabdesign | H100 | kit fast | 5 | 43.4 | 38.900 | 0.2030 | 90.8 | 21.4 | 4.08x (s/step 1.07x) | [colabdesign-opt] ACTIVE mode=fast route=subprocess tier=2 class=precision colabdesign=1.1.3@e31a56fe jax=0.6.0 haiku=0.0.17 gpu=NVIDIA-H100-80GB-HBM3 |
+| colabdesign | H100 | FoldJet | 8 | 263.1 | 9.524 | 0.1905 | 99.4 | 35.1 | - | bindcraft: backends: TriangleMultiplicationAF2=cuda x108, TriangleAttentionAF2=cuda x108, TransitionAF2=cuda x54, OuterProductMean=cuda x52, MSARowAtt |
+| ef2inv | H100 | kit off | 5 | 154.8 | 154.830 | 0.5810 | 59.4 | 46.1 | 3.20x (s/step 2.76x) | [ef2inv-opt] ACTIVE mode=off route=subprocess tier=stock esm=3.4.0@d0207ea3 torch=2.11.0+cu128 gpu=NVIDIA H100 80GB HBM3 kit_switch=none cache=per-box |
+| ef2inv | H100 | kit exact | 5 | 79.4 | 79.430 | 0.1870 | 89.5 | 47.2 | 1.64x (s/step 0.89x) | [ef2inv-opt] ACTIVE mode=exact route=subprocess tier=exact / 2 esm=3.4.0@d0207ea3 torch=2.11.0+cu128 gpu=NVIDIA H100 80GB HBM3 kit_switch=EF2_FAST_KIT |
+| ef2inv | H100 | kit fast | 5 | 72.3 | 72.280 | 0.1350 | 83.5 | 40.6 | 1.49x (s/step 0.64x) | [ef2inv-opt] ACTIVE mode=fast route=subprocess tier=2 esm=3.4.0@d0207ea3 torch=2.11.0+cu128 gpu=NVIDIA H100 80GB HBM3 kit_switch=EF2_FAST_KIT=agk3 cac |
+| ef2inv | H100 | kit big | 5 | 117.4 | 117.400 | 0.3520 | n/a | 30.6 | 2.43x (s/step 1.67x) | [ef2inv-opt] ACTIVE mode=big route=subprocess tier=2 esm=3.4.0@d0207ea3 torch=2.11.0+cu128 gpu=NVIDIA H100 80GB HBM3 kit_switch=EF2_FAST_KIT=big cache |
+| ef2inv | H100 | FoldJet | 5 | 48.4 | 48.400 | 0.2107 | 100.0 | 66.7 | - | ef2inv: backends: atom_blocks=cuda x9, dit_blocks=cuda x12, layernorm=cuda x180, single_attention=cuda x4, transition=cuda x42, trimul=cuda x68 (ESMFo |
+| esm_if1 | H100 | kit off | 5 | 40.7 | 2.545 | - | n/a | 19.6 | 9.31x | [esm_if1-opt] NOT ACTIVE: mode off (stock route) (mode=off) |
+| esm_if1 | H100 | kit fast | 5 | 8.3 | 0.521 | - | n/a | 12.0 | 1.90x | [esm_if1-opt] ACTIVE mode=fast route=kit levers_requested=batched_sampling levers_applied=batched_sampling batch_size=64 seed=37 det=0 multichain=0 no |
+| esm_if1 | H100 | FoldJet | 5 | 4.4 | 0.273 | - | 100.0 | 24.2 | - | esmif1: backends: decoding step=cuda (engine esm_if1_step kernels; Triton: none) |
+| esmc 600m | H100 | kit off | 5 | 8.1 | 0.00300 | - | n/a | 4.9 | 2.44x |  |
+| esmc 600m | H100 | kit exact | 5 | 10.3 | 0.00106 | - | n/a | 3.0 | 0.86x | [esmc-opt] APPLIED model#1 variant=600m regime=b1 levers_applied=pipe,fused levers_fallback=none t_apply=0.63 |
+| esmc 600m | H100 | FoldJet | 5 | 5.6 | 0.00123 | - | n/a | 6.7 | - | DRV_SUMMARY {"arm": "foldjet", "variant": "600m", "B": 8, "L": 256, "torch": "2.13.0+cu129", "attn": "sdpa", "cold_ms": 203.2278012484312, "warm_media |
+| esmc 6b | H100 | kit off | 5 | 15.7 | 0.00875 | - | n/a | 16.0 | 1.16x |  |
+| esmc 6b | H100 | kit exact | 5 | 12.3 | 0.00645 | - | 99.3 | 17.1 | 0.85x | [esmc-opt] APPLIED model#1 variant=6b regime=b1 levers_applied=pipe,fused levers_fallback=none t_apply=0.72 |
+| esmc 6b | H100 | FoldJet | 5 | 11.5 | 0.00755 | - | 99.1 | 17.9 | - | DRV_SUMMARY {"arm": "foldjet", "variant": "6b", "B": 8, "L": 256, "torch": "2.13.0+cu129", "attn": "sdpa", "cold_ms": 236.45288217812777, "warm_median |
+| genie3 | H100 | kit off | 5 | 47.4 | 2.966 | - | n/a | 35.8 | 3.91x | [genie3-opt] ACTIVE mode=off attach=stock-cli tier=None genie3=0.0.1 torch=2.7.1 lightning=2.6.5 triton=3.3.1 pinned=True gpu=NVIDIA H100 80GB HBM3(sm |
+| genie3 | H100 | kit exact | 5 | 27.4 | 1.712 | - | 100.0 | 52.8 | 2.26x | [genie3-opt] ACTIVE mode=exact attach=driver tier=1 genie3=0.0.1 torch=2.7.1 lightning=2.6.5 triton=3.3.1 pinned=True gpu=NVIDIA H100 80GB HBM3(sm90,9 |
+| genie3 | H100 | kit fast | 5 | 22.4 | 1.400 | - | 99.0 | 8.7 | 1.85x | [genie3-opt] ACTIVE mode=fast attach=driver tier=2 genie3=0.0.1 torch=2.7.1 lightning=2.6.5 triton=3.3.1 pinned=True gpu=NVIDIA H100 80GB HBM3(sm90,9. |
+| genie3 | H100 | FoldJet | 5 | 12.1 | 0.758 | - | 100.0 | 67.9 | - | genie3: backends: InvariantPointAttention=cuda, TriangleMultiplicationAF2=pytorch, TransitionAF2=pytorch, LayerNorm=cuda (v1: engine IPA fused kernels |
+| mosaic | H100 | kit off | 5 | 442.3 | 390.489 | 0.6088 | 63.9 | 17.4 | 7.55x | [mosaic-opt] NOT ACTIVE: mode off: stock mosaic (the kit driver with every lever off in a clean subprocess; no environment set, no lever applied) (mod |
+| mosaic | H100 | kit exact | 5 | 108.7 | 84.209 | 0.6061 | 98.0 | 69.1 | 1.63x | [mosaic-opt] ACTIVE mode=exact route=driver row=C_p1warm_p2[P1,P2,P3] levers=P1,P2,P3 unavailable=none p1=load:/home/psk6950/kitenv/mosaic/jit/jax0.10 |
+| mosaic | H100 | kit fast | 5 | 78.4 | 51.541 | 0.3146 | 96.2 | 49.0 | 1.00x | [mosaic-opt] ACTIVE mode=fast route=driver row=T_fast[P1,P2,E1,P6,K1,E10,F6,F8,F9,P7] levers=P1,P2,E1,P6,K1,E10,F6,F8,F9,P7 unavailable=none p1=off:/h |
+| mosaic | H100 | kit big | 5 | 85.9 | 58.441 | 0.3632 | 96.5 | 51.8 | 1.13x | [mosaic-opt] ACTIVE mode=big route=driver row=U_big[P1,P2,E1,P6,K1,E10,F6,F8,F9,P5,P7] levers=P1,P2,E1,P6,K1,E10,F6,F8,F9,P5,P7 unavailable=none p1=of |
+| mosaic | H100 | FoldJet | 1 | 327.1 | 51.745 | - | 100.0 | 95.8 | - | mosaic: backends: atom_blocks=cuda x9, dit_blocks=cuda x24, layernorm=cuda x15, msa_pwa=cuda x4, opm=cuda x4, single_attention=cuda x72, transition=cu |
+| proteinmpnn | A5000 | kit off | 5 | 63.0 | 0.246 | - | n/a | 8.4 | 3.22x | [proteinmpnn-opt] NOT ACTIVE: mode off (stock route) (mode=off variant=vanilla) stock_args=--seed 37 --num_seq_per_target 8 --batch_size 8 --sampling_ |
+| proteinmpnn | A5000 | kit exact_nohybrid | 5 | 10.2 | 0.03980 | - | 100.0 | 30.8 | 0.52x | [proteinmpnn-opt] ACTIVE mode=exact variant=vanilla proteinmpnn=8907e667 gpu=NVIDIA RTX A5000(sm_86) target=A100/81920MiB match=no levers=stream,sort_ |
+| proteinmpnn | A5000 | FoldJet | 5 | 19.6 | 0.076 | - | n/a | 1.5 | - | proteinmpnn: backends: ProteinMPNN=triton (engine MPNN kernels; Triton: the family's own engine kernels (RTX 5090 / A5000; Triton by design)) |
+| proteinmpnn | RTX 5090 | kit off | 5 | 11.1 | 0.04330 | - | n/a | 23.7 | 7.60x | [proteinmpnn-opt] NOT ACTIVE: mode off (stock route) (mode=off variant=vanilla) stock_args=--seed 37 --num_seq_per_target 8 --batch_size 8 --sampling_ |
+| proteinmpnn | RTX 5090 | kit exact | 0 | unmeasured | unmeasured | | | | | FINAL FAILED rc=3 after 1 rep(s); log /home/psk6950/kit-runs/proteinmpnn/proteinmpnn_exact_r0/run.log; tail: {"t_model_load_s": 0.09531116485595703, "fused_draw |
+| proteinmpnn | RTX 5090 | kit exact_nohybrid | 5 | 3.2 | 0.01260 | - | 100.0 | 45.5 | 2.21x | [proteinmpnn-opt] ACTIVE mode=exact variant=vanilla proteinmpnn=8907e667 gpu=NVIDIA GeForce RTX 5090(sm_120) target=A100/81920MiB match=no levers=stre |
+| proteinmpnn | RTX 5090 | FoldJet | 5 | 1.5 | 0.00570 | - | n/a | 4.4 | - | proteinmpnn: backends: ProteinMPNN=triton (engine MPNN kernels; Triton: the family's own engine kernels (RTX 5090 / A5000; Triton by design)) |
+| pxdesign | H100 | kit off | 5 | 54.2 | 3.391 | - | 99.1 | 25.3 | 6.80x | [pxdesign-opt] STOCK mode=off stock pxdesign=0.1.0 protenix=0.5.0+pxd pxdbench=0.1.2 gpu=NVIDIA H100 80GB HBM3(sm90) levers=none env=none |
+| pxdesign | H100 | kit exact | 5 | 49.2 | 3.074 | - | 89.9 | 18.4 | 6.16x | [pxdesign-opt] ACTIVE mode=exact pxdesign=0.1.0 protenix=0.5.0+pxd pxdbench=0.1.2 gpu=NVIDIA H100 80GB HBM3(sm90) levers=h1,h2,h3,h4,h5 env=PXD_HOIST= |
+| pxdesign | H100 | kit fast | 5 | 45.6 | 2.853 | - | n/a | 9.7 | 5.72x | [pxdesign-opt] ACTIVE mode=fast pxdesign=0.1.0 protenix=0.5.0+pxd pxdbench=0.1.2 gpu=NVIDIA H100 80GB HBM3(sm90) levers=h1,h2,h3,h4,h5 env=PXD_HOIST=1 |
+| pxdesign | H100 | kit big | 5 | 44.5 | 2.781 | - | n/a | 10.0 | 5.57x | [pxdesign-opt] ACTIVE mode=big pxdesign=0.1.0 protenix=0.5.0+pxd pxdbench=0.1.2 gpu=NVIDIA H100 80GB HBM3(sm90) levers=h1,h2,h3,h4,h5 env=PXD_HOIST=1, |
+| pxdesign | H100 | FoldJet | 5 | 8.0 | 0.499 | - | 100.0 | 38.0 | - | pxdesign: backends: token=cuda, encoder_atom=cuda, decoder_atom=cuda, encoder_pair=cuda, conditioning=cuda, graph=cuda (engine diffusion-transformer b |
+
+Rows with no result (never invented): ProteinMPNN RTX 5090 kit `exact` (refused by the kit: `hybrid_gemm` probe fails, max|d| 1.4e-6; the same probe refuses `exact` on the A5000, not re-run in the final job: unmeasured, `exact_nohybrid` = `--hybrid_gemm 0` is shown instead and is not the kit's `exact`); Caliby `ensemble32` (no FoldJet counterpart); kit `big` of Genie3 / ColabDesign / ESM-IF1 / ESM-C / ProteinMPNN / Caliby (mode does not exist); LigandMPNN, RFD4/Proteina, BindCraft2, BoltzDesign1, AlphaProtein-novo, ESM3 (no kit, see the map below); ESM-IF1 / ProteinMPNN / Caliby / ESM-C on the card the MPNN rule forbids.
+
+Caveats that decide how to read the table:
+
+* **Not like-for-like by design** (see each kit's section): different RNG streams and sequences (MPNN/Caliby/ESM-IF1), JAX vs PyTorch (ColabDesign, Mosaic), the kit's critic folds in ef2inv wall, bf16/TF32 levers in the kit `fast` modes.
+* **Start-up is in the wall** on both arms; BoltzGen/PXDesign kit rows include the kit's per-step subprocesses and model loads, so the speedup for small inputs is mostly start-up. The FoldJet BoltzGen row has steady 84 % / whole 41 % (the frozen inference path, not touched here).
+* **ColabDesign / BindCraft:** FoldJet trajectories can stop at BindCraft's pLDDT gate (see `notes.steps` in `~/kit-results/colabdesign.jsonl`), so compare **s/step**; the per-design column is not equal work.
+* **Mosaic:** FoldJet's row is ONE process with 6 designs (`design hallucinate mosaic`, weights `~/mosaic-weights/boltz2/boltz2.miniworld.pt`): `reps` = 1 process, the per-design time is the warm median of the designs after the first; kit `fast` and FoldJet are equal (1.00x); the kit's `exact` `run.sh warm` returned rc=2 in this job (cache already warm from the earlier run: its timings equal the smoke ones); the first `off` job was killed by Slurm preemption (not by this work) and was re-run.
+* **ef2inv:** FoldJet 0.21 s/step (includes graph capture/warm-up of its 150-step run) vs kit `fast` 0.135 s/step: on the loop alone the kit `fast`/`exact` are faster per step than the FoldJet run measured this way, while FoldJet's whole command (48 s, steady 100 %) is shorter than any kit mode because the kit also runs critic folds and a weight check. Both statements are in the table; checkpoints differ (kit: Biohub ESMFold2 releases, FoldJet: converted esmfold2-fast).
+* **A5000 walls are noisy** (shared, NFS-cold start-up: FoldJet ProteinMPNN reps 9-40 s); RTX 5090 `whole` includes other users' work. Treat both as indicative; the H100 rows are the clean ones.
+* BoltzGen kit `exact` had 4 finished repeats when its first job was preempted; one more repeat was run in a separate job (5 rows).
+
+---
+
+# Setup and SMOKE notes (earlier rounds; superseded by the final table above)
+
+# Setup: BoltzGen, PXDesign, ef2inv
 
 Setup of the speed comparison between `foldjet design ...` and the Anthropic kits
 (`github.com/anthropics/uplifting-biomolecular-modeling`, pinned `f4f62fa6`; tree at `~/foldforge-scratch/anthropic-upm`, README there explains
@@ -85,11 +176,11 @@ python tools/design_measure/kits/boltzgen.py --modes off,exact,fast,big --arms k
 | kit | arm | result |
 |---|---|---|
 | boltzgen | kit off / fast (N=4, 4 steps) | ran rc=0: wall 315 s (cold) / 124 s; fast ACTIVE line in `~/kit-results/boltzgen.jsonl` |
-| boltzgen | FoldJet | FAILS rc=1: circular import in boltzgen 0.3.2 `data.write.mmcif` (`is_fake_or_mask_atom_name`) when the pinned 0.3.2 package is put first on PYTHONPATH (FoldJet's patched modules expect the newer upstream main in `~/boltzgen-env`, which in turn cannot parse the PDB spec: `KeyError 'Axp'`). Open: use a CIF spec (e.g. upstream `1g13prot.yaml`) for both arms. |
+| boltzgen | FoldJet | fixed in round 5 (CIF-based spec for both arms, no kit package on PYTHONPATH); see the final table |
 | pxdesign | kit off / fast (N=4) | ran rc=0: wall 424 s (cold, LayerNorm ext build) / 50 s; whole util 1-4 % (load dominated; use N >= 16 for final) |
 | pxdesign | FoldJet | ran rc=0: wall 12.0 s, steady 100 %, backends all cuda |
 | ef2inv | kit off | ran rc=0: wall 353 s, steady 55.8 %, whole 21 %; `loop_s` not parsed (steps.jsonl absent: parse run.json/trajectory) |
-| ef2inv | kit fast | FAILS rc=245: process died with signal 11 (EXIT rc=-11, evidence=partial) in a fused kernel on this stack (nvcc 12.9 builds, driver 575) - not investigated |
+| ef2inv | kit fast | segfault diagnosed in round 5: NVRTC-13.0 cubin vs driver 575, fixed by the forward-compat container; see above |
 | ef2inv | FoldJet | ran rc=0: wall 58 s, steady 99.9 %, loop 33.0 s |
 
 ---

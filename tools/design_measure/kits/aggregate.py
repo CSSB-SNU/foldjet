@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
 import statistics
 from pathlib import Path
 
@@ -35,6 +36,8 @@ def load(dirs: list[Path]) -> list[dict]:
                     continue
                 r["_card"] = card
                 r["_kit"] = r.get("kit") or Path(f).stem
+                if r["_kit"] == "esmc" and r.get("model"):
+                    r["_kit"] = "esmc " + str(r["model"]).replace("ESMC-", "")
                 rows.append(r)
     return rows
 
@@ -98,8 +101,10 @@ def main() -> None:
             c["whole"] = warm([r.get("whole") for r in per_rep])
             c["sps"] = warm([(r.get("kit_steady_s_per_step", r.get("loop_per_step_s")) if arm == "kit" else r.get("loop_per_step_s")) or notes_json(r).get("steady_s_per_step") for r in per_rep])
         elif summ:
+            summ.sort(key=lambda x: int((re.search(r"reps=(\d+)", str(x.get("notes"))) or [0, 0])[1]))
             s = summ[-1]
-            c.update(reps=len(summ), wall=s.get("wall_s"), per=s.get("per_design_s"), steady=s.get("steady"), whole=s.get("whole"))
+            m_reps = re.search(r"reps=(\d+)", str(s.get("notes")))
+            c.update(reps=int(m_reps[1]) if m_reps else len(summ), wall=s.get("wall_s"), per=s.get("per_design_s"), steady=s.get("steady"), whole=s.get("whole"))
             nj = notes_json(s)
             if nj.get("s_per_step"):  # colabdesign summary rows: lists per repeat
                 lst = [x for x in nj["s_per_step"] if isinstance(x, (int, float))]
@@ -131,7 +136,7 @@ def main() -> None:
                 out.append(f"| {kit} | {card} | {tag} | 0 | unmeasured | unmeasured | | | | | {c.get('why', '')} |")
                 continue
             out.append(
-                f"| {kit} | {card} | {tag} | {c['reps']} | {fmt(c.get('wall'), 1)} | {fmt(c.get('per'), 3)} | {fmt(c.get('sps'), 4) if c.get('sps') else '-'} | "
+                f"| {kit} | {card} | {tag} | {c['reps']} | {fmt(c.get('wall'), 1)} | {fmt(c.get('per'), 3 if (c.get('per') or 1) >= 0.05 else 5)} | {fmt(c.get('sps'), 4) if c.get('sps') else '-'} | "
                 f"{fmt(c.get('steady'), 1) if c.get('steady') is not None else 'n/a'} | {fmt(c.get('whole'), 1) if c.get('whole') is not None else 'n/a'} | {sp} | "
                 f"{(c.get('backend') or '')[:150].replace('|', '/')} |"
             )
