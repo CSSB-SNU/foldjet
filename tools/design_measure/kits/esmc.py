@@ -23,7 +23,13 @@ CU130 = os.environ.get("CU130_RUN", str(KITENV / "cu130run.sh"))
 FJ_PYTHON = os.environ.get("FJ_PYTHON", str(Path.home() / "foldjet/.pixi/envs/default/bin/python"))
 FJ_SRC = os.environ.get("FJ_SRC", str(Path.home() / "kw-kitB/foldjet/src"))
 ENGINE_SRC = os.environ.get("ENGINE_SRC", str(Path.home() / "foldjet-engine/src"))
-FJ_WEIGHTS = {"6b": str(Path.home() / "esmc-6b")}
+SIZE = {"300m": "300M", "600m": "600M", "6b": "6B"}
+
+
+def snapshot(variant: str) -> str:
+    """The kit's digest-checked HF snapshot of the variant (also what the FoldJet arm loads, so both arms read the very same files)."""
+    hits = sorted((HF_HOME / "hub" / f"models--biohub--ESMC-{SIZE[variant]}" / "snapshots").glob("*"))
+    return str(hits[0]) if hits else ""
 
 
 def extend(p) -> None:
@@ -32,7 +38,7 @@ def extend(p) -> None:
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--length", type=int, default=256)
     p.add_argument("--fwd-reps", type=int, default=30, help="forward calls per process (cold + 2nd dropped inside the driver)")
-    p.add_argument("--fj-weights", default="", help="FoldJet arm: checkpoint dir (default ~/esmc-6b for 6b)")
+    p.add_argument("--fj-weights", default="", help="FoldJet arm: checkpoint dir (default: the kit snapshot of the variant)")
     p.add_argument("--hidden", action="store_true")
 
 
@@ -42,19 +48,21 @@ def build(a):
     cc = Path.home() / "foldforge-scratch/cuda13tk/.pixi/envs/default/bin"
     base = {"PATH": f"{VENV}/bin:{cc}:" + os.environ.get("PATH", ""), "HF_HOME": str(HF_HOME), "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONHASHSEED": "0",
             "XDG_CACHE_HOME": str(KITENV / "cache"), "MODEL_OPT_JIT_ROOT": str(KITENV / "jit_esmc"), "TRITON_CACHE_DIR": str(KITENV / "jit_esmc" / "triton"),
-            "CC": str(cc / "gcc"), "CXX": str(cc / "g++"), "CUDA_HOME": str(cc.parent), "KIT_RUNNER": "1"}
+            "CC": str(cc / "gcc"), "CXX": str(cc / "g++"), "CUDA_HOME": str(cc.parent), "KIT_RUNNER": "1", "KIT_HOME": str(KITENV / "home"),
+            "CU130_EXTRA_LD": str(Path.home() / "foldforge-scratch/anthropic-kits/libstdcxx") + f":{VENV}/lib/python3.12/site-packages/nvidia/cu13/lib"}
     arms = []
     for mode in ("off", "exact"):
         env = dict(base)
         if mode != "off":
             env["ESMC_OPT"] = mode
-        arms.append(Arm("esmc", mode, f"ESMC-{a.variant}", [str(VENV / "bin" / "python"), drv, "--arm", "kit", *common], env, wrapper=[CU130], backend_pattern="[esmc-opt] APPLIED",
+        arms.append(Arm("esmc", mode, f"ESMC-{a.variant}", ["bash", "-c", "export HOME=$KIT_HOME; exec \"$@\"", "_", str(VENV / "bin" / "python"), drv, "--arm", "kit", *common], env, wrapper=[CU130], backend_pattern="[esmc-opt] APPLIED",
                         notes=f"kit {mode}: cu130 stack on the 575 driver through forward-compat libcuda; bf16 autocast; ESMC.from_pretrained(esmc_{a.variant})"))
-    fw = a.fj_weights or FJ_WEIGHTS.get(a.variant, "")
+    fw = a.fj_weights or snapshot(a.variant)
     fj = [FJ_PYTHON, drv, "--arm", "foldjet", "--weights", fw, *common]
-    fj_env = {"PYTHONPATH": f"{FJ_SRC}:{ENGINE_SRC}", "PYTHONUNBUFFERED": "1", "XDG_CACHE_HOME": str(KITENV / "jit_fj"), "TRITON_CACHE_DIR": str(KITENV / "jit_fj" / "triton")}
+    fjb = str(Path(FJ_PYTHON).parent.parent)
+    fj_env = {"PATH": f"{fjb}/bin:" + os.environ.get("PATH", ""), "LD_LIBRARY_PATH": f"{fjb}/lib", "CUDA_HOME": fjb, "CUTLASS_PATH": str(Path.home() / "cutlass"), "PYTHONPATH": f"{FJ_SRC}:{ENGINE_SRC}", "PYTHONUNBUFFERED": "1", "XDG_CACHE_HOME": str(KITENV / "jit_fj"), "TRITON_CACHE_DIR": str(KITENV / "jit_fj" / "triton")}
     arms.append(Arm("esmc", "foldjet", f"ESMC-{a.variant}", fj if fw else None, fj_env, backend_pattern="DRV_SUMMARY",
-                    pending="" if fw else f"no FoldJet checkpoint dir for variant {a.variant}: give --fj-weights (the kit's HF snapshot also loads)",
+                    pending="" if fw else f"no FoldJet checkpoint dir for variant {a.variant}: give --fj-weights ",
                     notes="foldjet: load_esmc_masked_lm, bf16 weights (vendored Biohub ESMC, tower of ef2inv)"))
     return f"ESMC-{a.variant} B={a.batch} L={a.length}", arms, a.batch
 

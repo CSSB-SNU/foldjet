@@ -36,7 +36,7 @@ def extend(p) -> None:
 
 def build(a):
     path = f"{VENV}/bin:" + os.environ.get("PATH", "")
-    env = {"PATH": path, "ESM_IF1_WEIGHTS": str(WEIGHTS), "PYTHONHASHSEED": "0"}
+    env = {"PATH": path, "ESM_IF1_WEIGHTS": str(WEIGHTS), "PYTHONHASHSEED": "0", "MODEL_OPT_STATE": str(KITENV / "state_esm_if1")}  # config default would write ~/.cache
     arms = []
     for mode in ("off", "fast"):
         cmd = ["bash", str(KIT / "run.sh"), "design", "--config", "h100", "--mode", mode, str(a.structure), "--chain", a.chain, "--temperature", a.temperature,
@@ -45,9 +45,10 @@ def build(a):
             cmd += ["--seed", str(a.seed), "--batch_size", str(a.batch_size)]
         arms.append(Arm("esm_if1", mode, "ESM-IF1", cmd, env, backend_pattern="ACTIVE",
                         notes=f"kit {mode}: fp32, TF32 off; off = stock one sequence per forward (unseeded), fast = batched seeded"))
-    fj_env = {"PYTHONPATH": f"{FJ_SRC}:{ENGINE_SRC}", "PYTHONUNBUFFERED": "1", "XDG_CACHE_HOME": str(KITENV / "jit_fj"), "TRITON_CACHE_DIR": str(KITENV / "jit_fj" / "triton")}
+    fjb = str(Path(FJ_PYTHON).parent.parent)
+    fj_env = {"PATH": f"{fjb}/bin:" + os.environ.get("PATH", ""), "LD_LIBRARY_PATH": f"{fjb}/lib", "CUDA_HOME": fjb, "CUTLASS_PATH": str(Path.home() / "cutlass"), "PYTHONPATH": f"{FJ_SRC}:{ENGINE_SRC}", "PYTHONUNBUFFERED": "1", "XDG_CACHE_HOME": str(KITENV / "jit_fj"), "TRITON_CACHE_DIR": str(KITENV / "jit_fj" / "triton")}
     fj = [FJ_PYTHON, "-c", FJ_CLI, "design", "sample", "esmif1", str(a.structure), "--checkpoint", str(WEIGHTS), "--chain", a.chain, "--num", str(a.n),
-          "--temperature", a.temperature, "--seed", str(a.seed), "--precision", "fp32", "--out", "{OUT}/fj.fa"]
+          "--temperature", a.temperature, "--seed", str(a.seed), "--precision", "fp32"]  # prints the sequences on stdout (no --out)
     arms.append(Arm("esm_if1", "foldjet", "ESM-IF1", fj, fj_env, backend_pattern="backend",
                     notes="foldjet design sample esmif1, fp32; encoder once, batched queries, CUDA-graph decode step; RNG stream differs from upstream"))
     return f"{a.structure.name}:{a.chain} T={a.temperature}", arms, a.n

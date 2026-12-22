@@ -108,6 +108,62 @@ same random amino-acid ids on both arms from `--seed`), bf16, `inference_mode`, 
 * A5000 (`cssb`, Slurm `-p gpu --gres=gpu:A5000:1`, one job at a time).
 * H100 (`-p h100 --qos=normal_h100`, driver 575).
 
-## SMOKE results
+## SMOKE results (setup run, 2026-12-22; **not final numbers**)
 
-(see the table appended at the end of this file by the setup run; **not final numbers**)
+Three repeats per row (cold run dropped, median of the two warm ones), whole-command wall incl. start-up, one process per repeat. `n` = designs of the
+row (ESM-C: sequences of the batch). Rows are the JSON lines in `$HOME/kit-results/{,5090/,a5000/}<kit>.jsonl`. `steady` is `-` when the command
+has no 0.5 s busy run (it is too short on these inputs); the 5090 `whole` column is **not usable**: that card is shared and was at 50-70 % from other
+users' work before any run started.
+
+**ProteinMPNN, sample** (4 backbones 68-354 residues x 8 sequences, T 0.1, `--backend triton` for FoldJet)
+
+| card | arm / mode | wall s | s per design | steady % | note |
+|---|---|---|---|---|---|
+| 5090 | kit `off` | 3.57 | 0.112 | 91 | `NOT ACTIVE: mode off (stock route)` (by design) |
+| 5090 | kit `exact` | - | - | - | **exit 3**: `hybrid_gemm: PROBE FAIL (max|d| 1.37e-06)`, refused by name |
+| 5090 | kit `exact_nohybrid` | 2.34 | 0.073 | 95 | `ACTIVE mode=exact ... opted_out=hybrid_gemm`; torch 2.13+cu129 |
+| 5090 | FoldJet | 1.69 | 0.053 | - | `ProteinMPNN=triton` |
+| A5000 | kit `off` | 6.56 | 0.205 | - | |
+| A5000 | kit `exact` | - | - | - | **exit 3**: same probe, max|d| 1.07e-06 (torch 2.5.1+cu124 as pinned) |
+| A5000 | kit `exact_nohybrid` | 5.05 | 0.158 | - | `ACTIVE ... opted_out=hybrid_gemm` |
+| A5000 | FoldJet | 3.40 | 0.106 | - | |
+
+**ProteinMPNN, score** (`--task score`, 16 decoding orders of the native sequences; 5090 only): kit `off` (stock `--score_only 1`) 2.70 s,
+kit `exact` exit 3 (the kit does not implement `--score_only`: "run those with --mode off"), FoldJet `design score` 1.54 s.
+
+**Caliby** (7xhz.cif, `single`, 8 sequences; FoldJet side `PENDING`: no `foldjet.design.caliby` yet)
+
+| card | mode | wall s | `design_call_s` (kit timing.json) | `clean_s` | steady % |
+|---|---|---|---|---|---|
+| 5090 | kit `off` | 16.7 | 6.83 | 4.46 | 84 |
+| 5090 | kit `fast` | 11.9 | 1.59 | 4.56 | - |
+| A5000 | kit `off` | 37.5 | 14.76 | 10.51 | - |
+| A5000 | kit `fast` | 25.8 | 3.76 | 10.53 | 97 |
+
+**ESM-IF1** (H100, 5YH2 chain C, 64 samples, T 1.0, fp32)
+
+| arm / mode | wall s | s per design | steady % | note |
+|---|---|---|---|---|
+| kit `off` | 132.9 | 2.08 | - | stock: one sequence per forward, unseeded |
+| kit `fast` | 10.8 | 0.169 | 99.4 | `ACTIVE mode=fast route=kit levers_applied=batched_sampling batch_size=64 seed=37` |
+| FoldJet | FOLDJET_ESMIF1 | | | |
+
+**ESM-C** (H100, 600M, B 8 x L 256 + 2 tokens, bf16; `per_design_s` = warm forward / batch; kit weights = the pinned snapshot `a7e82012`, digest-checked)
+
+| arm / mode | warm forward ms (median, min-max) | cold ms | tok/s | peak GiB | note |
+|---|---|---|---|---|---|
+| kit `off` | 24.70 (24.53-24.94) | 7434 | 83 546 | 2.2 | `ESMC_OPT` unset |
+| kit `exact` | 9.01 (8.83-9.56) | 28 | 228 998 | 1.4 | `[esmc-opt] APPLIED model#1 variant=600m regime=b1 levers_applied=pipe,fused levers_fallback=none` |
+| FoldJet | FOLDJET_ESMC | | | | |
+
+Setup facts worth keeping (all of them are results, none was worked around silently):
+
+* **Pinned ESM-C weights are no longer the default revision.** `biohub/ESMC-600M` was re-published upstream: the kit's own `install --weights`
+  fetches the default revision (`45ba85f9`), compares it with the pin (`a7e82012`) and fails with exit 1 (`upstream re-published the repository`).
+  The pinned revisions of 600M and 6B were fetched through the kit's own `weights.fetch` with only the hub call changed to `revision=<pinned commit>`
+  (`~/kitenv/esmc_fetch_pinned.py`), and the kit's sha256 check passed for both (6B: 6/6 files). Run any ESM-C comparison with `HF_HUB_OFFLINE=1`.
+* The kit's CUDA extension for ESM-C is built once for sm80 + sm90 into a private `HOME` (`~/kitenv/home/.cache/esmc_sdkfused`; the kit hard-codes
+  `~/.cache`), under the CUDA-13 container; the Apptainer image cannot override `HOME`, so the runner exports it inside the command.
+* The container needs a libstdc++ with `CXXABI_1.3.15` (`CU130_EXTRA_LD=~/foldforge-scratch/anthropic-kits/libstdcxx:...`), as for ESMFold2.
+* Hugging Face's `hf_xet` downloader fails inside the container (no CA bundle): `HF_HUB_DISABLE_XET=1`.
+* ESM-IF1 stock `off` costs 2 s per sample (one forward per sequence): final ESM-IF1 rows should use `--n 16` for `off` or accept the 2 min per repeat.
