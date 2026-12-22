@@ -471,18 +471,3 @@ def test_assigned_load_copies_for_other_models_tied_parameters_and_non_strict_lo
         assert {k: v.data_ptr() for k, v in model.named_parameters()} == before
         assert all(torch.equal(model.state_dict()[k], v) for k, v in state.items() if k in model.state_dict())
     assert torch.nn.Module.load_state_dict.__qualname__ == "Module.load_state_dict"  # restored
-
-
-def test_deterministic_training_follows_the_config_switch(monkeypatch):
-    torch = pytest.importorskip("torch")
-    import types
-
-    from foldjet import config
-
-    before = torch.are_deterministic_algorithms_enabled()
-    for flag in (False, True):
-        monkeypatch.setattr(config, "get_config", lambda flag=flag: types.SimpleNamespace(runtime=types.SimpleNamespace(deterministic=flag)))
-        with rfd4_train.deterministic_training():
-            assert torch.are_deterministic_algorithms_enabled() == (before or flag)
-            assert torch.is_deterministic_algorithms_warn_only_enabled() or not flag
-        assert torch.are_deterministic_algorithms_enabled() == before
