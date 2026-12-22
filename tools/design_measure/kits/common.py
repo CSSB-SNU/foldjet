@@ -154,5 +154,28 @@ def row_from_run(run: Run, *, kit, arm, mode, model, input, n, backend_line="", 
     }  # noqa: E501
 
 
+def warm_median(values: list[float], drop: int = 2) -> float | None:
+    """Median of the warm repeats: the first ``drop`` (cold + 2nd) are dropped; None when fewer than 3 repeats ran."""
+    v = sorted(values[drop:])
+    if not v:
+        return None
+    return v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
+
+
+def count_files(root: str, pattern: str) -> int:
+    return len(list(Path(root).glob(pattern)))
+
+
+def common_args(ap, *, modes: str = "off,exact,fast"):
+    """The options every kit runner shares (``ap``: an ``argparse.ArgumentParser``)."""
+    ap.add_argument("--modes", default=modes, help="kit modes to run (comma list of off|exact|fast|big)")
+    ap.add_argument("--arms", default="kit,foldjet", help="kit,foldjet")
+    ap.add_argument("--reps", type=int, default=2, help="repeats per arm (cold, 2nd, then warm); >=5 for final numbers")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--tag", default="smoke", help="run tag; 'smoke' rows are setup checks, never final numbers")
+    ap.add_argument("--work", default=str(Path.home() / "kit-runs"), help="outputs (deleted after each run)")
+    return ap
+
+
 if __name__ == "__main__":
     print(__doc__)
