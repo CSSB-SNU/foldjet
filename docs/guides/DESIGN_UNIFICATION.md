@@ -113,6 +113,34 @@ Sequence designer: pad with `round_up`, draw with `sample_streams`, capture with
 `SummaryTable`, announce with `announce_backend`. Generator: wrap the step in `StepGraph`, draw noise from `sample_streams`, write with
 `DesignWriter`. Hallucination: add a row to `spec.py` and a `spec_from_settings`.
 
+### Generation and hallucination families, second pass (u4fam, 2026-12-23)
+
+Audit of `design/hallucination`, `generation`, `genie3`, `pxdesign`, `apnovo`, `rfd4` (inference side). Already one, kept: the bucket (`connector.BUCKET` / `round_up`),
+per-sample streams (`sampler_base.sample_streams` over `foldjet.utils.seed`; the hallucination loop derives `derive(seed, "trajectory", i)`), the step graph (`StepGraph` over
+`graphs.capture_step`), the backend line (`report.say_backends`), the atom-table writers (`foldjet.structure`).
+
+| feature | existed more than once | owner now |
+|---|---|---|
+| one-letter <-> CCD residue names | `structure._THREE_TO_ONE`, `fused._ONE_LETTER` + a private import of `sampler_base._AA1_TO_AA3`, `sampler_base._AA1_TO_AA3`, `hallucination/designs._THREE`, `targets._AA3_TO_1` + `_RESTYPE_ORDER`, `esm3/io._ONE_TO_THREE`, `apnovo/constants.AA_ONE/AA_THREE`, `rfd4_native` inline `aa3_to_1`, private `_THREE_TO_ONE` imports in `esm3/io` and `esmif1/core` | **`design/residues.py`** (`ONE_TO_THREE`, `THREE_TO_ONE`, `AA_ONE`, `AA_THREE`, over `data.constants.residue_names`) |
+| atom37 slot names, backbone slots | `hallucination/designs._ATOM37`, `targets._ATOM37_ORDER`, `apnovo/constants.ATOM37`, `fused.ATOM37_BACKBONE`, `sampler_base._BACKBONE` | **`residues.ATOM37`, `ATOM37_ORDER`, `ATOM37_BACKBONE`** |
+| atom37 array -> atom rows (PDB) | a per-atom Python loop in `hallucination/designs.atom_table`, a second in `apnovo/postprocess.write_complex` | **`residues.atom37_columns`** (vectorised; both writers call it; AlphaProtein Novo adds its ligand rows and keeps residue order with a stable sort) |
+| "capture the step once, then reload the buffers" | `genie3/sampler.Run.sample`, `apnovo/runner.Run._replay` (the same four statements) | **`StepGraph.settle(load)`** |
+| side-stream warm-up + capture by hand | `rfd4/sampler._Bundle.replay`, `generation/rfd4_native._TrunkGraph` | **`graphs.capture_step`** (`reset=` restores the state the warm-up wrote) |
+| design bucket 64 | `pxdesign/pad.BUCKET = 64` | `connector.BUCKET` |
+| model-prefixed progress line | `click.echo(f"{model}: ...", err=True)` in `hallucination/runner` | `report.say` |
+
+Bug found on the way: `rfd4_native._load_target` called `foldjet.structure.cif.read_cif`, which does not exist, so the native RFD4 path with a target never ran. It now reads the
+target with `design.structure.read_atoms` (protein C-alpha only: a HETATM calcium named `CA` is no longer a residue).
+
+Audited and kept, with the reason: `rfd4/core.py` (three captures hold upstream's autocast / RNG / `_INSIDE_STEP_GRAPH` state and the training `mutable_weights`; `capture_step` has no hook
+for that); `pxdesign/core._GraphedStep._capture` (another agent edits exactly that call site: `static_inputs` / `static_weights`); the per-model noise drawing (Genie 3 normal, AlphaProtein Novo
+normal + Gumbel from float64 uniform, RFD4 native from the global stream: different distributions, and moving RFD4 native onto per-sample streams would change its designs); the two optimiser
+files in `hallucination` (`optimiser.py` = ColabDesign's optax-style updates, `optim.py` = Mosaic's simplex APGM: different algorithms); `hallucination/designs.DesignWriter` (a forked writer
+*process* that verifies its files) vs `sampler_base.DesignWriter` (two threads); `validate.structure_of` vs `fused.structure_from_atom37` (different residue filtering: a merge would change the
+MPNN input); the contact losses of Mosaic / BindCraft / ColabDesign are already rows of `losses.py` (`ContactSpec`).
+
+Tests: `tests/design/test_residues.py` (tables; `atom_table` and `write_complex` byte-equal to a frozen copy of the loops they replaced).
+
 ## CLI layer
 
 Scope: `foldjet design ...` command registration, the option sets every model repeats, start-up helpers, error translation.

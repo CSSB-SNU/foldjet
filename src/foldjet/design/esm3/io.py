@@ -13,17 +13,14 @@ from pathlib import Path
 
 import numpy as np
 
-_ONE_TO_THREE = {
-    "A": "ALA", "C": "CYS", "D": "ASP", "E": "GLU", "F": "PHE", "G": "GLY", "H": "HIS", "I": "ILE", "K": "LYS", "L": "LEU",
-    "M": "MET", "N": "ASN", "P": "PRO", "Q": "GLN", "R": "ARG", "S": "SER", "T": "THR", "V": "VAL", "W": "TRP", "Y": "TYR",
-}  # fmt: skip
+from foldjet.design.residues import ONE_TO_THREE, THREE_TO_ONE
+
 _CHAIN_NAMES = string.ascii_uppercase + string.ascii_lowercase + string.digits
 BREAK = "|"
 
 
 def _chain_residues(atoms, chain_id: str) -> tuple[np.ndarray, str]:  # noqa: ANN001
     """``([L, 3, 3] N / CA / C (NaN where an atom is missing), sequence)`` of one chain of a table of atoms."""
-    from foldjet.design.structure import _THREE_TO_ONE  # noqa: PLC0415
     from foldjet.structure.aw_metrics import filter_amino_acids  # noqa: PLC0415
 
     chain = atoms[filter_amino_acids(atoms) & ~atoms.hetero.astype(bool) & (atoms.chain_id == chain_id)]
@@ -32,7 +29,7 @@ def _chain_residues(atoms, chain_id: str) -> tuple[np.ndarray, str]:  # noqa: AN
     letters = []
     slot = {"N": 0, "CA": 1, "C": 2}
     for residue, (lo, hi) in enumerate(zip(starts[:-1], starts[1:], strict=True)):
-        letters.append(_THREE_TO_ONE.get(str(chain.res_name[lo]), "X"))
+        letters.append(THREE_TO_ONE.get(str(chain.res_name[lo]), "X"))
         for atom in range(lo, hi):  # a repeated atom name: the last one wins, as the release's loop
             where = slot.get(str(chain.atom_name[atom]))
             if where is not None:
@@ -100,7 +97,7 @@ def _atoms_of(backbone: np.ndarray, sequence: str, plddt: np.ndarray | None, cha
         for number, index in enumerate(range(start, stop), start=1):
             if index >= backbone.shape[0]:
                 break
-            residue = _ONE_TO_THREE.get(sequence[index], "UNK")
+            residue = ONE_TO_THREE.get(sequence[index], "UNK")
             bfactor = 100.0 * float(plddt[index]) if plddt is not None and np.isfinite(plddt[index]) else 0.0
             for atom, element, xyz in zip(("N", "CA", "C", "O"), "NCCO", backbone[index], strict=True):
                 if np.isfinite(xyz).all():

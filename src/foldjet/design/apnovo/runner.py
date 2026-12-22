@@ -184,10 +184,7 @@ class Run:
                 if new is not self:
                     self._take(new)
                 self._own_keys()
-                if self.loop.enabled and not self.loop.captured:
-                    self._load(s)
-                    self.loop.prepare()
-                self._load(s)
+                self.loop.settle(lambda: self._load(s))
             self.loop.run(self.cfg.num_timesteps - self.t0)
             with MODEL:
                 self._own_keys()
