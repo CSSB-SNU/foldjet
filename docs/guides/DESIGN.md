@@ -1374,6 +1374,33 @@ sampler hands in the same four objects -- identity, with the tensors held and th
 in-place write or a new call rebuilds it. `use_conditioning=False` is left to upstream, which zeroes the trunk there and
 may do it in place. The outputs are bit-equal to upstream's at every noise level (`tests/design/test_pxdesign.py`).
 
+What the noise level does reach is the same for every sample of a step: the sampler builds `t_hat` as one scalar expanded
+over the sample axis, so the noise embedding, the two single transitions and the token embedding `linear_no_bias_s(layernorm_s(.))`
+(seven exact-fp32 `aten::mm`, 4.7 % of the step at 10 rows, upstream's torch under `highest`) were the same 10 rows (5 samples
+plus the `PAD_WIDTH` stand-ins). Inside the sampler's denoiser call (`_same_noise_level()`) the part now runs them on one
+sample row and the consumers broadcast it: same precision, same ops, 1.14 / 1.16 / 1.17x of the CUDA-graph step at L 192 / 320 /
+448 (alternating A/B, `tools/design_measure/px_cond_ab.py`), accuracy vs fp64 as before (1.7-1.9e-7 relative), the step output at the
+noise floor of a 1-ulp input change. `FOLDJET_PX_ONE_NOISE=0` turns it off. TF32 for those GEMMs was measured and not applied
+(1.011-1.014x on top, 2.4e-4 error); numbers in the engine's `docs/h100/token_dit_len64_followups.md` section 9.
+
+The token blocks' own conditioning side was checked for the same redundancy and has none left: the engine's blocks take the
+broadcast single as one conditioning (`cond.stride(0) == 0`), so their AdaLN / gate GEMMs already run on one row (16 GEMMs of 192
+rows, 2.8 % of the step's kernel time at L 192 in the graph-off profile). What a step graph still ran every replay, though not depending on the step at all,
+was found with a replay-level kernel profile (`tools/design_measure/px_replay_kernels.py`) and is now hoisted, same arithmetic:
+
+- the engine's weight packs and the trunk pair's bias (`token_pack_vector`, `pair_bias_tc_k`, the atom packs: 17 % of the replay at L 192):
+  the capture runs under the engine's `static_weights()` + `static_inputs()` (`_GraphedStep._capture`; the weights and the trunk pair are fixed for
+  the life of the graph, a new call re-captures; a tensor made inside the step is never served from an eager entry). 1.19 / 1.16 / 1.16x.
+  `FOLDJET_PX_STATIC=0` turns it off.
+- the atom encoder's atom conditioning `c_l` and trunked atom pair `p_lm` (the reference features, the trunk single and the trunk pair only, no
+  noisy coordinate, no noise level; ~17 small kernels, the pair LayerNorm / MLP and, because `p_lm` was a new tensor every step, the atom blocks'
+  pair LayerNorm and bias too): built once a call, by upstream's own encoder at the first step; later steps run what is left of it (noisy positions,
+  atom transformer, aggregation) on the kept tensors (`_one_sample_encoder`; `c_l` / `p_lm` bit-equal to a whole run,
+  `tests/design/test_pxdesign.py`). 1.15 / 1.16x on top. `FOLDJET_PX_ENCODER_ONCE=0` turns it off.
+
+Together 1.37 / 1.34 / 1.34x of the CUDA-graph step at L 192 / 320 / 448 (`tools/design_measure/px_hoist_ab.py`, alternating A/B, numbers in the
+engine's `docs/h100/token_dit_len64_followups.md` section 10).
+
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
 
@@ -2771,9 +2798,12 @@ function `(Request) -> int` with `@trainer("name")`; `design train` only builds 
 | piece | file | used by |
 |---|---|---|
 | `--set KEY=VALUE` onto the model's config dataclass (typed by the field's default; unknown / reserved names refused) | `config.py` | AP-novo, MPNN, PXDesign (RFD4 / BoltzGen take upstream's OmegaConf dotlist, which is their configuration) |
-| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape) |
+| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape), PXDesign (per micro-step shape) |
 | log row `step=.. loss=.. ms_per_step=.. data_wait_fraction=..` (stdout + `log.jsonl`), steady-window meter, finite check, summary JSON | `logs.py` | AP-novo, MPNN, PXDesign / BoltzGen summaries |
-| `last.pt` write / resume | `checkpoint.py` | AP-novo, MPNN |
+| `last.pt` write / load / resume | `checkpoint.py` | AP-novo, MPNN |
+| EMA (`Ema`) and the optimizer step as one CUDA graph (`OptimizerGraph`) | `optim.py` | PXDesign, AP-novo (EMA); RFD4, PXDesign (graph) |
+| run-wide deterministic mode (`FOLDJET_DETERMINISTIC=1`), entered once by `design train` | `runtime.py` | every trainer |
+| launching an upstream `main()` (`DATA_PATH`, W&B off, `sys.argv`) | `upstream.py` | RFD4 flow, autoencoder |
 | the loop itself (`Trainer`): process seed, `config.json`, resume, loader, precapture, window, rows, periodic hook, final checkpoint; `make_loader`; the backend line | `loop.py` | AP-novo, MPNN; every trainer's backend line (`<model>: backends: ...`, via `design/report.py`) |
 
 RFD4-Proteina (flow, autoencoder), BoltzGen and PXDesign run *upstream's* training loop (Lightning, or Protenix's step) with the engine's

@@ -1,7 +1,6 @@
 # ruff: noqa: E501, ANN202
 """The target command line: every old name still answers, every random command has --seed."""
 
-import rich_click as click
 from click.testing import CliRunner
 
 from foldjet.design import cli as old
@@ -41,9 +40,9 @@ def test_capabilities_are_the_documented_ones():
     assert set(cli_v2.CAPABILITIES) == {"generate", "hallucinate", "sequence"}
     group = cli_v2.design_v2
     assert {"generate", "hallucinate", "sequence"} <= set(group.commands)
-    assert click.Choice  # the hallucinate model choice
-    models = next(p for p in cli_v2.hallucinate.params if p.name == "model")
-    assert tuple(models.type.choices) == cli_v2.CAPABILITIES["hallucinate"]
+    # the capability table is the registry's rows, and the one hallucinate command takes the model as its first word
+    assert cli_v2.CAPABILITIES["hallucinate"] == ("bindcraft", "bindcraft2", "boltzdesign1", "ef2inv", "mosaic", "colabdesign")
+    assert "model" in _names(group.commands["hallucinate"])
 
 
 def test_pxdesign_gets_its_own_seeds_flag_from_seed():
@@ -95,8 +94,8 @@ def test_the_hidden_sample_and_score_verbs_still_dispatch_esmif1(tmp_path):
 def test_hallucinate_goes_through_the_shared_runner(tmp_path):
     """v2 and the old CLI share one path: a model's missing option is the runner's own usage error."""
     result = CliRunner().invoke(
-        cli_v2.hallucinate,
-        ["ef2inv", "--target", __file__, "--binder-length", "60", "--out", str(tmp_path / "o")],
+        cli_v2.design_v2,
+        ["hallucinate", "ef2inv", "--target", __file__, "--binder-length", "60", "--out", str(tmp_path / "o")],
     )
     assert result.exit_code == 2
     assert "--weights" in result.output

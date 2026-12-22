@@ -36,7 +36,7 @@ import numpy as np
 import torch
 
 from foldjet.utils import seed as seeding
-from foldjet.design.generation.sequence_base import fasta_text, require_positive_temperature
+from foldjet.design.generation.sequence_base import chain_fasta, require_positive_temperature
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -419,19 +419,9 @@ class _Decode:
         *other* thread of the process, so a pinned-memory loader or a writer thread
         running beside a decode would kill the capture, intermittently.
         """
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            for _ in range(3):
-                self.step()
-        torch.cuda.current_stream().wait_stream(stream)
-        self.reset()
-        from foldjet.models.execution import capture_graph  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415
 
-        with uncached_autocast(), capture_graph() as graph:
-            self.step()
-        self.reset()
-        self.graph = graph
+        self.graph, _ = capture_step(self.step, warmup=3, reset=self.reset, around=uncached_autocast(), synchronize=False)
 
     def run(self, steps: int | None = None) -> None:
         """Decode ``steps`` positions (default every one the tensors hold).
@@ -625,23 +615,17 @@ def fasta(
     structure: Structure, designs: list[Design], *, name: str, temperature: float
 ) -> str:
     """Write the designs as FASTA, chains split by ``/`` as the original writes them."""
-    breaks = np.flatnonzero(np.diff(structure.chain_index)) + 1
-
-    def chained(sequence: str) -> str:
-        parts, start = [], 0
-        for stop in (*breaks, len(sequence)):
-            parts.append(sequence[start:stop])
-            start = stop
-        return "/".join(parts)
-
-    records = [(f"{name}, T={temperature}, native", chained(structure.sequence))]
-    records.extend(
+    return chain_fasta(
+        structure.chain_index,
+        structure.sequence,
         (
-            f"{name}, T={temperature}, sample={index}, "
-            f"score={design.negative_log_likelihood:.4f}, "
-            f"seq_recovery={design.recovery:.4f}",
-            chained(design.sequence),
-        )
-        for index, design in enumerate(designs, start=1)
+            (
+                f"{name}, T={temperature}, sample={index}, "
+                f"score={design.negative_log_likelihood:.4f}, "
+                f"seq_recovery={design.recovery:.4f}",
+                design.sequence,
+            )
+            for index, design in enumerate(designs, start=1)
+        ),
+        native_header=f"{name}, T={temperature}, native",
     )
-    return fasta_text(records)

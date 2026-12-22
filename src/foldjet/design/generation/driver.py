@@ -96,9 +96,10 @@ def start_cuda() -> Any:
         try:
             import torch  # noqa: PLC0415
 
+            from foldjet.design.loading import create_cuda_context  # noqa: PLC0415
+
             if torch.cuda.is_available():
-                torch.cuda.init()
-                torch.empty(1, device="cuda")  # the primary context, now
+                create_cuda_context("cuda")  # the primary context, now
         except Exception:  # noqa: BLE001, S110 -- a head start never fails a command
             return
 

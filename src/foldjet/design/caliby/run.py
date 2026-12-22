@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from foldjet.design.fused import SequenceStage
+from foldjet.design.generation.sequence_base import SummaryTable, reader_workers, round_up
 from foldjet.design.inputs import Backbone, Options, backbone_seed
 
 if TYPE_CHECKING:
@@ -117,7 +118,7 @@ class Sink:
         self.table.add(
             {
                 "index": index, "name": name, "path": where, "status": "ok", "residues": len(structure.sequence),
-                "bucket": -(-len(structure.sequence) // 64) * 64, "designed_residues": int(designs[0].designed.sum()), "seed": seed,
+                "bucket": round_up(len(structure.sequence)), "designed_residues": int(designs[0].designed.sum()), "seed": seed,
                 "temperature": heat, "sweeps": self.plan.sweeps, "sequences": len(designs), "energy_min": f"{min(energies):.4f}",
                 "energy_mean": f"{sum(energies) / len(energies):.4f}",
                 "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}", "ensemble": self.members + 1, "fasta": target,
@@ -152,15 +153,14 @@ def run_sample(
 ) -> dict[str, object]:
     """Design every backbone and write the files; returns the run's own summary."""
     from foldjet.design.caliby import generate
-    from foldjet.design.mpnn.run import _Table, _workers
     from foldjet.design.prefetch import Readahead, ReadError
     from foldjet.design.structure import read_structure
 
     started = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
     pending = [b for b in backbones if not (skip_existing and (out_dir / f"{b.name}.fa").exists())]
-    table = _Table(summary or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=skip_existing)
-    reading = Readahead([b.path for b in pending], workers=_workers(read_workers))  # before any thread or CUDA context
+    table = SummaryTable(summary or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=skip_existing)
+    reading = Readahead([b.path for b in pending], workers=reader_workers(read_workers))  # before any thread or CUDA context
     warming = warm(device) if callable(warm) else None
     loading = time.perf_counter()
     model = generate.load_model(checkpoint, backend=backend, device=device, precision=precision, random_seed=random_weights)
@@ -216,7 +216,6 @@ class CalibyStage(SequenceStage):
         self, checkpoint: Path | None, out_dir: Path, *, caliby: dict[str, Any], model: Any = None, **keywords: Any
     ) -> None:
         from foldjet.design.caliby import generate
-        from foldjet.design.mpnn.run import _Table
 
         started = time.perf_counter()
         device = keywords.get("device", "cuda")
@@ -233,7 +232,7 @@ class CalibyStage(SequenceStage):
             omit=keywords.get("omit", "X"), bias=dict(keywords.get("amino_acids") or {}), graph=keywords.get("graph", True),
         )
         self.table.close()
-        self.table = _Table(keywords.get("summary") or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=False)
+        self.table = SummaryTable(keywords.get("summary") or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=False)
         self.caliby_sink = Sink(self.table, self.writer, out_dir, self.plan, 0)
         self.sink = self.caliby_sink  # the base class waits on it and reads ok / failures
         self.stage_name = "caliby"

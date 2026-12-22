@@ -1,4 +1,4 @@
-"""One captured CUDA graph per key, on the shared capture path."""
+"""CUDA-graph helpers of the trainers: one captured graph per key, on the shared capture path."""
 
 from __future__ import annotations
 
@@ -10,7 +10,20 @@ import torch
 from foldjet.models.execution import capture_graph
 
 if TYPE_CHECKING:
+    import contextlib
     from collections.abc import Callable, Hashable
+
+
+def ambient_autocast() -> Callable[[], contextlib.AbstractContextManager]:
+    """Return a factory of the caller's autocast state, without the weight-cast cache.
+
+    A cast made during a capture would live in the graph pool and be cached by the
+    enclosing eager autocast, so a captured forward re-enters the ambient autocast
+    through this factory (``with ambient_autocast()():`` or keep the factory).
+    """
+    on = torch.is_autocast_enabled()
+    dtype = torch.get_autocast_dtype("cuda") if on else torch.bfloat16
+    return lambda: torch.autocast("cuda", enabled=on, dtype=dtype, cache_enabled=False)
 
 
 class GraphCache:

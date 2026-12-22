@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from foldjet.design import registry
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
@@ -26,19 +28,10 @@ if TYPE_CHECKING:
 BINDER_CHAIN = "B"
 
 #: models of the runner that hold atom37 coordinates, so can feed the stage
-CONNECTED = ("bindcraft", "bindcraft2")
+CONNECTED = tuple(m.name for m in registry.MODELS if m.capability == "hallucinate" and m.mpnn == "stage")
 
 #: why the others cannot (printed by ``--mpnn``)
-NOT_CONNECTED = {
-    "boltzdesign1": (
-        "FoldJet's boltzdesign1 optimises the sequence on the Boltz distogram and never runs the structure module, so no coordinates "
-        "exist for MPNN (upstream folds each design with Boltz first, then runs LigandMPNN on the CIF)"
-    ),
-    "ef2inv": (
-        "ef2inv has no MPNN stage upstream (the design is the argmax of the optimised logits) and its coordinates are ESMFold2's atom list, "
-        "not atom37; nothing is written for a sequence stage to read"
-    ),
-}
+NOT_CONNECTED = registry.mpnn_stage_refusals()
 
 
 def structure_of(payload: dict[str, Any]) -> Any:
