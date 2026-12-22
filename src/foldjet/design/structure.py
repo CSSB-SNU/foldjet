@@ -29,6 +29,7 @@ __all__ = [
     "bucketed",
     "chain_order",
     "host_backbone",
+    "is_trace",
     "nearest_ligand_atoms",
     "read_atoms",
     "read_structure",
@@ -96,6 +97,17 @@ class Structure:
     ligand_types: np.ndarray  # [atoms] atomic numbers
     # [length, 4, 3] float32 on the card, as written (``fused.as_written_device``)
     device_backbone: Any = field(default=None, compare=False, repr=False)
+    # every heavy atom of the protein residues ``[atoms, 3]`` float32 and the row (index into the residues) each belongs to: what an
+    # interface test by atom distance needs (BindCraft / BindCraft2 / BoltzDesign1 fix the residues with any atom within 4 A of the target).
+    # ``None`` where the producer holds the backbone only.
+    atom_coordinates: Any = field(default=None, compare=False, repr=False)
+    atom_residue: Any = field(default=None, compare=False, repr=False)
+
+
+def is_trace(structure: Structure) -> bool:
+    """Whether the structure is a Calpha trace: no residue holds an N, C or O (a Calpha-only model's input, e.g. Genie 3's designs)."""
+    backbone = structure.backbone  # a card-resident structure (the generators' own hand-off) is never a trace
+    return backbone is not None and bool(len(backbone)) and not np.asarray(backbone)[:, [0, 2, 3]].any()
 
 
 def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
@@ -282,16 +294,20 @@ def structure_from_atoms(
     types = np.array(
         [ATOMIC_NUMBER.get(str(e).upper(), 0) for e in elements], np.int64
     )[which.reshape(len(which))]
+    at = row[codes]
+    heavy = protein & (at >= 0) & ~np.isin(atoms.element, ("H", "D"))
     keep = types > 1  # no hydrogen, no unknown element
     return Structure(
         backbone=backbone,
-        residue_mask=present.all(1),
+        residue_mask=present[:, 1] if not present[:, [0, 2, 3]].any() else present.all(1),  # a file with Calphas only: the Calpha is the residue
         residue_index=residue_index,
         chain_index=chain_index.astype(np.int64),
         chain_id=chain_id,
         sequence="".join(_THREE_TO_ONE.get(name, "X") for name in atoms.res_name[ca]),
         ligand_coordinates=np.asarray(atoms.coord[other][keep], np.float32),
         ligand_types=types[keep],
+        atom_coordinates=np.asarray(atoms.coord[heavy], np.float32),
+        atom_residue=at[heavy].astype(np.int32),
     )
 
 

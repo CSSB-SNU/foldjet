@@ -104,6 +104,19 @@ before use; cite Hsu et al. 2022.
 """,
 )
 
+_GENIE3 = Terms(
+    model="genie3",
+    title="Genie 3 / Genie 2 (yeqinglin/genie3) -- licence of the code and weights (Apache-2.0)",
+    accept_required=False,
+    text="""\
+Lin et al., 'Fast and Ultra-Capable Protein Design: Advancing the Frontier Through Atomistic SE(3)-Equivariance with Genie 3' (bioRxiv 2026,
+doi 10.64898/2026.05.01.722168; Genie 2: arXiv 2405.15489). Code (github.com/aqlaboratory/genie3) and weights (huggingface.co/yeqinglin/genie3,
+license tag apache-2.0) are the AlQuraishi Laboratory's, Apache-2.0 (Copyright 2021 AlQuraishi Laboratory / DeepMind Technologies, in the modules
+adapted from OpenFold). FoldJet does not ship or download the weights: the file you point --weights at is your own copy. Read the licence before
+use; cite Lin et al.
+""",
+)
+
 _AF2 = Terms(
     model="af2",
     title="AlphaFold-Multimer v3 parameters -- licence of the weights (CC BY-NC-SA 4.0)",
@@ -121,7 +134,7 @@ terms on your behalf. The code of AlphaFold is Apache-2.0 and is not what this n
 )
 
 #: model name (as the command line spells it) -> its weights terms.
-REGISTRY: dict[str, Terms] = {terms.model: terms for terms in (_AF2, _APNOVO, _ESM3, _ESMIF1)}
+REGISTRY: dict[str, Terms] = {terms.model: terms for terms in (_AF2, _APNOVO, _ESM3, _ESMIF1, _GENIE3)}
 
 _SHOWN: set[str] = set()
 

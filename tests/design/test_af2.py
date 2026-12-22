@@ -552,12 +552,18 @@ def test_the_packed_halves_carry_their_gradient_onto_the_fused_matrix(live_model
     # a woken model: OpenFold's output projection is zero-initialised, so on a freshly
     # built one the update -- and its gradient -- is exactly zero
     owners = [o for k, _, o in iter_pair_owners(live_model) if k == "evoformer"]
-    blocks = _engine_pair_blocks(owners, "evoformer", "pytorch")
-    up, eng = owners[0], blocks[0]
-    fused = up.tri_mul_out.linear_ab_p.weight
-    fused.grad = None
-    pair = torch.randn(1, 4, 4, 128, requires_grad=True)
-    eng.tri_mul_out(pair, None).sum().backward()
+    # a design model takes no weight gradient; this test is about where one would land, and the engine's leaves are views taken at
+    # tie time, so the flag is set before the blocks are built
+    live_model.requires_grad_(requires_grad=True)
+    try:
+        blocks = _engine_pair_blocks(owners, "evoformer", "pytorch")
+        up, eng = owners[0], blocks[0]
+        fused = up.tri_mul_out.linear_ab_p.weight
+        fused.grad = None
+        pair = torch.randn(1, 4, 4, 128, requires_grad=True)
+        eng.tri_mul_out(pair, None).sum().backward()
+    finally:
+        live_model.requires_grad_(requires_grad=False)
     assert fused.grad is not None
     assert fused.grad.shape == fused.shape
     assert fused.grad.abs().sum() > 0
@@ -824,3 +830,15 @@ def test_connect_moves_every_outer_product_and_gives_it_back(small_model, feats)
         after = small_model(feats, soft_sequence=soft)
     assert torch.allclose(during.plddt, before.plddt, atol=1e-4)
     assert torch.equal(after.positions, before.positions)
+
+
+def test_a_design_model_takes_no_weight_gradient(small_model, feats):
+    """A design run descends the sequence only, so no parameter requires grad (a parameter that does makes every connected engine op
+    compute its weight gradient too) -- and the sequence gradient is still there."""
+    assert not any(p.requires_grad for p in small_model.parameters())
+    total = TARGET_LEN + BINDER_LEN
+    soft = torch.full((total, 20), 1.0 / 20, requires_grad=True)
+    out = small_model(feats, soft_sequence=soft, num_recycles=0)
+    (out.pair.sum() + out.single.sum()).backward()
+    assert soft.grad is not None and soft.grad.abs().max() > 0
+    assert all(p.grad is None for p in small_model.parameters())

@@ -60,6 +60,10 @@ class Options:
     graph: bool = True
     recycles: int = 0
     deterministic: bool = False
+    #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.cli._mpnn_stage`), or ``None`` without it
+    mpnn: dict[str, Any] | None = None
+    #: hand over rejected trajectories too (smoke tests; upstream hands over accepted ones only)
+    mpnn_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,8 @@ SETUPS: dict[str, ModelEntry] = {
 
 def check(options: Options) -> None:
     """Raise a usage error for an option set the model cannot run."""
+    from foldjet.design.hallucination import handoff  # noqa: PLC0415
+
     if options.out is None:
         message = "--target needs --out (the directory the designs are written to)"
         raise click.UsageError(message)
@@ -168,6 +174,9 @@ def check(options: Options) -> None:
         message = (
             "the validation stage needs both --mpnn-weights and --validation-weights"
         )
+        raise click.UsageError(message)
+    if options.mpnn is not None and options.model not in handoff.CONNECTED:
+        message = f"--mpnn is wired for {', '.join(handoff.CONNECTED)}; {handoff.NOT_CONNECTED.get(options.model, 'this model holds no atom37 coordinates')}"
         raise click.UsageError(message)
     if options.mpnn_weights and options.model != "bindcraft2":
         message = (
@@ -369,9 +378,11 @@ def run(options: Options) -> int:
         DesignWriter,
         run_designs,
     )
+    from foldjet.design.hallucination import handoff  # noqa: PLC0415
     from foldjet.design.prefetch import prefetch  # noqa: PLC0415
 
     writer = DesignWriter(options.out)  # forked before CUDA exists
+    sequence_stage = None
     ahead = (*options.weights, *([options.esmc] if options.esmc is not None else []))
     read_ahead = prefetch(
         *_weight_files(ahead), *([options.ccd] if options.ccd is not None else [])
@@ -396,6 +407,17 @@ def run(options: Options) -> int:
         raise click.ClickException(str(error)) from error
 
     marks["setup"] = time.time()
+    sequence = None
+    if options.mpnn is not None:
+        from foldjet.design.fused import stage_class  # noqa: PLC0415
+
+        try:
+            sequence_stage = stage_class(options.mpnn).from_keywords(options.mpnn)
+        except (ImportError, OSError, ValueError, RuntimeError) as error:
+            writer.close()
+            raise click.ClickException(str(error)) from error
+        sequence = handoff.sequence_handoff(sequence_stage, options.out, rejected=options.mpnn_rejected)
+        marks["mpnn_loaded"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()
     for note in setup.notes:
@@ -417,8 +439,12 @@ def run(options: Options) -> int:
         timings=timings,
         lanes=[(s.loop, s.connect) for s in extra],
         validate=validate_stage,
+        sequence=sequence,
     )
     marks["designs"] = time.time()
+    if sequence_stage is not None:
+        click.echo(f"sequences: {json.dumps(handoff.finish(sequence_stage))}", err=True)
+    marks["sequences"] = time.time()
     report = writer.close()
     marks["closed"] = time.time()
     if get_config().design.hallucination.timings:

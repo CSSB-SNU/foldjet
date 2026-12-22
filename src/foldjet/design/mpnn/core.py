@@ -79,6 +79,10 @@ def load_model(
     (``ligandmpnn_v_32_*.pt``) are told apart by their contents. The engine raises
     ``BackendUnsupported`` rather than falling back.
     """
+    if state is None and str(checkpoint).endswith(".npz"):  # BindCraft2's Haiku ProteinMPNN variants
+        from foldjet.design.mpnn.haiku import released_state  # noqa: PLC0415
+
+        state = released_state(str(checkpoint))
     released = torch.load(checkpoint, map_location="cpu", weights_only=True) if state is None else state
     if "model_state_dict" not in released or "num_edges" not in released:
         message = f"{checkpoint}: not a released ProteinMPNN / LigandMPNN checkpoint"
@@ -89,7 +93,7 @@ def load_model(
         load_ligand_state_dict(model, released["model_state_dict"])
     else:
         config = ProteinMPNNConfig(
-            k_neighbors=int(released["num_edges"]), neighbor_scale=30
+            k_neighbors=int(released["num_edges"]), neighbor_scale=30, ca_only="W_v.weight" in released["model_state_dict"]
         )
         model = ProteinMPNN(config, backend=backend)
         load_dauparas_state_dict(model, released["model_state_dict"])
