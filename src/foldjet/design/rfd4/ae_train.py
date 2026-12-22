@@ -572,6 +572,7 @@ def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRun
         with (
             rfd4_train._fast_ckpt_load(),
             rfd4_data.fast_data_pipeline(ae_only=True),
+            rfd4_train.overwritten_init("rfproteina.partial_autoencoder.train"),
             graph_training_step(graph=graph) as runners,
         ):
             upstream()

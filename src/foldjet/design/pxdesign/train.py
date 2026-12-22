@@ -214,7 +214,7 @@ class Losses:
             per_sample_scale=scale,
         )
         keep = (sigma >= cfg.mask_sigma).to(x_denoised.dtype)
-        if self.engine_lddt is not None:
+        if self.engine_lddt is not None and x_denoised.is_cuda:
             # sum(keep * (1 - lddt)) / max(sum keep, 1) on the engine kernels; all samples masked out: Protenix's 1 - 0 = 1 (no gradient)
             lddt = self.engine_lddt(
                 x_denoised[:, None],
