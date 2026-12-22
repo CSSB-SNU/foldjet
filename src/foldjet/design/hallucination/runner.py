@@ -23,7 +23,7 @@ import dataclasses
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import rich_click as click
@@ -60,6 +60,8 @@ class Options:
     graph: bool = True
     recycles: int = 0
     deterministic: bool = False
+    #: model-specific options (colabdesign: the protocol and its arguments)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -144,11 +146,44 @@ def _build_ef2inv(options: Options, device: Any, lane: int) -> Setup:  # noqa: A
     )
 
 
+def _colabdesign_requires(options: Options) -> str | None:
+    if not options.weights:
+        return "colabdesign needs --weights params_model_N_multimer_v3.npz"
+    protocol = options.extra.get("protocol", "binder")
+    if protocol != "hallucination" and options.target is None:
+        return f"colabdesign --protocol {protocol} needs --target (a structure)"
+    return None
+
+
+def _build_colabdesign(options: Options, device: Any, lane: int) -> Setup:
+    from foldjet.design.hallucination.colabdesign_setup import (  # noqa: PLC0415
+        colabdesign_setup,
+    )
+
+    extra = dict(options.extra)
+    extra["omit"] = extra.pop("omit_aas", "")
+    return colabdesign_setup(
+        target=options.target,
+        chain=options.chain,
+        length=options.binder_length,
+        params=list(options.weights),
+        seed=options.seed,
+        device=device,
+        graph=options.graph,
+        hotspots=options.hotspots,
+        recycles=options.recycles,
+        length_bucket=options.length_bucket,
+        force_checkpointing=lane > 0 or options.lanes > 1,
+        **extra,
+    )
+
+
 SETUPS: dict[str, ModelEntry] = {
     "bindcraft": ModelEntry(_af2_requires, _build_bindcraft),
     "bindcraft2": ModelEntry(_af2_requires, _build_bindcraft),
     "boltzdesign1": ModelEntry(_boltz_requires, _build_boltzdesign1),
     "ef2inv": ModelEntry(_ef2inv_requires, _build_ef2inv),
+    "colabdesign": ModelEntry(_colabdesign_requires, _build_colabdesign),
 }
 
 
@@ -193,6 +228,28 @@ def describe(options: Options, *, as_json: bool) -> int:
         raise click.ClickException(str(error)) from error
 
     stages = list(row.stages)
+    if model == "colabdesign":
+        from foldjet.design.hallucination import colabdesign as cd  # noqa: PLC0415
+
+        extra = options.extra
+        row = cd.colabdesign_spec(
+            extra.get("protocol", "binder"),
+            copies=extra.get("copies", 1),
+            redesign=bool(extra.get("binder_chain")),
+            repeat=extra.get("repeat", False),
+            weights=extra.get("weights"),
+            omit=extra.get("omit_aas", ""),
+            optimiser=extra.get("optimizer", "sgd"),
+            learning_rate=extra.get("learning_rate", 0.1),
+            num_recycles=options.recycles,
+        )
+        stages = cd.schedule(
+            extra.get("schedule", "design_3stage"),
+            iters=extra.get("iters"),
+            tries=extra.get("tries", 10),
+            models=max(len(options.weights), 1),
+            dropout=extra.get("dropout", True),
+        )
     if settings is not None:
         if model not in {"bindcraft", "bindcraft2"}:
             message = f"--settings is BindCraft's own format; {model} has no such file"

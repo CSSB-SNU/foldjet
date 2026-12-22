@@ -8,7 +8,7 @@ output are the existing ones), or the ``hallucinate`` command that dispatches to
 ::
 
     foldjet design generate    pxdesign | boltzgen | rfd4 | apnovo | esm3   (generated coordinates / tracks)
-    foldjet design hallucinate bindcraft | bindcraft2 | boltzdesign1 | ef2inv   (gradient through a predictor)
+    foldjet design hallucinate bindcraft | bindcraft2 | boltzdesign1 | ef2inv | colabdesign   (gradient through a predictor)
     foldjet design sequence score  | sample  [proteinmpnn | ligandmpnn | esmif1]
     foldjet design train       ...                              (as today)
 
@@ -49,7 +49,7 @@ __all__ = ["ALIASES", "CAPABILITIES", "design_v2", "main"]
 #: capability -> models. The first entry of each is the default of the old command.
 CAPABILITIES: dict[str, tuple[str, ...]] = {
     "generate": ("pxdesign", "boltzgen", "rfd4", "apnovo", "esm3"),
-    "hallucinate": ("bindcraft", "bindcraft2", "boltzdesign1", "ef2inv"),
+    "hallucinate": ("bindcraft", "bindcraft2", "boltzdesign1", "ef2inv", "colabdesign"),
     "sequence": ("proteinmpnn", "ligandmpnn", "esmif1"),
 }
 
@@ -184,7 +184,7 @@ def _leading_model(
 _HELP = """Design, by capability, with the model as a parameter.
 
     generate MODEL: diffusion over coordinates (pxdesign, boltzgen, rfd4).
-    hallucinate MODEL: gradient design through a predictor (bindcraft, bindcraft2, boltzdesign1, ef2inv).
+    hallucinate MODEL: gradient design through a predictor (bindcraft, bindcraft2, boltzdesign1, ef2inv, colabdesign).
     sequence score|sample [MODEL]: sequence design (proteinmpnn, ligandmpnn).
 
     Every command takes --seed (default 0). The old command names still work.

@@ -74,6 +74,8 @@ __all__ = [
     "boltzdesign1_setup",
     "checkpoint_blocks",
     "ef2inv_setup",
+    "finish_af2",
+    "load_af2",
     "read_chain",
 ]
 
@@ -171,14 +173,7 @@ def bindcraft_setup(
     ``force_checkpointing``: activation checkpointing on whatever the length (several lanes: one backward per lane must
     fit next to the others).
     """
-    from foldjet.design.af2 import (  # noqa: PLC0415
-        AF2FlatBank,
-        AF2Multimer,
-        binder_features,
-    )
-    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
-    from foldjet.design.af2.connect import backend_modules as af2_connect_modules  # noqa: PLC0415
-    from foldjet.design import report  # noqa: PLC0415
+    from foldjet.design.af2 import binder_features  # noqa: PLC0415
 
     notes: list[str] = []
     if version == 2:
@@ -203,35 +198,8 @@ def bindcraft_setup(
 
     chain_data = read_chain(target, chain)
     _mark("bc.target_read")
-    # BindCraft2 hands the template embedder intra-chain pairs only (its features carry
-    # ``mask_template_interchain = True``); BindCraft runs ColabDesign's unrestricted one
-    options = {
-        "mask_template_interchain": bool(
-            spec.predictor_gradient.get("mask_template_interchain", False)
-        ),
-        "stop_rot_gradient": bool(spec.predictor_gradient.get("stop_rot_gradient", False)),
-    }
-    model = AF2Multimer.from_released_params(
-        params[0], _model_name(params[0]), **options
-    ).to(device)
-    sets = [model.af.state_dict()]
-    sets = [{k: v.detach().clone() for k, v in sets[0].items()}]
-    for extra in params[1:]:
-        other = AF2Multimer.from_released_params(extra, _model_name(extra))
-        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
-        del other
-    # One contiguous buffer per set, the module's parameters views into one more: the
-    # draw of a parameter set is then a single copy rather than a thousand of them
-    # (:class:`~foldjet.design.af2.model.AF2FlatBank`). It is built here, before
-    # ``connect`` takes its row views of the fused projections.
-    bank = (
-        AF2FlatBank(model, sets, [_model_name(p) for p in params]) if many else None
-    )
-    del sets
+    model, select = load_af2(params, spec, device)
     _mark("bc.params_loaded")
-
-    def select(models: list[int]) -> None:
-        bank.activate(models[0])  # type: ignore[union-attr]
 
     feats = binder_features(
         target_aatype=torch.as_tensor(chain_data["aatype"]),
@@ -259,16 +227,102 @@ def bindcraft_setup(
         select_models=select if many else None,
         swap_models=many,
     )
+    judge = (
+        bc2.verdict
+        if version == 2
+        else (lambda t: bc.verdict(t, target_len=loop.target_len))
+    )
+    return finish_af2(
+        "bindcraft2" if version == 2 else "bindcraft",
+        model,
+        loop,
+        stages,
+        judge,
+        str(chain_data["sequence"]),
+        total_len=len(chain_data["aatype"]) + binder_length,
+        graph=graph,
+        length_bucket=length_bucket,
+        force_checkpointing=force_checkpointing,
+        notes=notes,
+    )
+
+
+def load_af2(
+    params: list[Path], spec: Any, device: torch.device
+) -> tuple[Any, Callable[[list[int]], None] | None]:
+    """The AlphaFold2-Multimer network of one or more parameter sets, on ``device``.
+
+    With several sets one is drawn per step: they are held on the device and one flat
+    buffer each, and ``select`` copies the drawn set into the module's live storage
+    (:class:`~foldjet.design.af2.model.AF2FlatBank`), so a captured step replays under
+    whichever was drawn. Built here, before ``connect`` takes its row views of the fused
+    projections. ``select`` is ``None`` with a single set.
+    """
+    from foldjet.design.af2 import AF2FlatBank, AF2Multimer  # noqa: PLC0415
+
+    # BindCraft2 hands the template embedder intra-chain pairs only (its features carry
+    # ``mask_template_interchain = True``); BindCraft runs ColabDesign's unrestricted one
+    options = {
+        "mask_template_interchain": bool(
+            spec.predictor_gradient.get("mask_template_interchain", False)
+        ),
+        "stop_rot_gradient": bool(spec.predictor_gradient.get("stop_rot_gradient", False)),
+    }
+    model = AF2Multimer.from_released_params(
+        params[0], _model_name(params[0]), **options
+    ).to(device)
+    sets = [model.af.state_dict()]
+    sets = [{k: v.detach().clone() for k, v in sets[0].items()}]
+    for extra in params[1:]:
+        other = AF2Multimer.from_released_params(extra, _model_name(extra))
+        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
+        del other
+    # One contiguous buffer per set, the module's parameters views into one more: the
+    # draw of a parameter set is then a single copy rather than a thousand of them.
+    many = len(params) > 1
+    bank = (
+        AF2FlatBank(model, sets, [_model_name(p) for p in params]) if many else None
+    )
+    del sets
+    if bank is None:
+        return model, None
+
+    def select(models: list[int]) -> None:
+        bank.activate(models[0])
+
+    return model, select
+
+
+def finish_af2(
+    label: str,
+    model: Any,
+    loop: Hallucination,
+    stages: list[Stage],
+    judge: Callable[[Trajectory], Trajectory] | None,
+    target_sequence: str | None,
+    *,
+    total_len: int,
+    graph: bool,
+    length_bucket: int,
+    force_checkpointing: bool,
+    notes: list[str],
+) -> Setup:
+    """Everything after the loop exists, for any AlphaFold2-Multimer design program.
+
+    Activation checkpointing, the engine connector (``graph``: connected inside the
+    capture) and the backend line -- one place for BindCraft, BindCraft2 and ColabDesign.
+    """
+    from foldjet.design import report  # noqa: PLC0415
+    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
+    from foldjet.design.af2.connect import backend_modules as af2_connect_modules  # noqa: PLC0415
+    from foldjet.design.af2.features import padded_length  # noqa: PLC0415
+
     # activation checkpointing recomputes the trunk in the backward (about 11 % of a
     # step); a short enough complex fits one lane's whole backward in memory, so it is
     # off there. The size that decides is the PADDED one: a length bucket makes the
     # captured step run -- and allocate -- at the padded length.
-    from foldjet.design.af2.features import padded_length  # noqa: PLC0415
-
     model.length_bucket = int(length_bucket)  # pad to a multiple of this (0 = exact)
-    padded = padded_length(
-        len(chain_data["aatype"]) + binder_length, model.length_bucket
-    )
+    padded = padded_length(total_len, model.length_bucket)
     blocks = checkpoint_blocks(padded)
     if force_checkpointing:
         blocks = 1
@@ -278,12 +332,6 @@ def bindcraft_setup(
         f"{'on' if blocks else 'off'} (threshold {_NO_CHECKPOINT_RESIDUES})"
     )
 
-    judge = (
-        bc2.verdict
-        if version == 2
-        else (lambda t: bc.verdict(t, target_len=loop.target_len))
-    )
-    label = "bindcraft2" if version == 2 else "bindcraft"
     taken: dict[str, str] = {}
     said = False
 
@@ -304,15 +352,11 @@ def bindcraft_setup(
             ctx = af2_connect(model, backend="auto", report=taken)
             return _Announce(ctx, say_backends)
 
-        return Setup(
-            loop, stages, connect, judge, str(chain_data["sequence"]), True, notes,
-        )
+        return Setup(loop, stages, connect, judge, target_sequence, True, notes)
     ctx = af2_connect(model, backend="auto", report=taken)
     ctx.__enter__()
     say_backends()
-    return Setup(
-        loop, stages, None, judge, str(chain_data["sequence"]), False, notes, keep=[ctx],
-    )
+    return Setup(loop, stages, None, judge, target_sequence, False, notes, keep=[ctx])
 
 
 def bindcraft2_setup(**options: Any) -> Setup:

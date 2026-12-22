@@ -265,6 +265,8 @@ class CapturedStep:
             (grad,) = torch.autograd.grad(total, params)
         normalise = norm_seq_grad if loop.spec.normalise_gradient else (lambda g: g)
         update = normalise(grad)
+        if loop.optimiser is not None:
+            update = loop.optimiser(update)
         if loop.extra_gradients is not None:
             for weight, extra in loop.extra_gradients(
                 loop, params, self._step_values()

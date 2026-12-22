@@ -161,6 +161,17 @@ class Stage:
     #: lowest-loss step (the ones that step was computed from), not from the last step's.
     resume_best: bool = False
     temp_ramp: str = "quadratic"
+    #: ColabDesign's ``ramp_recycles``: the recycle count climbs from 0 to the run's over
+    #: the stage (a captured step has one recycle count, so such a stage runs eagerly).
+    ramp_recycles: bool = False
+    #: How many parameter sets a step averages (``None``: the run's own, one).
+    num_models: int | None = None
+    #: A semigreedy stage's tries at its last step (``None``: ``tries`` throughout).
+    end_tries: int | None = None
+    #: ``design_pssm_semigreedy``: the mutations are drawn from the PSSM the logits
+    #: stage ended on (kept by ``keep_logits``) plus the bias, not from the bias alone.
+    pssm: bool = False
+    keep_logits: bool = False
 
     def values(self, i: int) -> StepValues:
         """The options of step ``i`` (0-based) of this stage.
@@ -215,6 +226,10 @@ class HallucinationSpec:
     """
 
     model: str = "bindcraft"
+
+    #: Which ColabDesign protocol the complex and the loss library are (``binder``
+    #: is every other row; see :mod:`foldjet.design.hallucination.colabdesign`).
+    protocol: str = "binder"
 
     # ---- the predictor ----------------------------------------------------------
     #: Which differentiable structure predictor the loop folds with. The adapter that
@@ -574,11 +589,15 @@ SPECS = {
 }
 
 #: The names :func:`spec_for` takes, for a CLI's ``--help``.
-MODELS = tuple(SPECS)
+MODELS = (*SPECS, "colabdesign")
 
 
 def spec_for(model: str) -> HallucinationSpec:
     """The spec of ``model``, one of :data:`MODELS`."""
+    if model == "colabdesign":
+        from foldjet.design.hallucination.colabdesign import COLABDESIGN  # noqa: PLC0415 -- circular
+
+        return COLABDESIGN
     try:
         return SPECS[model]
     except KeyError:

@@ -86,10 +86,16 @@ def _pdb_text(payload: dict[str, Any]) -> str:
     mask = np.asarray(payload["atom_mask"]) > 0.5
     aatype = payload["aatype"]  # one-letter string over the whole complex
     target_len = int(payload["target_len"])
+    # ColabDesign's protocols fold other layouts (one chain, copies of a chain, ...):
+    # the loop says where each chain starts, otherwise it is target then binder
+    lengths = [int(n) for n in payload.get("chain_lengths") or (target_len, len(aatype) - target_len)]
+    starts = np.cumsum([0, *lengths])
+    names = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     coord, chain_id, res_id, res_name, atom_name = [], [], [], [], []
     for r, letter in enumerate(aatype):
-        chain = "A" if r < target_len else "B"
-        number = r + 1 if r < target_len else r - target_len + 1
+        which = int(np.searchsorted(starts, r, side="right")) - 1
+        chain = names[which % len(names)]
+        number = r - int(starts[which]) + 1
         three = _THREE.get(letter, "UNK")
         for a, name in enumerate(_ATOM37):
             if not mask[r, a]:
@@ -230,7 +236,8 @@ def _payload(
         row["atom_mask"] = trajectory.atom_mask.float().cpu().numpy()
         row["plddt_per_residue"] = None
         row["target_len"] = loop.target_len
-        row["aatype"] = (alphabet_complex or "") + trajectory.sequence
+        row["chain_lengths"] = list(loop.chain_lengths)
+        row["aatype"] = (alphabet_complex or "") + trajectory.sequence * loop.copies
     return row
 
 
