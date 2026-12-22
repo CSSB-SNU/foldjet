@@ -102,6 +102,93 @@ def _ligand_hook(checkpoint: Path, state: dict | None = None):  # noqa: ANN202
     return None if count is None else mpnn_batch.prepare_ligand_atoms(count)
 
 
+class SampleSink:
+    """What a finished backbone becomes on disk: ``<name>.fa``, ``<name>.npz`` (with ``--probs``) and a ``summary.tsv`` row.
+
+    One writer for the command over files (:func:`run_sample`) and for the sequence stage that follows a generator in the same
+    process (:mod:`foldjet.design.fused`), so both write the same bytes. The FASTA and the tables are written by ``writer`` (any
+    object with ``submit(fn, *args)``), the summary row on the calling thread.
+    """
+
+    def __init__(
+        self,
+        table: _Table,
+        writer: object,
+        *,
+        out_dir: Path,
+        tables_dir: Path | None,
+        temperature: float,
+        options: dict[str, Options],
+        where: dict[int, object],
+    ) -> None:
+        self.table, self.writer, self.out_dir, self.tables_dir = table, writer, out_dir, tables_dir
+        self.temperature, self.options, self.where = temperature, options, where
+        self.futures: list = []
+        self.ok = 0
+        self.failures = 0
+
+    @staticmethod
+    def write_fasta(target: Path, structure: object, designs: list, name: str, temp: float) -> None:
+        from foldjet.design.mpnn import generate as mpnn_generate  # noqa: PLC0415
+
+        target.write_text(mpnn_generate.fasta(structure, designs, name=name, temperature=temp))
+
+    @staticmethod
+    def write_tables(target: Path, structure: object, designs: list) -> None:
+        from foldjet.design.structure import ALPHABET  # noqa: PLC0415
+
+        np.savez(
+            target,
+            probabilities=np.stack([d.probabilities for d in designs]),
+            log_probabilities=np.stack([d.log_probabilities for d in designs]),
+            decoding_order=np.stack([d.decoding_order for d in designs]),
+            designed=designs[0].designed,
+            alphabet=np.array(list(ALPHABET)),
+            chain_id=structure.chain_id,
+            residue_index=structure.residue_index,
+        )
+
+    def __call__(self, result: object) -> None:
+        from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
+
+        row: dict[str, object] = {
+            "index": result.index, "name": result.name, "path": self.where[result.index],
+        }  # fmt: skip
+        if isinstance(result, mpnn_batch.Failure):
+            self.failures += 1
+            self.table.add(row | {"status": "error", "error": result.reason})
+            return
+        self.ok += 1
+        structure, designs = result.structure, result.designs
+        fasta = self.out_dir / f"{result.name}.fa"
+        temperature = self.options[result.name].temperature or self.temperature
+        self.futures.append(self.writer.submit(self.write_fasta, fasta, structure, designs, result.name, temperature))
+        if self.tables_dir:
+            self.futures.append(self.writer.submit(self.write_tables, self.tables_dir / f"{result.name}.npz", structure, designs))
+        scores = [d.negative_log_likelihood for d in designs]
+        self.table.add(
+            row
+            | {
+                "status": "ok",
+                "residues": len(structure.sequence),
+                "bucket": _bucket(structure),
+                "designed_residues": int(designs[0].designed.sum()),
+                "ligand_atoms": len(structure.ligand_types),
+                "seed": result.seed,
+                "temperature": temperature,
+                "sequences": len(designs),
+                "nll_min": f"{min(scores):.4f}",
+                "nll_mean": f"{sum(scores) / len(scores):.4f}",
+                "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}",
+                "fasta": fasta,
+            }
+        )
+
+    def wait(self) -> None:
+        for future in self.futures:
+            future.result()
+
+
 def run_sample(  # noqa: PLR0913, PLR0915
     backbones: list[Backbone],
     *,
@@ -130,9 +217,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     """Sample every backbone of ``backbones`` and write the files; returns the run's own summary."""
     from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
     from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
-    from foldjet.design.mpnn import generate as mpnn_generate  # noqa: PLC0415
     from foldjet.design.prefetch import Readahead  # noqa: PLC0415
-    from foldjet.design.structure import ALPHABET  # noqa: PLC0415
 
     started = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -155,74 +240,14 @@ def run_sample(  # noqa: PLR0913, PLR0915
         warming.join(timeout=60)  # type: ignore[attr-defined]
     loaded = time.perf_counter() - loading
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
-    futures = []
-    ok = 0
-    failures = 0
-
-    def write_fasta(target: Path, structure: object, designs: list, name: str, temp: float) -> None:
-        target.write_text(mpnn_generate.fasta(structure, designs, name=name, temperature=temp))
-
-    def write_tables(target: Path, structure: object, designs: list) -> None:
-        np.savez(
-            target,
-            probabilities=np.stack([d.probabilities for d in designs]),
-            log_probabilities=np.stack([d.log_probabilities for d in designs]),
-            decoding_order=np.stack([d.decoding_order for d in designs]),
-            designed=designs[0].designed,
-            alphabet=np.array(list(ALPHABET)),
-            chain_id=structure.chain_id,
-            residue_index=structure.residue_index,
-        )
-
-    def emit(result: object) -> None:
-        nonlocal ok, failures
-        row: dict[str, object] = {
-            "index": result.index, "name": result.name, "path": where[result.index],
-        }  # fmt: skip
-        if isinstance(result, mpnn_batch.Failure):
-            failures += 1
-            table.add(row | {"status": "error", "error": result.reason})
-            return
-        ok += 1
-        structure, designs = result.structure, result.designs
-        fasta = out_dir / f"{result.name}.fa"
-        futures.append(
-            writer.submit(
-                write_fasta,
-                fasta,
-                structure,
-                designs,
-                result.name,
-                opts[result.name].temperature or temperature,
-            )
-        )
-        if tables_dir:
-            futures.append(writer.submit(write_tables, tables_dir / f"{result.name}.npz", structure, designs))
-        scores = [d.negative_log_likelihood for d in designs]
-        table.add(
-            row
-            | {
-                "status": "ok",
-                "residues": len(structure.sequence),
-                "bucket": _bucket(structure),
-                "designed_residues": int(designs[0].designed.sum()),
-                "ligand_atoms": len(structure.ligand_types),
-                "seed": result.seed,
-                "temperature": opts[result.name].temperature or temperature,
-                "sequences": len(designs),
-                "nll_min": f"{min(scores):.4f}",
-                "nll_mean": f"{sum(scores) / len(scores):.4f}",
-                "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}",
-                "fasta": fasta,
-            }
-        )
+    sink = SampleSink(table, writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature, options=opts, where=where)
 
     try:
         stream = ((i, backbones[i].name, s) for i, s in reading)
         timing = mpnn_batch.sample_many(
             model,
             stream,
-            emit,
+            sink,
             seed=seed,
             sequences=num,
             temperature=temperature,
@@ -238,8 +263,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
             probabilities=tables_dir is not None,
             options=opts,
         )
-        for future in futures:
-            future.result()
+        sink.wait()
     finally:
         reading.close()
         writer.shutdown(wait=True)
@@ -249,8 +273,8 @@ def run_sample(  # noqa: PLR0913, PLR0915
         "model": type(model).__name__,
         "backend": backend,
         "backbones": len(paths) + skipped,
-        "done": ok,
-        "failed": failures,
+        "done": sink.ok,
+        "failed": sink.failures,
         "skipped": skipped,
         "sequences_per_backbone": num,
         "temperature": temperature,
@@ -258,7 +282,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
         "summary": str(table.file.name),
         "seconds": round(wall, 3),
         "model_load_seconds": round(loaded, 3),
-        "seconds_per_backbone": round(wall / max(1, ok + failures), 4),
+        "seconds_per_backbone": round(wall / max(1, sink.ok + sink.failures), 4),
         "timing": timing.as_dict(),
     }
 

@@ -252,8 +252,13 @@ def run_native_generation(
     task: DesignTask,
     *,
     device: str | torch.device = "cuda",
+    stage: Any = None,
 ) -> list[Path]:
-    """Run the unified native generation pipeline for any registered model."""
+    """Run the unified native generation pipeline for any registered model.
+
+    ``stage``: a :class:`foldjet.design.fused.SequenceStage` that takes every design as it is sampled (push form: this loop is the
+    backend's, the stage runs on a thread beside it); the design files are written as without it.
+    """
     dev = torch.device(device)
     backend = get_backend(task.model)
     backend.load(task.weights, dev)
@@ -270,6 +275,15 @@ def run_native_generation(
     )
     task.out_dir.mkdir(parents=True, exist_ok=True)
 
+    def emit(design: GeneratedDesign, writer: DesignWriter) -> None:
+        writer.submit(design, task.out_dir / f"{design.design_id}.cif")
+        if stage is not None:
+            from foldjet.design.fused import structure_from_design  # noqa: PLC0415
+
+            stage.offer(design.design_id, structure_from_design(design))
+
+    if stage is not None:
+        stage.start()
     with DesignWriter() as writer:
         if hasattr(backend, "sample_batch"):
             # identical (bucket_len, binder_len) form batched GPU diffusion chunks
@@ -286,7 +300,7 @@ def run_native_generation(
                         device=dev,
                     )
                     for design in designs:
-                        writer.submit(design, task.out_dir / f"{design.design_id}.cif")
+                        emit(design, writer)
         else:
             for bucket_len, design_idx, binder_len in plan:
                 seed_all(sample_seed(task.seed, design_idx))
@@ -297,5 +311,8 @@ def run_native_generation(
                     bucket_len=bucket_len,
                     device=dev,
                 )
-                writer.submit(design, task.out_dir / f"{design.design_id}.cif")
-        return writer.paths()
+                emit(design, writer)
+        paths = writer.paths()
+    if stage is not None:
+        stage.finish()
+    return paths
