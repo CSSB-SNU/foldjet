@@ -8,7 +8,7 @@ Same-input rule: spec = the kit's ``pdl1_ref.yaml`` (PD-L1 IgV, binder 60..80), 
 (B = N, at least 2: the kit's exact/fast need >= 2), the four GPU steps ``design inverse_folding folding design_folding``
 (``analysis`` and ``filtering`` are CPU steps and not part of either arm; the pinned 0.3.2 has no ``esmfold2_metrics`` option), seed S on
 both arms, the kit's private weights cache read by both arms. Kit arm = ``run.sh design --mode M`` (pinned cu130 stack under the
-cu130 forward-compat container); FoldJet arm = ``fj_generate.py boltzgen`` = ``foldjet design generate boltzgen`` in upstream's own env.
+cu130 forward-compat container); FoldJet arm = ``fj_generate.py boltzgen`` = ``foldjet design generate boltzgen`` in upstream's own env, with the kit's pinned boltzgen 0.3.2 wheel (unzipped to ``~/kitenv/boltzgen/pkg032``) first on ``PYTHONPATH`` so both arms parse and run the SAME upstream code (``~/boltzgen-env`` is an editable install of a newer upstream main that cannot parse the PDB spec).
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ def kit_env() -> dict:
 def fj_env(fjsrc: str, engsrc: str) -> dict:
     return {
         "PATH": f"{UP_ENV}/bin:{FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": FJ_BASE / "lib", "CUDA_HOME": FJ_BASE,
-        "CUTLASS_PATH": HOME / "cutlass", "PYTHONPATH": f"{fjsrc}:{engsrc}", "PYTHONNOUSERSITE": "1", "PYTHONHASHSEED": "0",
+        "CUTLASS_PATH": HOME / "cutlass", "PYTHONPATH": f"{fjsrc}:{engsrc}:{W}/pkg032", "PYTHONNOUSERSITE": "1", "PYTHONHASHSEED": "0",
         "BOLTZGEN_CACHE": W / "weights", "HF_HOME": W / "weights", "HF_HUB_OFFLINE": "1", "WANDB_MODE": "disabled",
     }  # fmt: skip
 
