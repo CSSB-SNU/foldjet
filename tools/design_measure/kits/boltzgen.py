@@ -88,7 +88,7 @@ def main() -> None:
                     backend = run.grep("[boltzgen-opt] ACTIVE") or run.grep("[boltzgen-opt] NOT ACTIVE") or run.grep("[boltzgen-opt]")
                     envs = "kit boltzgen 0.3.2, pinned cu130 stack (torch 2.13.0+cu130, cuEq 0.11.1) under cu130 forward-compat container, driver 575"
                 else:
-                    argv = ["python", "-u", str(Path(__file__).resolve().parent / "fj_generate.py"), "boltzgen", str(a.seed),
+                    argv = ["python", "-u", str(Path(__file__).resolve().parent / "shim" / "fj_generate.py"), "boltzgen", str(a.seed),
                             "--no-deterministic", "--", "run", str(SPEC), "--output", str(out), "--cache", str(W / "weights"),
                             "--devices", "1", *upstream_options(a.n, a.n)]  # fmt: skip
                     run = C.run_foldjet_command(argv, cwd=W / "tmp", env=fj_env(a.fjsrc, a.engsrc), log=log)

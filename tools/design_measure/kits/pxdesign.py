@@ -70,7 +70,7 @@ def main() -> None:
                     env = {"PATH": f"{UP_ENV}/bin:{FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": FJ_BASE / "lib", "CUDA_HOME": FJ_BASE,
                            "CUTLASS_PATH": HOME / "cutlass", "PYTHONPATH": f"{a.fjsrc}:{a.engsrc}", "PYTHONNOUSERSITE": "1",
                            "PROTENIX_DATA_ROOT_DIR": ccd, "WANDB_MODE": "disabled", "PYTHONHASHSEED": "0"}  # fmt: skip
-                    argv = ["python", "-u", str(Path(__file__).resolve().parent / "fj_generate.py"), "pxdesign", str(seed),
+                    argv = ["python", "-u", str(Path(__file__).resolve().parent / "shim" / "fj_generate.py"), "pxdesign", str(seed),
                             "--no-deterministic", "--", "infer", *infer_options(a.n, out, ckpt), "--seeds", str(seed)]  # fmt: skip
                     run = C.run_foldjet_command(argv, cwd=UPSTREAM, env=env, log=log)
                     backend = run.grep("backends:") or run.grep("engine:")
