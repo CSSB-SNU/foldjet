@@ -28,6 +28,7 @@ torch's own generator. The distribution is the original's, a run is not.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -47,6 +48,8 @@ from foldjet.design.sequence.core import (
 from foldjet.design.structure import ALPHABET, BUCKET, bucketed
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from foldjet_engine.modules.mpnn import EncodedMPNN
 
     from foldjet.design.structure import Structure
@@ -158,6 +161,25 @@ def _expand(encoded: EncodedMPNN, batch: int) -> EncodedMPNN:
         residue_mask=copies(encoded.residue_mask),
         edge_mask=copies(encoded.edge_mask),
     )
+
+
+@contextlib.contextmanager
+def uncached_autocast() -> Iterator[None]:
+    """Keep autocast's weight-cast cache out of a CUDA-graph capture (and of the warm-up before it).
+
+    ``torch.autocast`` caches the bf16 copy of every fp32 weight it casts, for the life of the OUTERMOST autocast context. A cast made while a
+    graph is captured is allocated from that graph's private pool; the cache then hands the same tensor to a LATER capture (another bucket,
+    another width) as an operand, and when the outer context ends the cache is cleared and the tensor freed -- the earlier graphs still read
+    it on every replay, from a block the pool has given back (compute-sanitizer: "Invalid __global__ read ... in nvjet_tst_64x8_..._bias"
+    inside ``cuGraphLaunch``; an illegal memory access after the first groups of a ``design sample --num 8`` run on the H100, where the pytorch
+    backend casts fp32 weights per call). Inside this context casts are neither stored nor reused, so a graph owns its casts. It keeps the
+    caller's autocast (enabled, dtype) as it is, and does nothing when there is none.
+    """
+    if not torch.is_autocast_enabled("cuda"):
+        yield
+        return
+    with torch.autocast("cuda", dtype=torch.get_autocast_dtype("cuda"), enabled=True, cache_enabled=False):
+        yield
 
 
 class _Decode:
@@ -393,7 +415,7 @@ class _Decode:
         self.reset()
         from foldjet.models.execution import capture_graph  # noqa: PLC0415
 
-        with capture_graph() as graph:
+        with uncached_autocast(), capture_graph() as graph:
             self.step()
         self.reset()
         self.graph = graph

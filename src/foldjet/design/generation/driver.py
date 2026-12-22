@@ -176,6 +176,7 @@ def generate(
     arguments: dict[str, Any] | None = None,
     seed: int | None = None,
     deterministic: bool = False,
+    stage: Any = None,
     **options: Any,
 ) -> Any:
     """Run ``spec``'s program on ``argv``, its network on the engine.
@@ -229,13 +230,26 @@ def generate(
                     stack.enter_context(
                         seeding.seeded_default_rng(seeding.derive(seed, "numpy"))
                     )
-                if spec.invoke == "click":
-                    entry.main(args=list(command), standalone_mode=False)
-                elif spec.invoke == "argv":
-                    entry()
-                else:
-                    msg = f"unknown invocation {spec.invoke!r}; expected click or argv"
-                    raise ValueError(msg)
+                if stage is not None:
+                    if spec.handoff is None:
+                        raise ValueError(spec.no_handoff or f"{spec.model} has no hand-off to the sequence stage")
+                    stack.enter_context(spec.handoff(stage))
+                    stage.start()
+                try:
+                    if spec.invoke == "click":
+                        entry.main(args=list(command), standalone_mode=False)
+                    elif spec.invoke == "argv":
+                        entry()
+                    else:
+                        msg = f"unknown invocation {spec.invoke!r}; expected click or argv"
+                        raise ValueError(msg)
+                except BaseException:
+                    if stage is not None:
+                        with contextlib.suppress(Exception):
+                            stage.finish()
+                    raise
+                if stage is not None:
+                    stage.finish()
     finally:
         sys.argv = held
     return moved

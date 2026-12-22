@@ -155,7 +155,7 @@ def encode(
 ) -> object:
     """One encoder pass over a backbone: the part neither path repeats per sequence."""
     return model.encode_backbone(
-        on_device(structure.backbone, device),
+        structure.device_backbone.to(device) if structure.device_backbone is not None else on_device(structure.backbone, device),
         on_device(structure.residue_mask, device, torch.float32),
         on_device(structure.residue_index, device),
         on_device(structure.chain_index, device),

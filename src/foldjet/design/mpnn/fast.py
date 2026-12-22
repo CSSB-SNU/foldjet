@@ -33,7 +33,7 @@ from foldjet.design.prefetch import ReadError, read_backbone
 from foldjet.design.inputs import backbone_seed
 from foldjet.design.sequence.core import counted_positions, decoding_orders, encode_sequence
 from foldjet.design.generation.sequence_base import round_up
-from foldjet.design.structure import BUCKET, bucketed, nearest_ligand_atoms
+from foldjet.design.structure import BUCKET, bucketed, host_backbone, nearest_ligand_atoms
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -127,7 +127,7 @@ def _fill(  # noqa: PLR0913
         tail = torch.arange(length, rows)[None].expand(arena.orders, -1)
         drawn = torch.cat([drawn, tail], dim=1)
     fields = arena.fields
-    fields["backbone"][slot, :rows] = padded.backbone
+    fields["backbone"][slot, :rows] = host_backbone(padded)
     fields["residue_mask"][slot, :rows] = padded.residue_mask
     fields["residue_index"][slot, :rows] = padded.residue_index
     fields["chain_index"][slot, :rows] = padded.chain_index
