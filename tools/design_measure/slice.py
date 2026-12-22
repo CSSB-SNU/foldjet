@@ -1,7 +1,8 @@
-# ruff: noqa: T201, PTH123, SIM115, PLR2004
-"""slice.py ae.sqlite [OFFSET_S [LENGTH_MS]]: the GPU events (graph launches, kernels, copies) of a slice of an ``nsys`` run.
+"""slice.py ae.sqlite [OFFSET_S [LENGTH_MS]]: the GPU events (graph launches, kernels,
+copies) of a slice of an ``nsys`` run.
 
-OFFSET_S counts from the start of the steady window (window.py); prints start offset (ms), duration (us), idle before it (us), kind and name.
+OFFSET_S counts from the start of the steady window (window.py); prints start offset
+(ms), duration (us), idle before it (us), kind and name.
 Graph trace rows (``--cuda-graph-trace=graph``) are one line per graph launch.
 """
 
@@ -29,14 +30,21 @@ import window as W
 merged = W.merged_intervals(sys.argv[1])
 series, base = W.nsys_series(merged)
 win = W.window(series)
-t0 = base + int(win[0] * W.BIN * 1e9)  # offsets count from the start of the steady window
-minidle = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0  # us: only events after an idle gap this long, with the two events before
+t0 = base + int(
+    win[0] * W.BIN * 1e9
+)  # offsets count from the start of the steady window
+minidle = (
+    float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
+)  # us: only events after an idle gap this long, with the two events before
 end = None
 prev: list[str] = []
 for s, e, kind, name in ev:
     if off * 1e9 <= s - t0 <= off * 1e9 + length * 1e6:
         idle = 0 if end is None else max(0, s - end)
-        line = f"{(s - t0) / 1e6:9.3f} ms  dur={(e - s) / 1e3:9.1f} us  idle_before={idle / 1e3:8.1f} us  {kind} {name[:70]}"
+        line = (
+            f"{(s - t0) / 1e6:9.3f} ms  dur={(e - s) / 1e3:9.1f} us  "
+            f"idle_before={idle / 1e3:8.1f} us  {kind} {name[:70]}"
+        )
         if minidle == 0:
             print(line)
         elif idle / 1e3 >= minidle:

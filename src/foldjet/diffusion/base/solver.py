@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet.utils import seed as seedlib
 from jaxtyping import Float
 from pydantic import BaseModel
+
+import foldjet.utils.seed as seedlib
 
 if TYPE_CHECKING:
     from foldjet.diffusion.base.scheduler import (
