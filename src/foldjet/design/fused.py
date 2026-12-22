@@ -33,20 +33,24 @@ unchanged, with the file route.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import queue
 import threading
 import time
 from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
+from foldjet.design.mpnn.settings import MpnnSettings as StageSettings
+from foldjet.design.mpnn.settings import SettingsError
 from foldjet.design.structure import ATOMIC_NUMBER, Structure, chain_order, renumbered
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
-    from pathlib import Path
 
 __all__ = [
     "FILE_DECIMALS",
@@ -55,6 +59,8 @@ __all__ = [
     "BoundedWriter",
     "Download",
     "SequenceStage",
+    "SettingsError",
+    "StageSettings",
     "as_written",
     "as_written_device",
     "fixed_entries",
@@ -74,10 +80,10 @@ ATOM37_BACKBONE = (0, 1, 2, 4)
 #: for a generator whose upstream has no MPNN stage (RFD4-Proteina co-designs the sequence): there the stage is our addition and
 #: the ProteinMPNN defaults apply.
 UPSTREAM_DEFAULTS: dict[str, dict[str, Any]] = {
-    "pxdesign": {"model": "proteinmpnn", "temperature": 0.0001, "num": 1, "omit": "XC", "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4"},
-    "boltzgen": {"model": "proteinmpnn", "temperature": 0.1, "num": 1, "omit": "X", "note": "SolubleMPNN, T 0.1, 1 sequence"},
-    "apnovo": {"model": "ligandmpnn", "temperature": 0.1, "num": 1, "omit": "X", "note": "run_ligandmpnn.py: T 0.1, 1 sequence, motif fixed"},
-    "rfd4": {"model": "proteinmpnn", "temperature": 0.1, "num": 1, "omit": "X", "note": "no upstream stage: ProteinMPNN defaults (ours)"},
+    "pxdesign": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.0001, "num": 1, "omit": "XC", "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4"},
+    "boltzgen": {"model": "proteinmpnn", "variant": "solublempnn_v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "SolubleMPNN, T 0.1, 1 sequence"},
+    "apnovo": {"model": "ligandmpnn", "variant": "v_32_030_25", "temperature": 0.1, "num": 1, "omit": "X", "note": "run_ligandmpnn.py: T 0.1, 1 sequence, motif fixed"},
+    "rfd4": {"model": "proteinmpnn", "variant": "v_48_020", "temperature": 0.1, "num": 1, "omit": "X", "note": "no upstream stage: ProteinMPNN defaults (ours)"},
 }
 
 _ONE_LETTER = frozenset("ACDEFGHIKLMNPQRSTVWY")
@@ -405,6 +411,13 @@ class SequenceStage:
         depth: int = 64,
         source: Callable[[str], object] = lambda _: "in-process",
         model: Any = None,
+        summary: Path | None = None,
+        redesigned: tuple[str, ...] = (),
+        fix_interface: float = 0.0,
+        ligand: bool = True,
+        writer_threads: int | None = None,
+        writer_pending: int | None = None,
+        record: dict[str, Any] | None = None,
     ) -> None:
         import torch  # noqa: PLC0415
 
@@ -412,6 +425,8 @@ class SequenceStage:
         from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
         from foldjet.design.mpnn import run as mpnn_run  # noqa: PLC0415
 
+        self._layer = {"ligand": ligand, "redesign": tuple(redesigned), "fix_interface": fix_interface, "chains": tuple(chains)}
+        self.record = record  # the effective settings (``MpnnSettings.record()``), written next to the summary and in the report
         self.settings: dict[str, Any] = {
             "seed": seed, "sequences": num, "temperature": temperature, "designed_chains": chains, "fixed": fixed, "omit": omit,
             "amino_acids": amino_acids or None, "batch": batch, "items": items, "argmax": argmax, "graph": graph, "precision": precision,
@@ -425,10 +440,12 @@ class SequenceStage:
         if tables_dir:
             tables_dir.mkdir(parents=True, exist_ok=True)
         self._own_writer = writer is None
-        self.writer = writer or BoundedWriter(1, depth, "foldjet-sequence")
+        self.writer = writer or BoundedWriter(writer_threads or 1, writer_pending or depth, "foldjet-sequence")
         self.options: dict[str, Options] = defaultdict(Options)
         self.where: dict[int, object] = {}  # the summary's ``path`` column: the file route says where the structure was read from
-        self.table = mpnn_run._Table(out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)  # noqa: SLF001
+        if record is not None:
+            (out_dir / "mpnn_settings.json").write_text(json.dumps(record, indent=2) + "\n")
+        self.table = mpnn_run._Table(summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)  # noqa: SLF001
         self.sink = mpnn_run.SampleSink(
             self.table, self.writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature,
             options=self.options, where=self.where,
@@ -444,17 +461,49 @@ class SequenceStage:
         self._depth = depth
         self._started = time.perf_counter()
 
+    @classmethod
+    def from_settings(cls, settings: Any = None, *, generator: str | None = None, out_dir: Path | None = None, seed: int = 0, **extra: Any) -> Self:  # noqa: ANN401
+        """The stage of a settings mapping / file / :class:`~foldjet.design.mpnn.settings.MpnnSettings` (the Python twin of ``--mpnn`` and ``--mpnn-config``).
+
+        ``settings``: ``{key: value}`` with the keys of :data:`foldjet.design.mpnn.settings.SETTINGS` (``model``, ``variant``, ``checkpoint``, ``num``,
+        ``temperature``, ``chains``, ``fix``, ``redesign``, ``fix_interface``, ``omit``, ``bias``, ``ligand``, ``seed``, ``batch``, ``items``,
+        ``argmax``, ``graph``, ``backend``, ``precision``, ``device``, ``out``, ``tables``, ``summary``, ``writer_threads``, ``queue``), or a path of a
+        .yaml / .toml / .json file with them. ``generator`` names the generator whose upstream defaults fill what is left out
+        (``UPSTREAM_DEFAULTS``); ``seed`` is that generator's seed (the MPNN seed unless ``settings`` has its own). All problems are raised together as
+        :class:`~foldjet.design.mpnn.settings.SettingsError` (its ``errors`` list). ``extra``: further :class:`SequenceStage` keywords (``writer``, ``source``, ...).
+        """
+        from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
+
+        if isinstance(settings, mpnn_settings.MpnnSettings):
+            resolved = settings
+        else:
+            file = settings if isinstance(settings, str | Path) else None
+            mapping = None if file is not None else settings
+            resolved = mpnn_settings.resolve(mapping, file=file, upstream=UPSTREAM_DEFAULTS.get(generator or ""))
+        resolved = mpnn_settings.locate(resolved)
+        if resolved.out is None and out_dir is not None:
+            resolved = dataclasses.replace(resolved, out=out_dir)
+        if resolved.out is None:
+            raise mpnn_settings.SettingsError(["out: the directory for the sequences is not set"])
+        keywords = resolved.stage_keywords(seed)
+        keywords.pop("fix_motif")
+        return cls(**{**keywords, **extra})
+
     # ------------------------------------------------------------------------------------------------ pull form
 
     def run(self, designs: Iterable[tuple]) -> dict[str, object]:
         """Sample every ``(name, structure[, options])`` of ``designs`` (consumed lazily) and finish the files."""
         from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
+        from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
 
         def stream() -> Iterator[tuple[int, str, Structure]]:
             for index, item in enumerate(designs):
                 name, structure = item[0], item[1]
                 if len(item) > 2:  # noqa: PLR2004 -- the optional per-design Options
                     self.options[name] = item[2]
+                refined = mpnn_settings.layer_options(self.options[name], structure, **self._layer)  # the run's per-design settings under the design's own
+                if refined is not self.options[name]:
+                    self.options[name] = refined
                 self.where[index] = self.paths.get(name) or self.source(name)
                 if self.capture is not None:
                     self.capture[name] = structure
@@ -502,6 +551,7 @@ class SequenceStage:
         """Counts, the checkpoint load, the writers' back-pressure and the sampler's own timing."""
         wall = time.perf_counter() - self._started
         return {
+            **({"mpnn_settings": self.record} if self.record is not None else {}),
             "model": type(self.model).__name__,
             "backend": self.backend,
             "done": self.sink.ok,
