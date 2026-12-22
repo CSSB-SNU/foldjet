@@ -10,9 +10,9 @@ hydrogens and unknown elements.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -28,9 +28,11 @@ __all__ = [
     "Structure",
     "bucketed",
     "chain_order",
+    "host_backbone",
     "nearest_ligand_atoms",
     "read_atoms",
     "read_structure",
+    "structure_from_atoms",
     "renumbered",
 ]
 
@@ -82,7 +84,7 @@ _WATER = ("HOH", "DOD", "WAT", "TIP3", "H2O")
 class Structure:
     """``length`` residues and ``atoms`` ligand atoms, as numpy arrays."""
 
-    backbone: np.ndarray  # [length, 4, 3]: N, CA, C, O
+    backbone: np.ndarray | None  # [length, 4, 3]: N, CA, C, O (``None`` when only ``device_backbone`` holds it: see :func:`host_backbone`)
     residue_mask: np.ndarray  # [length] bool
     residue_index: np.ndarray  # [length] int
     chain_index: np.ndarray  # [length] int
@@ -90,6 +92,7 @@ class Structure:
     sequence: str
     ligand_coordinates: np.ndarray  # [atoms, 3]
     ligand_types: np.ndarray  # [atoms] atomic numbers
+    device_backbone: Any = field(default=None, compare=False, repr=False)  # [length, 4, 3] float32 on the card, as written (``fused.as_written_device``)
 
 
 def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
@@ -119,7 +122,8 @@ def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
     chains = structure.chain_index
     return replace(
         structure,
-        backbone=grow(structure.backbone, fill=0.0),
+        backbone=None if structure.backbone is None else grow(structure.backbone, fill=0.0),
+        device_backbone=None if structure.device_backbone is None else _pad_device(structure.device_backbone, pad),
         residue_mask=grow(structure.residue_mask, fill=False),
         residue_index=grow(structure.residue_index, fill=0),
         chain_index=grow(chains, fill=int(chains.max()) + 1 if chains.size else 0),
@@ -229,7 +233,14 @@ def chain_order(chain_id: np.ndarray) -> np.ndarray:
 
 def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
     """Read the residues and ligand atoms of ``path``, restricted to ``chains``."""
-    atoms = read_atoms(path)
+    return structure_from_atoms(read_atoms(path), chains, source=str(path))
+
+
+def structure_from_atoms(atoms: AtomTable, chains: tuple[str, ...] = (), *, source: str = "atoms") -> Structure:
+    """The residues and ligand atoms of an atom table (what :func:`read_structure` does once the file is read).
+
+    One function for the file route and for a generator that holds its atoms (:mod:`foldjet.design.fused`), so the two cannot differ.
+    """
     atoms = atoms[atoms.occupancy > 0]
     if chains:
         atoms = atoms[np.isin(atoms.chain_id, chains)]
@@ -238,7 +249,7 @@ def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
 
     ca = np.flatnonzero(protein & (atoms.atom_name == "CA"))
     if len(ca) == 0:
-        message = f"{path}: no protein residue with a CA atom" + (
+        message = f"{source}: no protein residue with a CA atom" + (
             f" in chains {chains}" if chains else ""
         )
         raise ValueError(message)
@@ -281,7 +292,7 @@ def ligand_neighbours(structure: Structure, count: int) -> np.ndarray:
     taken = min(count, len(structure.ligand_types))
     if taken == 0:
         return np.zeros((len(structure.sequence), 0), np.int16)
-    n, ca, c = (structure.backbone[:, i] for i in range(3))
+    n, ca, c = (host_backbone(structure)[:, i] for i in range(3))
     b, d = ca - n, c - ca
     cb = -0.58273431 * np.cross(b, d) + 0.56802827 * b - 0.54067466 * d + ca
     distance = ((cb[:, None, :] - structure.ligand_coordinates[None]) ** 2).sum(-1)  # [L, A]
@@ -311,3 +322,17 @@ def nearest_ligand_atoms(
     coordinates[:, :taken] = structure.ligand_coordinates[nearest]
     types[:, :taken] = structure.ligand_types[nearest]
     return coordinates, types, mask
+
+
+def host_backbone(structure: Structure) -> np.ndarray:
+    """The ``[L, 4, 3]`` coordinates on the host: the array itself, or (a device-resident structure) one copy back from the card."""
+    if structure.backbone is not None:
+        return structure.backbone
+    return structure.device_backbone.detach().cpu().numpy()
+
+
+def _pad_device(coordinates: Any, rows: int) -> Any:  # noqa: ANN401
+    """``coordinates`` with ``rows`` further zero rows (the device twin of ``bucketed``'s padding)."""
+    import torch  # noqa: PLC0415
+
+    return torch.cat([coordinates, coordinates.new_zeros((rows, *coordinates.shape[1:]))])

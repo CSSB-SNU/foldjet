@@ -1083,6 +1083,25 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 #: generators whose designs reach the sequence stage in this process (``--mpnn``); the others write files for ``design sample``.
 _MPNN_CONNECTED = ("apnovo",)
+#: generators run through the program driver whose sampled coordinates FoldJet holds (``GenerationSpec.handoff``).
+_HANDOFF_MODELS = ("pxdesign", "rfd4")
+
+
+def _output_of(arguments: tuple[str, ...]) -> Path | None:
+    """The ``-o``/``--out``/``--dump_dir`` directory of a passthrough command line, if it has one."""
+    for position, word in enumerate(arguments[:-1]):
+        if word in ("-o", "--out", "--out_dir", "--dump_dir"):
+            return Path(arguments[position + 1])
+    return None
+
+
+def _sequence_stage(settings: dict | None) -> object | None:
+    """The :class:`foldjet.design.fused.SequenceStage` of the driver's ``--mpnn`` keywords (``fix_motif`` is apnovo's)."""
+    if settings is None:
+        return None
+    from foldjet.design.fused import SequenceStage
+
+    return SequenceStage(**{key: value for key, value in settings.items() if key != "fix_motif"})
 
 
 def _mpnn_stage(  # noqa: PLR0913
@@ -1097,6 +1116,7 @@ def _mpnn_stage(  # noqa: PLR0913
     seed: int,
     fix_motif: bool,  # noqa: FBT001
     graph: bool,  # noqa: FBT001
+    arguments: tuple[str, ...] = (),
 ) -> dict | None:
     """The keywords of the generator's :class:`foldjet.design.fused.SequenceStage` for ``--mpnn``, or ``None`` without it.
 
@@ -1110,11 +1130,18 @@ def _mpnn_stage(  # noqa: PLR0913
             raise click.UsageError(message)
         return None
     if model not in _MPNN_CONNECTED:
-        message = (
-            f"--mpnn is wired for {', '.join(_MPNN_CONNECTED)}; {model} writes structure files that `foldjet design sample` reads "
-            "(its upstream program writes them itself, see docs/guides/DESIGN.md, section 'Generator + MPNN in one process')"
-        )
-        raise click.UsageError(message)
+        from foldjet.design import generation
+
+        try:
+            row = generation.spec_for(model)
+        except KeyError:
+            row = None
+        if row is None or row.handoff is None:
+            why = (row.no_handoff if row is not None else "") or f"{model} writes structure files that `foldjet design sample` reads"
+            message = f"--mpnn is wired for {', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}; {why}"
+            raise click.UsageError(message)
+        if out is None:
+            out = _output_of(arguments)
     if checkpoint is None or out is None:
         message = "--mpnn needs --mpnn-checkpoint and --out"
         raise click.UsageError(message)
@@ -1301,7 +1328,7 @@ def generate_command(
 
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
-    stage = _mpnn_stage(model, mpnn, mpnn_checkpoint, mpnn_model, mpnn_samples, mpnn_temperature, mpnn_out, out, seed, mpnn_fix_motif, mpnn_graph)
+    stage = _mpnn_stage(model, mpnn, mpnn_checkpoint, mpnn_model, mpnn_samples, mpnn_temperature, mpnn_out, out, seed, mpnn_fix_motif, mpnn_graph, arguments)
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     if model == "apnovo":
@@ -1313,7 +1340,7 @@ def generate_command(
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
     # Native generation path (--spec/--weights/--out, no passthrough arguments)
-    native = model in generation.NATIVE_MODELS and not arguments
+    native = model in generation.NATIVE_MODELS and not arguments and stage is None
     if model in generation.NOT_NATIVE and not arguments and (spec_file is not None or weights is not None):
         msg = (
             f"{model} has no native generation path: {generation.NOT_NATIVE[model]}. "
@@ -1341,6 +1368,7 @@ def generate_command(
     except KeyError as error:
         raise click.ClickException(str(error)) from error
 
+    live = _sequence_stage(stage)
     use_engine = engine == "auto"
     # a release FoldJet does not translate takes its own command line; one it does
     # (rfd4) takes the typed options, and the two option sets do not mix
@@ -1358,10 +1386,12 @@ def generate_command(
     if through:
         try:
             moved = generation.generate(
-                row, arguments, backend=backend, seed=seed, deterministic=deterministic
+                row, arguments, backend=backend, seed=seed, deterministic=deterministic, stage=live
             )
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
+        if live is not None:
+            click.echo(f"sequences: {json.dumps(live.report())}", err=True)
         for one in moved:
             click.echo(f"engine: {json.dumps(one)}", err=True)
         return generation.leave(0)
@@ -1381,6 +1411,7 @@ def generate_command(
             weights=weights,
             seed=seed,
             deterministic=deterministic,
+            stage=live,
             engine=use_engine,
             graph=graph,
             compile=compile_,
@@ -1388,6 +1419,8 @@ def generate_command(
         )
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         raise click.ClickException(str(error)) from error
+    if live is not None:
+        click.echo(f"sequences: {json.dumps(live.report())}", err=True)
     if use_engine:
         click.echo(
             f"engine trunk: {sum(r.calls for r in runners if hasattr(r, 'module'))} "

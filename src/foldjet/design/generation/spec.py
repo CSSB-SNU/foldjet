@@ -121,6 +121,11 @@ class GenerationSpec:
     #: The program's own flag for a run seed (``--seed`` of FoldJet becomes this), or
     #: ``None`` if it has none (BoltzGen's ``run``) or takes it another way (RFD4).
     seed_flag: str | None = None
+    #: ``(stage) -> a context that hands every finished design of this program to a :class:`foldjet.design.fused.SequenceStage` `` (``--mpnn``),
+    #: or ``None`` where FoldJet does not hold the program's sampled coordinates (then ``--mpnn`` is refused with the reason).
+    handoff: Callable[[Any], contextlib.AbstractContextManager[Any]] | None = None
+    #: Why :attr:`handoff` is ``None`` (the CLI prints it).
+    no_handoff: str = ""
 
 
 def _pxdesign_connect(**options: Any):  # noqa: ANN202
@@ -166,6 +171,29 @@ def _rfd4_imports():  # noqa: ANN202
     return rfd4.deferred_lora()
 
 
+def _pxdesign_handoff(stage: Any):  # noqa: ANN202
+    from foldjet.design.pxdesign import handoff  # noqa: PLC0415
+
+    return handoff.sequence_handoff(stage)
+
+
+def _rfd4_handoff(stage: Any):  # noqa: ANN202
+    from foldjet.design.rfd4 import handoff  # noqa: PLC0415
+
+    return handoff.sequence_handoff(stage)
+
+
+#: BoltzGen: why it has no hand-off (printed by ``--mpnn``). The design step's coordinates exist only in the forked writer processes
+#: (``foldjet.design.boltzgen.core.background_writers``), and the stage that follows upstream's design step is BoltzGen's OWN inverse-folding
+#: step -- SolubleMPNN / BoltzIF -- which FoldJet already runs in this process on the engine's MPNN (``core.batched_inverse_folding``, features handed over by
+#: ``boltzgen.handoff``), reading the design step's files for the folding steps that depend on them. A second sequence stage would produce sequences no later
+#: BoltzGen step reads, and the hook would have to move coordinates out of the frozen inference path.
+_BOLTZGEN_NO_HANDOFF = (
+    "boltzgen already runs its own inverse-folding step (SolubleMPNN on the engine's MPNN) in this process, and its design coordinates exist only in the "
+    "forked writer processes (foldjet.design.boltzgen.core.background_writers); use `foldjet design generate boltzgen -- run ...` and its own protocol"
+)
+
+
 #: PXDesign (ByteDance, Apache-2.0): a condition embedder and a Protenix diffusion
 #: module, sampled against a target.
 PXDESIGN = GenerationSpec(
@@ -179,6 +207,7 @@ PXDESIGN = GenerationSpec(
     output="complex",
     options=("backend", "parts", "draw", "workers"),
     seed_flag="--seeds",
+    handoff=_pxdesign_handoff,
 )
 
 #: BoltzGen (HannesStark/boltzgen, MIT): a Boltz-2 trunk over the design spec, then a
@@ -194,6 +223,7 @@ BOLTZGEN = GenerationSpec(
     conditioning="target",
     output="complex",
     options=("backend", "parts", "graphs", "workers"),
+    no_handoff=_BOLTZGEN_NO_HANDOFF,
 )
 
 #: RFD4-Proteina: the same diffusion, conditioned on a spec file rather than a target,
@@ -211,6 +241,7 @@ RFD4 = GenerationSpec(
     conditioning="free",
     output="backbone",
     options=("weights", "engine", "graph", "compile", "network", "draw"),
+    handoff=_rfd4_handoff,
 )
 
 #: Every generation program, by name.

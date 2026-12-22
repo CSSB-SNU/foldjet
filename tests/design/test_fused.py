@@ -56,7 +56,8 @@ def _assert_equal(a, b):
     assert a.sequence == b.sequence
     for field in ("backbone", "residue_mask", "residue_index", "chain_index", "chain_id", "ligand_coordinates", "ligand_types"):
         np.testing.assert_array_equal(getattr(a, field), getattr(b, field), err_msg=field)
-        assert getattr(a, field).dtype == getattr(b, field).dtype, field
+        if field != "chain_id":  # a string column's width is the longest name of its table, not a value
+            assert getattr(a, field).dtype == getattr(b, field).dtype, field
 
 
 @pytest.mark.parametrize("suffix", [".pdb", ".cif"])
@@ -312,9 +313,9 @@ def test_mpnn_options_are_checked_before_anything_runs():
     result = runner.invoke(cli.design, ["generate", "rfd4", "--mpnn-samples", "2"])
     assert result.exit_code == 2
     assert "--mpnn-* options need --mpnn" in result.output
-    result = runner.invoke(cli.design, ["generate", "pxdesign", "--mpnn", "--mpnn-checkpoint", __file__])
+    result = runner.invoke(cli.design, ["generate", "boltzgen", "--mpnn", "--mpnn-checkpoint", __file__])
     assert result.exit_code == 2
-    assert "--mpnn is wired for apnovo" in result.output
+    assert "--mpnn is wired for" in result.output
 
 
 @pytest.mark.parametrize(
@@ -327,3 +328,66 @@ def test_the_fused_stage_runs_triton_on_the_h100_and_design_sample_does_not(capa
     assert fused.stage_backend_for_capability(capability) == want
     assert mpnn_backend_for_capability((9, 0)) == "pytorch"  # the file route's policy is untouched
     assert fused.stage_backend("cpu") == "pytorch"
+
+
+@pytest.mark.parametrize(("decimals", "suffix"), [(3, ".cif"), (3, ".pdb")])
+def test_columns_of_an_all_atom_array_hand_over_what_the_file_gives_back(tmp_path, decimals, suffix):
+    """The PXDesign / RFD4 hook: columns of the generator's atom array, built through the file route's own function."""
+    from foldjet.structure import write_cif, write_pdb
+
+    rng = np.random.default_rng(1)
+    length = 30
+    coords = _coordinates(rng, (length, 4, 3))
+    chains = np.array(["A0"] * 18 + ["B0"] * 12) if suffix == ".cif" else np.array(["A"] * 18 + ["B"] * 12)
+    numbers = np.concatenate([np.arange(1, 19), np.arange(1, 13)])
+    table = _table(coords, chains, numbers)
+    path = tmp_path / f"d{suffix}"
+    (write_pdb if suffix == ".pdb" else write_cif)(path, table)
+    from_file = read_structure(path, (str(chains[-1]),))
+    handed = fused.structure_from_columns(
+        coords.reshape(-1, 3), chain_id=table.chain_id, res_id=table.res_id, res_name=table.res_name, atom_name=table.atom_name,
+        element=table.element, chains=(str(chains[-1]),), decimals=decimals,
+    )  # fmt: skip
+    _assert_equal(handed, from_file)
+
+
+@pytest.mark.parametrize("decimals", [3, 6, None])
+@pytest.mark.parametrize("where", ["cpu", "cuda"])
+def test_the_device_rounding_is_the_host_rounding_value_for_value(decimals, where):
+    torch = pytest.importorskip("torch")
+    if where == "cuda" and not torch.cuda.is_available():
+        pytest.skip("no card")
+    rng = np.random.default_rng(7)
+    values = _coordinates(rng, (50_000,))
+    ties = np.array([0.0005, 0.0015, 0.0025, 0.5, 1.5, 2.5, -0.0005, -0.0015, 1e-4, -1e-4, 0.0, -0.0, 123.4565, -123.4565, 999.9995, 8.8285913, 1e-7], np.float32)
+    scaled = (np.arange(-3000, 3000, dtype=np.float64) + 0.5) / 1000.0  # every half-way case of three decimals the float32 can hold
+    values = np.concatenate([values, ties, scaled.astype(np.float32), np.nextafter(ties, np.float32(1e9)), np.nextafter(ties, np.float32(-1e9))])
+    want = fused.as_written(values, decimals)
+    got = fused.as_written_device(torch.as_tensor(values, device=where), decimals).cpu().numpy()
+    assert got.dtype == want.dtype
+    assert got.tobytes() == want.tobytes()  # including the sign of every zero
+
+
+def test_a_device_resident_structure_gives_the_same_sequences_as_the_host_one(tmp_path):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no card")
+    model = _model().cuda()
+    sets = _backbones(tmp_path)
+    settings = {"seed": 5, "num": 3, "temperature": 0.2, "batch": 2, "graph": False, "device": "cuda", "backend": "pytorch"}
+    outs = {}
+    for label, resident in (("host", False), ("card", True)):
+        stage = fused.SequenceStage(None, tmp_path / label, model=model, **settings)
+        designs = (
+            (name, fused.structure_from_backbone(torch.as_tensor(c).cuda() if resident else c, chain_id=ch, residue_number=n, sequence=s, resident=resident))
+            for name, (c, ch, n, s) in sets.items()
+        )
+        if resident:
+            first = next(iter(sets.values()))
+            made = fused.structure_from_backbone(torch.as_tensor(first[0]).cuda(), chain_id=first[1], residue_number=first[2], sequence=first[3], resident=True)
+            assert made.backbone is None
+            assert made.device_backbone.is_cuda
+            np.testing.assert_array_equal(fused.structure_from_backbone(first[0], chain_id=first[1], residue_number=first[2], sequence=first[3]).backbone, made.device_backbone.cpu().numpy())
+        assert stage.run(designs)["done"] == 3
+        outs[label] = {name: (tmp_path / label / f"{name}.fa").read_bytes() for name in sets}
+    assert outs["host"] == outs["card"]

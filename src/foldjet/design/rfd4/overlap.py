@@ -142,7 +142,8 @@ def overlapped_host_work() -> Iterator[None]:
     )
     convert, build, submit = original
     worker = _Worker()
-    stage = metrics_utils._stage_generated_structure  # noqa: SLF001
+    def stage(*args: Any) -> Any:  # looked up when called: a hand-off hook (``--mpnn``) wraps it after this context is entered
+        return metrics_utils._stage_generated_structure(*args)  # noqa: SLF001
 
     def to_host(value: Any) -> Any:
         return value.detach().cpu() if hasattr(value, "detach") else value

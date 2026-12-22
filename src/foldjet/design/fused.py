@@ -54,9 +54,11 @@ __all__ = [
     "BoundedWriter",
     "SequenceStage",
     "as_written",
+    "as_written_device",
     "fixed_entries",
     "structure_from_atom37",
     "structure_from_backbone",
+    "structure_from_columns",
     "structure_from_design",
 ]
 
@@ -86,6 +88,22 @@ def _host(value: Any, dtype: Any = None) -> np.ndarray:
     return np.asarray(value, dtype)
 
 
+def as_written_device(coordinates: Any, decimals: int | None = FILE_DECIMALS) -> Any:  # noqa: ANN401
+    """:func:`as_written` on the card: the float32 tensor of the same values, no host copy.
+
+    ``torch.round`` rounds half to even like ``np.rint``; the float32 -> float64 widening and the multiplication by ``10**decimals``
+    are exact (24 + 20 bits < 53), so the rounded integer, the correctly rounded division and the cast to float32 are the host
+    function's, value for value (negative zero kept). Tested against :func:`as_written` on ties, near ties, signed zeros and large values.
+    """
+    import torch  # noqa: PLC0415
+
+    values = coordinates.detach().to(torch.float32)
+    if decimals is None:
+        return values
+    scale = 10.0**decimals
+    return (torch.round(values.double() * scale) / scale).to(torch.float32)
+
+
 def as_written(coordinates: Any, decimals: int | None = FILE_DECIMALS) -> np.ndarray:
     """Return the float32 a structure file gives back for ``coordinates``: each value at ``decimals`` decimals, half to even.
 
@@ -110,6 +128,7 @@ def structure_from_backbone(
     ligand_coordinates: Any = None,
     ligand_types: Any = None,
     decimals: int | None = FILE_DECIMALS,
+    resident: bool = False,
 ) -> Structure:
     """Build the stage's input for one design from what the generator holds.
 
@@ -117,9 +136,11 @@ def structure_from_backbone(
     ``residue_number`` ``[L]`` the file's residue numbers (a repeat is an insertion code, as in a file); ``sequence`` the one-letter
     residues (anything outside the twenty is ``X``, as the file reader names it); ``residue_mask`` ``[L]`` whether all four atoms exist
     (default: yes); ligand atoms as coordinates ``[A, 3]`` and atomic numbers ``[A]`` (hydrogens and unknown elements dropped, as the
-    reader does). ``decimals``: see :func:`as_written`.
+    reader does). ``decimals``: see :func:`as_written`. ``resident``: ``backbone`` is a tensor on the card and stays there (rounded by
+    :func:`as_written_device`; the structure has no host copy, :func:`foldjet.design.structure.host_backbone` makes one when something needs it).
     """
-    coordinates = as_written(backbone, decimals)
+    on_card = resident and hasattr(backbone, "is_cuda") and backbone.is_cuda
+    coordinates = as_written_device(backbone, decimals) if on_card else as_written(backbone, decimals)
     length = coordinates.shape[0]
     if len(sequence) != length:
         message = f"sequence of {len(sequence)} residues for a backbone of {length}"
@@ -130,7 +151,8 @@ def structure_from_backbone(
     ligand = np.zeros((0, 3), np.float32) if ligand_coordinates is None else as_written(ligand_coordinates, decimals)
     keep = types > 1  # no hydrogen, no unknown element
     return Structure(
-        backbone=coordinates,
+        backbone=None if on_card else coordinates,
+        device_backbone=coordinates if on_card else None,
         residue_mask=mask,
         residue_index=renumbered(_host(residue_number)),
         chain_index=chain_order(chains),
@@ -322,6 +344,8 @@ class SequenceStage:
         )  # fmt: skip
         self.out_dir = out_dir
         self.source = source
+        self.paths: dict[str, object] = {}  # a generator's hook may record the file it wrote for a design: the summary's ``path`` column
+        self.capture: dict[str, Structure] | None = None  # set to a dict to keep every structure handed in (the hand-off checks)
         self.timing: Any = None
         self._pushed: _Pushed | None = None
         self._thread: threading.Thread | None = None
@@ -340,7 +364,9 @@ class SequenceStage:
                 name, structure = item[0], item[1]
                 if len(item) > 2:  # noqa: PLR2004 -- the optional per-design Options
                     self.options[name] = item[2]
-                self.where[index] = self.source(name)
+                self.where[index] = self.paths.get(name) or self.source(name)
+                if self.capture is not None:
+                    self.capture[name] = structure
                 yield index, name, structure
 
         try:
@@ -424,3 +450,33 @@ def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> 
         sequence=design.sequence if len(design.sequence) == count else "G" * count,
         decimals=decimals,
     )  # fmt: skip
+
+
+def structure_from_columns(  # noqa: PLR0913
+    coord: Any,  # noqa: ANN401
+    *,
+    chain_id: Any,  # noqa: ANN401
+    res_id: Any,  # noqa: ANN401
+    res_name: Any,  # noqa: ANN401
+    atom_name: Any,  # noqa: ANN401
+    element: Any,  # noqa: ANN401
+    hetero: Any = False,  # noqa: ANN401
+    ins_code: Any = "",  # noqa: ANN401
+    occupancy: Any = 1.0,  # noqa: ANN401
+    chains: tuple[str, ...] = (),
+    decimals: int | None = FILE_DECIMALS,
+) -> Structure:
+    """Build the stage's input from the columns of a generator's all-atom array (PXDesign's and RFD4's atom arrays).
+
+    The same function as the file route's, :func:`foldjet.design.structure.structure_from_atoms`, on the table the generator's file would
+    hold: coordinates as written (:func:`as_written`), the generator's own atom names, residue names, chain letters and numbers.
+    """
+    from foldjet.design.structure import structure_from_atoms  # noqa: PLC0415
+    from foldjet.structure import build_atom_table  # noqa: PLC0415
+
+    table = build_atom_table(
+        coord=as_written(coord, decimals), chain_id=np.asarray(chain_id).astype(str), res_id=np.asarray(res_id, np.int32),
+        res_name=np.asarray(res_name).astype(str), atom_name=np.asarray(atom_name).astype(str), element=np.asarray(element).astype(str),
+        hetero=hetero, ins_code=ins_code, occupancy=occupancy,
+    )  # fmt: skip
+    return structure_from_atoms(table, chains)

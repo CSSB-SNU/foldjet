@@ -52,6 +52,7 @@ from foldjet.design.structure import (
     ALPHABET,
     BUCKET,
     bucketed,
+    host_backbone,
     ligand_neighbours,
     nearest_ligand_atoms,
 )
@@ -238,6 +239,13 @@ def _up(
     return pinned if stage else pinned.to(device, non_blocking=True)
 
 
+def _backbones(structures: list[Structure], device: torch.device) -> torch.Tensor:
+    """The group's ``[B, L, 4, 3]`` coordinates: stacked on the card when every structure holds them there (no host copy, no upload)."""
+    if all(s.device_backbone is not None for s in structures):
+        return torch.stack([s.device_backbone.to(device) for s in structures])
+    return _up(np.stack([host_backbone(s) for s in structures]), device)
+
+
 def _encode_group(
     model: torch.nn.Module,
     structures: list[Structure],
@@ -262,7 +270,7 @@ def _encode_group(
             "ligand_mask": _up(np.stack([a[2] for a in atoms]), device),
         }
     return model.encode_backbone(
-        stacked(lambda s: s.backbone),
+        _backbones(structures, device),
         stacked(lambda s: s.residue_mask, torch.float32),
         stacked(lambda s: s.residue_index),
         stacked(lambda s: s.chain_index),
@@ -820,7 +828,7 @@ def _score_inputs(
         return up(np.stack([get(i.padded) for i in full]), dtype)
 
     fields = {
-        "backbone": stacked(lambda s: s.backbone),
+        "backbone": stacked(host_backbone),
         "residue_mask": stacked(lambda s: s.residue_mask, torch.float32),
         "residue_index": stacked(lambda s: s.residue_index),
         "chain_index": stacked(lambda s: s.chain_index),

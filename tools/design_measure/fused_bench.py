@@ -124,6 +124,12 @@ def main() -> None:
                                       ligand_coordinates=s.ligand_coordinates, ligand_types=s.ligand_types)
         for s in held
     ]  # fmt: skip
+    on_card = [
+        fused.structure_from_backbone(torch.as_tensor(s.backbone).cuda(), chain_id=s.chain_id, residue_number=s.residue_index, sequence=s.sequence, residue_mask=s.residue_mask,
+                                      ligand_coordinates=s.ligand_coordinates, ligand_types=s.ligand_types, resident=True)
+        for s in held
+    ]  # fmt: skip  (the generator's coordinates already on the card, rounded there: outside every clock)
+    torch.cuda.synchronize()
     from foldjet.design.structure import read_atoms
 
     full = {f.name: read_atoms(f) for f in base}  # the generator's own all-atom table, written through FoldJet's writer
@@ -151,8 +157,8 @@ def main() -> None:
         )  # fmt: skip
         return {"load": report["model_load_seconds"]}
 
-    def run_fused(tag: str, *, writer_mode: str = "none"):  # noqa: ANN202
-        directory = out / f"{writer_mode if writer_mode != 'none' else 'fused'}_{tag}"
+    def run_fused(tag: str, *, writer_mode: str = "none", structures=None, label: str = ""):  # noqa: ANN001, ANN202
+        directory = out / f"{label or (writer_mode if writer_mode != 'none' else 'fused')}_{tag}"
         shutil.rmtree(directory, ignore_errors=True)
         busy: list[tuple[float, float]] = []
         lock = threading.Lock()
@@ -167,7 +173,7 @@ def main() -> None:
         pool = fused.BoundedWriter(2, 16, "foldjet-bench") if writer_mode == "overlap" else None
 
         def designs():  # noqa: ANN202
-            for index, structure in enumerate(handed):
+            for index, structure in enumerate(structures or handed):
                 if writer_mode == "serial":
                     write(index)
                 elif pool is not None:
@@ -186,6 +192,7 @@ def main() -> None:
     for rep in range(total):
         clocked("file", lambda rep=rep: run_file(str(rep)))
         clocked("fused", lambda rep=rep: run_fused(str(rep)))
+        clocked("card", lambda rep=rep: run_fused(str(rep), structures=on_card, label="card"))
         if rep < args.write_reps + 1:
             clocked("serial", lambda rep=rep: run_fused(str(rep), writer_mode="serial"))
             clocked("overlap", lambda rep=rep: run_fused(str(rep), writer_mode="overlap"))
@@ -194,6 +201,8 @@ def main() -> None:
     equal = all(
         (out / "file_0" / f"{n}.fa").read_bytes() == (out / "fused_0" / f"{n}.fa").read_bytes() for n in names if (out / "file_0" / f"{n}.fa").exists()
     ) and sorted(x.name for x in (out / "file_0").glob("*.fa")) == sorted(x.name for x in (out / "fused_0").glob("*.fa"))
+    card_equal = all((out / 'fused_0' / f"{n}.fa").read_bytes() == (out / 'card_0' / f"{n}.fa").read_bytes() for n in names)
+    print(f"EQUAL fasta_bytes_fused_vs_card={card_equal}", flush=True)
     print(f"EQUAL fasta_bytes_file_vs_fused={equal} files={len(list((out / 'file_0').glob('*.fa')))}", flush=True)
 
     # the real second command

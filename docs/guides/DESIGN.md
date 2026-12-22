@@ -4465,7 +4465,33 @@ backend, `--num 8` and CUDA graphs (the default) dies with an illegal memory acc
 The one-command route costs the generator ~1.0 s of wall for 48 designs x 8 sequences (the stage overlaps the generator's next batch) against 3.55 s for the
 second command, -2.5 s of 28.5 s (-9 %); the generator's own steady util is unchanged (95-97 %), whole util is 78.5 % against 71 % for the pair.
 
-**Not done / to do.** (1) PXDesign, BoltzGen and RFD4-Proteina through their upstream programs: each needs a hook at the point where the program has
+**Second round: PXDesign and RFD4-Proteina wired, BoltzGen refused with a reason, device-resident hand-off.**
+`GenerationSpec.handoff` (a context manager entered by `generation.generate(..., stage=)` after the program's package is importable) is the one
+hook point per program; `generate pxdesign|rfd4 ... --mpnn --mpnn-checkpoint CK` builds the stage and the driver offers each design to it.
+* **PXDesign** (`pxdesign/handoff.py`): wraps `DataDumper._save_structure`; the sampled `pred_coordinates` and the dumper's atom array become the stage's
+  input through `fused.structure_from_columns` (the file route's own `structure_from_atoms` on the table the CIF would hold). The designed chain is the
+  generated binder (last chain), T 1e-4, omit `XC`, 1 sequence. PXDesign's CIF holds every float32 as its shortest round-trip decimal (e.g. `0.030294571`),
+  *not* 6 decimals: `decimals=None`. Real-data check (PDL1 quick start, 4 samples, H100): every field of the 4 hand-off structures `array_equal` to
+  `read_structure(cif)`. Sequences equal the two-command route's; the scores differ in the 3rd decimal because the stage runs Triton on the H100 and
+  `design sample` its default backend.
+* **RFD4-Proteina** (`rfd4/handoff.py`): wraps `metrics_utils._stage_generated_structure` and takes, through a keyed spy on `to_cif_file`, the very array the CIF is
+  written from; atomworks writes `np.round(coord, 3)` in float32, which the hook repeats (the exact-value rounding of `as_written` differs on a few
+  ties -- found by the first real-data run, 2 of 4 designs). Real-data check (binder.yaml, 4 designs): 4/4 `array_equal`. No upstream MPNN stage exists:
+  ProteinMPNN defaults are ours. The native path (`rfd4_native.py:427-450`) returns only a C-alpha trace and cannot feed MPNN.
+* **BoltzGen: not wired.** Its pipeline already runs SolubleMPNN inverse folding in-process on the engine's MPNN (`boltzgen/core.py:2971`, features by
+  `boltzgen/handoff.py`), and the design step's coordinates exist only in forked writer processes (`core.py:2494` `_subset_writer`, `core.py:2644`
+  `background_writers`, `core.py:2702` `write_on_batch_end`): a FoldJet stage would duplicate a step no later BoltzGen step reads and would touch the
+  frozen inference path. `--mpnn` prints this.
+* **Device-resident hand-off** (`resident=True`): `Structure.device_backbone` holds the rounded coordinates on the card (`fused.as_written_device`: float64
+  `torch.round`, half to even, equal to `as_written` byte for byte on 50 000 values + every half-way case of 3 decimals + signed zeros, CPU and CUDA),
+  `Structure.backbone` is `None`, `bucketed` pads on the card and `mpnn.batch._encode_group` stacks the card tensors; `structure.host_backbone` copies back
+  on demand (LigandMPNN's ligand-atom selection needs it). Output bytes identical in all runs. Gain, apnovo backbones, 8 sequences, medians of 5 warm
+  reps, `fused` (host coordinates) -> `card`: H100 ProteinMPNN 48: 0.648 -> 0.721 s, 768: 4.02 -> 4.07 s; LigandMPNN 48: 0.714 -> 0.726, 768: 4.145 -> 4.185;
+  A5000 ProteinMPNN 48: 0.509 -> 0.491, 768: 3.23 -> 2.84 (min 2.86 -> 2.80); LigandMPNN 48: 0.606 -> 0.604, 768: 3.304 -> 3.307; 5090 ProteinMPNN 48:
+  0.202 -> 0.199, 768: 1.273 -> 1.277; LigandMPNN 48: 0.242 -> 0.239, 768: 1.432 -> 1.444. I.e. no measurable gain outside noise (the A5000 ProteinMPNN
+  768 row is a noisy-median effect: min to min is 0.06 s): the upload is ~12 L floats per design. It is kept as an opt-in because it removes the host copy
+  where a generator's tensors never need the host.
+**Not done / to do.** (1) (done above for PXDesign and RFD4; BoltzGen refused) each needed a hook at the point where the program has
 the sampled coordinates (`structure_from_atom37` / `structure_from_backbone` take them as they are; the stage's push form needs one `offer` call);
 RFD4's own pipeline has no MPNN stage upstream, so for it `--mpnn` would be our addition. (2) The hand-off copies ~12 L floats to the host; keeping
 them on the card needs `Structure.backbone` to be a tensor through `bucketed` and the stacking in `mpnn.batch._encode_group` -- microseconds of
