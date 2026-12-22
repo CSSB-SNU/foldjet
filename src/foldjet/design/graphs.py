@@ -20,6 +20,7 @@ and parameter buffer, and a run that swaps parameter sets captures under the eng
 from __future__ import annotations
 
 import contextlib
+import os
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from contextlib import AbstractContextManager
 
-__all__ = ["capture_step"]
+__all__ = ["capture_step", "refresh_static", "static_mode"]
 
 
 def capture_step(
@@ -44,6 +45,8 @@ def capture_step(
     warm: Callable[[int], None] | None = None,
     around: AbstractContextManager[Any] | None = None,
     synchronize: bool = True,
+    static: str | None = "inputs",
+    model: str = "",
 ) -> tuple[torch.cuda.CUDAGraph, Any]:
     """Warm ``body`` up on a side stream, capture one call; return ``(graph, result)``.
 
@@ -60,25 +63,86 @@ def capture_step(
       (``mutable_weights``).
     * ``synchronize``: whole-device synchronize after the warm-ups (off for a caller
       that runs several captures in one go and keeps its own ordering).
+    * ``static``: the engine's capture scopes the warm-up and the capture run under, so a replay re-runs none of the
+      kernels that make a weight pack or a per-item table (token pack vectors, a pair's bias; PXDesign: 1.16-1.19x of the
+      replay). ``"inputs"`` (default): ``static_weights()`` + ``static_inputs()``: the weights AND the conditioning / pair
+      tensors the step reads keep their contents between replays; a caller that refills them in place for a new item calls
+      :func:`refresh_static` on the graph before the next replay. ``"weights"``: only the weights are fixed (a step
+      whose input buffers are reloaded between replays). ``None``: neither (a step whose weights change: training,
+      BindCraft's swapped parameter sets, and ``around`` = ``mutable_weights``, which the engine forbids with
+      ``static_weights``). ``model`` names the model for the env switches of :func:`static_mode`. A tensor made
+      inside the step is never served from an eager entry (the engine keys the entries on the storage of their input).
+      The handle the graph reads is kept on the graph (``graph.static_tables``).
     """
+    scope = _static_scope(static, model) if around is None else contextlib.nullcontext()
     side = stream if stream is not None else torch.cuda.Stream()
-    side.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(side):
-        if prepare is not None:
-            prepare()
-        for index in range(warmup):
-            if warm is not None:
-                warm(index)
-            else:
-                body()
-    torch.cuda.current_stream().wait_stream(side)
-    if synchronize:
-        torch.cuda.synchronize()
+    with scope as tables:
+        side.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(side):
+            if prepare is not None:
+                prepare()
+            for index in range(warmup):
+                if warm is not None:
+                    warm(index)
+                else:
+                    body()
+        torch.cuda.current_stream().wait_stream(side)
+        if synchronize:
+            torch.cuda.synchronize()
+        if reset is not None:
+            reset()
+        held = around or contextlib.nullcontext()
+        with held, capture_graph(pool=pool, stream=stream) as graph:
+            out = body()
     if reset is not None:
         reset()
-    held = around or contextlib.nullcontext()
-    with held, capture_graph(pool=pool, stream=stream) as graph:
-        out = body()
-    if reset is not None:
-        reset()
+    if tables is not None:
+        graph.static_tables = tables  # the graph reads what the handle holds: it lives as long as the graph
     return graph, out
+
+
+def static_mode(static: str | None, model: str = "") -> str | None:
+    """What a capture is declared static: ``"inputs"`` (weights and the conditioning / pair inputs), ``"weights"`` or ``None``.
+
+    ``FOLDJET_STATIC=0`` switches the scopes off for every model, ``FOLDJET_STATIC_<MODEL>=0`` for one (``=weights`` keeps only the weights static):
+    the A/B tools flip them."""
+    if static is None or os.environ.get("FOLDJET_STATIC", "1") == "0":
+        return None
+    value = os.environ.get(f"FOLDJET_STATIC_{model.upper()}", "") if model else ""
+    if value == "0":
+        return None
+    return "weights" if value == "weights" else static
+
+
+def _static_scope(static: str | None, model: str) -> AbstractContextManager[Any]:
+    mode = static_mode(static, model)
+    if mode is None:
+        return _Scope(None)
+    if mode == "weights":
+        from foldjet.modules.engine.capture import static_weights  # noqa: PLC0415
+
+        return _Scope(static_weights())
+    from foldjet.models.execution import _static_inputs  # noqa: PLC0415
+
+    return _static_inputs(True)
+
+
+class _Scope(contextlib.AbstractContextManager):
+    """A context manager (or none) that enters as ``None``."""
+
+    def __init__(self, inner: AbstractContextManager[Any] | None) -> None:
+        self.inner = inner
+
+    def __enter__(self) -> None:
+        if self.inner is not None:
+            self.inner.__enter__()
+
+    def __exit__(self, *exc: object) -> bool | None:
+        return None if self.inner is None else self.inner.__exit__(*exc)
+
+
+def refresh_static(graph: torch.cuda.CUDAGraph) -> int:
+    """After a graph's conditioning / pair inputs were refilled IN PLACE for a new item: re-make the hoisted tables made from them (the engine's
+    ``StaticTables.refresh``); the number refreshed (0 for a graph captured without the static scopes)."""
+    tables = getattr(graph, "static_tables", None)
+    return 0 if tables is None or not hasattr(tables, "refresh") else int(tables.refresh())

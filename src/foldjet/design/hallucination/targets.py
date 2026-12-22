@@ -1226,6 +1226,7 @@ class ValidationFold:
                 lambda: self._forward(buffer, alone=alone, recycles=recycles),
                 warmup=1,
                 around=around,
+                static=None,  # the binder buffer changes between replays
             )
         except Exception:  # noqa: BLE001 - any refusal leaves the eager fold in place
             self.captured[alone] = None

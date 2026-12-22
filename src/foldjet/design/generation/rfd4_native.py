@@ -23,7 +23,7 @@ from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 from safetensors.torch import load_file
 
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
-from foldjet.models.execution import capture_graph
+from foldjet.design.graphs import capture_step
 
 __all__ = ["NativeRFD4Backend"]
 
@@ -94,12 +94,12 @@ class _TrunkGraph:
         self.c_in = torch.zeros((1, bucket_len, cond_dim), device=device, dtype=torch.bfloat16)
         self.mask = torch.ones((1, bucket_len), device=device, dtype=torch.bool)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            # 2 warmups outside capture to populate engine weight caches & cuBLAS workspaces
-            for _ in range(2):
-                trunk(self.s_in, self.z_in, self.c_in, self.mask)
-            torch.cuda.synchronize()
-            with capture_graph(pool=pool) as self.graph:
-                self.s_out, self.z_out = trunk(self.s_in, self.z_in, self.c_in, self.mask)
+            # 2 warmups outside the capture populate the engine's weight caches and cuBLAS workspaces. The step's pair input is refilled at every
+            # replay, so no static scope (the engine's pair-keyed hoists would go stale); the trunk's kernels build no weight pack in a replay
+            # (replay profile: nothing flagged)
+            self.graph, (self.s_out, self.z_out) = capture_step(
+                lambda: trunk(self.s_in, self.z_in, self.c_in, self.mask), pool=pool, static=None, model="rfd4"
+            )
 
     def replay(
         self,
