@@ -108,7 +108,7 @@ def design() -> None:
 
     ``score``/``sample`` MODEL: sequence design on a fixed backbone (ProteinMPNN,
     LigandMPNN, esmif1).
-    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, apnovo, esm3).
+    ``generate`` MODEL: design by generation (pxdesign, boltzgen, rfd4, genie3, apnovo, esm3).
     ``hallucinate`` MODEL: design by gradient descent on a sequence (BindCraft,
     BoltzDesign1, ef2inv).
 
@@ -1136,6 +1136,11 @@ _MPNN_CONNECTED = ("apnovo",)
 #: generators run through the program driver whose sampled coordinates FoldJet holds
 #: (``GenerationSpec.handoff``).
 _HANDOFF_MODELS = ("pxdesign", "rfd4")
+#: native generators with no sequence stage to hand designs to, and why
+_NO_MPNN = {
+    "genie3": "Genie 3 designs are C-alpha traces; the sequence stage needs N, CA, C, O backbones "
+    "(upstream scores Genie designs with C-alpha-only ProteinMPNN, which FoldJet does not have)",
+}
 
 
 def _output_of(arguments: tuple[str, ...]) -> Path | None:
@@ -1196,7 +1201,7 @@ def _mpnn_stage(
             row = None
         if row is None or row.handoff is None:
             why = (
-                row.no_handoff if row is not None else ""
+                row.no_handoff if row is not None else _NO_MPNN.get(model, "")
             ) or f"{model} writes structure files that `foldjet design sample` reads"
             wired = f"{', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}"
             message = f"--mpnn is wired for {wired}; {why}"

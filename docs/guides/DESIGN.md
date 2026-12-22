@@ -1243,6 +1243,29 @@ Losses are the same with and without it; forward + backward of 8 elements took 1
 
 Not checked yet: more than one GPU, other cards, long runs, and the quality of a trained model.
 
+## Generate (Genie 3)
+
+```bash
+foldjet design generate genie3 --spec in.yaml --weights /path/to/genie3/v1 --out runs/g3 --num 16
+```
+
+Unconditional C-alpha backbones with Genie 3 (`v1`) or Genie 2 (`legacy`, picked from the checkpoint). `in.yaml` is `length: 50-100` (a range, or one number);
+`--weights` is a directory holding `step=N.ckpt` (the release's `pretrained/` layout) or the file. Written natively: no upstream package is imported.
+The release (Apache-2.0; weights `yeqinglin/genie3`, Apache-2.0) is yours to download; FoldJet prints the terms on every run and ships nothing.
+The checkpoint is read by a restricted unpickler (tensors only; the Lightning checkpoint also pickles a data module, which is never imported).
+
+The DDIM sampler is the release's (1000 cosine steps, 100 sampled, eta 1, direction scale 0.8 up to 300 residues, 0 above), one CUDA graph per step,
+designs of different lengths in one bucket (64) sharing a batch (masked). The structure net's IPA is the engine's fused H100 `InvariantPointAttention`
+(multimer variant, `scalar_bias=True`); the latent triangle multiplications and transitions are the engine's `TriangleMultiplicationAF2` / `TransitionAF2`
+(fp32 reference backend: the H100 kernels are bf16 only); the pair geometry is PyTorch.
+
+- Not wired: motif scaffolding and binder conditioning (the release's conditioning features); `--mpnn` (designs are C-alpha traces; upstream scores them with
+  C-alpha-only ProteinMPNN, which FoldJet does not have).
+- The release builds the pair-quaternion feature with `torch.linalg.eigh` of N^2 4x4 matrices, whose eigenvector sign is arbitrary (CPU and GPU agree on
+  about half of the pairs, and fp32 and fp64 runs of the release differ by ~1 A rms for that reason). `load_model(..., quaternion_sign="eigh")` (library only) reproduces the release
+  (not graph-capturable, ~10 % slower); the default `"canonical"` picks w >= 0 in closed form and gives the same quality statistics with a different sample per noise.
+
+
 ## Design binders (PXDesign)
 
 PXDesign ([bytedance/PXDesign](https://github.com/bytedance/PXDesign), Apache-2.0) designs a binder by diffusion alone: its

@@ -1,0 +1,140 @@
+# ruff: noqa: E501
+"""``foldjet design generate genie3``: the :class:`~foldjet.design.generation.native.DesignBackend` of Genie 3 (and Genie 2).
+
+``--spec`` is the flat spec the native path reads (``length: 50-100``; no target: an unconditional chain of Calpha tokens), ``--weights`` the
+release directory (``pretrained/v1`` holding ``config.yaml`` and ``checkpoints/step=N.ckpt``) or a ``.ckpt``; the designs are Calpha traces
+written as mmCIF by the shared writer. The spec's own keys: ``direction_scale`` (0.8 up to 300 residues, 0.0 above, as the release's README
+says), ``n_sample_step`` (default 100), ``eta``, ``noise_scale``, ``batch_size``.
+
+Designs are padded to the 64-token design bucket and masked, so one captured graph serves every length of a bucket, and a batch holds designs
+of different lengths (``pad_across_lengths``).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+import torch
+
+from foldjet.design import report, terms
+from foldjet.design.generation.native import DesignTask, GeneratedDesign
+from foldjet.design.generation.sampler_base import announce_backends, sample_streams
+from foldjet.design.genie3 import checkpoint
+from foldjet.design.genie3.model import Genie3Config, Genie3Denoiser, build_static
+from foldjet.design.genie3.sampler import DDIMConfig, Run
+
+if TYPE_CHECKING:
+    from foldjet.design.genie3.model import Static
+
+__all__ = ["NativeGenie3Backend", "load_model"]
+
+#: The README's ``direction_scale``: chains up to this many residues take 0.8, longer ones 0.0.
+SHORT_CHAIN = 300
+
+
+def load_model(weights: Path, device: torch.device, *, precision: str = "fp32", quaternion_sign: str = "canonical", reference: bool = False) -> tuple[Genie3Denoiser, list[str]]:
+    """The release's weights in a :class:`Genie3Denoiser` (v1 or legacy, by the checkpoint's parameter names), and the tensors it has no place for."""
+    ckpt, _ = checkpoint.find_checkpoint(weights)
+    state = checkpoint.read_state_dict(ckpt)
+    cfg = Genie3Config.named(checkpoint.variant_of(state))
+    with torch.device("meta"):
+        model = Genie3Denoiser(cfg, device, precision, quaternion_sign, reference=reference)
+    model = model.to_empty(device=device)  # every parameter is overwritten by load_release: no random draw
+    unused = model.load_release(state)
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model.eval(), unused
+
+
+class NativeGenie3Backend:
+    """Genie 3 / Genie 2 unconditional backbone generation."""
+
+    name = "genie3"
+    #: designs of different lengths in one bucket share a batch (the padding is masked in every operation)
+    pad_across_lengths = True
+    #: designs a batch holds unless the spec says ``batch_size``
+    batch_size = 16
+
+    def __init__(self) -> None:
+        self.model: Genie3Denoiser | None = None
+        self._runs: dict[tuple[int, int, DDIMConfig], Run] = {}
+
+    def load(self, weights: Path, device: torch.device) -> None:
+        terms.require("genie3", accepted=False, weights=weights, once=True)
+        self.device = device
+        self.model, unused = load_model(Path(weights), device)
+        assert self.model is not None
+        cfg = self.model.cfg
+        if unused:
+            report.say("genie3", f"{len(unused)} checkpoint tensors are not used by the unconditional sampler (e.g. {unused[:2]})")
+        announce_backends(
+            "genie3",
+            self.model.engine.backends(),
+            detail=f"{cfg.variant}: engine IPA fused kernels (fp32) + AF2 triangle / transition reference + PyTorch geometry" if self.model.engine.h100 else f"{cfg.variant}: engine reference ops",
+        )
+
+    def target_length(self, task: DesignTask) -> int:  # noqa: ARG002
+        return 0
+
+    @staticmethod
+    def _direction_scale(task: DesignTask, length: int) -> float:
+        return float(task.extra.get("direction_scale", 0.8 if length <= SHORT_CHAIN else 0.0))
+
+    def _config(self, task: DesignTask) -> DDIMConfig:
+        extra = task.extra
+        return DDIMConfig(
+            n_sample_step=task.num_steps,
+            noise_scale=float(extra.get("noise_scale", 1.0)),
+            eta=float(extra.get("eta", 1.0)),
+        )
+
+    def sample_batch(
+        self,
+        task: DesignTask,
+        *,
+        design_indices: list[int],
+        binder_len: int,
+        bucket_len: int,
+        device: torch.device,
+        binder_lens: list[int] | None = None,
+    ) -> list[GeneratedDesign]:
+        assert self.model is not None
+        lengths = list(binder_lens) if binder_lens else [binder_len] * len(design_indices)
+        if min(lengths) < 4:
+            msg = f"genie3 needs chains of at least 4 residues (got {min(lengths)})"
+            raise ValueError(msg)
+        b, n = len(lengths), bucket_len
+        cfg = self._config(task)
+        scales = [self._direction_scale(task, length) for length in lengths]
+        static = build_static(self.model, lengths, n, device)
+        key = (b, n, cfg)
+        run = self._runs.get(key)
+        if run is None:
+            run = self._runs[key] = Run(self.model, static, cfg, graph=device.type == "cuda")
+        else:
+            run.load(static)
+        run.set_direction_scale(scales)
+        steps = cfg.steps
+        draws = torch.zeros(steps + 1, b, n, 3, device=device)
+        for row, (gen, length) in enumerate(zip(sample_streams(task.seed, design_indices, device, "genie3"), lengths, strict=True)):
+            draws[:, row, :length] = torch.randn(steps + 1, length, 3, generator=gen, device=device)
+        x = run.sample(draws[0], draws[1:]).cpu().numpy()
+        return [
+            GeneratedDesign(
+                design_id=f"{task.name}_{index}",
+                coords_ca=np.ascontiguousarray(x[row, :length], dtype=np.float32),
+                chain_ids=["A"] * length,
+                residue_indices=np.arange(1, length + 1, dtype=np.int32),
+            )
+            for row, (index, length) in enumerate(zip(design_indices, lengths, strict=True))
+        ]
+
+    def sample_one(self, task: DesignTask, *, design_idx: int, binder_len: int, bucket_len: int, device: torch.device) -> GeneratedDesign:
+        return self.sample_batch(task, design_indices=[design_idx], binder_len=binder_len, bucket_len=bucket_len, device=device)[0]
+
+
+def static_of(model: Genie3Denoiser, lengths: list[int], n: int, device: torch.device) -> Static:
+    """The features of an unconditional batch (a test's / a comparison's entry point)."""
+    return build_static(model, lengths, n, device)
