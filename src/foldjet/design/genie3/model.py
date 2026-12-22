@@ -325,7 +325,9 @@ class LatentBlock(nn.Module):
             p, cast = stream_add(p, update)
             update = self.pair_transition(cast, False)
             p, _ = stream_add(p, update, pair_mask > 0, False)
-            return s, p * pair_mask[..., None]
+            # no ``* pair_mask``: a position of a padded token is read only through attention weights that are exactly 0 there (the -1e5 mask) and
+            # the next block's own masked operations, so the valid positions do not depend on it
+            return (s, p * pair_mask[..., None]) if self.engine.reference_glue else (s, p)
         p = p + pair_op(self.tri_out, p, mask, 0.0, False)
         p = p + pair_op(self.tri_in, p, mask, 0.0, False)
         p = p + pair_op(self.pair_transition, p, False) * pair_mask[..., None]
@@ -373,6 +375,7 @@ class _Engine:
             raise ValueError(msg)
         self.pair_backend = "cuda" if h100 and precision == "bf16" else "pytorch"
         self.pair_bf16 = precision == "bf16"
+        self.reference_glue = False  # True: the block ends with ``* pair_mask`` and the latent pair is handed over as a slice (the A/B reference of the lean glue)
         self.fused_stream = True  # False: the update, the add and the cast as separate torch ops (the A/B reference of the fused stream)
         from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
 
@@ -550,6 +553,8 @@ class Genie3Denoiser(nn.Module):
         if cfg.n_global:
             stop = cfg.n_global + mask.shape[1]
             s, z = s[:, cfg.n_global : stop], z[:, cfg.n_global : stop, cfg.n_global : stop]
+            if not self.engine.reference_glue:
+                z = z.contiguous()  # once: each of the 8 structure layers would copy the slice
         else:
             s = s0
         r, t = rots, trans

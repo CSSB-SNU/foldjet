@@ -23,10 +23,10 @@ g = torch.Generator(device=dev).manual_seed(0)
 draws = torch.randn(cfg.steps + 1, B, N, 3, device=dev, generator=g)
 draws[:, :, L:] = 0
 
-models = {m: load_model(W, dev, precision=m.rstrip("u"))[0] for m in modes}
-for m in modes:
-    if m.endswith("u"):
-        models[m].engine.fused_stream = False
+models = {m: load_model(W, dev, precision=m[:4])[0] for m in modes}
+for m in modes:  # suffix u: unfused stream; g: reference glue (mask multiply, sliced latent pair)
+    models[m].engine.fused_stream = "u" not in m[4:]
+    models[m].engine.reference_glue = "g" in m[4:]
 runs = {m: Run(models[m], build_static(models[m], [L] * B, N, dev), cfg, graph=True) for m in modes}
 for r in runs.values():
     r.set_direction_scale([0.8] * B)
