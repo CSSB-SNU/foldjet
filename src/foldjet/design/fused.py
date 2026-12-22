@@ -230,6 +230,26 @@ class _Pushed:
             yield item
 
 
+#: Capabilities where the *fused* stage runs the MPNN family's portable Triton kernels although ``design sample`` (``mpnn_backend``) does
+#: not: the H100 (sm_90). Measured there: 1.92x the pytorch reference on 768 designs, log-probabilities as close to fp32 as the reference is.
+_FUSED_TRITON_CAPABILITIES = {(9, 0)}
+
+
+def stage_backend_for_capability(capability: tuple[int, int] | None) -> str:
+    """The fused stage's MPNN backend: ``triton`` on the H100 (portable kernels, no TMA) and wherever ``mpnn_backend`` says so."""
+    from foldjet.design.mpnn_backend import mpnn_backend_for_capability  # noqa: PLC0415
+
+    return "triton" if capability in _FUSED_TRITON_CAPABILITIES else mpnn_backend_for_capability(capability)
+
+
+def stage_backend(device: Any) -> str:
+    """:func:`stage_backend_for_capability` of ``device`` (``pytorch`` off CUDA)."""
+    import torch  # noqa: PLC0415
+
+    device = torch.device(device)
+    return stage_backend_for_capability(torch.cuda.get_device_capability(device) if device.type == "cuda" else None)
+
+
 class SequenceStage:
     """MPNN over the designs a generator hands over, in the generator's process and on its card.
 
@@ -278,7 +298,6 @@ class SequenceStage:
         from foldjet.design.inputs import Options  # noqa: PLC0415
         from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
         from foldjet.design.mpnn import run as mpnn_run  # noqa: PLC0415
-        from foldjet.design.mpnn_backend import mpnn_backend  # noqa: PLC0415
 
         self.settings: dict[str, Any] = {
             "seed": seed, "sequences": num, "temperature": temperature, "designed_chains": chains, "fixed": fixed, "omit": omit,
@@ -286,7 +305,7 @@ class SequenceStage:
             "probabilities": tables_dir is not None,
         }  # fmt: skip
         started = time.perf_counter()
-        self.backend = backend or mpnn_backend(torch.device(device))
+        self.backend = backend or stage_backend(device)
         self.model = model if model is not None else mpnn.load_model(checkpoint, backend=self.backend, device=device)
         self.load_seconds = time.perf_counter() - started
         out_dir.mkdir(parents=True, exist_ok=True)

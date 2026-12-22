@@ -900,9 +900,10 @@ class _ScoreStep:
         with torch.cuda.stream(side):
             _score_forward(model, self.inputs, orders, cuda=True)  # compiles / tunes
         torch.cuda.current_stream().wait_stream(side)
+        from foldjet.design.mpnn.generate import uncached_autocast  # noqa: PLC0415
         from foldjet.models.execution import capture_graph  # noqa: PLC0415
 
-        with capture_graph() as self.graph:
+        with uncached_autocast(), capture_graph() as self.graph:
             self.outputs = _score_forward(model, self.inputs, orders, cuda=True)
 
     def run(self, fields: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

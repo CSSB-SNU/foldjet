@@ -315,3 +315,15 @@ def test_mpnn_options_are_checked_before_anything_runs():
     result = runner.invoke(cli.design, ["generate", "pxdesign", "--mpnn", "--mpnn-checkpoint", __file__])
     assert result.exit_code == 2
     assert "--mpnn is wired for apnovo" in result.output
+
+
+@pytest.mark.parametrize(
+    ("capability", "want"),
+    [((9, 0), "triton"), ((8, 6), "triton"), ((12, 0), "triton"), ((8, 0), "pytorch"), ((10, 0), "pytorch"), (None, "pytorch")],
+)
+def test_the_fused_stage_runs_triton_on_the_h100_and_design_sample_does_not(capability, want):
+    from foldjet.design.mpnn_backend import mpnn_backend_for_capability
+
+    assert fused.stage_backend_for_capability(capability) == want
+    assert mpnn_backend_for_capability((9, 0)) == "pytorch"  # the file route's policy is untouched
+    assert fused.stage_backend("cpu") == "pytorch"

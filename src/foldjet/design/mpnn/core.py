@@ -135,6 +135,7 @@ class _Orders:
         self.graph = None
 
     def _capture(self, tokens: torch.Tensor, order: torch.Tensor) -> None:
+        from foldjet.design.mpnn.generate import uncached_autocast  # noqa: PLC0415
         from foldjet.models.execution import capture_graph  # noqa: PLC0415
 
         self.order = order[0:1].clone()
@@ -149,7 +150,7 @@ class _Orders:
         torch.cuda.current_stream().wait_stream(stream)
         torch.cuda.synchronize()
         self.total = torch.zeros_like(warm)
-        with capture_graph() as graph:
+        with uncached_autocast(), capture_graph() as graph:
             self.total.add_(
                 log_probabilities(
                     self.model, self.encoded, self.tokens, self.order, self.patch
