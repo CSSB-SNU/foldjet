@@ -5,8 +5,8 @@ Run inside ONE sbatch H100 job (see docs/guides/DESIGN-KITS.md); stdlib only, st
     python boltzgen.py --modes off,exact,fast --arms kit,foldjet --n 8 --reps 2 --tag smoke
 
 Same-input rule: spec = the kit's ``pdl1_ref.yaml`` (PD-L1 IgV, binder 60..80), ``--num_designs N --diffusion_batch_size B --budget N``
-(B = N, at least 2: the kit's exact/fast need >= 2), the five GPU steps ``design inverse_folding folding design_folding analysis``
-(``filtering`` is CPU only and not part of either arm), ``--config analysis esmfold2_metrics=false`` (no ESMFold2 weights), seed S on
+(B = N, at least 2: the kit's exact/fast need >= 2), the four GPU steps ``design inverse_folding folding design_folding``
+(``analysis`` and ``filtering`` are CPU steps and not part of either arm; the pinned 0.3.2 has no ``esmfold2_metrics`` option), seed S on
 both arms, the kit's private weights cache read by both arms. Kit arm = ``run.sh design --mode M`` (pinned cu130 stack under the
 cu130 forward-compat container); FoldJet arm = ``fj_generate.py boltzgen`` = ``foldjet design generate boltzgen`` in upstream's own env.
 """
@@ -31,13 +31,13 @@ CU130 = HOME / "foldforge-scratch/anthropic-kits/cu130run.sh"
 FJ_BASE = HOME / "foldjet/.pixi/envs/default"
 UP_ENV = HOME / "boltzgen-env"
 UPSTREAM = HOME / "boltzgen-upstream/upstream"
-STEPS = "design inverse_folding folding design_folding analysis".split()
+STEPS = "design inverse_folding folding design_folding".split()
 
 
 def upstream_options(n: int, batch: int) -> list[str]:
     return [
         "--num_designs", str(n), "--diffusion_batch_size", str(batch), "--budget", str(n),
-        "--steps", *STEPS, "--config", "analysis", "esmfold2_metrics=false",
+        "--steps", *STEPS,
     ]  # fmt: skip
 
 
@@ -70,7 +70,7 @@ def main() -> None:
     work = Path(a.work) / f"boltzgen_{a.tag}"
     work.mkdir(parents=True, exist_ok=True)
     logs = Path(a.work) / f"boltzgen_{a.tag}_logs"
-    inp = f"pdl1_ref.yaml binder 60..80, N={a.n}, B={a.n}, steps=5 (no filtering), seed={a.seed}"
+    inp = f"pdl1_ref.yaml binder 60..80, N={a.n}, B={a.n}, steps=4 GPU steps (no analysis, no filtering), seed={a.seed}"
     note = "SMOKE" if a.tag == "smoke" else a.tag
     walls: dict[str, list[float]] = {}
     for arm in a.arms.split(","):
@@ -80,10 +80,10 @@ def main() -> None:
                 shutil.rmtree(out, ignore_errors=True)
                 log = logs / f"{arm}_{mode}_r{rep}.log"
                 if arm == "kit":
-                    # run.sh's own --config / --mode come before the first `--`; upstream's `--config analysis ...` goes after it
+                    # run.sh's own --config / --mode come before the spec
                     opts = upstream_options(a.n, a.n)
                     argv = ["bash", "run.sh", "design", "--config", "h100", "--mode", mode, str(SPEC), "--output", str(out),
-                            "--seed", str(a.seed), *opts[:-3], "--", *opts[-3:]]  # fmt: skip
+                            "--seed", str(a.seed), *opts]  # fmt: skip
                     run = C.run_kit_command(argv, cwd=UPM, env=kit_env(), wrapper=[str(CU130)], log=log)
                     backend = run.grep("[boltzgen-opt] ACTIVE") or run.grep("[boltzgen-opt] NOT ACTIVE") or run.grep("[boltzgen-opt]")
                     envs = "kit boltzgen 0.3.2, pinned cu130 stack (torch 2.13.0+cu130, cuEq 0.11.1) under cu130 forward-compat container, driver 575"
@@ -91,7 +91,7 @@ def main() -> None:
                     argv = ["python", "-u", str(Path(__file__).resolve().parent / "fj_generate.py"), "boltzgen", str(a.seed),
                             "--no-deterministic", "--", "run", str(SPEC), "--output", str(out), "--cache", str(W / "weights"),
                             "--devices", "1", *upstream_options(a.n, a.n)]  # fmt: skip
-                    run = C.run_foldjet_command(argv, cwd=UPSTREAM, env=fj_env(a.fjsrc, a.engsrc), log=log)
+                    run = C.run_foldjet_command(argv, cwd=W / "tmp", env=fj_env(a.fjsrc, a.engsrc), log=log)
                     backend = run.grep("backends:") or run.grep("engine:")
                     envs = "FoldJet design branch + engine, upstream boltzgen env (~/boltzgen-env), H100"
                 n = C.count_files(str(out), "intermediate_designs/*.cif") or C.count_files(str(out), "intermediate_designs/*.npz")
