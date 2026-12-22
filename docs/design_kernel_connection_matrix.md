@@ -212,3 +212,45 @@ kernel first (a row no backend serves is RED), and the connection cells are in f
   host plumbing in `_run_forward`/`backward` and new prebuild loaders, with every existing `.cu` left
   untouched (prebuild keys). It was not written in this round: each debug cycle of a new sm90a kernel costs
   one H100 queue wait (2-3 h this day).
+
+#### Round 4: ESM-C real weights vs random-masked-LM, four targets x 8 designs (seed 0, binder 60, 150 steps)
+
+mean ± sd over 8 designs (`~/r4ef2/score.py`; `FOLDJET_OFF=esmcshare` and N(0, 0.02) LM matrices for the random arm).
+The fifth target (5o45 A) was measured earlier (real 3.22 / ppl 8.5 / binder PAE 9.8 vs random 4.30 / 22.3 / 15.6).
+
+| target | arm | loss | ESM-C ppl | binder PAE | interface PAE | TM-adj PAE global | TM-adj PAE interface |
+|---|---|---|---|---|---|---|---|
+| 1BP3 A | real | 3.57±0.43 | 10.1±4.7 | 7.5±2.5 | 16.7±4.4 | 0.37±0.08 | 0.23±0.06 |
+| 1BP3 A | random | 3.23±0.30 | 15.2±2.0 | 9.5±3.3 | 16.5±3.9 | 0.30±0.12 | 0.17±0.09 |
+| 3SGB E | real | 3.07±0.27 | 10.2±5.0 | 10.6±1.9 | 13.5±3.1 | 0.26±0.06 | 0.14±0.04 |
+| 3SGB E | random | 2.94±0.25 | 16.1±2.7 | 8.7±2.4 | 12.3±3.4 | 0.30±0.09 | 0.17±0.07 |
+| 3N0P A | real | 3.10±0.24 | 7.8±2.3 | 7.0±2.9 | 11.7±1.7 | 0.39±0.11 | 0.25±0.10 |
+| 3N0P A | random | 3.08±0.29 | 16.6±1.0 | 7.2±2.2 | 12.7±5.0 | 0.37±0.08 | 0.22±0.06 |
+| 1YQV Y | real | 2.96±0.28 | 7.4±1.8 | 9.3±2.7 | 15.9±3.8 | 0.40±0.10 | 0.26±0.08 |
+| 1YQV Y | random | 3.09±0.17 | 14.4±2.1 | 11.6±1.0 | 20.4±1.0 | 0.31±0.05 | 0.19±0.04 |
+
+The ESM-C pseudo-perplexity drops 1.5-2.1x on every target (the term works as designed); the structure metrics improve
+on 1YQV and 5o45, are flat on 3N0P and 1BP3 interface, and are worse on 3SGB: the benefit is target dependent, not universal.
+
+#### Low-complexity sequences (report only, no default changed)
+
+Composition of the same designs (fractions are of 60 residues; run = longest single-residue run; minH = lowest 15-residue
+window Shannon entropy in bits; uniq = distinct amino acids):
+
+| target | arm | A+N+L+G | longest run | min window H | distinct aa |
+|---|---|---|---|---|---|
+| 1BP3 A | real / random | 0.64±0.19 / 0.41±0.05 | 4.6 / 2.5 | 1.69 / 2.44 | 11.4 / 14.8 |
+| 3SGB E | real / random | 0.71±0.13 / 0.38±0.05 | 5.4 / 2.6 | 1.65 / 2.36 | 11.6 / 15.3 |
+| 3N0P A | real / random | 0.77±0.06 / 0.38±0.06 | 5.3 / 2.8 | 1.45 / 2.41 | 9.3 / 15.8 |
+| 1YQV Y | real / random | 0.75±0.07 / 0.44±0.07 | 6.5 / 3.3 | 1.36 / 2.35 | 9.9 / 14.1 |
+
+The real masked LM makes the designs low-complexity on all four targets (A/N/L/G 64-77 % vs 38-44 %, repeats such as
+`AALAALAALAAL`), as in 5o45. The weight is the only knob in the loss: the upstream cookbook (`binder_design.py`) uses
+PLM weight 0.15 (0.05 for antibodies), no entropy/complexity/composition term, cysteine avoided by logit init -1e6
+and zeroed gradients, selection by ipTM and a pI > 6 filter for minibinders. The bioRxiv appendix (2026.06.03.729735)
+lists four losses (binder-internal and binder-target contact entropy, radius penalty, ESM-C pseudo-perplexity) and
+no repeat or composition term. Not verified: whether upstream produces the same repeats, because the upstream
+ESMFold2-Experimental-Fast weights are not available here and the docs state there is no like-for-like baseline.
+No standard fix was found for this pipeline. Options that exist elsewhere and are NOT applied: a lower PLM weight
+(0.05 is upstream's own value for antibodies), an `omit_AAs`-style bias against A/N/L/G (ColabDesign/BindCraft
+mechanism for cysteine), a windowed-entropy penalty. These are untested here.
