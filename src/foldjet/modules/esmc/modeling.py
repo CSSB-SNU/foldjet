@@ -513,8 +513,11 @@ def _swiglu_hidden_dim(expansion_ratio: float, d_model: int) -> int:
 
 
 def swiglu_halves(x: torch.Tensor) -> torch.Tensor:
-    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves. (The engine's one-launch ``design_glue.swiglu`` is not connected: against these torch ops in the ef2inv step it measured 0.994x, CUDA-graph
-    step, alternating in one process, 7 reps.)"""
+    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves.
+
+    The engine's one-launch ``design_glue.swiglu`` is not connected: against these torch ops it measured 0.994x on the ef2inv step
+    (CUDA-graph step, alternating in one process, 7 reps).
+    """
     x1, x2 = x.chunk(2, dim=-1)
     return F.silu(x1) * x2
 
