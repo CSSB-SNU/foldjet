@@ -36,10 +36,11 @@ runs it without the rest of the CLI.
 from __future__ import annotations
 
 import copy
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import rich_click as click
+
+from foldjet.design import options, registry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -47,11 +48,7 @@ if TYPE_CHECKING:
 __all__ = ["ALIASES", "CAPABILITIES", "design_v2", "main"]
 
 #: capability -> models. The first entry of each is the default of the old command.
-CAPABILITIES: dict[str, tuple[str, ...]] = {
-    "generate": ("pxdesign", "boltzgen", "rfd4", "apnovo", "esm3", "genie3"),
-    "hallucinate": ("bindcraft", "bindcraft2", "boltzdesign1", "ef2inv", "mosaic", "colabdesign"),
-    "sequence": ("proteinmpnn", "ligandmpnn", "esmif1"),
-}
+CAPABILITIES: dict[str, tuple[str, ...]] = registry.capabilities()
 
 #: every name ``foldjet design`` answers to today -> its place in the target shape.
 ALIASES: dict[str, str] = {
@@ -76,13 +73,6 @@ _SEED_HELP = (
     "Run seed: the same seed and settings give the same designs "
     "(docs/guides/DESIGN_SEED.md)."
 )
-
-
-def seed_option(function: Callable[..., Any]) -> Callable[..., Any]:
-    """The one ``--seed`` of the contract."""
-    return click.option(
-        "--seed", default=0, show_default=True, type=int, help=_SEED_HELP
-    )(function)
 
 
 def _params(command: click.Command) -> list[click.Parameter]:
@@ -125,15 +115,7 @@ def _wrapped(
 
     params = _params(command)
     if not has_seed:
-        params.append(
-            click.Option(
-                ["--seed"],
-                default=0,
-                show_default=True,
-                type=int,
-                help=_SEED_HELP,
-            )
-        )
+        params.append(options.seed_parameter(_SEED_HELP))
     result = cls(
         name,
         params=params,
@@ -217,11 +199,7 @@ def build() -> click.Group:
         sequence.add_command(wrapped)
     group.add_command(sequence)
 
-    # the owner's own command if cli.py has one; the skeleton below until then
-    if "hallucinate" in commands:
-        group.add_command(_wrapped(commands["hallucinate"], name="hallucinate"))
-    else:
-        group.add_command(hallucinate)
+    group.add_command(_wrapped(commands["hallucinate"], name="hallucinate"))
     group.add_command(_wrapped(commands["train"], name="train"))
 
     # the old names, hidden, behaving as they do today (plus the contract's --seed)
@@ -252,80 +230,6 @@ def build() -> click.Group:
         if builder in commands:
             group.add_command(commands[builder])  # builds files from CIFs: no --seed
     return group
-
-
-@click.command("hallucinate")
-@click.argument("model", type=click.Choice(CAPABILITIES["hallucinate"]))
-@click.option(
-    "--target",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="The target structure (PDB or mmCIF; a Boltz yaml for boltzdesign1; either for mosaic).",
-)
-@click.option("--chain", default="A", show_default=True, help="Target chain.")
-@click.option("--binder-length", required=True, type=click.IntRange(min=1))
-@click.option("--hotspot", help="Target residues the binder should contact: A56,A58.")
-@click.option(
-    "--settings",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="The release's own settings file (BindCraft's JSON).",
-)
-@click.option(
-    "--weights",
-    multiple=True,
-    type=click.Path(exists=True, path_type=Path),
-    help="The model's weights (repeat for more parameter sets).",
-)
-@click.option(
-    "--esmc",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="ef2inv: the ESM-C directory.",
-)
-@click.option(
-    "--ccd",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="boltzdesign1, ef2inv: ccd.pkl.",
-)
-@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1))
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
-@seed_option
-def hallucinate(
-    *,
-    model: str,
-    target: Path,
-    chain: str,
-    binder_length: int,
-    hotspot: str | None,
-    settings: Path | None,
-    weights: tuple[Path, ...],
-    esmc: Path | None,
-    ccd: Path | None,
-    num: int,
-    out: Path,
-    seed: int,
-) -> int:
-    """Design a binder by gradient descent through MODEL's predictor.
-
-    The same runner as ``foldjet design hallucinate`` (``hallucination/runner.py``).
-    Trajectory ``i`` of a run is seeded from ``derive(seed, "trajectory", i)``, so a
-    run of ``--num 1`` and one of ``--num 8`` start from the same first trajectory.
-    """
-    import re
-
-    from foldjet.design.hallucination import runner
-
-    hotspots = (
-        ",".join(re.sub(r"^[A-Za-z]+", "", part) for part in hotspot.split(","))
-        if hotspot
-        else None
-    )
-    return runner.run(
-        runner.Options(
-            model=model, binder_length=binder_length, seed=seed, target=target,
-            chain=chain, weights=weights, esmc=esmc, ccd=ccd, out=out,
-            settings=settings, hotspots=hotspots, num_designs=num,
-        )
-    )
 
 
 design_v2 = build()

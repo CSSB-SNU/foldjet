@@ -85,3 +85,55 @@ def warm_the_card(
     thread = threading.Thread(target=work, name="foldjet-warm-card", daemon=True)
     thread.start()
     return thread
+
+
+def warm_first_step(device: str | torch.device) -> threading.Thread | None:
+    """Start the first decoding step's one-off work behind the host's, or None for a CPU run.
+
+    A captured decoding step pays about 0.26 s the first time in a process, and almost none of it is the sampler:
+    modules Triton and torch import on demand inside the capture (0.094 s), cuBLAS choosing an algorithm for each of the
+    step's GEMM shapes (0.048 s), and the process's first ``embedding`` (0.027 s), ``multinomial`` (0.024 s) and
+    ``softmax``. The host meanwhile has to load the checkpoint and read the structure whatever happens, so the two are
+    run together: measured 0.712 -> 0.615 s from the first call to the end of a 32-sequence ``generate`` at 68
+    residues, and 3.556 -> 3.454 s at 3576 (RTX 5090), about 0.1 s either way.
+
+    What does NOT transfer is said rather than hidden: a cuBLAS handle is per thread in torch, so the ``linear`` here
+    warms this thread's and not the caller's; it is kept because the module load and the algorithm cache behind it are
+    per context. Python imports hold the GIL, so the overlap is only as good as the host work's own GIL-releasing
+    (``read_structure`` is numpy, ``torch.load`` is I/O).
+
+    Nothing here draws from the default CUDA generator -- ``multinomial`` is given its own -- so no sampling stream
+    moves, and a failure is swallowed: a warm-up must never be the reason a command fails.
+
+    What is deliberately NOT warmed here is the engine's launch tables. The first launch of each kernel family
+    JSON-decodes one file: 2 ms on a local disk, but **139 ms** on the A5000 box, whose home is NFS. Reading them from
+    this thread moved the median 68-residue command by 22 ms there and by nothing on the 5090, because a JSON decode is
+    Python holding the GIL and the host work it would hide behind needs the same GIL. Measured and dropped, rather than
+    carried.
+    """
+    from foldjet.utils import seed as seeding  # noqa: PLC0415
+
+    if torch.device(device).type != "cuda" or not torch.cuda.is_available():
+        return None
+
+    def warm() -> None:
+        try:
+            with torch.no_grad():
+                torch.zeros(1, device=device)
+                width, rows, vocabulary = 128, 8, 21
+                nodes = torch.zeros((rows, width), device=device)
+                torch.nn.functional.linear(nodes, torch.zeros((width, width), device=device))
+                torch.embedding(
+                    torch.zeros((vocabulary, width), device=device),
+                    torch.zeros(rows, dtype=torch.long, device=device),
+                )
+                drawn = torch.full((rows, vocabulary), 1.0 / vocabulary, device=device)
+                torch.softmax(drawn, dim=-1)
+                torch.multinomial(drawn, 1, generator=seeding.sample_generator(0, 0, device))
+            torch.cuda.synchronize()
+        except RuntimeError:  # pragma: no cover - a warm-up never fails a command
+            return
+
+    thread = threading.Thread(target=warm, name="foldjet-warm", daemon=True)
+    thread.start()
+    return thread
