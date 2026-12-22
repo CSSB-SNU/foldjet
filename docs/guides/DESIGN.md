@@ -1374,6 +1374,15 @@ sampler hands in the same four objects -- identity, with the tensors held and th
 in-place write or a new call rebuilds it. `use_conditioning=False` is left to upstream, which zeroes the trunk there and
 may do it in place. The outputs are bit-equal to upstream's at every noise level (`tests/design/test_pxdesign.py`).
 
+What the noise level does reach is the same for every sample of a step: the sampler builds `t_hat` as one scalar expanded
+over the sample axis, so the noise embedding, the two single transitions and the token embedding `linear_no_bias_s(layernorm_s(.))`
+(seven exact-fp32 `aten::mm`, 4.7 % of the step at 10 rows, upstream's torch under `highest`) were the same 10 rows (5 samples
+plus the `PAD_WIDTH` stand-ins). Inside the sampler's denoiser call (`_same_noise_level()`) the part now runs them on one
+sample row and the consumers broadcast it: same precision, same ops, 1.14 / 1.16 / 1.17x of the CUDA-graph step at L 192 / 320 /
+448 (alternating A/B, `tools/design_measure/px_cond_ab.py`), accuracy vs fp64 as before (1.7-1.9e-7 relative), the step output at the
+noise floor of a 1-ulp input change. `FOLDJET_PX_ONE_NOISE=0` turns it off. TF32 for those GEMMs was measured and not applied
+(1.011-1.014x on top, 2.4e-4 error); numbers in the engine's `docs/h100/token_dit_len64_followups.md` section 9.
+
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
 
