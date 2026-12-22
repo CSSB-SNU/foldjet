@@ -106,7 +106,7 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
             "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0", "n": n,
             "wall_s": round(res.wall_s, 1), "per_design_s": round(res.wall_s / n, 3), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
             "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode},
-            "notes": json.dumps({"SMOKE": True, "rep": rep, "rc": res.rc, "per_design_s_basis": "command wall / n (start-up included, same basis as the FoldJet arm)", "kit_internal_s_per_design": secs, "kit_internal_basis": basis, "pdbs": pdbs, "cold": rep == 0}), "rep": rep,
+            "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rep": rep, "rc": res.rc, "per_design_s_basis": "command wall / n (start-up included, same basis as the FoldJet arm)", "kit_internal_s_per_design": secs, "kit_internal_basis": basis, "pdbs": pdbs, "cold": rep == 0}), "rep": rep,
         })  # fmt: skip
     last = rows[-1]
     emit({  # summary row; the per-rep rows below were written as they finished
@@ -115,7 +115,7 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
         "n": n, "wall_s": round(sum(r["res"].wall_s for r in rows), 1), "per_design_s": median_warm([r["res"].wall_s / n for r in rows]),
         "steady": last["res"].stats["steady"], "whole": last["res"].stats["whole"], "backend_line": last["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_pass": True},
-        "notes": json.dumps({"SMOKE": True, "rcs": [r["res"].rc for r in rows], "per_rep_s": [r["secs"] for r in rows], "basis": last["basis"], "pdbs": [r["pdbs"] for r in rows],
+        "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rcs": [r["res"].rc for r in rows], "per_rep_s": [r["secs"] for r in rows], "basis": last["basis"], "pdbs": [r["pdbs"] for r in rows],
                              "wall_per_rep_s": [round(r["res"].wall_s, 1) for r in rows], "licence": LICENCE}),
     })  # fmt: skip
 
@@ -149,10 +149,10 @@ def run_foldjet(n: int, length: int, reps: int, work: Path) -> None:
         rows.append(res)
         emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": round(res.wall_s / n, 3), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
               "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-              "notes": json.dumps({"SMOKE": True, "rep": rep, "rc": res.rc, "per_design_s_basis": "command wall / n (start-up included; `design generate` prints no per-design timing)", "cold": rep == 0}), "rep": rep})  # fmt: skip
+              "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rep": rep, "rc": res.rc, "per_design_s_basis": "command wall / n (start-up included; `design generate` prints no per-design timing)", "cold": rep == 0}), "rep": rep})  # fmt: skip
     emit({**base, "wall_s": round(sum(r.wall_s for r in rows), 1), "per_design_s": median_warm([r.wall_s / n for r in rows]), "steady": rows[-1].stats["steady"], "whole": rows[-1].stats["whole"],
           "backend_line": backend.strip(), "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-          "notes": json.dumps({"SMOKE": True, "rcs": [r.rc for r in rows], "wall_per_rep_s": [round(r.wall_s, 1) for r in rows]}), "rep": "summary"})  # fmt: skip
+          "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rcs": [r.rc for r in rows], "wall_per_rep_s": [round(r.wall_s, 1) for r in rows]}), "rep": "summary"})  # fmt: skip
 
 
 def main() -> int:

@@ -8,4 +8,5 @@ mkdir -p $HOME/kitcmp/logs
 W=${FJ_WT:-$HOME/kw-r5kits/foldjet}
 echo "node $(hostname) gpu $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader) FJ=$(git -C $W log -1 --format=%h)"
 export FJ_COMMIT=$(git -C $W log -1 --format=%h)
+export FJ_WT=$W KIT_TAG=${KIT_TAG:-smoke} FJ_BOLTZ2_WEIGHTS=${FJ_BOLTZ2_WEIGHTS:-$HOME/mosaic-weights/boltz2/boltz2.miniworld.pt}
 exec $HOME/foldjet/.pixi/envs/default/bin/python $W/tools/design_measure/kits/$KIT.py $ARGS

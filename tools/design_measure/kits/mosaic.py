@@ -92,7 +92,7 @@ def median_warm(values: list[float | None]) -> float | None:
 
 def run_kit(mode: str, n: int, work: Path) -> None:
     reps = []
-    for seed in range(n):
+    for seed in range(int(os.environ.get("KIT_SEED0", "0")), int(os.environ.get("KIT_SEED0", "0")) + n):
         tag = f"{mode}_s{seed}"
         res = run_kit_command(kit_cmd(mode, seed, work / "runs", tag), env=kit_env(), log=work / f"{tag}.log", cwd=KDIR)
         text = res.text()
@@ -105,7 +105,7 @@ def run_kit(mode: str, n: int, work: Path) -> None:
             "kit": KIT, "mode": mode, "model": "mosaic(Boltz-2 via joltz, notebook recipe)", "input": f"1BRS chain D barstar, binder {BINDER}, single-seq, 75+50 steps",
             "n": 1, "wall_s": round(res.wall_s, 1), "per_design_s": secs, "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
             "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_design": True},
-            "notes": json.dumps({"SMOKE": True, "rep": seed, "rc": res.rc, "steady_s_per_step": run.get("t_iter_stage1_steady_s"), "refold_iptm": run.get("refold_iptm"), "cold": seed == 0}),
+            "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rep": seed, "rc": res.rc, "steady_s_per_step": run.get("t_iter_stage1_steady_s"), "refold_iptm": run.get("refold_iptm"), "cold": seed == 0}),
             "rep": seed,
         })  # fmt: skip
     last = reps[-1]
@@ -114,7 +114,7 @@ def run_kit(mode: str, n: int, work: Path) -> None:
         "n": n, "wall_s": round(sum(r["res"].wall_s for r in reps), 1), "per_design_s": median_warm([r["secs"] for r in reps]),
         "steady": last["res"].stats["steady"], "whole": last["res"].stats["whole"], "backend_line": last["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_design": True},
-        "notes": json.dumps({"SMOKE": True, "rcs": [r["res"].rc for r in reps], "per_rep_s": [r["secs"] for r in reps], "steady_s_per_step": [r["steady_step"] for r in reps],
+        "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rcs": [r["res"].rc for r in reps], "per_rep_s": [r["secs"] for r in reps], "steady_s_per_step": [r["steady_step"] for r in reps],
                              "refold_iptm": [r["iptm"] for r in reps], "wall_per_rep_s": [round(r["res"].wall_s, 1) for r in reps], "licence": LICENCE}),
     })  # fmt: skip
 
@@ -142,7 +142,7 @@ def run_foldjet(n: int, work: Path) -> None:
     per_rep = json.loads(secs.group(1)) if secs else []
     backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), "")
     emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": median_warm(per_rep), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
-                    "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")}, "notes": json.dumps({"SMOKE": True, "rc": res.rc, "per_rep_design_s": per_rep})})  # fmt: skip
+                    "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")}, "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rc": res.rc, "per_rep_design_s": per_rep})})  # fmt: skip
 
 
 def main() -> int:

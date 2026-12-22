@@ -116,7 +116,7 @@ def median_warm(values: list[float]) -> float | None:
 
 def run_kit(mode: str, n: int, binder_len: int, work: Path) -> None:
     rows = []
-    for seed in range(n):
+    for seed in range(int(os.environ.get("KIT_SEED0", "0")), int(os.environ.get("KIT_SEED0", "0")) + n):
         out = work / f"{mode}_s{seed}"
         res = run_kit_command(kit_cmd(mode, seed, out, binder_len), env=kit_env(), log=work / f"{mode}_s{seed}.log", cwd=KDIR)
         info = parse_kit_log(res.text())
@@ -130,7 +130,7 @@ def run_kit(mode: str, n: int, binder_len: int, work: Path) -> None:
         "steady": last.stats["steady"], "whole": last.stats["whole"], "backend_line": info["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_design": True},
         "notes": json.dumps({
-            "SMOKE": True, "rcs": [r.rc for r, _ in rows], "per_rep_total_s": [i["total_s"] for _, i in rows], "steps": [i["steps"] for _, i in rows],
+            "tag": os.environ.get("KIT_TAG", "smoke"), "rcs": [r.rc for r, _ in rows], "per_rep_total_s": [i["total_s"] for _, i in rows], "steps": [i["steps"] for _, i in rows],
             "s_per_step": [i["s_per_step"] for _, i in rows], "terminate": [i["terminate"] for _, i in rows], "wall_per_rep_s": [round(r.wall_s, 1) for r, _ in rows],
             "steady_per_rep": [r.stats["steady"] for r, _ in rows], "licence": LICENCE,
         }),
@@ -172,7 +172,7 @@ def run_foldjet(n: int, binder_len: int, work: Path) -> None:
         "kit": KIT, "mode": "foldjet", "model": "bindcraft(FoldJet native AF2-multimer port)", "input": f"PDL1 chain A, binder {binder_len}, no hotspot, 4stage_multimer",
         "n": n, "wall_s": round(res.wall_s, 1), "per_design_s": median_warm(per_rep), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
         "env": {"gpu": "H100", "cmd": "foldjet design hallucinate bindcraft --num-designs n", "one_process_per_design": False, "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-        "notes": json.dumps({"SMOKE": True, "rc": res.rc, "per_rep_design_s": per_rep, "window": res.stats, **fj_work(out)}),
+        "notes": json.dumps({"tag": os.environ.get("KIT_TAG", "smoke"), "rc": res.rc, "per_rep_design_s": per_rep, "window": res.stats, **fj_work(out)}),
     })  # fmt: skip
 
 
