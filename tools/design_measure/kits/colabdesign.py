@@ -42,7 +42,9 @@ TARGET = KDIR / "stock/src/bindcraft/example/PDL1.pdb"
 SETTINGS = KDIR / "stock/src/bindcraft/settings_advanced/default_4stage_multimer.json"
 FJ_WT = Path(os.environ.get("FJ_WT", HOME / "kw-kitC/foldjet"))
 ENGINE = Path(os.environ.get("FJ_ENGINE", HOME / "foldjet-engine"))
-PIXI = HOME / "foldjet/.pixi/envs/default"  # the FoldJet env of the kern rules (PYTHONPATH adds the worktree + engine sources)
+PIXI = ENGINE / ".pixi/envs/default"
+BC_PROBE = HOME / "bc-probe/venv/bin"  # python with ml_collections (system-site-packages venv over the engine env): the env bc2.sbatch (tools/design_measure/meas2) ran FoldJet BindCraft2 in
+EXTRA = HOME / "util-audit/idle5/extra"
 AF2_WEIGHTS = Path(os.environ.get("AF2_WEIGHTS", HOME / "ext/bc2/weights/alphafold"))  # same released v3 files the kit's downloader fetches
 LICENCE = "AlphaFold-Multimer v3 parameters: CC BY 4.0 (DeepMind); ColabDesign: Beerware; BindCraft: MIT; Anthropic kit: Apache-2.0"
 
@@ -68,10 +70,10 @@ def kit_env() -> dict[str, str]:
 def fj_env() -> dict[str, str]:
     env = dict(os.environ)
     env.update(
-        PATH=f"{PIXI}/bin:{env['PATH']}",
+        PATH=f"{BC_PROBE}:{PIXI}/bin:{env['PATH']}",
         LD_LIBRARY_PATH=f"{PIXI}/lib",
         CUDA_HOME=str(PIXI),
-        PYTHONPATH=f"{FJ_WT}/src:{ENGINE}/src",
+        PYTHONPATH=f"{FJ_WT}/src:{ENGINE}/src:{EXTRA}",
         PYTHONNOUSERSITE="1",
         PYTHONUNBUFFERED="1",
         FOLDJET_DESIGN_TIMINGS="1",
@@ -90,7 +92,7 @@ def kit_cmd(mode: str, seed: int, out: Path, binder_len: int) -> list[str]:
 
 def parse_kit_log(text: str) -> dict:
     active = next((ln for ln in text.splitlines() if "ACTIVE" in ln), "")
-    run = next((ln for ln in text.splitlines() if ln.startswith("[run]")), "")
+    run = next((ln for ln in text.splitlines() if "[run] " in ln), "")
     total = re.search(r"total ([0-9.]+) s", run)
     steady = re.search(r"steady ([0-9.]+) s/step", run)
     steps = re.search(r"steps (\d+)", run)
