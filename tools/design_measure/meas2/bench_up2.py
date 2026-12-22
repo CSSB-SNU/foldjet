@@ -1,16 +1,32 @@
-"""Upstream arm: the release's ESM3.generate, bf16 as shipped. usage: bench_up.py MODE N BATCH OUT
-MODE: seq (sequence from structure), fold (structure from sequence), free (sequence then structure from a length),
-      ss8 / sasa (sequence from a secondary-structure / SASA prompt), func (function of a sequence)."""
-import pathlib, sys, time
-mode, n, batch, out = "seq", int(sys.argv[2]), int(sys.argv[3]), pathlib.Path(sys.argv[4])
+"""Upstream arm: the release's ESM3.generate, bf16 as shipped. usage: bench_up.py MODE N
+BATCH OUT
+MODE: seq (sequence from structure), fold (structure from sequence), free (sequence then
+structure from a length),
+      ss8 / sasa (sequence from a secondary-structure / SASA prompt), func (function of
+a sequence)."""
+
+import pathlib
+import sys
+import time
+
+mode, n, batch, out = (
+    "seq",
+    int(sys.argv[2]),
+    int(sys.argv[3]),
+    pathlib.Path(sys.argv[4]),
+)
 import torch
+
 W = "/home/psk6950/esm3-weights/"
 import esm.pretrained as P
+
 P.data_root = lambda m: pathlib.Path(W)
 from esm.utils.constants import esm3 as UC
+
 UC.data_root = lambda m: pathlib.Path(W)
 from esm.sdk.api import ESMProtein, GenerationConfig
 from esm.utils.structure.protein_chain import ProteinChain
+
 out.mkdir(parents=True, exist_ok=True)
 model = P.ESM3_sm_open_v0("cuda").eval().to(torch.bfloat16)
 chain = ProteinChain.from_pdb(__import__("os").environ["STRUCT"], chain_id="A")
@@ -21,7 +37,10 @@ SS8 = (("CCCC" + "H" * 20 + "CCCCC" + "E" * 8 + "CCCCC") * 4)[:LEN]
 SASA = ([10.0, 40.0, 90.0, 150.0] * 40)[:LEN]
 stages = None
 if mode == "seq":
-    prompt, track = ESMProtein(sequence="_" * len(native.sequence), coordinates=native.coordinates), "sequence"
+    prompt, track = (
+        ESMProtein(sequence="_" * len(native.sequence), coordinates=native.coordinates),
+        "sequence",
+    )
 elif mode == "fold":
     prompt, track = ESMProtein(sequence=native.sequence), "structure"
 elif mode == "free":
@@ -52,9 +71,14 @@ if batch == 1:
 else:
     for lo in range(0, n, batch):
         k = min(batch, n - lo)
-        res = model.batch_generate([prompt] * k, [GenerationConfig(track=track) for _ in range(k)])
+        res = model.batch_generate(
+            [prompt] * k, [GenerationConfig(track=track) for _ in range(k)]
+        )
         if stages:
-            res = model.batch_generate([ESMProtein(sequence=r.sequence) for r in res], [GenerationConfig(track=stages) for _ in range(k)])
+            res = model.batch_generate(
+                [ESMProtein(sequence=r.sequence) for r in res],
+                [GenerationConfig(track=stages) for _ in range(k)],
+            )
         results += res
 torch.cuda.synchronize()
 print("generate", time.perf_counter() - t0, flush=True)
@@ -64,4 +88,9 @@ with open(out / "designs.fasta", "w") as f:
         if mode in ("fold", "free"):
             r.to_pdb(str(out / f"esm3_{i:03d}.pdb"))
         if mode == "func":
-            (out / f"esm3_{i:03d}.function.txt").write_text(";".join(f"{a.start}-{a.end}={a.label}" for a in (r.function_annotations or [])))
+            (out / f"esm3_{i:03d}.function.txt").write_text(
+                ";".join(
+                    f"{a.start}-{a.end}={a.label}"
+                    for a in (r.function_annotations or [])
+                )
+            )

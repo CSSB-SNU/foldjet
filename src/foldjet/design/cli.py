@@ -2010,7 +2010,7 @@ def hallucinate_command(
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
-    MODEL is bindcraft (the default), bindcraft2, boltzdesign1, ef2inv or colabdesign. They are one
+    MODEL is bindcraft (the default), bindcraft2, boltzdesign1, ef2inv, mosaic or colabdesign. They are one
     procedure over rows of data (``foldjet.design.hallucination.spec``), and this
     prints the procedure the chosen row describes: every stage with the options that
     ramp over it, the loss terms and their weights, and the sequence parameterisation.

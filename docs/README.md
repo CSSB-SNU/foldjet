@@ -53,6 +53,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | [guides/CODE-STRUCTURE.md](guides/CODE-STRUCTURE.md) | the directory guide: who owns what (FoldJet vs foldjet-engine), where a change goes |
 | [guides/DATA-AND-EVALUATION.md](guides/DATA-AND-EVALUATION.md) | which module owns constants, CCD, featurization, inputs, judging, confidence decoding |
 | [guides/CODE-QUALITY.md](guides/CODE-QUALITY.md) | Ruff / Pyright scope, numerical-code exceptions, compute-node regression checks |
+| [guides/DESIGN-TEST-ENV.md](guides/DESIGN-TEST-ENV.md) | Private environment recipe for the AF2 (`ml_collections`) and PXDesign (`protenix`) design tests |
 | [ENGINE-UNSUPPORTED.md](ENGINE-UNSUPPORTED.md) *dated* | what the engine (2.5.x) did not support and what FoldJet does meanwhile; cited by source comments, keep the path |
 | [ENGINE-REQUESTS.md](ENGINE-REQUESTS.md) *dated* | numbered requests to the engine team (2.5.0 - 2.5.6) |
 | [assets/model_code_branches.dot](assets/model_code_branches.dot) | Graphviz diagram of the per-model code branches (2026-11-10, labels in Korean) |

@@ -13,6 +13,7 @@ from dataclasses import replace
 import pytest
 import torch
 from torch import nn
+from torch._dynamo.utils import counters
 
 from foldjet.train import compile as train_compile
 from foldjet.train.config import TrainConfig
@@ -52,6 +53,11 @@ def test_compiled_forward_matches_eager_and_does_not_recompile_across_instances(
     x = torch.randn(3, 4)
     expected = reference(x)
     torch._dynamo.reset()
+    # report() reads the process-wide dynamo counters ("since the process
+    # start"): graph breaks of any test that compiled earlier in the same
+    # process would otherwise be counted here (it passed alone and failed in
+    # directory order).
+    counters.clear()
     first = model(x)
     with (
         train_compile.strict()

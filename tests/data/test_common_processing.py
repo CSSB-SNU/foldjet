@@ -27,11 +27,12 @@ _MODEL_NAMES = (
 
 
 def test_no_file_is_named_after_a_model():
-    """Across the whole package, with one exception.
+    """Across the whole package, with the exceptions named below.
 
     `architectures/` holds complete networks, and a network IS one model's
-    topology -- naming those files after their model is what they are for.
-    Nothing else gets to: a configuration, a converter, a constant table or a
+    topology -- naming those files after their model is what they are for. The
+    same holds for the exemptions in `exempt` below.
+    Nothing else gets to: a configuration, a constant table or a
     feature step belongs to a RESPONSIBILITY, and the model it came from is a
     fact for its docstring.
 
@@ -41,11 +42,19 @@ def test_no_file_is_named_after_a_model():
     documents.
     """
     root = Path(foldjet.__file__).parent
-    architectures = root / "models" / "architectures"
+    #: Where a file is named after its model by what it is: the networks, the
+    #: converters (one per release, keyed by the release whose files it reads,
+    #: like the provenance records) and the design models (``design/``: every
+    #: design family is organised per user-facing model, as its directories are).
+    exempt = [
+        root / "models" / "architectures",
+        root / "models" / "checkpoints" / "converters",
+        root / "design",
+    ]
     offenders = [
         path
         for path in root.rglob("*.py")
-        if architectures not in path.parents
+        if not any(directory in path.parents for directory in exempt)
         and any(name in path.stem.lower() for name in _MODEL_NAMES)
     ]
     assert offenders == [], offenders
