@@ -1383,6 +1383,24 @@ sample row and the consumers broadcast it: same precision, same ops, 1.14 / 1.16
 noise floor of a 1-ulp input change. `FOLDJET_PX_ONE_NOISE=0` turns it off. TF32 for those GEMMs was measured and not applied
 (1.011-1.014x on top, 2.4e-4 error); numbers in the engine's `docs/h100/token_dit_len64_followups.md` section 9.
 
+The token blocks' own conditioning side was checked for the same redundancy and has none left: the engine's blocks take the
+broadcast single as one conditioning (`cond.stride(0) == 0`), so their AdaLN / gate GEMMs already run on one row (16 GEMMs of 192
+rows, 2.8 % of the step's kernel time at L 192 in the graph-off profile). What a step graph still ran every replay, though not depending on the step at all,
+was found with a replay-level kernel profile (`tools/design_measure/px_replay_kernels.py`) and is now hoisted, same arithmetic:
+
+- the engine's weight packs and the trunk pair's bias (`token_pack_vector`, `pair_bias_tc_k`, the atom packs: 17 % of the replay at L 192):
+  the capture runs under the engine's `static_weights()` + `static_inputs()` (`_GraphedStep._capture`; the weights and the trunk pair are fixed for
+  the life of the graph, a new call re-captures; a tensor made inside the step is never served from an eager entry). 1.19 / 1.16 / 1.16x.
+  `FOLDJET_PX_STATIC=0` turns it off.
+- the atom encoder's atom conditioning `c_l` and trunked atom pair `p_lm` (the reference features, the trunk single and the trunk pair only, no
+  noisy coordinate, no noise level; ~17 small kernels, the pair LayerNorm / MLP and, because `p_lm` was a new tensor every step, the atom blocks'
+  pair LayerNorm and bias too): built once a call, by upstream's own encoder at the first step; later steps run what is left of it (noisy positions,
+  atom transformer, aggregation) on the kept tensors (`_one_sample_encoder`; `c_l` / `p_lm` bit-equal to a whole run,
+  `tests/design/test_pxdesign.py`). 1.15 / 1.16x on top. `FOLDJET_PX_ENCODER_ONCE=0` turns it off.
+
+Together 1.37 / 1.34 / 1.34x of the CUDA-graph step at L 192 / 320 / 448 (`tools/design_measure/px_hoist_ab.py`, alternating A/B, numbers in the
+engine's `docs/h100/token_dit_len64_followups.md` section 10).
+
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
 
