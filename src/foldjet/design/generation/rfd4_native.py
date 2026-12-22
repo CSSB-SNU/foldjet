@@ -94,12 +94,13 @@ class _TrunkGraph:
         self.z_in = torch.zeros((1, bucket_len, bucket_len, pair_dim), device=device, dtype=torch.bfloat16)
         self.c_in = torch.zeros((1, bucket_len, cond_dim), device=device, dtype=torch.bfloat16)
         self.mask = torch.ones((1, bucket_len), device=device, dtype=torch.bool)
-        def body() -> tuple[torch.Tensor, torch.Tensor]:
-            with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-                return trunk(self.s_in, self.z_in, self.c_in, self.mask)
-
-        with torch.no_grad():  # 2 warm-ups (engine weight caches, cuBLAS workspaces) outside the capture, then the capture
-            self.graph, (self.s_out, self.z_out) = capture_step(body, pool=pool)
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            # 2 warmups outside the capture populate the engine's weight caches and cuBLAS workspaces. The step's pair input is refilled at every
+            # replay, so no static scope (the engine's pair-keyed hoists would go stale); the trunk's kernels build no weight pack in a replay
+            # (replay profile: nothing flagged)
+            self.graph, (self.s_out, self.z_out) = capture_step(
+                lambda: trunk(self.s_in, self.z_in, self.c_in, self.mask), pool=pool, static=None, model="rfd4"
+            )
 
     def replay(
         self,

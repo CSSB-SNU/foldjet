@@ -3957,6 +3957,45 @@ smoke test). The recipe is the paper's (lr 5e-4, diffusion batch 8, crop 640, di
 4. **A graph's inputs are static tensors copied into before each replay**; a stack keeps at most `MAX_GRAPHS` captured shapes
    and only captures a shape that has come round often enough to pay for the capture.
 
+### One step capture, and the engine's static scopes (2026-12-23)
+
+`foldjet.design.graphs.capture_step` is the one owner of a design model's step capture (side-stream warm-up, `capture_graph`). It also
+applies the engine's capture scopes, `static_weights()` + `static_inputs()` (`foldjet.models.execution._static_inputs`), around the warm-up and
+the capture, so a replay re-runs none of the kernels that make a weight pack (`token_pack_vector`) or a per-item table (`pair_bias_tc_k`):
+PXDesign's step gained 1.16-1.19x from them, 1.33-1.37x with its per-call encoder constants (section "Design binders (PXDesign)").
+
+* `static="inputs"` (default): the weights AND the conditioning / pair tensors the step reads keep their contents between replays. Valid for a
+  step whose varying inputs are only copied into static buffers that no hoisted table reads. A caller that refills those tensors in place for a
+  new item (a graph reused over batches) calls `refresh_static(graph)` (`StepGraph.refresh()`) before the next replay; the engine handle lives
+  on the graph (`graph.static_tables`). A tensor the step makes itself is never served from an eager entry (the engine keys the entries on the
+  storage of their input), which is why a step's own conditioning is safe.
+* `static="weights"`: only the weights are fixed (a step whose input buffers are reloaded between replays). `static=None`: neither (weights that
+  change between replays: training, BindCraft's swapped parameter sets; `around=` such as `mutable_weights()`, which the engine forbids with
+  `static_weights`, switches the scopes off by itself).
+* `model="name"` names the model for the switches: `FOLDJET_STATIC=0` is off everywhere, `FOLDJET_STATIC_<MODEL>=0` off for one model,
+  `=weights` demotes `inputs` to `weights` (`graphs.static_mode`).
+
+Every call site names its choice. Measured (replay-level kernel profile `tools/design_measure/replay_kernels.py`, then a same-process alternating
+A/B of the same step captured with and without the scopes, `tools/design_measure/static_ab.py`: 11 alternations, 256 MiB L2 flush before every
+block, first two dropped, median of 9, H100 node02; the "on" graph is `weights`, the weakest scope that could matter):
+
+| sampler (real command, real weights) | graph (kernels / replay, time) | pack / pair-bias / table kernels in a replay | off / on | scopes |
+|---|---|---|---|---|
+| AlphaProtein Novo (`StepGraph`, B 4, kemp manifest) | 560, 3.09 ms | 0 | 1.0007 (3091.2 vs 3093.4 us) | off (`StepGraph` default) |
+| Genie 3 (`StepGraph`, 16 x 100 residues) | 1264, 80.3 ms | 0 (fp32 GEMM 33 %, LayerNorm 15 %, copies 13 %, `magma_sgemmEx` 7 %) | 1.0001 | off |
+| ESM3-open (`_StepGraph`, 8 rows) | 710, 11.9 ms | 0 | 0.9993 | off (`static=None`) |
+| ESM-IF1 (decoding step) | 1226, 18.8 ms | 0 | 1.0006 | off |
+| RFD4 native trunk graph (`_TrunkGraph`; `design generate rfd4` default) | 261, 2.17 ms | 0 (`cast_k` / pair-bias fold <= 1.7 % of kernel time, an upper bound on any gain) | not run: bound < 1.05x | off |
+| RFD4 upstream route (`-- ...`, network graphs) | 2202, 35 ms | same kernels, 0 builders | not run: bound < 1.05x | off |
+
+None of them re-runs a weight pack or a table in a replay (their engine modules pack at the first eager call, and the pair / state tensors are
+rewritten at every replay), so the scopes cost nothing and gain nothing there; they stay a per-model opt-in. Per-call constants: the
+RFD4 native loop builds the time conditioning (`c`, the pair AdaLN `gamma` / `beta`) and the pair-feature GEMM every step outside the graph;
+all the non-graph kernels of a design are < 3 % of its kernel time (`tools/design_measure/cmd_kernels.py`, third design of a command) and
+are launched asynchronously ahead of the replays (host-side launch cost was not separated; the GPU share is the bound). The designs of 16 binders (seed 0) are bit-identical before and after the
+capture refactor (three runs each, md5 of all CIFs equal). Caliby's sweep body calls no engine module with weights (Potts tensors only) and is
+MPNN-family (5090 / A5000 only): not measured on the H100, scopes not applicable.
+
 ### On the engine (`foldjet.design.af2.connect`)
 
 `connect(model)` runs the port's blocks on `foldjet_engine`'s AlphaFold 2 variants for the duration of a context and

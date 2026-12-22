@@ -102,7 +102,7 @@ class Run:
         self.dscale = torch.full((b, 1, 1), 0.8, device=device)
         self.k = torch.zeros((), dtype=torch.long, device=device)
         self.mask = static.token_mask[..., None].to(torch.get_default_dtype())
-        self.loop = StepGraph(self._body, device=device, graph=graph)
+        self.loop = StepGraph(self._body, device=device, graph=graph, model="genie3")
 
     def load(self, static: Static) -> None:
         """Make this run's buffers hold ``static`` (in place: the captured step reads them)."""

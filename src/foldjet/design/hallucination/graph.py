@@ -237,6 +237,7 @@ class CapturedStep:
                 warm=warm,
                 around=weights,
                 synchronize=False,
+                static=None,  # the design variables change between replays (and a swapped parameter set changes the weights)
             )
             _mark("capture.captured")
             self.graph = graph
@@ -436,7 +437,7 @@ class CapturedPredict:
 
                 weights = mutable_weights()
             self.graph, self.body = capture_one_graph(
-                self._run, warmup=warmup, stream=side, around=weights, synchronize=False
+                self._run, warmup=warmup, stream=side, around=weights, synchronize=False, static=None
             )
         finally:
             loop.dropout = saved
