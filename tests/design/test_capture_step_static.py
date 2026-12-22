@@ -1,4 +1,4 @@
-# ruff: noqa: E501, ANN202, FBT003
+# ruff: noqa: ANN202, FBT003
 """``foldjet.design.graphs.capture_step``: the one step capture, and the engine's static scopes it applies (``static`` / ``model`` / env switches)."""
 
 import pytest
