@@ -95,9 +95,9 @@ def done() -> None:
         groups[key][1] += k["dur"]
     tot = sum(v[1] for v in allk.values())
     print(f"GEMMOPS total kernel us {tot:.0f}")
-    for k, (c, t) in sorted(allk.items(), key=lambda x: -x[1][1])[:10]:
+    for k, (c, t) in sorted(allk.items(), key=lambda x: -x[1][1])[: int(os.environ.get("GEMM_TOP", "10"))]:
         print(f"GEMMOPS kern {t / 1e3:8.2f} ms n={c:6d} {k}")
-    for (op, shp, st), (c, t) in sorted(groups.items(), key=lambda x: -x[1][1]):
+    for (op, shp, st), (c, t) in sorted(groups.items(), key=lambda x: -x[1][1])[: int(os.environ.get("GEMM_TOP", "10")) * 3]:
         print(f"GEMMOPS {t / 1e3:8.2f} ms n={c:5d} {op} {shp} @ {st}")
 
 
