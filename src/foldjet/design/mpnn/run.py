@@ -26,6 +26,8 @@ import numpy as np
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from foldjet.design.structure import Structure
+
 SAMPLE_COLUMNS = (
     "index", "name", "path", "status", "residues", "bucket", "designed_residues",
     "ligand_atoms", "seed", "temperature", "sequences", "nll_min", "nll_mean", "recovery_mean",
@@ -213,10 +215,15 @@ def run_sample(  # noqa: PLR0913, PLR0915
     graph: bool,
     precision: str,
     warm: Callable[[str], object] | None = None,
+    redesign: tuple[str, ...] = (),
+    ligand: bool = True,
+    fix_interface: float = 0.0,
+    record: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Sample every backbone of ``backbones`` and write the files; returns the run's own summary."""
     from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
     from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
+    from foldjet.design.mpnn_backend import sample_backend  # noqa: PLC0415
     from foldjet.design.prefetch import Readahead  # noqa: PLC0415
 
     started = time.perf_counter()
@@ -234,6 +241,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     checkpoint_state = _load_checkpoint_state(checkpoint)
     reading = Readahead(paths, workers=_workers(read_workers), prepare=_ligand_hook(checkpoint, checkpoint_state))  # before any thread or CUDA context
     warming = warm(device) if warm else None
+    backend = sample_backend(backend, device)
     model = mpnn.load_model(checkpoint, backend=backend, device=device, state=checkpoint_state)
     del checkpoint_state
     if warming is not None:
@@ -243,7 +251,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     sink = SampleSink(table, writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature, options=opts, where=where)
 
     try:
-        stream = ((i, backbones[i].name, s) for i, s in reading)
+        stream = ((i, backbones[i].name, _layered(opts, backbones[i].name, s, ligand, redesign, fix_interface, chains)) for i, s in reading)
         timing = mpnn_batch.sample_many(
             model,
             stream,
@@ -284,6 +292,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
         "model_load_seconds": round(loaded, 3),
         "seconds_per_backbone": round(wall / max(1, sink.ok + sink.failures), 4),
         "timing": timing.as_dict(),
+        **({"mpnn_settings": record} if record is not None else {}),
     }
 
 
@@ -439,3 +448,13 @@ def run_score(  # noqa: PLR0913
 def dumps(report: dict[str, object]) -> str:
     """The run summary as the JSON the command prints."""
     return json.dumps(report, indent=2, default=str)
+
+
+def _layered(opts: dict[str, Options], name: str, structure: Structure, ligand: bool, redesign: tuple[str, ...], fix_interface: float, chains: tuple[str, ...]) -> Structure:  # noqa: PLR0913
+    """Put the run's per-design settings (ligand off, redesign mask, interface fixing) under the backbone's own options; ``structure`` unchanged."""
+    if ligand and not redesign and fix_interface <= 0:
+        return structure
+    from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
+
+    opts[name] = mpnn_settings.layer_options(opts[name], structure, ligand=ligand, redesign=redesign, fix_interface=fix_interface, chains=chains)
+    return structure

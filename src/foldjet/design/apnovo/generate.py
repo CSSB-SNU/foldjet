@@ -85,8 +85,8 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
     model = load_model(weights, device=device, backend=backend, compile_=compile_)
     out.mkdir(parents=True, exist_ok=True)
     components = ligand.ComponentSource({}, components=ccd) if ccd else None
-    writer = BoundedWriter(2, 32, "foldjet-pdb")
     stage = dict(stage) if stage else None
+    writer = BoundedWriter((stage or {}).pop("writer_threads", 2), (stage or {}).pop("writer_pending", 32), "foldjet-pdb")  # the generator's own pool (--mpnn-writer-threads, --mpnn-queue)
     fix_motif = stage.pop("fix_motif", True) if stage else False  # upstream's run_ligandmpnn.py keeps the motif residues
     sequence = SequenceStage(writer=writer, source=lambda name: out / f"{name}.pdb", **stage) if stage else None
 

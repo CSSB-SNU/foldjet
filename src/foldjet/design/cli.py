@@ -442,78 +442,17 @@ def score_command(
     return 0
 
 
+def _sample_settings(function):  # noqa: ANN001, ANN202
+    """The MPNN settings as options of `design sample` (the table of :mod:`foldjet.design.mpnn.settings`, shared with `generate --mpnn`)."""
+    from foldjet.design.mpnn import settings as mpnn_settings
+
+    return mpnn_settings.click_options(function, fused=False)
+
+
 @design.command("sample", cls=_dispatching(_SAMPLE_MODELS))
 @click.argument("structures", nargs=-1, type=click.Path(path_type=Path))
-@click.option(
-    "--checkpoint",
-    required=True,
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Released ProteinMPNN or LigandMPNN .pt file.",
-)
-@click.option(
-    "--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences."
-)
-@click.option(
-    "--temperature",
-    default=0.1,
-    show_default=True,
-    type=click.FloatRange(min=0, min_open=True),
-)
-@click.option(
-    "--chain",
-    "chains",
-    multiple=True,
-    help="Design only this chain; the others keep their sequence. Repeatable.",
-)
-@click.option(
-    "--fix",
-    "fixed",
-    multiple=True,
-    help="Keep these residues: CHAIN:1,5-9 (the file's numbers). Repeatable.",
-)
-@click.option(
-    "--omit", default="X", show_default=True, help="Amino acids no sample may use."
-)
-@click.option(
-    "--bias",
-    "biases",
-    multiple=True,
-    help="Add VALUE to an amino acid's logits: A=-0.5. Repeatable.",
-)
-@click.option("--seed", default=0, show_default=True, type=int)
-@click.option(
-    "--batch",
-    default=0,
-    show_default=True,
-    type=click.IntRange(min=0),
-    help="Sequences decoded at once (0: all of them).",
-)
-@click.option(
-    "--argmax/--sample",
-    default=False,
-    show_default=True,
-    help="Take the most probable amino acid at every step instead of a draw.",
-)
-@click.option(
-    "--graph/--no-graph",
-    default=True,
-    show_default=True,
-    help="Replay the decoding step from one CUDA graph.",
-)
-@click.option(
-    "--backend",
-    default="triton",
-    show_default=True,
-    type=click.Choice(["triton", "cuda", "pytorch"]),
-)
-@click.option(
-    "--precision",
-    default="bf16",
-    show_default=True,
-    type=click.Choice(["bf16", "fp32"]),
-    help="fp32 is the original's arithmetic; the Triton kernels do not cover it.",
-)
-@click.option("--device", default="cuda", show_default=True)
+@_sample_settings
+@click.option("--config", "config", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A settings file (.yaml / .toml / .json) with the keys of the options above (same names, `-` or `_`); the command line wins over it.")
 @click.option(
     "--out",
     type=click.Path(dir_okay=False, path_type=Path),
@@ -538,39 +477,29 @@ def sample_command(
     batch_size: int,
     read_workers: int,
     skip_existing: bool,
-    checkpoint: Path,
-    num: int,
-    temperature: float,
-    chains: tuple[str, ...],
-    fixed: tuple[str, ...],
-    omit: str,
-    biases: tuple[str, ...],
-    seed: int,
-    batch: int,
-    argmax: bool,
-    graph: bool,
-    backend: str,
-    precision: str,
-    device: str,
+    config: Path | None,
     out: Path | None,
     probs: Path | None,
+    **_settings: object,
 ) -> int:
     """Generate sequences for the backbone (and ligand) of STRUCTURE (.pdb / .cif).
 
     This is the original's autoregressive sampling: a random decoding order per
     sequence, the positions that are not designed first and kept at the structure's own
-    residue. Prints the sequences and their scores as JSON.
+    residue. Prints the sequences and their scores as JSON. The settings (model, checkpoint,
+    number, temperature, chains, residues, bias, backend, ...) are the table `foldjet design
+    generate MODEL --mpnn` shares (there with the prefix --mpnn-); --config FILE holds them.
     """
-    amino_acids = {}
-    for entry in biases:
-        letter, _, value = entry.partition("=")
-        message = f"{entry!r}: a bias reads A=-0.5"
-        if not value:
-            raise click.ClickException(message)
-        try:
-            amino_acids[letter] = float(value)
-        except ValueError as error:
-            raise click.ClickException(message) from error
+    from foldjet.design.mpnn import settings as mpnn_settings
+
+    try:
+        resolved = mpnn_settings.locate(mpnn_settings.resolve(mpnn_settings.given(fused=False), file=config, fused=False))
+    except mpnn_settings.SettingsError as error:
+        raise click.UsageError(str(error)) from error
+    checkpoint, num, temperature, chains, fixed = resolved.checkpoint, resolved.num, resolved.temperature, resolved.chains, resolved.fix
+    omit, seed, batch, argmax, graph = resolved.omit, resolved.seed, resolved.batch, resolved.argmax, resolved.graph
+    backend, precision, device, amino_acids = resolved.backend, resolved.precision, resolved.device, resolved.bias
+    out_dir, tables_dir, summary, batch_size = resolved.out, resolved.tables, resolved.summary, resolved.items
     paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if out or probs:
@@ -602,20 +531,29 @@ def sample_command(
                 graph=graph,
                 precision=precision,
                 warm=_warm_the_card,
+                redesign=resolved.redesign,
+                ligand=resolved.ligand,
+                fix_interface=resolved.fix_interface,
+                record=resolved.record(),
             )
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         click.echo(mpnn_run.dumps(report))
         return 0
+    if resolved.redesign or not resolved.ligand or resolved.fix_interface > 0:
+        message = "--redesign, --no-ligand and --fix-interface act per backbone: give --out-dir (the many-backbone route writes <name>.fa there)"
+        raise click.UsageError(message)
     structure = structures[0]
     try:
         import numpy as np
 
         from foldjet.design.mpnn import core as mpnn
         from foldjet.design.mpnn import generate as mpnn_generate
+        from foldjet.design.mpnn_backend import sample_backend
         from foldjet.design.prefetch import start
         from foldjet.design.structure import ALPHABET
 
+        backend = sample_backend(backend, device)
         reading = start(structure)  # before any thread or CUDA context: it forks
         warming = _warm_the_card(device)
         model = mpnn.load_model(checkpoint, backend=backend, device=device)
@@ -1104,29 +1042,19 @@ def _sequence_stage(settings: dict | None) -> object | None:
     return SequenceStage(**{key: value for key, value in settings.items() if key != "fix_motif"})
 
 
-def _mpnn_stage(  # noqa: PLR0913
-    model: str,
-    wanted: bool,  # noqa: FBT001
-    checkpoint: Path | None,
-    kind: str | None,
-    samples: int | None,
-    temperature: float | None,
-    where: Path | None,
-    out: Path | None,
-    seed: int,
-    fix_motif: bool,  # noqa: FBT001
-    graph: bool,  # noqa: FBT001
-    arguments: tuple[str, ...] = (),
-) -> dict | None:
+def _mpnn_stage(model: str, wanted: bool, config: Path | None, out: Path | None, seed: int, arguments: tuple[str, ...] = ()) -> dict | None:  # noqa: FBT001
     """The keywords of the generator's :class:`foldjet.design.fused.SequenceStage` for ``--mpnn``, or ``None`` without it.
 
-    The defaults are the generator's own pipeline's (``fused.UPSTREAM_DEFAULTS``); the checkpoint's contents say which model it is, and
-    ``--mpnn-model`` must agree.
+    One settings table with `design sample` (:mod:`foldjet.design.mpnn.settings`): built-in defaults < the generator's upstream pipeline
+    (``fused.UPSTREAM_DEFAULTS``) < ``--mpnn-config`` < the ``--mpnn-*`` options. Every problem is reported at once; the effective settings
+    (checkpoint resolved, sources named) are printed once and recorded next to the sequences (``mpnn_settings.json``) and in the stage's report.
     """
-    given = (checkpoint, kind, samples, temperature, where)
+    from foldjet.design.mpnn import settings as mpnn_settings
+
+    given = mpnn_settings.given(fused=True)
     if not wanted:
-        if any(value is not None for value in given):
-            message = "--mpnn-* options need --mpnn"
+        if given or config is not None:
+            message = "--mpnn-* options need --mpnn (--mpnn-config too)"
             raise click.UsageError(message)
         return None
     if model not in _MPNN_CONNECTED:
@@ -1142,28 +1070,27 @@ def _mpnn_stage(  # noqa: PLR0913
             raise click.UsageError(message)
         if out is None:
             out = _output_of(arguments)
-    if checkpoint is None or out is None:
-        message = "--mpnn needs --mpnn-checkpoint and --out"
-        raise click.UsageError(message)
-    import torch
-
     from foldjet.design.fused import UPSTREAM_DEFAULTS
 
-    defaults = UPSTREAM_DEFAULTS[model]
-    found = "ligandmpnn" if "atom_context_num" in torch.load(checkpoint, map_location="cpu", weights_only=True) else "proteinmpnn"
-    if kind is not None and kind != found:
-        message = f"--mpnn-model {kind}, but {checkpoint.name} is a {found} checkpoint"
-        raise click.UsageError(message)
-    return {
-        "checkpoint": checkpoint,
-        "out_dir": where or out / "sequences",
-        "seed": seed,
-        "num": samples or defaults["num"],
-        "temperature": temperature or defaults["temperature"],
-        "omit": defaults["omit"],
-        "fix_motif": fix_motif,
-        "graph": graph,
-    }
+    try:
+        resolved = mpnn_settings.resolve(given, file=config, upstream=UPSTREAM_DEFAULTS[model])
+        if resolved.out is None:
+            if out is None:
+                raise mpnn_settings.SettingsError(["--mpnn needs --out (or --mpnn-out DIR) for the sequences"])
+            resolved = dataclasses.replace(resolved, out=out / "sequences")
+        resolved = mpnn_settings.locate(resolved)
+    except mpnn_settings.SettingsError as error:
+        raise click.UsageError(str(error)) from error
+    keywords = resolved.stage_keywords(seed)
+    click.echo(f"mpnn settings: {json.dumps(keywords['record'])}", err=True)
+    return keywords
+
+
+def _mpnn_settings(function):  # noqa: ANN001, ANN202
+    """The MPNN settings as ``--mpnn-*`` options of `design generate` (the table `design sample` shares)."""
+    from foldjet.design.mpnn import settings as mpnn_settings
+
+    return mpnn_settings.click_options(function, fused=True)
 
 
 @design.command(
@@ -1263,24 +1190,11 @@ def _mpnn_stage(  # noqa: PLR0913
     "mpnn",
     is_flag=True,
     help="Run ProteinMPNN / LigandMPNN on each design in THIS process, on the generator's card, from the coordinates the generator holds "
-    "(no structure file written and read back between them); writes what `design sample` writes into --mpnn-out. "
-    "Wired for apnovo; needs --mpnn-checkpoint.",
+    "(no structure file written and read back between them); writes what `design sample` writes into --mpnn-out. The settings are `design sample`'s, with the prefix --mpnn- (or --mpnn-config FILE); the generator's own pipeline gives the defaults. "
+    "Wired for apnovo, pxdesign and rfd4.",
 )
-@click.option(
-    "--mpnn-checkpoint",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Released ProteinMPNN or LigandMPNN .pt file (its contents say which model it is).",
-)
-@click.option(
-    "--mpnn-model",
-    type=click.Choice(["proteinmpnn", "ligandmpnn"]),
-    help="Checked against the checkpoint. Default: the generator's own pipeline (apnovo: ligandmpnn).",
-)
-@click.option("--mpnn-samples", type=click.IntRange(min=1), help="Sequences per design (default: the generator's own pipeline: 1).")
-@click.option("--mpnn-temperature", type=click.FloatRange(min=0, min_open=True), help="Default: the generator's own pipeline (apnovo 0.1).")
-@click.option("--mpnn-out", type=click.Path(file_okay=False, path_type=Path), help="Where the sequences go (default: OUT/sequences).")
-@click.option("--mpnn-fix-motif/--no-mpnn-fix-motif", "mpnn_fix_motif", default=True, show_default=True, help="apnovo: keep the manifest's motif residues (what the release's run_ligandmpnn.py does).")
-@click.option("--mpnn-graph/--no-mpnn-graph", "mpnn_graph", default=True, show_default=True, help="Replay the MPNN decoding step from a CUDA graph (as `design sample --graph`).")
+@_mpnn_settings
+@click.option("--mpnn-config", "mpnn_config", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A settings file (.yaml / .toml / .json) holding the --mpnn-* settings under the same names without the prefix (model, variant, checkpoint, num, temperature, chains, fix, redesign, fix_interface, omit, bias, ligand, seed, batch, items, argmax, graph, backend, precision, device, out, tables, summary, fix_motif, writer_threads, queue); the command line wins over it; unknown keys are refused.")
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
@@ -1299,14 +1213,9 @@ def generate_command(
     overrides: tuple[str, ...],
     accept_terms: bool,
     mpnn: bool,
-    mpnn_checkpoint: Path | None,
-    mpnn_model: str | None,
-    mpnn_samples: int | None,
-    mpnn_temperature: float | None,
-    mpnn_out: Path | None,
-    mpnn_fix_motif: bool,
-    mpnn_graph: bool,
+    mpnn_config: Path | None,
     arguments: tuple[str, ...],
+    **_mpnn: object,
 ) -> int:
     """Design by generation with MODEL: pxdesign, boltzgen, rfd4 (the default), apnovo or esm3.
 
@@ -1328,7 +1237,7 @@ def generate_command(
 
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
-    stage = _mpnn_stage(model, mpnn, mpnn_checkpoint, mpnn_model, mpnn_samples, mpnn_temperature, mpnn_out, out, seed, mpnn_fix_motif, mpnn_graph, arguments)
+    stage = _mpnn_stage(model, mpnn, mpnn_config, out, seed, arguments)
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     if model == "apnovo":

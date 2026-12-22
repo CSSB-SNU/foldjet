@@ -4399,7 +4399,7 @@ The log-probability the sampler reports for its own draw equals the rescored one
 
 ## A generator and MPNN in one process (`--mpnn`, `foldjet.design.fused`)
 
-`foldjet design generate apnovo ... --mpnn --mpnn-checkpoint CK` runs ProteinMPNN / LigandMPNN on every design **in the generator's process, on its
+`foldjet design generate apnovo ... --mpnn` (LigandMPNN by default; `--mpnn-model proteinmpnn`, `--mpnn-checkpoint CK`, the settings below) runs ProteinMPNN / LigandMPNN on every design **in the generator's process, on its
 card**, from the coordinates the generator holds, and writes what `foldjet design sample` writes (`OUT/sequences/<name>.fa`, `summary.tsv`). The
 two-command route (generate, then `design sample --list OUT/*.pdb`) stays as it is and gives the same files.
 
@@ -4419,8 +4419,82 @@ BoltzGen and RFD4-Proteina through their upstream programs (they write their own
 `--mpnn` says so and `design sample` on their files is the route); BindCraft/BindCraft2/BoltzDesign1 (hallucination loops, a different shape);
 ESM-IF1 is itself the sequence model (use `design sample esmif1`). Defaults follow each generator's own pipeline (`fused.UPSTREAM_DEFAULTS`: apnovo
 LigandMPNN, T 0.1, 1 sequence, omit X; PXDesign T 1e-4, omit C; BoltzGen T 0.1; RFD4 has no upstream MPNN stage: ProteinMPNN defaults are ours).
-Options: `--mpnn-checkpoint`, `--mpnn-model` (checked against the checkpoint), `--mpnn-samples`, `--mpnn-temperature`, `--mpnn-out`,
-`--mpnn-fix-motif/--no-mpnn-fix-motif`, `--mpnn-graph/--no-mpnn-graph`.
+Options: one table of settings, below.
+
+### The MPNN settings (one table for `design sample` and `--mpnn`)
+
+`foldjet.design.mpnn.settings.SETTINGS` is the one table of what can be told to the MPNN stage. `design sample` declares each row as `--num`, `--temperature`,
+...; `design generate MODEL --mpnn` declares the *same rows* with the prefix (`--mpnn-num`, `--mpnn-temperature`, ...), so a name means one thing in both
+commands (the tests compare the two commands' parameter lists against the table). A value is layered
+**built-in default < the generator's upstream pipeline (`--mpnn` only) < settings file < command line**; the result is validated as a whole (every error is
+listed in one message, an unknown key is refused), the effective settings are printed once on stderr (`mpnn settings: {...}`, with the checkpoint resolved and
+where every value came from), written to `OUT/sequences/mpnn_settings.json` (next to `summary.tsv`, whose bytes are unchanged) and returned in the stage report.
+
+| setting (settings-file key) | `design sample` | `--mpnn` | default | meaning |
+|---|---|---|---|---|
+| `model` | `--model` | `--mpnn-model` | generator's upstream (apnovo `ligandmpnn`, PXDesign / RFD4 `proteinmpnn`); `design sample`: what the checkpoint is | `proteinmpnn` or `ligandmpnn` |
+| `variant` | `--variant` | `--mpnn-variant` | generator's upstream (apnovo `v_32_030_25`, PXDesign / RFD4 `v_48_020`); else `v_48_020` / `v_32_010_25` | released variant; resolved to `<checkpoints>/<model>/<file>` (`ligandmpnn_v_32_010_25.pt`, `v_48_020.pt`, `solublempnn_v_48_020.pt`) through `foldjet.models.checkpoints.resolve`: `$FOLDJET_CHECKPOINT_DIR` or `$FOLDJET_HOME/checkpoints`, then the `registry.yaml` path; a miss lists every place searched |
+| `checkpoint` | `--checkpoint` | `--mpnn-checkpoint` | none (then `model` / `variant`) | an explicit released `.pt`; its contents say which model it is, an explicit `model` must agree |
+| `num` | `--num` | `--mpnn-num` (`--mpnn-samples`) | 1 | sequences per design |
+| `temperature` | `--temperature` | `--mpnn-temperature` | 0.1 (PXDesign 0.0001) | > 0 |
+| `chains` | `--chain` (repeat) | `--mpnn-chain` | all (PXDesign: the binder chain, set by the generator) | chains to design; the others keep their sequence |
+| `fix` | `--fix CHAIN:1,5-9` | `--mpnn-fix` | none | residues kept |
+| `redesign` | `--redesign CHAIN:1,5-9` | `--mpnn-redesign` | none | design *only* these residues (LigandMPNN `redesigned_residues`) |
+| `fix_interface` | `--fix-interface A` | `--mpnn-fix-interface A` | 0 (off) | keep the designed residues whose C-beta is within A angstrom of another chain's C-beta or a ligand atom (BindCraft / PXDesignBench `fix_interface`) |
+| `omit` | `--omit` | `--mpnn-omit` | `X` (PXDesign `XC`) | amino acids no sample may use |
+| `bias` | `--bias A=-0.5` (repeat) | `--mpnn-bias` | none | logit bias; a mapping in a file |
+| `ligand` | `--ligand/--no-ligand` | `--mpnn-ligand/--no-mpnn-ligand` | on | LigandMPNN ligand atom context |
+| `seed` | `--seed` | `--mpnn-seed` | 0 / **the generator's `--seed`** | see the seed rule |
+| `batch` | `--batch` | `--mpnn-batch` | 0 (all) | sequences decoded at once |
+| `items` | `--batch-size` | `--mpnn-batch-size` | 0 (about 256 sequences) | backbones of one 64-residue bucket run together |
+| `argmax` | `--argmax/--sample` | `--mpnn-argmax/--mpnn-sample` | sample | most probable amino acid instead of a draw |
+| `graph` | `--graph/--no-graph` | `--mpnn-graph/--no-mpnn-graph` | on | CUDA graph for the decoding step |
+| `backend` | `--backend` | `--mpnn-backend` | `triton` / `auto` | `auto|triton|cuda|pytorch`. `--mpnn` auto: Triton on the H100 and the family's cards (`fused.stage_backend`); `design sample` auto: the family's policy (`mpnn_backend`) |
+| `precision` | `--precision` | `--mpnn-precision` | `bf16` | `bf16|fp32` |
+| `device` | `--device` | `--mpnn-device` | `cuda` | |
+| `out` | `--out-dir` | `--mpnn-out-dir` (`--mpnn-out`) | none / `OUT/sequences` | where `<name>.fa` and `summary.tsv` go |
+| `tables` | `--tables-dir` | `--mpnn-tables-dir` | none | also write each design's per-position `.npz` |
+| `summary` | `--summary` | `--mpnn-summary` | `OUT/summary.tsv` | |
+| `fix_motif` | - | `--mpnn-fix-motif/--no-mpnn-fix-motif` | on | apnovo: keep the manifest's motif residues |
+| `writer_threads` | - | `--mpnn-writer-threads` | generator's (apnovo 2, others 1) | writer pool size |
+| `queue` | - | `--mpnn-queue` | generator's (apnovo 32 writer jobs / 64 designs) | bound of the writer and stage queues |
+
+File formats: the stage writes FASTA, `summary.tsv` and (with `tables`) `.npz`, exactly what `design sample` writes; the structure files are the generator's own
+(apnovo PDB, PXDesign / RFD4 CIF) and are not the MPNN stage's to choose. Not available (and why): tied positions / symmetry (`design sample` refuses
+`tied` in a manifest too: the sampler decodes residues independently), LigandMPNN's atom-context cutoff and side-chain context (the context size is the
+checkpoint's `atom_context_num`; the side-chain context needs side-chain atoms the batched featuriser does not carry). A generator-supplied per-design value
+(PXDesign's binder chain) wins over `chains`; `fix`, `fix_interface` and `redesign` add to the generator's own.
+
+**Seed rule.** The MPNN seed is `--mpnn-seed` / `seed:` if given, else the generator's own `--seed` (`design sample`: `--seed`, default 0). Either way each design
+draws from `backbone_seed(seed, name)` through `foldjet.utils.seed` (the sampler's, unchanged), so its sequences are a function of (seed, design name) only,
+the same on both routes.
+
+A settings file (`--mpnn-config FILE` / `design sample --config FILE`; `.yaml`, `.toml` or `.json`; keys as in the first column, `-` or `_`):
+
+```yaml
+# mpnn.yaml
+model: proteinmpnn
+variant: v_48_020        # or: checkpoint: /path/to/v_48_020.pt
+num: 8
+temperature: 0.1
+omit: XC
+bias: {A: -0.5, W: 0.3}
+chains: [B]
+fix_interface: 8.0       # keep binder residues within 8 A of the target
+ligand: true
+backend: auto
+graph: true
+writer_threads: 2        # --mpnn only
+queue: 32                # --mpnn only
+```
+
+```bash
+foldjet design generate pxdesign --mpnn --mpnn-config mpnn.yaml --mpnn-num 2 -- infer -i target.yaml -o out ...   # the command line wins: 2 sequences
+foldjet design sample --list out.txt --out-dir seqs --config mpnn.yaml                                            # the same file, the file route
+```
+
+Python: `SequenceStage.from_settings({...} | "mpnn.yaml" | StageSettings, generator="apnovo", out_dir=..., seed=...)`; invalid settings raise
+`SettingsError` whose `.errors` lists every problem.
 
 **The card never waits for the host between two batches (apnovo).** The generator's loop is three threads and one CUDA graph. The main thread only
 replays the captured step and enqueues the batch's results' copy (`fused.Download`: pinned, non-blocking, an event); `fused.Ahead` builds the next
