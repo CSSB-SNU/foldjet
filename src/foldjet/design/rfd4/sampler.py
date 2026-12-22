@@ -119,7 +119,7 @@ class _Bundle:
                 for dm, v in saved.items():
                     self.x[dm].copy_(v)
 
-            graph, _ = capture_step(lambda: self._step(variants, params, guidance_w), warmup=1, reset=restore)
+            graph, _ = capture_step(lambda: self._step(variants, params, guidance_w), warmup=1, reset=restore, static=None, model="rfd4")
             self.graphs[variants] = graph
         graph.replay()
 
