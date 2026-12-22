@@ -3887,6 +3887,23 @@ to make: with the chain re-rounded to bf16 by the very next operation, one exact
 out of five buys nothing. The mode is worth re-measuring when the two triangle modules
 land -- and not before. **It stays off by default.**
 
+#### Frozen model weights: no `dW`, in the model and in every engine op
+
+A design run descends the sequence only. `AF2Multimer.__init__` therefore ends with `self.requires_grad_(False)`: no
+parameter of the folded model is a leaf that needs a gradient, and `test_a_design_model_takes_no_weight_gradient` pins
+it (every `p.grad` stays `None`, the sequence gradient is still there). That is not cosmetic. An engine module decides
+whether to compute a weight gradient from `ctx.needs_input_grad`, and a weight that requires grad makes every connected
+op pay for it -- the weight-gradient GEMMs and reductions of the triangle attention, the MSA pair bias (`dgamma` / `dW`), the
+transitions and the outer product mean (`dW_out`). With the weights frozen those passes are never launched, and the engine's
+H100 triangle-attention and transition backwards additionally skip their parameter-gradient work when no parameter requires grad
+(`TriangleAttentionAF2` / `TransitionAF2` `backend_versions` 12 / 3), so a pair gradient is all that is left to compute.
+
+Measured on the captured step (BindCraft2, hPDL1 + binder, five parameter sets, H100, process-alternating, median of the
+warm replays): L = 256 263.6 ms with the weights frozen against 308.4 ms with `requires_grad_(True)` (1.17x); L = 384
+500.5 ms against 585-600 ms (1.17-1.20x). The sequence gradient is unchanged (the weight-gradient passes are separate
+launches, the pair/MSA gradient chain does not read them). Only a *training* run of the AF2 model (none exists here) would
+need the weights unfrozen; `AF2_WGRAD=1` in `tools/design_measure/af2_profile.py` restores the old behaviour for an A/B.
+
 #### The step captures, and the kernels reach it
 
 With the host copies gone and `compute_tm`'s two syncs replaced, **a whole AF2 design

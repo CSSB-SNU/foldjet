@@ -22,6 +22,12 @@ if _ab in ("1", "row_only"):
     _conn.opm_backend_for = lambda d, b, rows=1: "pytorch"
 if _ab in ("1", "opm_only"):
     _conn.msa_backend_for = lambda rows, column=False: "pytorch"
+if os.environ.get("AF2_ROWOFF"):   # BASE for the fused shallow row core (engine kernels.msa_attention.row_small): the module's own statements
+    from foldjet_engine.modules.msa import MSARowAttentionWithPairBias as _Row
+    _Row.ROW_SMALL = False
+if os.environ.get("AF2_COLON"):    # the shallow column route ON (engine branch e-kaf3-column, col_small): rows <= 4 column attention on "cuda"
+    _mc = _conn.msa_backend_for
+    _conn.msa_backend_for = lambda rows, column=False: "cuda" if (column and rows <= 4) else _mc(rows, column=column)
 if os.environ.get("AF2_COLOFF"):   # BASE for the column route: the column attention stays upstream, every other route as in NEW
     _mb = _conn.msa_backend_for
     _conn.msa_backend_for = lambda rows, column=False: "pytorch" if column else _mb(rows, column=column)
@@ -310,9 +316,33 @@ def capture(self, stage, values, **kw):
         print(f"PROF replay kern {t/1e3:8.3f} ms {100*t/tot:5.1f} % n={c:6.1f} {k[:110]}")
     sys.stdout.flush(); os._exit(0)
 if not os.environ.get("AF2_NOPROF"): L.Hallucination.capture = capture
-elif os.environ.get("AF2_WGRAD") or os.environ.get("AF2_STEPTIME"):
+elif os.environ.get("AF2_WGRAD") or os.environ.get("AF2_STEPTIME") or os.environ.get("AF2_INPROC"):
     def _wg_capture(self, stage, values, **kw):
         if os.environ.get("AF2_WGRAD"): self.model.requires_grad_(True)   # BASE: weights require grad as before
+        if os.environ.get("AF2_INPROC"):   # same-process alternating A/B of two captures: ON = the engine's flag as shipped, OFF = flag cleared
+            from foldjet_engine.modules.msa import MSARowAttentionWithPairBias as _R
+            from foldjet_engine.modules.msa import MSAColumnAttention as _C
+            _C.COL_ON = True   # "col": OFF = the module's own statements instead of the fused shallow core (needs AF2_COLON=1 and the e-kaf3-column engine)
+            _fc_orig = _C._forward_cuda
+            _C._forward_cuda = lambda s, msa, mask=None: _fc_orig(s, msa, mask) if _C.COL_ON else s._forward_pytorch(msa, mask)
+            flag = {"row": (_R, "ROW_SMALL"), "col": (_C, "COL_ON")}[os.environ["AF2_INPROC"]]
+            key = (tuple(self.params.shape), bool(self.dropout))
+            setattr(flag[0], flag[1], True); orig_capture(self, stage, values, **kw); g_on = self.graphs[key]
+            setattr(flag[0], flag[1], False); orig_capture(self, stage, values, **kw); g_off = self.graphs[key]
+            res = {"ON": [], "OFF": []}
+            for rep in range(int(os.environ.get("AF2_REPS", "9"))):
+                for name, g in (("ON", g_on), ("OFF", g_off)) if rep % 2 == 0 else (("OFF", g_off), ("ON", g_on)):
+                    self.graphs[key] = g
+                    for _ in range(5): self.gradient_step(stage, values)
+                    torch.cuda.synchronize(); a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                    a.record()
+                    for _ in range(20): self.gradient_step(stage, values)
+                    b.record(); torch.cuda.synchronize(); res[name].append(a.elapsed_time(b) / 20)
+            for n in res:
+                t = sorted(res[n][2:]); print(f"INPROC {n} median {t[len(t)//2]:.2f} ms/step spread {t[0]:.2f}-{t[-1]:.2f} all {[round(x, 2) for x in res[n]]}", flush=True)
+            on, off = sorted(res["ON"][2:]), sorted(res["OFF"][2:])
+            print(f"INPROC ratio OFF/ON {off[len(off)//2] / on[len(on)//2]:.4f}", flush=True)
+            os._exit(0)
         cap = orig_capture(self, stage, values, **kw)
         if os.environ.get("AF2_STEPTIME"):   # the captured step alone: median of 5 blocks of 20 replays, ms per step, then exit
             for _ in range(10): self.gradient_step(stage, values)
