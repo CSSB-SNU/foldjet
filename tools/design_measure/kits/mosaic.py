@@ -25,11 +25,18 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _shim_c import KITENV, run_foldjet_command, run_kit_command, write_row  # noqa: E402  (-> `from common import ...` when A's helper lands)
+from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
 
 KIT = "mosaic"
 HOME = Path(os.environ["HOME"])
+KITENV = HOME / "kitenv"
 KROOT = KITENV / KIT
+
+
+def emit(row: dict) -> None:
+    """One JSON line to ~/kit-results/<kit>.jsonl (common.write_row; arm = foldjet or kit)."""
+    write_row(results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row)
+
 KDIR = KROOT / KIT
 WEIGHTS = KROOT / "weights"
 TARGET_PDB = KROOT / "inputs/1BRS.pdb"  # RCSB 1BRS, sha256 0076aae5... (the kit's pin); chain D = barstar
@@ -88,20 +95,20 @@ def run_kit(mode: str, n: int, work: Path) -> None:
     for seed in range(n):
         tag = f"{mode}_s{seed}"
         res = run_kit_command(kit_cmd(mode, seed, work / "runs", tag), env=kit_env(), log=work / f"{tag}.log", cwd=KDIR)
-        text = Path(res["log"]).read_text()
+        text = res.text()
         run = read_results(work / "runs", tag).get("run", {})
         secs = run.get("t_design_opt_s", float("nan")) + run.get("t_refold_s", 0.0) if run else None
         active = next((ln for ln in text.splitlines() if "[mosaic-opt]" in ln and ("ACTIVE" in ln or "NOT ACTIVE" in ln)), "")
         reps.append({"res": res, "secs": secs, "active": active.strip(), "steady_step": run.get("t_iter_stage1_steady_s"), "iptm": run.get("refold_iptm")})
-        print(f"[kit {mode} seed {seed}] rc={res['rc']} wall={res['wall_s']:.1f}s design+refold={secs} steady_util={res['steady']} whole={res['whole']}", flush=True)
+        print(f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s design+refold={secs} steady_util={res.stats['steady']} whole={res.stats['whole']}", flush=True)
     last = reps[-1]
-    write_row(KIT, {
+    emit({
         "kit": KIT, "mode": mode, "model": "mosaic(Boltz-2 via joltz, notebook recipe)", "input": f"1BRS chain D barstar, binder {BINDER}, single-seq, 75+50 steps",
-        "n": n, "wall_s": round(sum(r["res"]["wall_s"] for r in reps), 1), "per_design_s": median_warm([r["secs"] for r in reps]),
-        "steady": last["res"]["steady"], "whole": last["res"]["whole"], "backend_line": last["active"],
+        "n": n, "wall_s": round(sum(r["res"].wall_s for r in reps), 1), "per_design_s": median_warm([r["secs"] for r in reps]),
+        "steady": last["res"].stats["steady"], "whole": last["res"].stats["whole"], "backend_line": last["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_design": True},
-        "notes": json.dumps({"SMOKE": True, "rcs": [r["res"]["rc"] for r in reps], "per_rep_s": [r["secs"] for r in reps], "steady_s_per_step": [r["steady_step"] for r in reps],
-                             "refold_iptm": [r["iptm"] for r in reps], "wall_per_rep_s": [round(r["res"]["wall_s"], 1) for r in reps], "licence": LICENCE}),
+        "notes": json.dumps({"SMOKE": True, "rcs": [r["res"].rc for r in reps], "per_rep_s": [r["secs"] for r in reps], "steady_s_per_step": [r["steady_step"] for r in reps],
+                             "refold_iptm": [r["iptm"] for r in reps], "wall_per_rep_s": [round(r["res"].wall_s, 1) for r in reps], "licence": LICENCE}),
     })  # fmt: skip
 
 
@@ -113,7 +120,7 @@ def foldjet_present() -> bool:
 def run_foldjet(n: int, work: Path) -> None:
     base = {"kit": KIT, "mode": "foldjet", "model": "mosaic(FoldJet native, Boltz-2 engine port)", "input": f"1BRS chain D barstar (87 resolved), binder {BINDER}, single-seq", "n": n}
     if not foldjet_present():
-        write_row(KIT, {**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "",
+        emit({**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "",
                         "env": {"gpu": "H100"}, "notes": json.dumps({"status": "pending: FoldJet `design hallucinate mosaic` not present in this tree (agent kw-mos)"})})  # fmt: skip
         return
     out = work / "foldjet"
@@ -123,12 +130,12 @@ def run_foldjet(n: int, work: Path) -> None:
         "--out", str(out), "--num-designs", str(n), "--seed", "0", "--recycles", "1",
     ]  # fmt: skip
     res = run_foldjet_command(cmd, env=fj_env(), log=work / "foldjet.log", cwd=FJ_WT)
-    text = Path(res["log"]).read_text()
+    text = res.text()
     secs = re.search(r"design seconds: (\[[^\]]*\])", text)
     per_rep = json.loads(secs.group(1)) if secs else []
     backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), "")
-    write_row(KIT, {**base, "wall_s": round(res["wall_s"], 1), "per_design_s": median_warm(per_rep), "steady": res["steady"], "whole": res["whole"], "backend_line": backend.strip(),
-                    "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")}, "notes": json.dumps({"SMOKE": True, "rc": res["rc"], "per_rep_design_s": per_rep})})  # fmt: skip
+    emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": median_warm(per_rep), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
+                    "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")}, "notes": json.dumps({"SMOKE": True, "rc": res.rc, "per_rep_design_s": per_rep})})  # fmt: skip
 
 
 def main() -> int:
@@ -146,7 +153,7 @@ def main() -> int:
         modes = a.modes.split(",")
         if a.warm_exact and "exact" in modes:
             res = run_kit_command(["bash", str(KDIR / "run.sh"), "warm", "--config", "h100", "--mode", "exact"], env=kit_env(), log=a.work / "warm_exact.log", cwd=KDIR)
-            print(f"[kit exact warm] rc={res['rc']} wall={res['wall_s']:.0f}s", flush=True)
+            print(f"[kit exact warm] rc={res.rc} wall={res.wall_s:.0f}s", flush=True)
         for mode in modes:
             run_kit(mode, a.n, a.work)
     if a.foldjet or a.foldjet_only:

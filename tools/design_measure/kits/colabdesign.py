@@ -24,11 +24,18 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _shim_c import KITENV, run_foldjet_command, run_kit_command, write_row  # noqa: E402  (-> `from common import ...` when A's helper lands)
+from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
 
 KIT = "colabdesign"
 HOME = Path(os.environ["HOME"])
+KITENV = HOME / "kitenv"
 KROOT = KITENV / KIT
+
+
+def emit(row: dict) -> None:
+    """One JSON line to ~/kit-results/<kit>.jsonl (common.write_row; arm = foldjet or kit)."""
+    write_row(results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row)
+
 KDIR = KROOT / KIT
 PARAMS = KROOT / "weights"
 TARGET = KDIR / "stock/src/bindcraft/example/PDL1.pdb"
@@ -110,20 +117,20 @@ def run_kit(mode: str, n: int, binder_len: int, work: Path) -> None:
     for seed in range(n):
         out = work / f"{mode}_s{seed}"
         res = run_kit_command(kit_cmd(mode, seed, out, binder_len), env=kit_env(), log=work / f"{mode}_s{seed}.log", cwd=KDIR)
-        info = parse_kit_log(Path(res["log"]).read_text())
+        info = parse_kit_log(res.text())
         rows.append((res, info))
-        print(f"[kit {mode} seed {seed}] rc={res['rc']} wall={res['wall_s']:.1f}s steady={res['steady']} whole={res['whole']} {info['run'][:200]}", flush=True)
+        print(f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} {info['run'][:200]}", flush=True)
     last, info = rows[-1]
     per = median_warm([i["total_s"] for _, i in rows])
-    write_row(KIT, {
+    emit({
         "kit": KIT, "mode": mode, "model": "bindcraft(AF2-multimer, ColabDesign 1.1.3 e31a56fe)", "input": f"PDL1 chain A, binder {binder_len}, no hotspot, 4stage_multimer",
-        "n": n, "wall_s": round(sum(r["wall_s"] for r, _ in rows), 1), "per_design_s": per,
-        "steady": last["steady"], "whole": last["whole"], "backend_line": info["active"],
+        "n": n, "wall_s": round(sum(r.wall_s for r, _ in rows), 1), "per_design_s": per,
+        "steady": last.stats["steady"], "whole": last.stats["whole"], "backend_line": info["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_design": True},
         "notes": json.dumps({
-            "SMOKE": True, "rcs": [r["rc"] for r, _ in rows], "per_rep_total_s": [i["total_s"] for _, i in rows], "steps": [i["steps"] for _, i in rows],
-            "s_per_step": [i["s_per_step"] for _, i in rows], "terminate": [i["terminate"] for _, i in rows], "wall_per_rep_s": [round(r["wall_s"], 1) for r, _ in rows],
-            "steady_per_rep": [r["steady"] for r, _ in rows], "licence": LICENCE,
+            "SMOKE": True, "rcs": [r.rc for r, _ in rows], "per_rep_total_s": [i["total_s"] for _, i in rows], "steps": [i["steps"] for _, i in rows],
+            "s_per_step": [i["s_per_step"] for _, i in rows], "terminate": [i["terminate"] for _, i in rows], "wall_per_rep_s": [round(r.wall_s, 1) for r, _ in rows],
+            "steady_per_rep": [r.stats["steady"] for r, _ in rows], "licence": LICENCE,
         }),
     })  # fmt: skip
 
@@ -142,16 +149,16 @@ def fj_cmd(n: int, out: Path, binder_len: int) -> list[str]:
 def run_foldjet(n: int, binder_len: int, work: Path) -> None:
     out = work / "foldjet"
     res = run_foldjet_command(fj_cmd(n, out, binder_len), env=fj_env(), log=work / "foldjet.log", cwd=FJ_WT)
-    text = Path(res["log"]).read_text()
+    text = res.text()
     secs = re.search(r"design seconds: (\[[^\]]*\])", text)
     per_rep = json.loads(secs.group(1)) if secs else []
     backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), "")
-    print(f"[foldjet bindcraft] rc={res['rc']} wall={res['wall_s']:.1f}s steady={res['steady']} whole={res['whole']} design seconds={per_rep}", flush=True)
-    write_row(KIT, {
+    print(f"[foldjet bindcraft] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} design seconds={per_rep}", flush=True)
+    emit({
         "kit": KIT, "mode": "foldjet", "model": "bindcraft(FoldJet native AF2-multimer port)", "input": f"PDL1 chain A, binder {binder_len}, no hotspot, 4stage_multimer",
-        "n": n, "wall_s": round(res["wall_s"], 1), "per_design_s": median_warm(per_rep), "steady": res["steady"], "whole": res["whole"], "backend_line": backend.strip(),
+        "n": n, "wall_s": round(res.wall_s, 1), "per_design_s": median_warm(per_rep), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
         "env": {"gpu": "H100", "cmd": "foldjet design hallucinate bindcraft --num-designs n", "one_process_per_design": False, "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-        "notes": json.dumps({"SMOKE": True, "rc": res["rc"], "per_rep_design_s": per_rep, "window": res["window_raw"]}),
+        "notes": json.dumps({"SMOKE": True, "rc": res.rc, "per_rep_design_s": per_rep, "window": res.stats}),
     })  # fmt: skip
 
 

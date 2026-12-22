@@ -26,11 +26,18 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _shim_c import KITENV, run_foldjet_command, run_kit_command, write_row  # noqa: E402  (-> `from common import ...` when A's helper lands)
+from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
 
 KIT = "genie3"
 HOME = Path(os.environ["HOME"])
+KITENV = HOME / "kitenv"
 KROOT = KITENV / KIT
+
+
+def emit(row: dict) -> None:
+    """One JSON line to ~/kit-results/<kit>.jsonl (common.write_row; arm = foldjet or kit)."""
+    write_row(results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row)
+
 KDIR = KROOT / KIT
 WEIGHTS = KROOT / "weights/pretrained/v1"
 LICENCE = "Genie 3 code: Apache-2.0; weights yeqinglin/genie3: Apache-2.0; Anthropic kit: Apache-2.0"
@@ -82,7 +89,7 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
         out = work / f"{mode}_r{rep}"
         cmd = ["bash", str(KDIR / "run.sh"), "design", "--config", "h100", "--mode", mode, "--input", str(request), "--out_dir", str(out), "--batch_size", str(n), "--seed", "0"]
         res = run_kit_command(cmd, env=kit_env(), log=work / f"{mode}_r{rep}.log", cwd=KDIR)
-        text = Path(res["log"]).read_text()
+        text = res.text()
         active = next((ln for ln in text.splitlines() if "ACTIVE" in ln), "")
         ready = re.search(r"ready mode=\S+ t=([0-9.]+)", text)
         tfile = out / "timings.json"
@@ -95,15 +102,15 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
             secs, basis = None, "none"
         pdbs = len(list(out.rglob("*.pdb")))
         rows.append({"res": res, "secs": secs, "basis": basis, "active": active.strip(), "pdbs": pdbs})
-        print(f"[kit {mode} rep {rep}] rc={res['rc']} wall={res['wall_s']:.1f}s per_design={secs} ({basis}) pdbs={pdbs} steady={res['steady']} whole={res['whole']}", flush=True)
+        print(f"[kit {mode} rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s per_design={secs} ({basis}) pdbs={pdbs} steady={res.stats['steady']} whole={res.stats['whole']}", flush=True)
     last = rows[-1]
-    write_row(KIT, {
+    emit({
         "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0",
-        "n": n, "wall_s": round(sum(r["res"]["wall_s"] for r in rows), 1), "per_design_s": median_warm([r["secs"] for r in rows]),
-        "steady": last["res"]["steady"], "whole": last["res"]["whole"], "backend_line": last["active"],
+        "n": n, "wall_s": round(sum(r["res"].wall_s for r in rows), 1), "per_design_s": median_warm([r["secs"] for r in rows]),
+        "steady": last["res"].stats["steady"], "whole": last["res"].stats["whole"], "backend_line": last["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_pass": True},
-        "notes": json.dumps({"SMOKE": True, "rcs": [r["res"]["rc"] for r in rows], "per_rep_s": [r["secs"] for r in rows], "basis": last["basis"], "pdbs": [r["pdbs"] for r in rows],
-                             "wall_per_rep_s": [round(r["res"]["wall_s"], 1) for r in rows], "licence": LICENCE}),
+        "notes": json.dumps({"SMOKE": True, "rcs": [r["res"].rc for r in rows], "per_rep_s": [r["secs"] for r in rows], "basis": last["basis"], "pdbs": [r["pdbs"] for r in rows],
+                             "wall_per_rep_s": [round(r["res"].wall_s, 1) for r in rows], "licence": LICENCE}),
     })  # fmt: skip
 
 
@@ -115,7 +122,7 @@ def foldjet_present() -> bool:
 def run_foldjet(n: int, length: int, work: Path) -> None:
     base = {"kit": KIT, "mode": "foldjet", "model": "genie3 v1 (FoldJet native)", "input": f"unconditional L={length}, num {n}, seed 0", "n": n}
     if not foldjet_present():
-        write_row(KIT, {**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "", "env": {"gpu": "H100"},
+        emit({**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "", "env": {"gpu": "H100"},
                         "notes": json.dumps({"status": "pending: FoldJet `design generate genie3` not present in FJ_WT (agent kw-gen3)"})})  # fmt: skip
         return
     spec = work / "fj_spec.yaml"
@@ -129,14 +136,14 @@ def run_foldjet(n: int, length: int, work: Path) -> None:
         "--weights", str(WEIGHTS / "checkpoints"), "--out", str(out), "--num", str(n), "--seed", "0",
     ]  # fmt: skip
     res = run_foldjet_command(cmd, env=fj_env(pixi), log=work / "foldjet.log", cwd=FJ_WT)
-    text = Path(res["log"]).read_text()
+    text = res.text()
     secs = re.search(r"design seconds: (\[[^\]]*\])", text)
     per_rep = json.loads(secs.group(1)) if secs else []
     backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), "")
-    print(f"[foldjet genie3] rc={res['rc']} wall={res['wall_s']:.1f}s steady={res['steady']} whole={res['whole']} design seconds={per_rep}", flush=True)
-    write_row(KIT, {**base, "wall_s": round(res["wall_s"], 1), "per_design_s": (sum(per_rep) / n if per_rep and len(per_rep) == 1 else median_warm(per_rep)), "steady": res["steady"],
-                    "whole": res["whole"], "backend_line": backend.strip(), "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-                    "notes": json.dumps({"SMOKE": True, "rc": res["rc"], "design_seconds_raw": per_rep, "tail": text.strip().splitlines()[-3:]})})  # fmt: skip
+    print(f"[foldjet genie3] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} design seconds={per_rep}", flush=True)
+    emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": (sum(per_rep) / n if per_rep and len(per_rep) == 1 else median_warm(per_rep)), "steady": res.stats["steady"],
+                    "whole": res.stats["whole"], "backend_line": backend.strip(), "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
+                    "notes": json.dumps({"SMOKE": True, "rc": res.rc, "design_seconds_raw": per_rep, "tail": text.strip().splitlines()[-3:]})})  # fmt: skip
 
 
 def main() -> int:
