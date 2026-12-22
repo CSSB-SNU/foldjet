@@ -3607,6 +3607,19 @@ replay, from the device tensors the capture wrote. And the capture must be **war
 then capturing on the default one is the same trap under a different name -- the autograd nodes hold whichever stream
 warmed them.
 
+**Start-up of a BindCraft2 command (H100, `hPDL1` + 397-residue binder, 5 parameter sets, 1 design; 3 alternating pairs, whole
+command wall).** The idle GPU before the first replay was 9.0 s of `load_af2` plus about 3.4 s of host-side graph capture
+(a stream capture of about 60 000 launches; the first eager step is 3.3 s against 1.2 s for the next ones, of which about 1 s
+of host time is module / extension loading) -- not one cuBLASLt heuristic: the profile of the whole `capture()` has no API
+call above 21 ms but `cudaGraphInstantiateWithFlags` (0.33 s). What was taken out: `load_af2` built five networks to read four
+state dicts (4 x 1.5 s of construction, 2.6 s of them `nn.Linear`'s default draw that the released parameters overwrite), and
+read the five `.npz` files one after the other. It now builds one network without the default draw
+(`_released_weights_follow`), reads the files on threads while it builds (`read_released_arrays`, `load_params(arrays=...)`)
+and reads the other sets into that network. Parameter sets identical (27 780 tensors compared, 0 different), design files
+sha-identical, setup 9.0 -> 4.2 s, wall 129.2 / 128.9 / 131.5 s -> 124.7 / 125.0 s (a third run of the new tree took 163.5 s, whole 68 %, cause not
+investigated), **1.034x**, whole-command utilisation 85.7-86.1 % -> 88.5-89.3 %, steady 99.95 % both. The 3.4 s of capture (it happens
+twice, once per graph of the run) is the host's launch cost and stays.
+
 ## ColabDesign (`design hallucinate colabdesign`)
 
 ColabDesign's `af_design` is the code BindCraft is built on, so its binder trajectory was already the `bindcraft` spec

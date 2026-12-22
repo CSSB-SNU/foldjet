@@ -31,7 +31,7 @@ from .features import (
     straight_through_onehot,
     to_device,
 )
-from .model import AF2FlatBank, AF2Multimer, AF2Output, AF2ParamBank
+from .model import AF2FlatBank, AF2Multimer, AF2Output, AF2ParamBank, read_released_arrays
 from .msa_ops import msa_backend_for, msa_depths
 
 __all__ = [
@@ -51,6 +51,7 @@ __all__ = [
     "msa_backend_for",
     "msa_depths",
     "opm_backend_for",
+    "read_released_arrays",
     "sequence_features",
     "straight_through_onehot",
     "to_device",

@@ -647,7 +647,8 @@ def generate_translation_dict(model, version, is_multimer=False):
 
 
 def import_jax_weights_(model, npz_path, version="model_1"):
-    data = np.load(npz_path)
+    # a path, or the arrays already read from it (``model.read_released_arrays``)
+    data = npz_path if hasattr(npz_path, "keys") else np.load(npz_path)
     translations = generate_translation_dict(model, version, is_multimer=("multimer" in version))
 
     # Flatten keys and insert missing key prefixes
