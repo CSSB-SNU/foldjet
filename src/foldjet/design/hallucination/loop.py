@@ -61,6 +61,11 @@ from foldjet.design.hallucination.losses import (
     offset_from_residue_index,
     weighted_total,
 )
+from foldjet.design.hallucination.optimiser import (
+    apgm_input,
+    apgm_next,
+    project_simplex,
+)
 from foldjet.design.hallucination.spec import (
     AA_ALPHABET,
     BINDCRAFT,
@@ -177,7 +182,18 @@ def initial_sequence(
         if bias is not None:
             gumbel = gumbel + bias
         return spec.init_scale * F.softmax(gumbel, dim=-1)
-    msg = f"unknown sequence initialisation {spec.init!r}; expected normal or gumbel"
+    if spec.init == "softmax_gumbel":
+        uniform = rng.uniform(size=(binder_len, spec.width))
+        gumbel = torch.as_tensor(-np.log(-np.log(uniform)), device=device, dtype=dtype)
+        if bias is not None:
+            gumbel = gumbel + bias
+        # Mosaic's ``softmax(scale * Gumbel)``; the scale multiplies the noise, not the
+        # probabilities as BoltzDesign1's ``gumbel`` does
+        return F.softmax(spec.init_scale * gumbel, dim=-1)
+    msg = (
+        f"unknown sequence initialisation {spec.init!r}; "
+        "expected normal, gumbel or softmax_gumbel"
+    )
     raise ValueError(msg)
 
 
@@ -392,6 +408,13 @@ class Hallucination:
         self.params = initial_sequence(
             binder_len, spec, rng=self.rng, bias=self.bias, device=device, dtype=dtype
         )
+        #: ``simplex_apgm``: the iterate before this one, which the extrapolated point
+        #: reads; a persistent buffer, so a captured step updates it in place. ``None``
+        #: for every other optimiser.
+        self.previous: Tensor | None = None
+        if spec.optimiser == "simplex_apgm":
+            self.params = project_simplex(self.params)
+            self.previous = self.params.clone()
         if residue_index is None:
             residue_index = default_residue_index(self.target_len, binder_len)
         self.residue_index = residue_index.to(device=device)
@@ -439,6 +462,9 @@ class Hallucination:
             dtype=self.dtype,
         )
         with torch.no_grad():
+            if self.previous is not None:
+                fresh = project_simplex(fresh)
+                self.previous.copy_(fresh)
             self.params.copy_(fresh)
         self.step_index = 0
         self.log = []
@@ -747,7 +773,20 @@ class Hallucination:
         :attr:`extra_gradients` term builds its own -- the fold's graph is gone by the
         time it runs, which is exactly why upstream's ef2inv recomputes
         ``design = softmax(logits / T)`` before its second backward.
+
+        ``simplex_apgm`` hands the predictor the extrapolated point itself
+        (:func:`~foldjet.design.hallucination.optimiser.apgm_input`) and nothing else.
         """
+        if self.previous is not None:
+            point = apgm_input(params, self.previous, self.spec.momentum)
+            return {
+                "input": params,
+                "logits": point,
+                "pssm": params,
+                "soft": point,
+                "hard": point,
+                "pseudo": point,
+            }
         return soft_sequence(
             params,
             self.bias,
@@ -782,6 +821,29 @@ class Hallucination:
             losses = self.losses(output, seq, values.temp)
             total = weighted_total(losses, self.spec.weights)
             (grad,) = torch.autograd.grad(total, params)
+        if self.previous is not None:
+            # the design a row is filed against is the iterate the step led to (Mosaic's
+            # ``best_x``), so the update runs before the row is recorded
+            new = apgm_next(
+                params.detach(),
+                self.previous,
+                grad,
+                momentum=self.spec.momentum,
+                stepsize=self.learning_rate,
+            )
+            row = self.record(
+                stage,
+                values,
+                output,
+                losses=losses,
+                total=total,
+                models=models,
+                params=new,
+            )
+            self.previous = params.detach()
+            self.params = new
+            self.step_index += 1
+            return row
         row = self.record(
             stage, values, output, losses=losses, total=total, models=models
         )
