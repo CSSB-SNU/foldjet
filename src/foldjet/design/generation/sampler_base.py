@@ -163,34 +163,54 @@ _AA1_TO_AA3 = {
 }  # fmt: skip
 
 
+#: atom37 slots (N, CA, C, O) and their names / elements: what a design with all-atom coordinates writes (the residues' backbone, which is what the sequence stage reads back).
+_BACKBONE = ((0, "N", "N"), (1, "CA", "C"), (2, "C", "C"), (4, "O", "O"))
+
+
 def write_design_cif(design: Any, path: Path) -> Path:  # noqa: ANN401 - a ``GeneratedDesign``
-    """Write the design's C-alpha trace as mmCIF through FoldJet's own writer (:func:`foldjet.structure.write_cif`)."""
+    """Write the design as mmCIF through FoldJet's own writer (:func:`foldjet.structure.write_cif`): the backbone atoms N, CA, C, O of every residue
+    (those its ``atom37_mask`` holds) when the design carries atom37 coordinates, else its C-alpha trace.
+
+    The backbone is what ``foldjet design sample`` reads back, so a design handed to the sequence stage in process (``structure_from_design``) and the
+    file it writes give the stage the same input."""
     from foldjet.structure import build_atom_table, write_cif  # noqa: PLC0415
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    coords = design.coords_ca
-    n_res = coords.shape[0]
+    full = design.coords_atom37 is not None and design.atom37_mask is not None
+    n_res = design.coords_atom37.shape[0] if full else design.coords_ca.shape[0]
     seq = design.sequence if len(design.sequence) == n_res else ("G" * n_res)
-    chains = design.chain_ids if design.chain_ids and len(design.chain_ids) == n_res else ["A"] * n_res
-    res_ids = (
+    chains = np.asarray(design.chain_ids if design.chain_ids and len(design.chain_ids) == n_res else ["A"] * n_res)
+    res_ids = np.asarray(
         design.residue_indices
         if design.residue_indices is not None and len(design.residue_indices) == n_res
-        else np.arange(1, n_res + 1, dtype=np.int32)
+        else np.arange(1, n_res + 1, dtype=np.int32),
+        np.int32,
     )
-    bfactors = (
-        design.plddt
-        if design.plddt is not None and len(design.plddt) == n_res
-        else np.full(n_res, 100.0, dtype=np.float32)
-    )
-    table = build_atom_table(
-        coord=np.asarray(coords, np.float32).reshape(-1, 3),
-        chain_id=np.asarray(chains),
-        res_id=np.asarray(res_ids, np.int32),
-        res_name=np.array([_AA1_TO_AA3.get(letter, "GLY") for letter in seq]),
-        atom_name="CA",
-        element="C",
-        b_factor=np.asarray(bfactors, np.float64),
-    )
+    bfactors = np.asarray(design.plddt if design.plddt is not None and len(design.plddt) == n_res else np.full(n_res, 100.0, dtype=np.float32), np.float64)
+    names = np.array([_AA1_TO_AA3.get(letter, "GLY") for letter in seq])
+    if full:
+        slots = [slot for slot, _, _ in _BACKBONE]
+        held = np.asarray(design.atom37_mask, bool)[:, slots]  # [L, 4]
+        residue = np.nonzero(held)[0]  # row-major: residue by residue, N, CA, C, O
+        table = build_atom_table(
+            coord=np.asarray(design.coords_atom37, np.float32)[:, slots][held].reshape(-1, 3),
+            chain_id=chains[residue],
+            res_id=res_ids[residue],
+            res_name=names[residue],
+            atom_name=np.array([name for _, name, _ in _BACKBONE])[np.nonzero(held)[1]],
+            element=np.array([element for _, _, element in _BACKBONE])[np.nonzero(held)[1]],
+            b_factor=bfactors[residue],
+        )
+    else:
+        table = build_atom_table(
+            coord=np.asarray(design.coords_ca, np.float32).reshape(-1, 3),
+            chain_id=chains,
+            res_id=res_ids,
+            res_name=names,
+            atom_name="CA",
+            element="C",
+            b_factor=bfactors,
+        )
     return write_cif(path, table, block=str(design.design_id))
 
 
