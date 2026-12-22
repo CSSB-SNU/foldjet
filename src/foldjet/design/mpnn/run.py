@@ -84,6 +84,10 @@ def _workers(asked: int, *, most: int = 8) -> int:
 
 def _load_checkpoint_state(checkpoint: Path) -> dict:
     """Load a checkpoint dict once on CPU so ``atom_context_num`` and model weights share one read."""
+    if str(checkpoint).endswith(".npz"):  # BindCraft2 Haiku weights
+        from foldjet.design.mpnn.haiku import released_state  # noqa: PLC0415
+
+        return released_state(str(checkpoint))
     import torch  # noqa: PLC0415
 
     return torch.load(checkpoint, map_location="cpu", weights_only=True)
