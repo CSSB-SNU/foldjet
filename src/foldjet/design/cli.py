@@ -1081,6 +1081,64 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
         prefetch(weights / "model.safetensors" if weights.is_dir() else weights)
 
 
+#: generators whose designs reach the sequence stage in this process (``--mpnn``); the others write files for ``design sample``.
+_MPNN_CONNECTED = ("apnovo",)
+
+
+def _mpnn_stage(  # noqa: PLR0913
+    model: str,
+    wanted: bool,  # noqa: FBT001
+    checkpoint: Path | None,
+    kind: str | None,
+    samples: int | None,
+    temperature: float | None,
+    where: Path | None,
+    out: Path | None,
+    seed: int,
+    fix_motif: bool,  # noqa: FBT001
+    graph: bool,  # noqa: FBT001
+) -> dict | None:
+    """The keywords of the generator's :class:`foldjet.design.fused.SequenceStage` for ``--mpnn``, or ``None`` without it.
+
+    The defaults are the generator's own pipeline's (``fused.UPSTREAM_DEFAULTS``); the checkpoint's contents say which model it is, and
+    ``--mpnn-model`` must agree.
+    """
+    given = (checkpoint, kind, samples, temperature, where)
+    if not wanted:
+        if any(value is not None for value in given):
+            message = "--mpnn-* options need --mpnn"
+            raise click.UsageError(message)
+        return None
+    if model not in _MPNN_CONNECTED:
+        message = (
+            f"--mpnn is wired for {', '.join(_MPNN_CONNECTED)}; {model} writes structure files that `foldjet design sample` reads "
+            "(its upstream program writes them itself, see docs/guides/DESIGN.md, section 'Generator + MPNN in one process')"
+        )
+        raise click.UsageError(message)
+    if checkpoint is None or out is None:
+        message = "--mpnn needs --mpnn-checkpoint and --out"
+        raise click.UsageError(message)
+    import torch
+
+    from foldjet.design.fused import UPSTREAM_DEFAULTS
+
+    defaults = UPSTREAM_DEFAULTS[model]
+    found = "ligandmpnn" if "atom_context_num" in torch.load(checkpoint, map_location="cpu", weights_only=True) else "proteinmpnn"
+    if kind is not None and kind != found:
+        message = f"--mpnn-model {kind}, but {checkpoint.name} is a {found} checkpoint"
+        raise click.UsageError(message)
+    return {
+        "checkpoint": checkpoint,
+        "out_dir": where or out / "sequences",
+        "seed": seed,
+        "num": samples or defaults["num"],
+        "temperature": temperature or defaults["temperature"],
+        "omit": defaults["omit"],
+        "fix_motif": fix_motif,
+        "graph": graph,
+    }
+
+
 @design.command(
     "generate",
     cls=_dispatching(_GENERATE_MODELS),
@@ -1173,6 +1231,29 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
     help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied "
     "(--accept-apn-terms is the older spelling of the same flag).",
 )
+@click.option(
+    "--mpnn",
+    "mpnn",
+    is_flag=True,
+    help="Run ProteinMPNN / LigandMPNN on each design in THIS process, on the generator's card, from the coordinates the generator holds "
+    "(no structure file written and read back between them); writes what `design sample` writes into --mpnn-out. "
+    "Wired for apnovo; needs --mpnn-checkpoint.",
+)
+@click.option(
+    "--mpnn-checkpoint",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="Released ProteinMPNN or LigandMPNN .pt file (its contents say which model it is).",
+)
+@click.option(
+    "--mpnn-model",
+    type=click.Choice(["proteinmpnn", "ligandmpnn"]),
+    help="Checked against the checkpoint. Default: the generator's own pipeline (apnovo: ligandmpnn).",
+)
+@click.option("--mpnn-samples", type=click.IntRange(min=1), help="Sequences per design (default: the generator's own pipeline: 1).")
+@click.option("--mpnn-temperature", type=click.FloatRange(min=0, min_open=True), help="Default: the generator's own pipeline (apnovo 0.1).")
+@click.option("--mpnn-out", type=click.Path(file_okay=False, path_type=Path), help="Where the sequences go (default: OUT/sequences).")
+@click.option("--mpnn-fix-motif/--no-mpnn-fix-motif", "mpnn_fix_motif", default=True, show_default=True, help="apnovo: keep the manifest's motif residues (what the release's run_ligandmpnn.py does).")
+@click.option("--mpnn-graph/--no-mpnn-graph", "mpnn_graph", default=True, show_default=True, help="Replay the MPNN decoding step from a CUDA graph (as `design sample --graph`).")
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 def generate_command(
     *,
@@ -1190,6 +1271,14 @@ def generate_command(
     compile_: bool,
     overrides: tuple[str, ...],
     accept_terms: bool,
+    mpnn: bool,
+    mpnn_checkpoint: Path | None,
+    mpnn_model: str | None,
+    mpnn_samples: int | None,
+    mpnn_temperature: float | None,
+    mpnn_out: Path | None,
+    mpnn_fix_motif: bool,
+    mpnn_graph: bool,
     arguments: tuple[str, ...],
 ) -> int:
     """Design by generation with MODEL: pxdesign, boltzgen, rfd4 (the default), apnovo or esm3.
@@ -1212,10 +1301,11 @@ def generate_command(
 
     Each release and its weights must be installed; see docs/guides/DESIGN.md.
     """
+    stage = _mpnn_stage(model, mpnn, mpnn_checkpoint, mpnn_model, mpnn_samples, mpnn_temperature, mpnn_out, out, seed, mpnn_fix_motif, mpnn_graph)
     _read_rfd4_checkpoint_ahead(model, weights, arguments)
 
     if model == "apnovo":
-        return _apnovo_generate(spec_file, weights, out, seed, accept_terms, arguments)
+        return _apnovo_generate(spec_file, weights, out, seed, accept_terms, arguments, stage)
 
     from foldjet.design import generation
 
@@ -1803,7 +1893,7 @@ def hallucinate_command(
     return runner.describe(options, as_json=as_json)
 
 
-def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...]) -> int:
+def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | None, seed: int, accepted: bool, arguments: tuple[str, ...], stage: dict | None = None) -> int:
     """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz]: AlphaProtein Novo natively (terms shown, flag required)."""
     from foldjet.design import terms  # noqa: PLC0415
     from foldjet.design.apnovo import features, generate  # noqa: PLC0415
@@ -1818,7 +1908,7 @@ def _apnovo_generate(manifest: Path | None, weights: Path | None, out: Path | No
             raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz])")
         options[key] = next(it) if key == "--ccd" else int(next(it))
     try:
-        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None)
+        return generate.run(manifest=manifest, weights=weights, out=out, accepted=accepted, seed=seed, batch=options["--batch"], steps=options["--steps"], ccd=Path(options["--ccd"]) if options["--ccd"] else None, stage=stage)
     except (terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError) as error:
         raise click.ClickException(str(error)) from error
 

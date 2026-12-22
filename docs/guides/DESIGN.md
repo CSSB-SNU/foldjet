@@ -4396,3 +4396,78 @@ of the sequence, both sets scored by this port's `score`):
 | 1.0 | 0.319 (sd 0.024) | 0.320 (sd 0.022) | 1.594 (0.080) | 1.592 (0.075) |
 
 The log-probability the sampler reports for its own draw equals the rescored one (max difference 5e-7). No non-amino-acid token was drawn.
+
+## A generator and MPNN in one process (`--mpnn`, `foldjet.design.fused`)
+
+`foldjet design generate apnovo ... --mpnn --mpnn-checkpoint CK` runs ProteinMPNN / LigandMPNN on every design **in the generator's process, on its
+card**, from the coordinates the generator holds, and writes what `foldjet design sample` writes (`OUT/sequences/<name>.fa`, `summary.tsv`). The
+two-command route (generate, then `design sample --list OUT/*.pdb`) stays as it is and gives the same files.
+
+**What is shared (one implementation for every generator).** `foldjet.design.fused`: `structure_from_backbone` / `structure_from_atom37` /
+`structure_from_design` build the stage's input (`Structure`, the object `mpnn.batch.sample_many` already consumes); `SequenceStage` loads the
+checkpoint once, prints the MPNN backend line (`ligandmpnn: backends: ...`) and runs the *unchanged* batched sampler over the designs it is given --
+pulled from the generator's Python generator (`stage.run(designs())`: the generator's next batch is computed while the card still decodes the
+previous group) or pushed (`start` / `offer` / `finish`, a bounded queue, for a generator loop we do not own); `BoundedWriter` writes the generator's
+files and the stage's FASTA / tables on threads, waiting when `pending` jobs are queued (memory stays flat). The files of the stage are
+`mpnn.run.SampleSink`'s -- the very code `design sample --out-dir` uses -- so the bytes are the same for the same name and structure.
+
+**What is generator-specific.** Only how a generator's own arrays become `structure_from_*` arguments. Wired: **apnovo** (atom37 on the host after its
+postprocessing; chains, residue numbers, fixed ligand atoms as LigandMPNN context; the manifest's motif residues are kept, as upstream's
+`run_ligandmpnn.py` does, `--no-mpnn-fix-motif` redesigns them) and the generic **native loop** (`run_native_generation(..., stage=)`, any
+`DesignBackend` that returns `coords_atom37` + `atom37_mask`; RFD4's native path returns a C-alpha trace only and is refused). **Not wired:** PXDesign,
+BoltzGen and RFD4-Proteina through their upstream programs (they write their own files inside upstream code that is not in this environment;
+`--mpnn` says so and `design sample` on their files is the route); BindCraft/BindCraft2/BoltzDesign1 (hallucination loops, a different shape);
+ESM-IF1 is itself the sequence model (use `design sample esmif1`). Defaults follow each generator's own pipeline (`fused.UPSTREAM_DEFAULTS`: apnovo
+LigandMPNN, T 0.1, 1 sequence, omit X; PXDesign T 1e-4, omit C; BoltzGen T 0.1; RFD4 has no upstream MPNN stage: ProteinMPNN defaults are ours).
+Options: `--mpnn-checkpoint`, `--mpnn-model` (checked against the checkpoint), `--mpnn-samples`, `--mpnn-temperature`, `--mpnn-out`,
+`--mpnn-fix-motif/--no-mpnn-fix-motif`, `--mpnn-graph/--no-mpnn-graph`.
+
+**Contract of the hand-off: bit-identical to the file route.** The file holds each coordinate at 3 decimals, so the stage gets the coordinate
+*as the file would give it back*: `fused.as_written` (round half to even on the exact binary value, as `printf("%.3f")`, then float32 -- negative zero
+kept). Every field of the `Structure` equals `read_structure(file)` of the file written by FoldJet's PDB / mmCIF writer (`tests/design/test_fused.py`:
+`array_equal` per field, insertion codes, two chains, a ligand, a residue without O masked and one without CA dropped; `as_written` against
+`printf` for 300 000 float32). Handing over the unrounded float32 (`decimals=None`) is available but not the default: the sequences would not be a
+function of the file on disk. The tensors are ~12 L floats per design, so the stage does not keep them on the card; a device-side featuriser would
+move kilobytes -- the encoder's inputs are those four tensors, everything else of the featuriser (decoding orders, noise, ligand atoms) is the
+seeded host work the file route does too.
+
+**Measured** (`tools/design_measure/fused_bench.py`; apnovo-generated backbones, 48 designs x 16 names = 768 backbones, 8 sequences each, same-process
+alternation, 5 warm reps, first dropped; `foldjet.design.mpnn_backend` policy: Triton on the A5000 and 5090). Wall = checkpoint + (read) + sample + FASTA.
+
+| card, model | in-process, from files | in-process, fused | the real second command (fresh interpreter) |
+|---|---|---|---|
+| A5000, LigandMPNN, 48 backbones | 0.76 s | 0.68 s | 3.55 s |
+| 5090, LigandMPNN, 48 backbones | 0.26 s | 0.24 s | 1.55 s |
+| A5000, LigandMPNN, 768 | 4.30 s (steady 96 %, whole 70 %) | 3.22 s (steady 100 %, whole 68 %) | 3.59 s |
+| A5000, ProteinMPNN, 768 | 4.05 s | 4.06 s (min 2.83) | 3.39 s |
+| 5090, LigandMPNN, 768 | 1.53 s (whole 92 %) | 1.41 s (whole 96 %) | 14.0 s median, 1.60 s min (140 s outlier: loaded host) |
+| 5090, ProteinMPNN, 768 | 1.45 s | 1.27 s (whole 100 %) | 2.21 s median, 1.56 s min |
+
+The second command's 3.4-3.6 s on the A5000 (14 s median on the 5090 box, one 140 s outlier: contended host) is imports, the CUDA context, the Triton
+launch tables and the file route; the fused stage pays none of it. The CIF/PDB read is a further ~25 % of the LigandMPNN stage on the A5000 (4.30 -> 3.22 s
+for 768 backbones, same bytes out); on ProteinMPNN it is inside the noise (4.05 vs 4.06 s). Writer overlap (the generator's own all-atom PDB writes, 768
+files, 2 threads): A5000/LigandMPNN 6.38 s serial vs 5.20 s overlapped (the pool, not the card, is the limit: Python writer threads share the GIL);
+the 5090's stage is so short that the writes (0.1 s) are invisible.
+
+**H100 end to end** (apnovo, real weights, 48 designs, 500 steps, batch 8, MPNN LigandMPNN `ligandmpnn_v_32_010_25.pt` x 8 sequences; MPNN runs the
+engine's pytorch backend there -- the Triton policy covers sm_86 / sm_120 only -- and without CUDA graphs: see below). Three reps, medians of reps 2-3:
+
+| route | wall | steady util | whole util |
+|---|---|---|---|
+| generate, then `design sample` (two commands) | 24.9 + 3.55 = 28.5 s | generator window 97 % (the second command has none) | 71 % (time-weighted) |
+| `generate --mpnn` (one command) | 25.95 s | 95 % | 78.5 % |
+| `generate` alone (reference) | 24.9 s | 97 % | 79 % |
+
+Same PDBs and same FASTA bytes in all three reps (`cmp`). **Found, not fixed (not this task's):** on the H100, `design sample` with the pytorch
+backend, `--num 8` and CUDA graphs (the default) dies with an illegal memory access after ~40 of 48 backbones (also in the standalone command;
+`--no-graph`, `--num 2` and `--precision fp32` run); the end-to-end rows use `--no-graph` for both routes.
+
+The one-command route costs the generator ~1.0 s of wall for 48 designs x 8 sequences (the stage overlaps the generator's next batch) against 3.55 s for the
+second command, -2.5 s of 28.5 s (-9 %); the generator's own steady util is unchanged (95-97 %), whole util is 78.5 % against 71 % for the pair.
+
+**Not done / to do.** (1) PXDesign, BoltzGen and RFD4-Proteina through their upstream programs: each needs a hook at the point where the program has
+the sampled coordinates (`structure_from_atom37` / `structure_from_backbone` take them as they are; the stage's push form needs one `offer` call);
+RFD4's own pipeline has no MPNN stage upstream, so for it `--mpnn` would be our addition. (2) The hand-off copies ~12 L floats to the host; keeping
+them on the card needs `Structure.backbone` to be a tensor through `bucketed` and the stacking in `mpnn.batch._encode_group` -- microseconds of
+gain, not done. (3) An H100 run with CUDA graphs once the pytorch-backend illegal memory access above is understood (no MPNN tuning was done on the H100,
+no `h100_sm90.json` table was touched).

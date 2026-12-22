@@ -27,9 +27,11 @@ __all__ = [
     "BUCKET",
     "Structure",
     "bucketed",
+    "chain_order",
     "nearest_ligand_atoms",
     "read_atoms",
     "read_structure",
+    "renumbered",
 ]
 
 #: The released models' residue alphabet; index 20 is unknown.
@@ -211,6 +213,20 @@ def _backbone_atoms(
     return backbone, present
 
 
+def renumbered(numbers: np.ndarray) -> np.ndarray:
+    """A repeated residue number (an insertion code) shifts every later number by one."""
+    numbers = np.asarray(numbers).astype(np.int64)
+    repeated = np.zeros(len(numbers), bool)
+    repeated[1:] = numbers[1:] == numbers[:-1]
+    return numbers + np.cumsum(repeated)
+
+
+def chain_order(chain_id: np.ndarray) -> np.ndarray:
+    """Each residue's chain as the rank of the chain's first appearance (the file's chain order)."""
+    _, first, inverse = np.unique(chain_id, return_index=True, return_inverse=True)
+    return np.argsort(np.argsort(first))[inverse.reshape(len(chain_id))].astype(np.int64)
+
+
 def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
     """Read the residues and ligand atoms of ``path``, restricted to ``chains``."""
     atoms = read_atoms(path)
@@ -233,15 +249,9 @@ def read_structure(path: str | Path, chains: tuple[str, ...] = ()) -> Structure:
     row[codes[ca]] = np.arange(length)  # a repeated key keeps its last CA, as a dict
     backbone, present = _backbone_atoms(atoms, protein, row, codes)
 
-    # a repeated residue number (an insertion code) shifts every later number by one
-    numbers = atoms.res_id[ca].astype(np.int64)
-    repeated = np.zeros(length, bool)
-    repeated[1:] = numbers[1:] == numbers[:-1]
-    residue_index = numbers + np.cumsum(repeated)
-
+    residue_index = renumbered(atoms.res_id[ca])
     chain_id = atoms.chain_id[ca].astype(str)
-    _, first, inverse = np.unique(chain_id, return_index=True, return_inverse=True)
-    chain_index = np.argsort(np.argsort(first))[inverse.reshape(length)]
+    chain_index = chain_order(chain_id)
 
     other = ~protein & ~water
     elements, which = np.unique(atoms.element[other], return_inverse=True)
