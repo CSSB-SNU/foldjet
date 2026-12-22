@@ -798,9 +798,6 @@ def mosaic_setup(
         placeholder=placeholder,
         hotspot=mask,
         sequence_inputs=True,
-        # Boltz-2 has a single track: its pair-biased attention takes whole tiles of 128 tokens,
-        # and at a 64-multiple that is not one the call falls to Triton (connector.SINGLE_TRACK_BUCKET)
-        bucket=128,
         activation=activation,
     )
 

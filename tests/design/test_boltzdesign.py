@@ -115,8 +115,7 @@ def _engine(module: torch.nn.Module, backend: str):  # noqa: ANN202
     return stack, boltzdesign._engine_forward(
         stack,
         boltzdesign._DTYPES.get(chosen),
-        # these layers update the single track, so they take the kernel's whole tile
-        boltzdesign.SINGLE_TRACK_BUCKET,
+        boltzdesign.BUCKET,
     )
 
 
