@@ -54,3 +54,58 @@ Tests (changed modules only, FINAL code, `tests/design/`): `test_training_shared
 ### How to add a trainer
 
 Register `@trainer("model")` in `training/cli.py`; own the loop with `loop.Trainer` + `GraphCache` + `optim.Ema` / `optim.OptimizerGraph` + `checkpoint`, or wrap an upstream `main()` with `upstream.launched`. Do not write a deterministic switch, a process seed, a summary writer, an EMA or a graph cache in the model file.
+
+
+## Family layer (u2fam, 2026-12-23)
+
+Three families of design models must share one implementation of every feature that is not the network itself. This section is the audit
+(what was duplicated, who owns each feature now) and the rule for adding a model. Per-model differences are data (spec rows) or hooks.
+
+| family | models | shared modules |
+|---|---|---|
+| hallucination | BindCraft, BindCraft2, BoltzDesign1, Mosaic, ColabDesign, ef2inv | `design/hallucination/{spec,loop,runner,graph,optim,optimiser,supervised,targets,designs,handoff,validate}.py` |
+| generation | RFD4 native, Genie3, PXDesign, AlphaProtein-novo, BoltzGen (glue only) | `design/generation/{sampler_base,driver,spec,native}.py`, `design/graphs.py`, `design/fused.py` |
+| sequence design | ProteinMPNN, LigandMPNN, ESM-IF1, ESM3, Caliby | `design/generation/sequence_base.py`, `design/sequence/core.py`, `design/graphs.py`, `design/fused.py` |
+
+### Single owner per feature
+
+| feature | owner (one implementation) | what a model still supplies |
+|---|---|---|
+| design bucket (64) and rounding | `generation/sampler_base.BUCKET`, `round_up` (re-exported by `sequence_base`, `connector`) | its own extra rows (ESM-IF1: +2 legacy rows; ESM3: +2 specials) |
+| per-sample seeded streams, Gumbel | `sampler_base.sample_streams` over `foldjet.utils.seed` | the distribution it draws from |
+| CUDA-graph capture (warm-up, side stream, reset, pool) | `design/graphs.capture_step` over `models.execution.capture_graph`; step loop `sampler_base.StepGraph` | the step body |
+| temperature check | `sequence_base.require_positive_temperature` | - |
+| FASTA records, chain `/` split | `sequence_base.fasta_text`, `sequence_base.chain_fasta` | the header text (NLL / Potts energy / ESM3 name) |
+| `summary.tsv` (row by row) | `sequence_base.SummaryTable` | its column tuple |
+| reader worker count | `sequence_base.reader_workers` | - |
+| backend line `<model>: backends: ...; Triton: none` | `design/report.say_backends` via `announce_backend(s)` | its module -> backend map |
+| MPNN hand-off (generator -> sequence stage) | `design/fused.SequenceStage` (+ `caliby.run.CalibyStage` as a sampler hook); per-model `sequence_handoff` only patches the point where the generator holds final atoms | the patched upstream function |
+| hallucination trajectory, schedule, optimiser step | `hallucination/{loop,spec,optim}.py`, one row per model in `spec.py` | spec row + `spec_from_settings` |
+| hallucination graph capture / replay key | `hallucination/{graph,loop}.py` | - |
+| hallucination filters / ranking / result writers | `hallucination/{validate,designs}.py` (`_pdb_text`, summary csv/json) | per-model verdict (BindCraft clash/pLDDT gates; BindCraft2 stage gates) |
+| structure read/write | `design/structure.py` (read, `Structure`), `foldjet.structure` writers; `generation/sampler_base.write_design_cif` | - |
+
+### What this pass removed
+
+* `mpnn/run._Table` and `mpnn/run._workers` were imported by Caliby (a private cross-import) and by `fused.py`: now `SummaryTable` / `reader_workers`
+  in `sequence_base`, one owner for the MPNN family and Caliby.
+* The "chains split by `/`" FASTA body was written twice (`mpnn/generate.fasta`, `caliby/generate.fasta`): now `sequence_base.chain_fasta`.
+* Caliby's summary row hard-coded the bucket as `-(-n // 64) * 64`: now `round_up`.
+* Three hand-rolled graph captures (`mpnn/generate._Decode.capture`, `mpnn/core._Orders._capture`, `mpnn/batch._ScoreStep`) repeated
+  `Stream / wait_stream / warm-up / reset / capture_graph`: now `graphs.capture_step` with `around=uncached_autocast()`.
+
+### Audited and left as is (with the reason)
+
+* `backend_for_this_gpu` in `boltzdesign`, `ef2inv`, `pxdesign`, `af2.connect`: each is one `connector.backend_for_gpu(table, blocks=..., kind=...)` call with the model's own table and labels (data).
+* `hallucination/bindcraft.interface_residues` vs `validate.held_residues`: same idea, different arithmetic (`cdist <` vs upstream's `sqrt(d^2+1e-4) <=`); merging would change bytes at the cut-off.
+* `rfd4/handoff` and `pxdesign/handoff`: each patches a different upstream function; the shared part (`fused.structure_from_columns`, `SequenceStage.offer`) is already shared.
+* `rfd4.undrawn_weights` / `pxdesign.undrawn_weights`: patch different upstream constructors.
+* `boltzdesign._engine_forward` / `ef2inv._engine_forward`: different upstream signatures (`Pairformer(s, z, ...)` vs `FoldingTrunk(pair)`), different checkpointing.
+* BoltzGen paths: frozen by the user.
+* CLI / registry / options (`cli.py`, `cli_v2.py`, `native.py`, `terms.py`, `loading.py`) and training (`design/training`, `*/train.py`): other agents' areas.
+
+### Adding a model to a family
+
+Sequence designer: pad with `round_up`, draw with `sample_streams`, capture with `capture_step`, write with `chain_fasta` / `fasta_text` and
+`SummaryTable`, announce with `announce_backend`. Generator: wrap the step in `StepGraph`, draw noise from `sample_streams`, write with
+`DesignWriter`. Hallucination: add a row to `spec.py` and a `spec_from_settings`.
