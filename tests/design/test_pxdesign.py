@@ -407,6 +407,44 @@ def test_the_hoisted_conditioning_is_upstreams_at_every_noise_level():
     assert torch.equal(pair, their_pair)
 
 
+def test_one_noise_row_is_upstreams_single_for_the_samples_of_a_step(monkeypatch):
+    """The samples of a step share one noise level: the single is built once.
+
+    Inside the sampler's denoiser call (:func:`pxdesign._same_noise_level`) the
+    conditioning's single runs on one sample row, which every consumer broadcasts, and
+    gives upstream's values (fp32 rounding apart: a GEMM of one row's size); outside it,
+    and with ``ONE_NOISE_ROW`` off, it is the per-sample tensor as before.
+    """
+    module = _conditioning()
+    features, s_inputs, s_trunk, z_trunk = _conditioning_inputs(
+        torch.Generator("cuda").manual_seed(61)
+    )
+    hoisted = pxdesign._hoisted_conditioning(module)
+    kwargs = {
+        "input_feature_dict": features,
+        "s_inputs": s_inputs,
+        "s_trunk": s_trunk,
+        "z_trunk": z_trunk,
+    }
+    with torch.no_grad():
+        for t in (16.0, 0.73):
+            level = torch.full((1, SAMPLES), t, device="cuda")
+            theirs, their_pair = module(t_hat_noise_level=level, **kwargs)
+            with pxdesign._same_noise_level():
+                one, pair = hoisted(t_hat_noise_level=level, **kwargs)
+            assert one.shape == (1, 1, TOKENS, D_COND)
+            assert theirs.shape == (1, SAMPLES, TOKENS, D_COND)
+            assert _relative(one.expand_as(theirs), theirs) < 1e-6
+            assert torch.equal(pair, their_pair)
+            full, _ = hoisted(t_hat_noise_level=level, **kwargs)
+            assert torch.equal(full, theirs), "outside the sampler: every sample row"
+            with monkeypatch.context() as patch:
+                patch.setattr(pxdesign.core, "ONE_NOISE_ROW", False)
+                with pxdesign._same_noise_level():
+                    off, _ = hoisted(t_hat_noise_level=level, **kwargs)
+            assert torch.equal(off, theirs), "the switch off: every sample row"
+
+
 def test_a_replayed_step_is_the_eager_step():
     """``_graphed_step`` replays the module call and nothing else.
 

@@ -19,10 +19,15 @@ def save(
     torch.save(state | {"config": asdict(config)}, path)  # type: ignore[call-overload]
 
 
+def load(path: Path | str, model: torch.nn.Module) -> dict:
+    """Load the ``"model"`` of a trainer checkpoint ``path`` into ``model``; return the state."""
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    model.load_state_dict(state["model"])
+    return state
+
+
 def resume(path: Path, model: torch.nn.Module, *, enabled: bool = True) -> dict | None:
     """Load ``path`` into ``model`` when it exists; return the state or ``None``."""
     if not (enabled and path.is_file()):
         return None
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    model.load_state_dict(state["model"])
-    return state
+    return load(path, model)

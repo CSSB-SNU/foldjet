@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from foldjet.config import get_config
-from foldjet.design.training import logs
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -579,10 +578,9 @@ class GraphedNoGrad:
                     self.stream = torch.cuda.Stream()
             torch.cuda.synchronize()
             self.stream.wait_stream(torch.cuda.current_stream())
-            ac_on = torch.is_autocast_enabled()
-            ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
-            # autocast without its weight-cast cache: a cast made during the capture would live in the graph pool and be cached by the enclosing eager autocast
-            ac = lambda: torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False)  # noqa: E731
+            from foldjet.design.training.graphs import ambient_autocast  # noqa: PLC0415
+
+            ac = ambient_autocast()
             from foldjet_engine.kernels import _capture  # noqa: PLC0415
 
             from foldjet.models.execution import capture_graph  # noqa: PLC0415
@@ -663,8 +661,9 @@ class GraphedGradModule:
         original, owner = self.original, self.module
         # the backward must run outside autocast, as autograd's engine runs it eagerly (an engine backward matmul under an
         # ambient autocast came out bf16 and its kernel refused it); the forward re-enters the caller's autocast itself
-        ac_on = torch.is_autocast_enabled()
-        ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
+        from foldjet.design.training.graphs import ambient_autocast  # noqa: PLC0415
+
+        ac = ambient_autocast()
 
         class Body(torch.nn.Module):
             def __init__(self) -> None:
@@ -672,7 +671,7 @@ class GraphedGradModule:
                 self.net = owner
 
             def forward(self, *ts):  # noqa: ANN002, ANN202
-                with torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False):
+                with ac():
                     outs = original(*ts, *constants)
                 return tuple(outs)
 
@@ -1332,11 +1331,6 @@ def train(  # noqa: PLR0913
         peak_gib=torch.cuda.max_memory_allocated() / 2**30,
     )
     return summary
-
-
-def dump(summary: dict[str, Any], path: Path | None) -> None:
-    """Print ``summary`` as one JSON line, and write it to ``path``."""
-    logs.dump_summary(summary, path, tag="BOLTZGEN_TRAIN")
 
 
 @contextlib.contextmanager

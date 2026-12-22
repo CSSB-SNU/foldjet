@@ -37,7 +37,7 @@ _LEGACY_ALIASES: dict[str, str] = {
     "mpnn_train": "foldjet.design.mpnn.train",
     "rfd4_ae_train": "foldjet.design.rfd4.ae_train",
     "rfd4_data": "foldjet.design.rfd4.data",
-    "rfd4_optim": "foldjet.design.rfd4.optim",
+    "rfd4_optim": "foldjet.design.training.optim",
     "rfd4_overlap": "foldjet.design.rfd4.overlap",
     "rfd4_sampler": "foldjet.design.rfd4.sampler",
     "rfd4_train": "foldjet.design.rfd4.train",
