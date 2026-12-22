@@ -184,14 +184,31 @@ def final_denoise(model: APNovoDenoiser, s: Static, tab: Tables, state: State) -
     return coords, out.aatype_logits
 
 
-def draw_noise(seed: int, indices: list[int], t0: int, cfg: SamplingConfig, length: int, atoms: int, device: torch.device) -> tuple[torch.Tensor, ...]:
-    """Per-design noise of the whole trajectory: ``(init [B,L,A,3], x [B,T,L,A,3], c [B,T,L,A,3], gumbel [B,T,L,21])`` -- row ``i`` a function of ``(seed, indices[i])``."""
+def noise_bytes(batch: int, steps: int, length: int, atoms: int) -> int:
+    """Bytes of the per-step noise of one batch (:func:`draw_noise`'s ``x``, ``c`` and gumbel tensors, float32)."""
+    return 4 * batch * steps * length * (2 * atoms * 3 + NUM_DESIGNABLE + 1)
+
+
+def draw_noise(
+    seed: int, indices: list[int], t0: int, cfg: SamplingConfig, length: int, atoms: int, device: torch.device, out: tuple[torch.Tensor, ...] | None = None
+) -> tuple[torch.Tensor, ...]:
+    """Per-design noise of the whole trajectory: ``(init [B,L,A,3], x [B,T,L,A,3], c [B,T,L,A,3], gumbel [B,T,L,21])`` -- row ``i`` a function of ``(seed, indices[i])``.
+
+    ``out`` ``(x, c, gumbel)``: tensors of those shapes the draws are written into, one design at a time (the values are the same; the batch's noise then exists
+    once, not as per-design lists plus their stack), and returned with ``init``.
+    """
     n = cfg.num_timesteps - t0
     init, nx, nc, gu = [], [], [], []
-    for g in sample_streams(seed, indices, device, "apnovo"):
+    for i, g in enumerate(sample_streams(seed, indices, device, "apnovo")):
         init.append(torch.randn(length, atoms, 3, generator=g, device=device))
-        nx.append(torch.randn(n, length, atoms, 3, generator=g, device=device))
-        nc.append(torch.randn(n, length, atoms, 3, generator=g, device=device))
+        x = torch.randn(n, length, atoms, 3, generator=g, device=device)
+        c = torch.randn(n, length, atoms, 3, generator=g, device=device)
         u = torch.rand(n, length, NUM_DESIGNABLE + 1, generator=g, device=device, dtype=torch.float64)
-        gu.append((-torch.log(-torch.log(u.clamp(1e-300, 1 - 1e-16)))).float())
+        gumbel = (-torch.log(-torch.log(u.clamp(1e-300, 1 - 1e-16)))).float()
+        if out is None:
+            nx.append(x), nc.append(c), gu.append(gumbel)
+        else:
+            out[0][i].copy_(x), out[1][i].copy_(c), out[2][i].copy_(gumbel)
+    if out is not None:
+        return (torch.stack(init), *out)
     return torch.stack(init), torch.stack(nx), torch.stack(nc), torch.stack(gu)

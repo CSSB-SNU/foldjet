@@ -278,6 +278,21 @@ def test_a_ca_only_design_is_refused_and_an_atom37_one_is_the_backbone():
     assert got.sequence == "A" * 9
 
 
+def test_the_cif_of_an_atom37_design_is_what_the_stage_was_given(tmp_path):
+    """The native loop writes the backbone it hands over: ``design sample`` on the file gets the stage's input, field by field (a residue missing its O included)."""
+    from foldjet.design.generation.sampler_base import write_design_cif
+
+    design = _atom37_design("d", 12, 1)
+    design.atom37_mask[4, 4] = False  # no O on residue 5
+    design.chain_ids = ["A"] * 7 + ["B"] * 5
+    design.sequence = "ACDEFGHIKLMN"
+    path = write_design_cif(design, tmp_path / "d.cif")
+    from_file, handed = read_structure(path), fused.structure_from_design(design)
+    for name in ("sequence", "backbone", "residue_mask", "residue_index", "chain_index", "chain_id", "ligand_coordinates", "ligand_types"):
+        got, want = getattr(from_file, name), getattr(handed, name)
+        assert np.array_equal(got, want), name
+
+
 def test_the_native_loop_hands_every_design_to_the_stage_and_still_writes_its_files(tmp_path):
     from foldjet.design.generation import native
 

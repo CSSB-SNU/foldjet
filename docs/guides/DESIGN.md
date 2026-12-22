@@ -4582,3 +4582,24 @@ RFD4's own pipeline has no MPNN stage upstream, so for it `--mpnn` would be our 
 them on the card needs `Structure.backbone` to be a tensor through `bucketed` and the stacking in `mpnn.batch._encode_group` -- microseconds of
 gain, not done. (3) An H100 run with CUDA graphs once the pytorch-backend illegal memory access above is understood (no MPNN tuning was done on the H100,
 no `h100_sm90.json` table was touched).
+
+**Third round (2026-12-22): the upstream RFD4 and native paths on a card, the engine hand-over, the noise memory.** (H100; the MPNN stage ran Triton, no
+`h100_sm90.json` entry, no MPNN pretune.)
+* **RFD4 upstream path** (`generate rfd4 --mpnn --mpnn-model proteinmpnn --mpnn-variant v_48_020 ...`, real weights, 4 designs, PD-L1 example): the hand-off
+  structures equal `read_structure(cif)` in every field (4 / 4). The FASTA of the fused run differs from `design sample` on the CIFs it wrote **because of the
+  process, not the input**: RFD4's pipeline sets `torch.set_float32_matmul_precision("medium")` (TF32 matmuls) while the stage thread decodes, and the
+  stage inherits that global switch; a fresh `design sample` runs at `highest`. The same `design sample` with TF32 matmuls on gives the fused FASTA byte for byte
+  (`fused vs sample: DIFF`, `fused vs sample with TF32: same`; the file route is deterministic run to run, `same` twice). Scores differ in the 3rd decimal and a
+  few residues at T 0.2 otherwise; with a generator that leaves the switch alone (apnovo, PXDesign) the two routes are identical. The stage cannot pin the switch
+  (it is process-wide and RFD4 needs its own value at the same time).
+* **Native loop** (`generation/native.py`) with the settings table (`model`, `variant`, `redesign`, `fix_interface`, `ligand: false`, `bias`, `backend: triton`):
+  no native backend returns atom37 yet, so `tools/design_measure/native_stage_check.py` runs the real loop, writer and stage with a replay backend: fused == `design sample --config` on the CIFs, 8 / 8.
+  `write_design_cif` now writes N, CA, C, O of a design that carries atom37 (the C-alpha trace otherwise), so the file holds what the stage was handed (before: CA only, the file route could not match).
+* **apnovo default variant** `ligandmpnn_v_32_030_25.pt` (found at `cssb:~/mpnn_cards/lig_shared/ligand_params`, copied to the private checkpoint directory): `--mpnn` alone resolves it,
+  and equals `design sample --model ligandmpnn --variant v_32_030_25` (48 / 48).
+* **Engine hand-over**: the graph reuse no longer touches `model._static`: the engine's `APNovoDenoiser.bind_static` returns the motif side, `use_static` makes it the slot
+  of the forward, `rebind_static(bound, source, x)` overwrites it in place and re-signs it. 48 designs, bytes (PDB, JSON, FASTA, summary) identical to the previous commit; steady util (window.py) 99.64 / 99.91 / 99.61 %, whole 70 / 76 / 77 %.
+* **Noise memory** (`-- --noise auto|ahead|single`): `auto` stages the next batch's noise beside the replays while `runner.RESERVE` (3 GiB) stays free, else draws into the run's own buffers
+  once the previous batch is enqueued. Same bytes in all modes (48 designs; 16 designs of L 264-280). Peak allocated is **not** set by the noise (5.74 GiB both ways at B 8, L 320; 4.2 GiB at the default
+  manifest); reserved memory falls 8.53 -> 7.21 GiB. A ballast leaving 6.5 GiB switched the run to `single` for 3 of 6 batches. The apnovo step kernels do not build on an A5000 (sm86, `nvcc` on that node refuses torch's headers), so no A5000 / 5090 peak was measured.
+* **PXDesign at N 128, 200 steps, bf16** (chunk 4): generation window steady 99.99 % (fused) / 99.92 % (plain), whole 66 / 73 %, wall 29.3 / 26.8 s warm; the stage costs 2.5 s after the dumper. Nothing to change in PXDesign's loop.
