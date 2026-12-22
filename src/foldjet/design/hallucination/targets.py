@@ -33,6 +33,7 @@ from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.mpnn_backend import mpnn_backend
+from foldjet.design.residues import AA_ONE, ATOM37_ORDER, THREE_TO_ONE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -96,24 +97,6 @@ class Setup:
     keep: list[Any] = dataclasses.field(default_factory=list)
 
 
-_AA3_TO_1 = {
-    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
-    "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
-    "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
-    "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
-}
-_ATOM37_ORDER = {
-    name: idx
-    for idx, name in enumerate((
-        "N", "CA", "C", "CB", "O", "CG", "CG1", "CG2", "OG", "OG1", "SG",
-        "CD", "CD1", "CD2", "ND1", "ND2", "OD1", "OD2", "SD",
-        "CE", "CE1", "CE2", "CE3", "NE", "NE1", "NE2", "OE1", "OE2", "CH2",
-        "NH1", "NH2", "OH", "CZ", "CZ2", "CZ3", "NZ", "OXT",
-    ))
-}
-_RESTYPE_ORDER = {ch: i for i, ch in enumerate("ARNDCQEGHILKMFPSTWYV")}
-
-
 def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     """One protein chain of a structure file as AlphaFold atom37 arrays."""
     from foldjet.design.structure import read_atoms  # noqa: PLC0415
@@ -128,13 +111,13 @@ def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     ends = [*starts[1:], len(keys)]
     letters, positions, masks, numbers = [], [], [], []
     for lo, hi in zip(starts, ends, strict=True):
-        letter = _AA3_TO_1.get(str(atoms.res_name[lo]), "X")
+        letter = THREE_TO_ONE.get(str(atoms.res_name[lo]), "X")
         if letter == "X":
             continue
         xyz = np.zeros((37, 3), np.float32)
         have = np.zeros(37, np.float32)
         for k in range(lo, hi):
-            slot = _ATOM37_ORDER.get(str(atoms.atom_name[k]))
+            slot = ATOM37_ORDER.get(str(atoms.atom_name[k]))
             if slot is not None:
                 xyz[slot] = atoms.coord[k]
                 have[slot] = 1.0
@@ -144,7 +127,7 @@ def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
         numbers.append(int(atoms.res_id[lo]))
     return {
         "sequence": "".join(letters),
-        "aatype": np.array([_RESTYPE_ORDER[c] for c in letters], np.int64),
+        "aatype": np.array([AA_ONE.index(c) for c in letters], np.int64),
         "positions": np.stack(positions),
         "mask": np.stack(masks),
         "residue_index": np.array(numbers, np.int64),

@@ -111,18 +111,15 @@ class _Bundle:
     def replay(self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float) -> None:
         graph = self.graphs.get(variants)
         if graph is None:
-            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+            from foldjet.design.graphs import capture_step  # noqa: PLC0415
 
-            side = torch.cuda.Stream()
-            side.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(side):  # kernels warm, nothing written for good
-                saved = {dm: v.clone() for dm, v in self.x.items()}
-                self._step(variants, params, guidance_w)
+            saved = {dm: v.clone() for dm, v in self.x.items()}
+
+            def restore() -> None:  # the warm-up writes the state: nothing is written for good
                 for dm, v in saved.items():
                     self.x[dm].copy_(v)
-            torch.cuda.current_stream().wait_stream(side)
-            with capture_graph() as graph:
-                self._step(variants, params, guidance_w)
+
+            graph, _ = capture_step(lambda: self._step(variants, params, guidance_w), warmup=1, reset=restore)
             self.graphs[variants] = graph
         graph.replay()
 

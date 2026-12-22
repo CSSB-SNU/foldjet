@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from foldjet.design.connector import BUCKET, pad_to
+from foldjet.design.residues import THREE_TO_ONE
 
 if TYPE_CHECKING:
     from foldjet.structure import AtomTable
@@ -40,28 +41,6 @@ __all__ = [
 #: The released models' residue alphabet; index 20 is unknown.
 ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
 
-_THREE_TO_ONE = {
-    "ALA": "A",
-    "CYS": "C",
-    "ASP": "D",
-    "GLU": "E",
-    "PHE": "F",
-    "GLY": "G",
-    "HIS": "H",
-    "ILE": "I",
-    "LYS": "K",
-    "LEU": "L",
-    "MET": "M",
-    "ASN": "N",
-    "PRO": "P",
-    "GLN": "Q",
-    "ARG": "R",
-    "SER": "S",
-    "THR": "T",
-    "VAL": "V",
-    "TRP": "W",
-    "TYR": "Y",
-}
 
 _ELEMENTS = (
     "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn "
@@ -76,7 +55,7 @@ ATOMIC_NUMBER = {
 }
 
 #: The twenty, as an array ``np.isin`` can take.
-_STANDARD_RESIDUES = np.array(sorted(_THREE_TO_ONE))
+_STANDARD_RESIDUES = np.array(sorted(THREE_TO_ONE))
 
 _WATER = ("HOH", "DOD", "WAT", "TIP3", "H2O")
 
@@ -303,7 +282,7 @@ def structure_from_atoms(
         residue_index=residue_index,
         chain_index=chain_index.astype(np.int64),
         chain_id=chain_id,
-        sequence="".join(_THREE_TO_ONE.get(name, "X") for name in atoms.res_name[ca]),
+        sequence="".join(THREE_TO_ONE.get(name, "X") for name in atoms.res_name[ca]),
         ligand_coordinates=np.asarray(atoms.coord[other][keep], np.float32),
         ligand_types=types[keep],
         atom_coordinates=np.asarray(atoms.coord[heavy], np.float32),

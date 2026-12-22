@@ -23,9 +23,7 @@ from typing import Any
 import torch
 
 from foldjet.design import pxdesign
-
-#: Design models bucket tokens by 64.
-BUCKET = 64
+from foldjet.design.connector import BUCKET
 
 #: Atom capacity per bucketed token (measured on the PDB shards: at most 7.44 atoms per token; a protein side chain tops
 #: out at 14, so a rare example can exceed it and is refused).
