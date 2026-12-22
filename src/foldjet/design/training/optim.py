@@ -1,6 +1,10 @@
-"""Upstream's optimizer step (NaN check, clip, Muon, Adam) as one CUDA graph.
+"""The optimizer layer of the design trainers: the EMA and the optimizer step as one CUDA graph.
 
-The host never waits for it. The math is ``clip_grad_norm_``, ``GroupedMuon`` and
+:class:`Ema` is the one parameter average (PXDesign, AlphaProtein Novo).
+:class:`OptimizerGraph` is upstream's optimizer step (NaN check, clip, Muon, Adam)
+as one CUDA graph (RFD4, PXDesign).
+
+The host never waits for the graph. The math is ``clip_grad_norm_``, ``GroupedMuon`` and
 ``torch.optim.Adam`` on their own state tensors; the one change is where "skip the
 step on a NaN gradient" is decided: on the GPU, as a 0/1 factor on every update,
 instead of on the host.
@@ -11,14 +15,45 @@ from __future__ import annotations
 
 import math
 import warnings
+from typing import TYPE_CHECKING
 
 import torch
 
 from foldjet.config import get_config
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
 #: the Newton-Schulz baddbmms as GEMMs that read their addend (engine ``ops.gemm_beta``) instead of torch.baddbmm's copy of it into the
 #: result first
 FUSED_NS = True
+
+
+class Ema:
+    """EMA of ``params`` (fp32 masters) kept in ``shadow``.
+
+    :meth:`update` with no argument moves ``shadow`` by ``1 - decay`` (``lerp`` over
+    foreach lists); with a 0-dim tensor ``weight`` (a value the host rewrites between
+    graph replays, e.g. a warm-up ramp) it adds ``weight * (param - shadow)``.
+    """
+
+    def __init__(
+        self, params: Sequence[torch.nn.Parameter], decay: float | None = None
+    ) -> None:
+        self.params = list(params)
+        self.shadow = [p.detach().clone() for p in self.params]
+        self.decay = decay
+
+    @torch.no_grad()
+    def update(self, weight: torch.Tensor | None = None) -> None:
+        """Move ``shadow`` towards the parameters."""
+        current = [p.detach() for p in self.params]
+        if weight is None:
+            torch._foreach_lerp_(self.shadow, current, 1.0 - self.decay)
+            return
+        diff = torch._foreach_sub(current, self.shadow)
+        torch._foreach_mul_(diff, weight)
+        torch._foreach_add_(self.shadow, diff)
 
 
 def unsupported(optimizers: list[torch.optim.Optimizer]) -> str | None:

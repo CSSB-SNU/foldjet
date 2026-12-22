@@ -36,8 +36,9 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.design import pxdesign
-from foldjet.design.training import loop, logs
+from foldjet.design.training import loop
 from foldjet.design.training.config import apply_overrides
+from foldjet.design.training.graphs import GraphCache
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
@@ -369,19 +370,6 @@ def load_released(model: torch.nn.Module, checkpoint: Path) -> None:
     model.load_state_dict(state, strict=False)
 
 
-class Ema:
-    """EMA of the parameters, ``lerp`` over foreach lists (fp32 masters)."""
-
-    def __init__(self, params: Sequence[torch.nn.Parameter], decay: float) -> None:
-        self.params = list(params)
-        self.shadow = [p.detach().clone() for p in self.params]
-        self.decay = decay
-
-    @torch.no_grad()
-    def update(self) -> None:
-        torch._foreach_lerp_(self.shadow, [p.detach() for p in self.params], 1.0 - self.decay)
-
-
 def _tree_clone(x: Any) -> Any:  # noqa: ANN401
     if isinstance(x, torch.Tensor):
         return x.clone()
@@ -486,18 +474,24 @@ def capturable_scatter() -> Iterator[None]:
 class GraphedMicroStep:
     """Forward + backward of one micro-step as a CUDA graph per (shapes, use_conditioning).
 
-    The first sight of a shape warms up three eager passes on a side stream, then captures; every replay copies the
-    batch into the captured tensors. Gradients are the graph's own tensors (accumulated by the replay: the optimizer
+    The first sight of a shape warms up three eager passes on a side stream, then captures (one
+    :class:`~foldjet.design.training.graphs.GraphCache`, one pool); every replay copies the batch into
+    the captured tensors. Gradients are the graph's own tensors (accumulated by the replay: the optimizer
     zeroes them).
     """
 
     def __init__(self, run: Any, params: Sequence[torch.nn.Parameter]) -> None:  # noqa: ANN401
         self.run = run
         self.params = list(params)
-        self.graphs: dict[tuple, tuple] = {}
-        self.pool = torch.cuda.graph_pool_handle()
+        self.cache = GraphCache()
+        self.statics: dict[tuple, tuple] = {}
         self.captures = 0
         self.replays = 0
+
+    @property
+    def pool(self) -> Any:  # noqa: ANN401
+        """The graph pool of the micro-steps (the optimizer graph shares it)."""
+        return self.cache.pool
 
     def __call__(self, feats: dict, label: dict, use_conditioning: bool) -> dict[str, torch.Tensor]:
         feats = with_rep_index(feats)
@@ -506,32 +500,28 @@ class GraphedMicroStep:
             tuple(label["coordinate"].shape),
             use_conditioning,
         )
-        entry = self.graphs.get(key)
-        if entry is None:
+        if key not in self.cache:
             static_f, static_l = _tree_clone(feats), _tree_clone(label)
-            side = torch.cuda.Stream()
-            side.wait_stream(torch.cuda.current_stream())
-            with torch.cuda.stream(side):
-                for _ in range(1 if self.captures else 3):
-                    self.run(static_f, static_l, use_conditioning)["loss"].backward()
-            torch.cuda.current_stream().wait_stream(side)
-            # the gradients are the caller's fixed buffers (accumulated into in place, zeroed by the optimizer step)
-            for p in self.params:
-                p.grad.zero_()
-            from foldjet.models.execution import capture_graph
 
-            with capture_graph(pool=self.pool) as graph:
+            def warmup() -> None:
+                self.run(static_f, static_l, use_conditioning)["loss"].backward()
+                # the gradients are the caller's fixed buffers (accumulated into in place, zeroed by the optimizer step)
+                for p in self.params:
+                    p.grad.zero_()
+
+            def body() -> dict[str, torch.Tensor]:
                 out = self.run(static_f, static_l, use_conditioning)
                 out["loss"].backward()
-            entry = (graph, static_f, static_l, out)
-            self.graphs[key] = entry
+                return out
+
+            self.cache.capture(key, body, warmup, warm=1 if self.captures else 3)
+            self.statics[key] = (static_f, static_l)
             self.captures += 1
-        graph, static_f, static_l, out = entry
+        static_f, static_l = self.statics[key]
         _tree_copy(static_f, feats)
         _tree_copy(static_l, label)
-        graph.replay()
         self.replays += 1
-        return out
+        return self.cache.replay(key)
 
 
 def _to_device(x: Any, _side: torch.cuda.Stream | None = None) -> Any:  # noqa: ANN401
@@ -570,7 +560,7 @@ def train(
     comes with the shard): the host runs ahead of the GPU, and two synchronisations bracket the steady window, which starts
     after ``cfg.warm_steps`` updates (the graphs of the first sight of each shape are captured before it).
     """
-    from foldjet.design.rfd4 import optim as rfd4_optim
+    from foldjet.design.training import optim as train_optim
     from foldjet.utils import seed as seeds
 
     seeds.seed_all(cfg.seed)
@@ -581,7 +571,7 @@ def train(
         load_released(model, checkpoint)
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.Adam(params, lr=cfg.lr, betas=cfg.betas, fused=True)
-    ema = Ema(params, cfg.ema_decay)
+    ema = train_optim.Ema(params, cfg.ema_decay)
     losses, noise = Losses(cfg), Noise(cfg)
     drop_rng = seeds.numpy_rng(cfg.seed, "condition-drop")
 
@@ -633,7 +623,7 @@ def train(
             if opt_graph is None:
                 if cfg.graph and step >= 1:
                     # one ordinary step made Adam's state; from now on the step is the graph's
-                    opt_graph = rfd4_optim.OptimizerGraph(
+                    opt_graph = train_optim.OptimizerGraph(
                         [optimizer], clip=cfg.grad_clip, skip_nan=True, pool=micro.pool if micro else None,
                         average={id(p): s for p, s in zip(ema.params, ema.shadow, strict=True)},
                         average_weight=1.0 - cfg.ema_decay,
@@ -667,11 +657,6 @@ def train(
 def tree_to(x: Any) -> Any:  # noqa: ANN401
     """``x`` (tensors in nested dicts) on the GPU."""
     return _to_device(x, torch.cuda.current_stream())
-
-
-def dump(summary: dict[str, Any], path: Path) -> None:
-    """Write the summary as JSON."""
-    logs.dump_summary(summary, path, indent=2)
 
 
 def paper_config(

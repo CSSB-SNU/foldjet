@@ -346,9 +346,7 @@ class MPNNTrainer(loop.Trainer):
         if config.init_from:
             load_weights(self.model, config.init_from)
         self.model.cuda().train()
-        seed.seed_all(
-            seed.derive(config.seed, "process")
-        )  # the run's own stream, whatever the build drew
+        loop.seed_process(config.seed)  # the run's own stream, whatever the build drew
         counts: dict[str, int] = {}
         for _, module in self.model.named_modules():
             backend = getattr(module, "backend", None)
