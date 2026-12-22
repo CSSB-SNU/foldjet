@@ -88,6 +88,23 @@ _no_glue = types.SimpleNamespace(serves=lambda *a, **k: False)
 def arm(name):
     """letters: w = pair write (row kernel + GEMM + one pass over z), p = one skip plan + one live-block list per trunk pass, &
     weight forms, c = the token block's bf16 weights a cached form under capture; "old" = none, "new" = all"""
+    # arms "x:<ENV>=<value>[,<ENV>=<value>]": the tree as is ("new") with those environment variables set while that arm runs
+    # (read by the extensions at each launch / graph capture); every other arm clears the variables named by any x: arm
+    for kv in XENV:
+        os.environ.pop(kv, None)
+    if name.startswith("x:"):
+        for kv in name[2:].split(","):
+            if kv:
+                k, _, v = kv.partition("=")
+                os.environ[k] = v
+        name = "new"
+    from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as SG
+
+    if not hasattr(SG, "_serves_step_orig"):
+        SG._serves_step_orig = SG.serves_step
+    SG.serves_step = (lambda *a, **k: False) if name == "nostep" else SG._serves_step_orig
+    if name == "nostep":
+        name = "new"
     on = set("wcptn") if name == "new" else (set() if name == "old" else set(name))
     if "w" in on:
         M.RFD4PairUpdate._forward_cuda = _new_forward_cuda
@@ -112,6 +129,7 @@ tlen = backend.target_length(task)
 print(f"AB target_len={tlen} buckets={buckets} reps={reps}", flush=True)
 
 arms = os.environ.get("RFD_AB_ARMS", "old,new").split(",")
+XENV = {kv.partition("=")[0] for a in arms if a.startswith("x:") for kv in a[2:].split(",") if kv}
 graphs = {a: {} for a in arms}
 times = {(a, b): [] for a in arms for b in buckets}
 outs = {}
@@ -142,9 +160,9 @@ for b in buckets:
         w = [t[1] for t in times[(a, b)][2:]]
         row[a] = statistics.median(g)
         print(f"AB bucket {b} arm {a}: gpu median {statistics.median(g):.2f} ms (min {min(g):.2f} max {max(g):.2f}, n={len(g)}), wall median {statistics.median(w):.2f} ms")
-    if "old" in row:
+    if True:
         import numpy as np
         for a in arms:
-            if a != "old":
-                diff = np.abs(outs[("old", b)] - outs[(a, b)])
-                print(f"AB bucket {b} speedup old/{a} = {row['old'] / row[a]:.3f}x; coords vs old: max {diff.max():.3f} A, mean {diff.mean():.4f} A, finite={bool(np.isfinite(outs[(a, b)]).all())}")
+            if a != arms[0]:
+                diff = np.abs(outs[(arms[0], b)] - outs[(a, b)])
+                print(f"AB bucket {b} speedup {arms[0]}/{a} = {row[arms[0]] / row[a]:.3f}x; coords vs old: max {diff.max():.3f} A, mean {diff.mean():.4f} A, finite={bool(np.isfinite(outs[(a, b)]).all())}")

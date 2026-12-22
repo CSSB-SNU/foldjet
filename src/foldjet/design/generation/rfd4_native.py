@@ -358,36 +358,40 @@ class NativeRFD4Backend:
         else:
             recycle_depths = [3 if s < nsteps // 2 else 2 for s in range(nsteps)]
 
+        # H100: the step's statements outside the trunk graph are two kernels (engine ``rfd4_step_glue`` step_pre / step_post)
+        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+        fused_step = step_glue.serves_step(x_ca, x_ll, seq_feat_buf, cond_feat_buf, pair_feat_buf) and not switched_off("stepfuse")
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             for step in range(nsteps):
-                t_val = ts[step]
-                dt = ts[step + 1] - t_val
-                t_vec = t_val.expand(1, bucket_len)
-                t_emb = _sinusoidal_time_emb(t_vec, 256).to(torch.bfloat16)
+                if fused_step:
+                    # H100: the time embedding, the packed feature columns and the pair distance features are ONE kernel (the
+                    # buffers' other columns are zero from their creation and never written)
+                    t_cat = step_glue.step_pre(ts, step, x_ca, x_ll, seq_feat_buf, cond_feat_buf, pair_feat_buf)
+                else:
+                    t_val = ts[step]
+                    t_vec = t_val.expand(1, bucket_len)
+                    t_emb = _sinusoidal_time_emb(t_vec, 256).to(torch.bfloat16)
+                    t_cat = torch.cat([t_emb, t_emb], dim=-1)
 
-                # Pack sequence features [x_ca (3), x_ll (32), ...]
-                seq_feat_buf.zero_()
-                seq_feat_buf[:, :, :3] = x_ca.to(torch.bfloat16)
-                seq_feat_buf[:, :, 3:35] = x_ll.to(torch.bfloat16)
+                    # Pack sequence features [x_ca (3), x_ll (32), ...]
+                    seq_feat_buf.zero_()
+                    seq_feat_buf[:, :, :3] = x_ca.to(torch.bfloat16)
+                    seq_feat_buf[:, :, 3:35] = x_ll.to(torch.bfloat16)
+
+                    # Pack conditioning features [t_emb_ca (256), t_emb_ll (256), ...]
+                    cond_feat_buf.zero_()
+                    cond_feat_buf[:, :, :256] = t_emb
+                    cond_feat_buf[:, :, 256:512] = t_emb
+
+                    # Pack pair features [pair_dist_rbf (30), ...]
+                    pair_feat_buf.zero_()
+                    pair_feat_buf[:, :, :, :30] = _pair_dist_rbf(x_ca).to(torch.bfloat16)
                 s_init = F.linear(seq_feat_buf, self.init_linear)
-
-                # Pack conditioning features [t_emb_ca (256), t_emb_ll (256), ...]
-                cond_feat_buf.zero_()
-                cond_feat_buf[:, :, :256] = t_emb
-                cond_feat_buf[:, :, 256:512] = t_emb
                 c = F.linear(cond_feat_buf, self.cond_linear)
                 c = self.trans_c2(self.trans_c1(c))
-
-                # Pack pair features [pair_dist_rbf (30), ...]
-                pair_feat_buf.zero_()
-                pair_feat_buf[:, :, :, :30] = _pair_dist_rbf(x_ca).to(torch.bfloat16)
                 pair_pre = F.linear(pair_feat_buf, self.pair_init_linear)
-                p_cond = F.rms_norm(
-                    F.linear(torch.cat([t_emb, t_emb], dim=-1), self.pair_cond_linear),
-                    (256,),
-                    self.pair_cond_ln,
-                    1e-5,
-                )
+                p_cond = F.rms_norm(F.linear(t_cat, self.pair_cond_linear), (256,), self.pair_cond_ln, 1e-5)
                 p_nc = F.rms_norm(p_cond, (256,), self.pair_adaln_nc, 1e-5)
                 gamma = torch.sigmoid(F.linear(p_nc, self.pair_adaln_g_w, self.pair_adaln_g_b))
                 beta = F.linear(p_nc, self.pair_adaln_b_w)
@@ -424,14 +428,18 @@ class NativeRFD4Backend:
                     s, z = trunk_graph.replay(s_in, z_in, c, mask)
 
                 assert s is not None
-                v_ca = self.ca_head(s).float()
-                v_ll = self.ll_head(s).float()
+                v_ca = self.ca_head(s)
+                v_ll = self.ll_head(s)
 
                 # Euler / SDE update on designed residues
-                x_ca = x_ca + emit * (v_ca * dt)
-                b_mean = (x_ca * emit).sum(dim=1, keepdim=True) / max(binder_len, 1)
-                x_ca = torch.where(emit > 0.5, x_ca - b_mean, x_ca)
-                x_ll = x_ll + emit * (v_ll * dt)
+                if fused_step and v_ca.dtype == torch.bfloat16 and v_ll.dtype == torch.bfloat16:
+                    step_glue.step_post(ts, step, x_ca, x_ll, v_ca, v_ll, emit, binder_len)  # in place, one kernel
+                else:
+                    dt = ts[step + 1] - ts[step]
+                    x_ca = x_ca + emit * (v_ca.float() * dt)
+                    b_mean = (x_ca * emit).sum(dim=1, keepdim=True) / max(binder_len, 1)
+                    x_ca = torch.where(emit > 0.5, x_ca - b_mean, x_ca)
+                    x_ll = x_ll + emit * (v_ll.float() * dt)
 
             seq_logits = self.seq_head(s)[0, :real_len, :20].argmax(dim=-1)
 

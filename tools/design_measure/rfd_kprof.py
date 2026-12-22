@@ -103,8 +103,15 @@ def wrap():
     instead of replaying its graph (kernel stacks inside the trunk)."""
     from foldjet.design.generation import rfd4_native as R
     orig = R._sinusoidal_time_emb
+    orig_pre = R.step_glue.step_pre
 
     def emb(*a, **k):
+        return counted(orig, *a, **k)
+
+    def pre(*a, **k):
+        return counted(orig_pre, *a, **k)
+
+    def counted(orig, *a, **k):
         state["n"] += 1
         n = state["n"]
         if n == START:
@@ -124,6 +131,7 @@ def wrap():
         return orig(*a, **k)
 
     R._sinusoidal_time_emb = emb
+    R.step_glue.step_pre = pre  # the fused step (engine rfd4_step_glue) has no time-embedding call: its step_pre is the counter
     if os.environ.get("RFD_KP_EAGER"):
         init = R._TrunkGraph.__init__
 
