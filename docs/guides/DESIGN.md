@@ -24,7 +24,7 @@ implementation; a model is a row of that spec plus a file for whatever is genuin
 
 | capability | package | spec rows | one implementation |
 |---|---|---|---|
-| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv` | `loop.py` + `losses.py` |
+| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv`, `mosaic` | `loop.py` + `losses.py` |
 | design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` (AlphaProtein Novo and ESM3 have packages of their own: `design/apnovo`, `design/esm3`) | `driver.py` |
 | sequence design | `foldjet.design.sequence` | — (the checkpoint is the model) | `core.py` |
 
@@ -3532,6 +3532,59 @@ replay, from the device tensors the capture wrote. And the capture must be **war
 then capturing on the default one is the same trap under a different name -- the autograd nodes hold whichever stream
 warmed them.
 
+
+## Design binders by gradient descent on the simplex (Mosaic, over Boltz-2)
+
+`foldjet design hallucinate mosaic --target T.pdb --chain A --binder-length 60 --weights boltz2.miniworld.pt --out DIR`
+runs [escalante-bio/mosaic](https://github.com/escalante-bio/mosaic) (MIT) as the fifth row of the hallucination family
+(`design/hallucination/spec.py: MOSAIC`). Mosaic is a JAX framework: a zoo of predictors and property models (Boltz-2,
+AlphaFold2, ESMFold2, ProteinMPNN, ESM2, a stability model, ...) behind one `LossTerm` interface, a sum of weighted terms as the
+objective, and optimisers over a relaxed sequence. What FoldJet takes from it is the part that is the same procedure as
+BindCraft / BoltzDesign1 / ef2inv -- gradient descent on a per-position sequence through a differentiable predictor -- with
+its three differences as data, not as a second loop:
+
+| | Mosaic | where it is here |
+|---|---|---|
+| parameter | `x` on the simplex, `[L, 20]`, `softmax(0.5 * Gumbel)` | `spec.init = "softmax_gumbel"`; the loop projects it (`optimiser.project_simplex`) |
+| optimiser | `simplex_APGM`: loss read at `v = x + 0.9 (x - x_prev)`, gradient centred over the 20 columns and clipped to `sqrt(L)`, `x <- project(v - 0.1 g)`, best design = the `x` the lowest-loss `v` led to | `spec.optimiser = "simplex_apgm"`, `optimiser.apgm_input / apgm_next`; eager `Hallucination.gradient_step` and the CUDA-graph step run the same function (`graph.py`), `Hallucination.previous` is the extrapolation buffer |
+| terms | `BinderTargetContact` (4), `DistogramRadiusOfGyration(target_radius=15)` (1), `WithinBinderContact` (1), `HelixLoss` (0.3) | the shared `con` / `i_con` (`ContactSpec(25, 14 A, seqsep 9)` and `(3, 20 A)`), `rg="distogram_mean"` + `rg_target`, `helix_mode="log_elu"` in `losses.py`; a hotspot restricts the target columns (`epitope_idx`), `hotspot_rows=False` |
+| predictor | Boltz-2 on jfold (JAX), binder = first chain, `"X" * L` placeholder, `recycling_steps=1` | FoldJet's native Boltz-2 on the engine (`boltz2.miniworld.pt`), binder = last chain (the family's convention), `G` placeholder, one trunk pass |
+
+The Boltz-2 side is `targets._boltz_distogram_setup`, the same function BoltzDesign1 runs (`boltzdesign1_setup` is now a call to
+it): featuriser, loader, engine connection, backend line, `Hallucination`. Mosaic's differences are two arguments. The
+designed sequence reaches the family's residue inputs **by value** (`sequence_inputs=True`): the `summed` input embedder's
+residue type and MSA profile (`SummedInputEmbedder.foldjet_sequence`) and the MSA query row (`Evoformer.foldjet_msa_rows`)
+are replaced for the binder's tokens by the relaxed sequence, which is Mosaic's `set_binder_sequence`; both hooks are
+`None` outside a design step. And the complex is padded to a multiple of **128** tokens, because Boltz-2's single track takes
+whole tiles of 128 in `AttentionPairBias` and at a 64-multiple that call is turned away to Triton (`connector.SINGLE_TRACK_BUCKET`).
+
+**Not here**, because it is not the same procedure: the terms that read a *sampled structure* (`PLDDTLoss`, the PAE / ipTM /
+ipSAE family: they need Boltz-2's diffusion sampler and confidence head differentiated, which FoldJet's dense model does not
+expose under autograd), the second (monomer) Boltz-2 fold of the README's objective, and the non-structural models (ESM2,
+ProteinMPNN recovery, the stability model, the n-gram). `spec.weights` is therefore the README objective's distogram part only.
+
+### Checked (H100, node02; PD-L1 chain A of Mosaic's own `PDL1.pdb`, 115 residues + a 60-residue binder; upstream = the repository at its HEAD of 2026-12-22, jfold 0.1.0, JAX 0.12.2, fp32, `use_msa=False`, binder `G * 60` so both sides see the same placeholder)
+
+| | upstream (JAX) | here | |
+|---|---|---|---|
+| distogram logits, rel-rms of ours against upstream | | bf16 4.0e-2, fp32 3.5e-2 | binder-first vs binder-last order compared by permuting |
+| `i_con` / `rg` / `con` / `helix`, one fixed sequence | 4.357 / 2.431 / 4.910 / -0.613 | bf16 4.413 / 2.492 / 4.926 / -0.586 | |
+| gradient of each term wrt the sequence, cosine / rel-rms | | 0.980 / 0.21, 0.995 / 0.11, 0.996 / 0.09, 0.991 / 0.17 | bf16; fp32: 0.978, 0.995, 0.997, 0.994 |
+| the four terms against NumPy float64 transcriptions of Mosaic's code | | rel 1e-9 | `tests/design/test_mosaic.py` |
+| `project_simplex` / one APGM step against upstream's NumPy | | 1e-12 (float64) | same file |
+| 12-step loop trajectory against the literal Mosaic loop on a stub predictor | | 1e-10 | same file |
+| 150 APGM steps from upstream's own `x0`: loss at steps 0, 15, ..., 135 | 25.75, 14.96, 18.82, 12.00, 11.03, 10.17, 9.99, 15.73, 12.35, 12.03 (min 9.91) | 25.93, 14.44, 13.30, 11.34, 10.88, 10.90, 10.69, 10.71, 10.86, 10.95 (min 10.53) | eager and graph identical |
+| step, PD-L1 + 60 | 347.9 ms (fp32, p10-p90 347.5-348.8), 254.8 ms (`accelerate()`, bf16) at 175 tokens | **183.0 ms** (bf16 engine, CUDA graph) at 256 tokens | 1.90x / 1.39x |
+| the same step eagerly | | 744.9 ms (spread 29.3) -> graph 183.0 (spread 0.1) | 4.07x, same process alternating, 5 warm reps after cold + 2nd |
+| `foldjet design hallucinate mosaic`, 4 designs, 150 steps each | | window 109.5 s: **steady 99.95 %**, min 1 s bin 99.8 %, **whole 90.6 %** (121.4 s) | nvidia-smi 100 ms, `tools/design_measure/window.py` |
+
+What the check found that is worth keeping. (1) Mosaic's `"X"` placeholder cannot be copied: FoldJet's featuriser turns it into a
+token the trunk answers with one constant distogram -- every binder pair at E[d] = 9.619 A and logits spanning 535 -- so the
+contact terms sit at 1e-11 and no sequence changes anything. A real residue (`G`) gives logits of mean |6.5|. (2) The
+optimiser is noisy by nature: upstream's own 150 steps end at 12 to 15 on one seed and at 9.8 on another, from the same code.
+(3) BoltzDesign1's predictor (`_native_af3_distogram_fold` with `sequence_inputs=False`) writes the relaxed sequence into the
+first 20 *channels* of the `summed` embedder's output with a straight-through blend, which is the forward value of the placeholder
+and a gradient into hidden channels (read off the code, not run here): it was left as it was, and is the default of that function.
 ## The network: AlphaFold2-Multimer in PyTorch (`foldjet.design.af2`)
 
 The section above needs a network. This is it: AlphaFold2-Multimer as a PyTorch module over the released multimer v3

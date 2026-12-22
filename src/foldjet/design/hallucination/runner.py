@@ -1,7 +1,7 @@
 """``foldjet design hallucinate MODEL``: the one runner all hallucination models share.
 
-BindCraft, BindCraft2, BoltzDesign1 and ef2inv are one procedure
-(:mod:`foldjet.design.hallucination.loop`) over four rows of data
+BindCraft, BindCraft2, BoltzDesign1, ef2inv and Mosaic are one procedure
+(:mod:`foldjet.design.hallucination.loop`) over five rows of data
 (:mod:`foldjet.design.hallucination.spec`). What differs is how a target becomes a
 :class:`~foldjet.design.hallucination.targets.Setup` -- the predictor, its features and
 its connected engine modules -- and that is one entry of :data:`SETUPS`. Everything
@@ -126,6 +126,28 @@ def _build_boltzdesign1(options: Options, device: Any, lane: int) -> Setup:  # n
     )
 
 
+def _mosaic_requires(options: Options) -> str | None:
+    if len(options.weights) != 1:
+        return "mosaic needs --weights boltz2.miniworld.pt (foldjet weights download boltz2; convert boltz2)"
+    return None
+
+
+def _build_mosaic(options: Options, device: Any, lane: int) -> Setup:  # noqa: ARG001
+    from foldjet.design.hallucination import targets  # noqa: PLC0415
+
+    return targets.mosaic_setup(
+        target=options.target,
+        chain=options.chain,
+        binder_length=options.binder_length,
+        checkpoint=options.weights[0],
+        seed=options.seed,
+        device=device,
+        graph=options.graph,
+        hotspots=options.hotspots,
+        recycles=options.recycles,
+    )
+
+
 def _ef2inv_requires(options: Options) -> str | None:
     if not options.weights or options.ccd is None:
         return "ef2inv needs --weights (an ESMFold2 directory) and --ccd (ccd.pkl)"
@@ -153,6 +175,7 @@ SETUPS: dict[str, ModelEntry] = {
     "bindcraft2": ModelEntry(_af2_requires, _build_bindcraft),
     "boltzdesign1": ModelEntry(_boltz_requires, _build_boltzdesign1),
     "ef2inv": ModelEntry(_ef2inv_requires, _build_ef2inv),
+    "mosaic": ModelEntry(_mosaic_requires, _build_mosaic),
 }
 
 
@@ -228,7 +251,9 @@ def describe(options: Options, *, as_json: bool) -> int:
             ),
         },
         "optimiser": {
+            "name": row.optimiser,
             "learning_rate": row.learning_rate,
+            "momentum": row.momentum,
             "normalise_gradient": row.normalise_gradient,
             "scale_learning_rate": row.scale_learning_rate,
         },

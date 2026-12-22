@@ -177,6 +177,7 @@ is in the repository (the code licences are the ones each upstream repository st
 | BindCraft, BindCraft2 | BindCraft (MIT), ColabDesign (Apache-2.0) | a port of the protocol (losses, stages, validation) in `design/hallucination/`; no upstream file |
 | BoltzDesign1 | yehlincho/BoltzDesign1 (MIT) | a port of the protocol in `design/hallucination/boltzdesign.py` |
 | ef2inv | the ESM cookbook `binder_design.py` (Biohub/esm, MIT) | a port in `design/hallucination/ef2inv.py` |
+| Mosaic | escalante-bio/mosaic (MIT) | a port of `simplex_APGM` and of the distogram loss terms (`design/hallucination/optimiser.py`, `losses.py`, row `MOSAIC` of `spec.py`); the Boltz-2 weights are the user's own (boltz-community/boltz-2, MIT) and are not in the repository |
 | BoltzGen | HannesStark/boltzgen (MIT) | engine connector over the user's installed `boltzgen`; the training path is FoldJet's own (`design/boltzgen/`) |
 | PXDesign | bytedance/PXDesign (Apache-2.0) | engine connector over the user's installed release and FoldJet's own data / training code (`design/pxdesign/`) |
 | RFD4-Proteina | NVIDIA `rfd4-proteina` release (code and weights under the licences of that release) | engine connector and FoldJet's own training / data code (`design/rfd4/`) |

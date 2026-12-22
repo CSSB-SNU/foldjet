@@ -69,6 +69,7 @@ from foldjet.design.graphs import capture_step as capture_one_graph
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
+from foldjet.design.hallucination.optimiser import apgm_next
 
 #: Wall-clock marks (epoch s) for ``FOLDJET_DESIGN_TIMINGS``; filled only when it is set.
 MARKS: dict[str, float] = {}
@@ -190,6 +191,7 @@ class CapturedStep:
         # parameters in place; none of them is a step of the trajectory, so the
         # sequence the capture started from is put back before the first replay
         start = self.params.detach().clone()
+        start_previous = None if loop.previous is None else loop.previous.detach().clone()
         try:
             if loop.swap_models:
                 loop.select_models(loop.model_numbers())
@@ -231,6 +233,8 @@ class CapturedStep:
             self.graph = graph
             with torch.no_grad():
                 self.params.copy_(start)
+                if loop.previous is not None:
+                    loop.previous.copy_(start_previous)
         except BaseException:
             # a refused capture leaves the connector patched in otherwise, and the
             # caller is about to read the exception rather than this object
@@ -263,6 +267,28 @@ class CapturedStep:
             losses = loop.losses(output, seq, self.values["temp"])
             total = weighted_total(losses, loop.spec.weights)
             (grad,) = torch.autograd.grad(total, params)
+        if loop.previous is not None:
+            # simplex APGM: the same update as the eager step, in place; the row is
+            # filed against the iterate the step led to (``snapshot``), not the one
+            # the loss was read at, as upstream's ``best_x``
+            new = apgm_next(
+                params.detach(),
+                loop.previous,
+                grad,
+                momentum=loop.spec.momentum,
+                stepsize=loop.learning_rate,
+            )
+            with torch.no_grad():
+                self.snapshot.copy_(new)
+                loop.previous.copy_(params)
+                params.copy_(new)
+            return _Body(
+                output=output,
+                losses=dict(losses),
+                total=total,
+                grad=grad,
+                models=list(models),
+            )
         normalise = norm_seq_grad if loop.spec.normalise_gradient else (lambda g: g)
         update = normalise(grad)
         if loop.extra_gradients is not None:
