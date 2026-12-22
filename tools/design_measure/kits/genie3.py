@@ -103,8 +103,15 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
         pdbs = len(list(out.rglob("*.pdb")))
         rows.append({"res": res, "secs": secs, "basis": basis, "active": active.strip(), "pdbs": pdbs})
         print(f"[kit {mode} rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s per_design={secs} ({basis}) pdbs={pdbs} steady={res.stats['steady']} whole={res.stats['whole']}", flush=True)
+        emit({
+            "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0", "n": n,
+            "wall_s": round(res.wall_s, 1), "per_design_s": secs, "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
+            "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode},
+            "notes": json.dumps({"SMOKE": True, "rep": rep, "rc": res.rc, "basis": basis, "pdbs": pdbs, "cold": rep == 0}), "rep": rep,
+        })  # fmt: skip
     last = rows[-1]
-    emit({
+    emit({  # summary row; the per-rep rows below were written as they finished
+        "rep": "summary",
         "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0",
         "n": n, "wall_s": round(sum(r["res"].wall_s for r in rows), 1), "per_design_s": median_warm([r["secs"] for r in rows]),
         "steady": last["res"].stats["steady"], "whole": last["res"].stats["whole"], "backend_line": last["active"],

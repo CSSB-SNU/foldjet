@@ -101,6 +101,13 @@ def run_kit(mode: str, n: int, work: Path) -> None:
         active = next((ln for ln in text.splitlines() if "[mosaic-opt]" in ln and ("ACTIVE" in ln or "NOT ACTIVE" in ln)), "")
         reps.append({"res": res, "secs": secs, "active": active.strip(), "steady_step": run.get("t_iter_stage1_steady_s"), "iptm": run.get("refold_iptm")})
         print(f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s design+refold={secs} steady_util={res.stats['steady']} whole={res.stats['whole']}", flush=True)
+        emit({  # one row per kit command (a timeout later in the job keeps the finished reps)
+            "kit": KIT, "mode": mode, "model": "mosaic(Boltz-2 via joltz, notebook recipe)", "input": f"1BRS chain D barstar, binder {BINDER}, single-seq, 75+50 steps",
+            "n": 1, "wall_s": round(res.wall_s, 1), "per_design_s": secs, "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
+            "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_design": True},
+            "notes": json.dumps({"SMOKE": True, "rep": seed, "rc": res.rc, "steady_s_per_step": run.get("t_iter_stage1_steady_s"), "refold_iptm": run.get("refold_iptm"), "cold": seed == 0}),
+            "rep": seed,
+        })  # fmt: skip
     last = reps[-1]
     emit({
         "kit": KIT, "mode": mode, "model": "mosaic(Boltz-2 via joltz, notebook recipe)", "input": f"1BRS chain D barstar, binder {BINDER}, single-seq, 75+50 steps",
