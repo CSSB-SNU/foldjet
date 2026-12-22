@@ -1,4 +1,4 @@
-# ruff: noqa: E501, T201, PLR2004
+# ruff: noqa: E501
 """cal_pipe_ab.py DIR [--q 1 2 8 16] [--reps 7] [--ckpt CKPT] [--limit N]: the run loop of ``design sample --model caliby`` over the structures of DIR,
 same process, alternating the two loops: one backbone at a time (``Plan.overlap=False``: the former behaviour) and the next backbone enqueued before the
 previous is waited for (``overlap=True``). Times the loop only (files are written to a scratch directory); first rep (graph captures) and second dropped.

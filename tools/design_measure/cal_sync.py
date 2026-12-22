@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """cal_sync.py STRUCTURE [--q 8]: every host<->device synchronisation inside one Caliby ``generate`` call (torch's sync debug mode), by source line.
 
 Random-init weights; the first call (graph capture) is run unrecorded. Prints each distinct sync with its call chain's innermost foldjet frames and

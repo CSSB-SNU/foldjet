@@ -1,4 +1,4 @@
-# ruff: noqa: E501, T201
+# ruff: noqa: E501
 """g3_pre.py [B] [L]: device time of the Genie 3 step's pair input (the template term, the broadcast sum, the pair mask, the pad: everything between the frames and the first
 latent block) against the whole step, eager kernels, torch profiler (graph off), and the bytes it moves."""
 import sys
@@ -33,7 +33,7 @@ def pre() -> torch.Tensor:
     rots, trans = net.frames(x, static)
     s0 = (static.single + net.ts_table.index_select(0, ti.reshape(1))[0]) * mf[..., None]
     zi, zj = net.linear_zi(s0), net.linear_zj(s0)
-    z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + net._template(trans, rots, static)  # noqa: SLF001
+    z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + net._template(trans, rots, static)
     z = z * static.pair_mask[..., None]
     return F.pad(z, (0, 0, cfg_global, tail, cfg_global, tail))
 

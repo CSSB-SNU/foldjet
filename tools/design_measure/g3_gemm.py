@@ -1,4 +1,4 @@
-# ruff: noqa: E501, T201
+# ruff: noqa: E501
 """g3_gemm.py [B] [L] [PRECISION]: the matrix multiplications of one Genie 3 step by shape (torch profiler, graph off): aten::mm / addmm / bmm / linear with their
 input shapes, call count per step and device time per step, and the kernel each one launched (to see which are fp32 SIMT GEMMs)."""
 import collections
@@ -33,7 +33,7 @@ with torch.no_grad():
         for _ in range(5):
             run._body()
         torch.cuda.synchronize()
-dv = lambda e: getattr(e, "self_device_time_total", 0.0)  # noqa: E731
+dv = lambda e: getattr(e, "self_device_time_total", 0.0)
 kern = collections.defaultdict(float)
 for e in p.key_averages():
     if dv(e) > 0 and ("gemm" in e.key or "cutlass" in e.key or "nvjet" in e.key or "xmma" in e.key or "sgemm" in e.key):
