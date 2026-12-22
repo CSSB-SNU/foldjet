@@ -3566,12 +3566,13 @@ sequence draw agrees to 1.5e-9, and the first-step loss of every protocol agrees
 0.1-2 %. Later steps diverge: a normalised-gradient SGD amplifies the small numeric difference between the two
 AlphaFold2 implementations, so the trajectories are statistically alike (both descend) but not step-identical.
 
-Speed and utilisation (H100, PD-L1 + 40-residue binder, one model, 155 residues folded, warm; `tools/design_measure/window.py`
-numbers, shared node so noisy): a graphed schedule (`design_soft`, 40 steps) runs 7.6 s per design with steady
-utilisation 99.6-99.8 % (whole-command 65-69 %, start-up included). `design_3stage` (40/30/10) runs 38.0 s per design with
-steady utilisation 48-49 % (whole 31-39 %) because its first stage ramps the recycle count and ramped-recycle (and
-multi-model) stages run eagerly instead of in a captured graph -- that is below the 98 % target and is open. Upstream JAX
-`design_3stage(40, 30, 10)` on the same input: 28.7 s per design warm, steady 92.5 %.
+Speed and utilisation (H100, PD-L1 + 40-residue binder, `design_3stage` 40/30/10, one model, 155 residues folded, CLI run,
+`tools/design_measure/window.py`; shared node, so noisy): FoldJet 14.4 s per design warm (8 designs minus 1, twice), steady
+utilisation 99.6-99.8 %, whole-command 90.0-90.6 % (8 designs). Upstream JAX `design_3stage(40, 30, 10)` on the same input:
+29.0 s per design (reps 2-6 of 7, cold and 2nd dropped), steady 91.9 %, whole 67.9 %. A stage that ramps the recycle count
+or folds several parameter sets is one CUDA graph per (recycle count, number of models) key, all in one memory pool; the
+graphs equal the eager steps exactly where the temperature is held constant (a temperature ramp makes the two differ at
+the rounding level, which the network amplifies to about 0.1 % of a loss term).
 
 
 
