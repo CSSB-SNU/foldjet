@@ -1,0 +1,11 @@
+#!/bin/bash
+#SBATCH -p h100 --qos=normal_h100 --gres=gpu:h100:1 --time=00:25:00 --cpus-per-task=6 --mem=64G
+#SBATCH -o /home/psk6950/kitcmp/logs/%x_%j.log
+# usage: sbatch -J kitC_<kit> --export=ALL,KIT=colabdesign,ARGS="--modes off --n 2 --foldjet" job.sbatch
+# Runs tools/design_measure/kits/$KIT.py in this worktree on one H100 (the runner spawns the kit and FoldJet commands itself).
+set -u
+mkdir -p $HOME/kitcmp/logs
+W=${FJ_WT:-$HOME/kw-kitC/foldjet}
+echo "node $(hostname) gpu $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader) FJ=$(git -C $W log -1 --format=%h)"
+export FJ_COMMIT=$(git -C $W log -1 --format=%h)
+exec $HOME/foldjet/.pixi/envs/default/bin/python $W/tools/design_measure/kits/$KIT.py $ARGS
