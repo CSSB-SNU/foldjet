@@ -125,7 +125,7 @@ def test_distogram_by_index_matches_upstream_label():
 def test_paper_config_values_and_overrides():
     cfg = pxdesign_train.paper_config(steps=7, seed=3, engine=True, graph=True, overrides=("samples=2", "workers=5"))
     assert (cfg.batch_size, cfg.samples, cfg.crop, cfg.lr, cfg.steps, cfg.workers) == (64, 2, 640, 5e-4, 7, 5)
-    with pytest.raises(ValueError, match="unknown PXDesign training option"):
+    with pytest.raises(ValueError, match="not a PXDesign training hyper-parameter"):
         pxdesign_train.paper_config(steps=1, seed=0, engine=True, graph=True, overrides=("nope=1",))
 
 

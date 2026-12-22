@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import functools
 import os
 import sys
 import warnings
@@ -384,7 +385,8 @@ def _cheap_callbacks() -> Iterator[None]:
         CoordinatedGC.on_train_batch_start = gc_on_train_batch_start
     L.Trainer.save_checkpoint = dedup_save_checkpoint
     try:
-        yield
+        with _direct_checkpoint_write():
+            yield
     finally:
         SkipNanGradCallback.on_after_backward = skip_nan
         logger_connector.convert_tensors_to_scalars, result.convert_tensors_to_scalars = converters
@@ -392,6 +394,84 @@ def _cheap_callbacks() -> Iterator[None]:
         if CoordinatedGC is not None:
             CoordinatedGC.on_train_batch_start = orig_gc_batch_start
         L.Trainer.save_checkpoint = orig_save_ckpt
+
+
+@contextlib.contextmanager
+def _direct_checkpoint_write() -> Iterator[None]:
+    """Lightning's checkpoint file written straight to its directory, then renamed.
+
+    Upstream's ``_atomic_save`` serialises into a ``BytesIO`` (the whole checkpoint in host memory, then ``getvalue()`` copies it),
+    writes that to a temporary file under the system temp directory and moves it to the target (a second copy across file
+    systems): a 4.2 GB flow checkpoint took 14 s, with the card idle. Here ``torch.save`` streams into a temporary file beside the
+    target (a file object, so the archive is named ``archive`` exactly as with the buffer: the file is byte-identical) and
+    ``os.replace`` makes it appear whole. Paths that are not local files go through upstream's function.
+    """
+    from lightning.fabric.plugins.io import torch_io
+    from lightning.fabric.utilities import cloud_io
+
+    upstream = cloud_io._atomic_save  # noqa: SLF001
+
+    def atomic_save(checkpoint, filepath) -> None:  # noqa: ANN001
+        target = os.fspath(filepath)
+        if "://" in target:
+            upstream(checkpoint, filepath)
+            return
+        temporary = os.path.join(os.path.dirname(target) or ".", f".{os.path.basename(target)}.{os.getpid()}.tmp")
+        try:
+            with open(temporary, "wb", buffering=1 << 20) as handle:
+                torch.save(checkpoint, handle)
+            os.replace(temporary, target)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+    cloud_io._atomic_save = atomic_save  # noqa: SLF001
+    torch_io._atomic_save = atomic_save  # noqa: SLF001
+    try:
+        yield
+    finally:
+        cloud_io._atomic_save = upstream  # noqa: SLF001
+        torch_io._atomic_save = upstream  # noqa: SLF001
+
+
+@contextlib.contextmanager
+def overwritten_init(module: str) -> Iterator[None]:
+    """Skip the random weight draws of a model that a strict full load replaces right after it is built.
+
+    ``module`` (``rfproteina.train`` / ``rfproteina.partial_autoencoder.train``) builds the model in its
+    ``get_model_n_ckpt_resume`` with ``torch.nn.init``'s random draws (2 s of ``kaiming_uniform_`` in a command) and then
+    ``load_state_dict(..., strict=True)`` the released bundle / pretrain checkpoint over it: every parameter and persistent buffer is a
+    key of the checkpoint, so no draw can reach a weight. Only a command that starts from such a checkpoint and keeps the plain strict
+    load qualifies (no LoRA, no ``weight_loading`` policy that re-initialises, not the psk variant); anything else builds as upstream
+    does. :func:`core._no_draws` is the switch generation uses. The skipped draws do not consume the random stream; the trainers
+    re-seed every generator at the start of fitting (``RankSeedCallback``), so nothing after the load sees the difference.
+    """
+    import importlib
+
+    owner = importlib.import_module(module)
+    upstream = owner.get_model_n_ckpt_resume
+
+    def replaced(cfg) -> bool:  # noqa: ANN001
+        try:
+            start = cfg.get("hf_ckpt_path") or cfg.get("pretrain_ckpt_path")
+            return (
+                bool(start) and not rfd4.PSK and not (cfg.get("lora") or {}).get("r") and cfg.get("weight_loading") is None
+            )
+        except (AttributeError, TypeError):
+            return False
+
+    @functools.wraps(upstream)
+    def get_model_n_ckpt_resume(cfg_exp, *args, **options):  # noqa: ANN001, ANN202
+        if replaced(cfg_exp):
+            with rfd4._no_draws():  # noqa: SLF001
+                return upstream(cfg_exp, *args, **options)
+        return upstream(cfg_exp, *args, **options)
+
+    owner.get_model_n_ckpt_resume = get_model_n_ckpt_resume
+    try:
+        yield
+    finally:
+        owner.get_model_n_ckpt_resume = upstream
 
 
 @contextlib.contextmanager
@@ -1027,6 +1107,7 @@ def train(
             if engine
             else contextlib.nullcontext(),
             rfd4_data.fast_data_pipeline(),
+            overwritten_init("rfproteina.train"),
             graph_training_step(graph=graph, engine=engine) as runners,
         ):
             upstream()

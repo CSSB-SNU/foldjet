@@ -268,3 +268,28 @@ def test_tf32_block_restores_the_flag_for_nested_and_concurrent_users():
             assert torch.backends.cuda.matmul.allow_tf32
         assert torch.backends.cuda.matmul.allow_tf32  # the outer user still holds it
     assert torch.backends.cuda.matmul.allow_tf32 == before
+
+
+def test_prepare_captures_every_track_for_the_shapes_generate_groups_the_designs_into():
+    from foldjet.design.esm3.generate import Design, Esm3
+
+    model = object.__new__(Esm3)
+    model.use_graph = True
+    calls = []
+    model._graph_for = lambda *args: calls.append(args)
+    designs = [Design(length=60), Design(length=60), Design(length=60), Design(length=100), Design(length=62)]
+    assert Esm3._groups(designs, 2) == [[0, 1], [2, 4], [3]]
+    model.prepare(designs, ("sequence", "structure"), batch_size=2)
+    assert calls == [
+        (2, 64, "sequence", False, True, False, False),
+        (2, 64, "structure", False, True, False, False),
+        (2, 64, "sequence", False, True, False, False),
+        (2, 64, "structure", False, True, False, False),
+        (1, 128, "sequence", False, True, False, False),
+        (1, 128, "structure", False, True, False, False),
+    ]
+    calls.clear()
+    model.prepare(designs, ("sequence",), batch_size=2)  # one track: nothing to move
+    model.use_graph = False
+    model.prepare(designs, ("sequence", "structure"), batch_size=2)  # eager: nothing is captured
+    assert calls == []

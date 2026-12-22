@@ -32,6 +32,7 @@ import torch
 from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.model import ESM3, Prompt, build_prompt, load_trunk, tf32_matmul
 from foldjet.design.generation.sequence_base import round_up, sample_streams
+from foldjet.design.loading import warm_the_card
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -276,13 +277,20 @@ class Esm3:
     def from_directory(cls, directory: str | Path, device: str = "cuda", *, graph: bool = True, structure: bool = True) -> Esm3:
         """Read the released checkpoints below ``directory`` (the layout ``data/weights/*.pth`` of the Hugging Face repo)."""
         from foldjet.design.esm3 import vqvae  # noqa: PLC0415
+        from foldjet_engine.kernels import esm3_trunk  # noqa: PLC0415
+        from foldjet_engine.kernels.layernorm.cuda import pipe  # noqa: PLC0415
 
         root = Path(directory)
+        # the CUDA context and the engine libraries come up beside the host reading the checkpoint
+        loaders = (esm3_trunk._fused_ext, esm3_trunk._ext, pipe._ext)  # noqa: SLF001
+        warming = warm_the_card(device, *loaders)
         trunk = load_trunk(str(root / C.WEIGHT_FILES["trunk"]), device)
         encoder = decoder = None
         if structure:
             encoder = vqvae.load_encoder(str(root / C.WEIGHT_FILES["encoder"]), device)
             decoder = vqvae.load_decoder(str(root / C.WEIGHT_FILES["decoder"]), device)
+        if warming is not None:
+            warming.join()
         model = cls(trunk, encoder, decoder, graph=graph)
         model.root = root
         return model
@@ -415,17 +423,37 @@ class Esm3:
         Designs of one bucket of 64 tokens (and with / without coordinates) share a forward; the result
         does not depend on how they are grouped.
         """
+        out: list[Design | None] = [None] * len(designs)
+        for group in self._groups(designs, batch_size):
+            done = self._generate_group([designs[i] for i in group], config, seed, [first_index + i for i in group])
+            for i, result in zip(group, done, strict=True):
+                out[i] = result
+        return [d for d in out if d is not None]
+
+    @staticmethod
+    def _groups(designs: Sequence[Design], batch_size: int) -> list[list[int]]:
+        """Group the designs (as indices) that share one forward: a 64-token bucket, with / without coordinates, function and residue prompts."""
         keyed: dict[tuple, list[int]] = {}
         for i, design in enumerate(designs):
             keyed.setdefault((round_up(design.length + 2), design.coordinates is None, design.function is None, design.residue is None), []).append(i)
-        out: list[Design | None] = [None] * len(designs)
-        for members in keyed.values():
-            for lo in range(0, len(members), batch_size):
-                group = members[lo : lo + batch_size]
-                done = self._generate_group([designs[i] for i in group], config, seed, [first_index + i for i in group])
-                for i, result in zip(group, done, strict=True):
-                    out[i] = result
-        return [d for d in out if d is not None]
+        return [members[lo : lo + batch_size] for members in keyed.values() for lo in range(0, len(members), batch_size)]
+
+    def prepare(self, designs: Sequence[Design], tracks: Sequence[str], *, batch_size: int = 16) -> None:
+        """Capture the step graphs of every track of a multi-track run before the first track decodes.
+
+        Each capture is the same host work wherever it happens; made here it no longer sits between two tracks, where the card waits for it
+        (a ``--generate sequence --generate structure`` run otherwise idles 0.1-0.2 s inside its steady window). The shapes are those
+        :meth:`_generate_group` asks for: the graphs, and so the designs, are the same.
+        """
+        if not self.use_graph or len(tracks) <= 1:
+            return
+        for group in self._groups(designs, batch_size):
+            members = [designs[i] for i in group]
+            width = round_up(max(d.length + 2 for d in members))
+            padded = any(d.length + 2 != width for d in members)
+            coordinates = any(d.coordinates is not None for d in members)
+            for track in tracks:
+                self._graph_for(len(members), width, track, coordinates, padded, members[0].function is not None, members[0].residue is not None)
 
     @torch.no_grad()
     def _generate_group(self, designs: list[Design], config: GenerationConfig, seed: int, indices: list[int]) -> list[Design]:

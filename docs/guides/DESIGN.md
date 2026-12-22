@@ -3177,6 +3177,43 @@ at positions that carry function tokens, all designs together, with one host rea
 - a first version used `torch.cdist` for the direct distances of the geometric attention: 87 % of the step. Replaced by three
   coordinate-wise differences (same direct formula, no cancellation): 20 steps for 16 designs 7.7 s -> 1.18 s.
 
+### Start-up of the ESM3 and ESM-IF1 commands, and the steady window (2026-12-22)
+
+**Shared start-up helpers** (`foldjet/design/loading.py`, used by both models; no per-model copy):
+
+* `meta_build()` -- `torch.device("meta")` with the random initialisers switched off. A network that receives every value from a checkpoint
+  (`assign=True`) never needed them, and on a meta tensor `nn.init.normal_` (`nn.Embedding`) runs torch's Python reference implementation, which
+  imports `torch._dynamo`, `torch._inductor`, `torch.distributed.tensor` and `sympy`: 1.0 s of the first network built in a process. `load_trunk` and
+  `functions.load_decoder` use it. The state dict is assigned, so the weights (and the designs) are byte-identical.
+* `warm_the_card(device, *loaders)` -- the CUDA context (0.5-0.6 s) and the engine kernels' libraries (`esm3_trunk`, `esm3_fused`, the LayerNorm;
+  the four `esm_if1_step` extensions) are created / loaded on a thread while the main thread builds the network and maps the file. Nothing is
+  computed; a failure there is met again by the main thread where it first needs the card; a card without a prebuilt kernel image (sm120) loads nothing.
+
+`foldjet design generate esm3` (and the older `design esm3`) now also ends with `os._exit` after flushing, like `design sample / score`
+(`cli._EXIT_WITHOUT_FINALISING_COMMANDS`; `design generate` as a whole does not: the other models start workers). Every design file is written and
+closed before the command returns; the one thread (the function-table reader) has delivered its result by then. Interpreter + CUDA teardown was
+0.6-1.2 s of a 5-7 s command.
+
+`Esm3.prepare(designs, tracks)` captures the step graphs of every track of a multi-track run before the first track decodes (the shapes are those
+`_generate_group` asks for; the graphs, hence the designs, are the same). A `--generate sequence --generate structure` run otherwise captured the
+structure graph between the two tracks, 0.1-0.2 s of idle card inside the steady window.
+
+Measured (H100, real weights, real command line through the console entry point; outputs sha256-identical before and after for sequence,
+sequence + structure with a partial batch, sequence + function, and ESM-IF1's stdout): `design generate esm3 --structure 1utn.pdb --generate sequence --num 16`
+wall 8.2 -> 5.8 s, `--length 223 --generate sequence --generate structure --num 16` 8.9 -> 7.0 s (six alternating pairs each, medians; a second run on a loaded node: 8.1 -> 6.3 s and 8.6 -> 7.1 s); `design sample esmif1 ... --num 4`
+3.92 -> 3.80 s and `--num 64` 3.80 -> 3.60 s (eight alternating pairs, 3-5 %, inside the run-to-run spread of 0.2 s for N = 4).
+
+What the rest of a 16-design ESM3 command is (seconds since process start, `--generate sequence`): `import torch` 1.2-1.4, foldjet import +0.4, model load 1.3-1.7
+(was 2.3-2.7), first prompt 0.2, graph capture 0.2, 16 designs 0.5, write 0.0; the engine package's import (`foldjet_engine.modules`, 0.22 s of the +0.4) is shared by every
+command and was left alone. ESM-IF1 (`--num 4`): `import torch` 1.2, foldjet +0.4, CUDA context + checkpoint 1.2, prologue graph 0.43 (the encoder's first run: the card's lazy
+kernel loading, not ours), step graphs 0.13, call 0.14. The graph is worth it even at N = 4 (graph 0.57 + 0.14 s against 0.87 s for the eager call).
+
+**Steady window of the real ESM3 command** (`tools/design_measure/window.py`, 100 ms `nvidia-smi` samples, the console entry point): a window of 1.8-2 s is too short to
+say anything (a single 0.1 s dip is 5 %), so the honest measurement is `--num 128` (4 s for the sequence track, 8 s with the structure track) and `--num 256` (8 s / 16 s):
+sequence 99.40-99.70 % (13 runs, `min1s` >= 98.4), sequence + structure 98.00-99.76 % (11 runs after `prepare`, nine of them >= 99.29; the 98.00 run stalled 0.13 s at the track change while the node's load average was 16-21; 98.32-99.45 % before `prepare`, `min1s` 88.8),
+256 designs 99.45-99.66 % (sequence + structure) and 99.58-99.61 % (sequence). Whole-command utilisation with 128 designs: 33-51 % (sequence; the low end on a loaded node, wall 12 s), 55-65 % (sequence + structure), 54-65 % at 256 designs. ESM-IF1 is startup-bound:
+whole util 3-7 % for `--num 64` / `256`, 21-23 % for `--num 1024` (wall 4.6-5.0 s, steady 99.3-100 % over a 1 s window).
+
 The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
 `biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
 
@@ -4582,3 +4619,24 @@ RFD4's own pipeline has no MPNN stage upstream, so for it `--mpnn` would be our 
 them on the card needs `Structure.backbone` to be a tensor through `bucketed` and the stacking in `mpnn.batch._encode_group` -- microseconds of
 gain, not done. (3) An H100 run with CUDA graphs once the pytorch-backend illegal memory access above is understood (no MPNN tuning was done on the H100,
 no `h100_sm90.json` table was touched).
+
+**Third round (2026-12-22): the upstream RFD4 and native paths on a card, the engine hand-over, the noise memory.** (H100; the MPNN stage ran Triton, no
+`h100_sm90.json` entry, no MPNN pretune.)
+* **RFD4 upstream path** (`generate rfd4 --mpnn --mpnn-model proteinmpnn --mpnn-variant v_48_020 ...`, real weights, 4 designs, PD-L1 example): the hand-off
+  structures equal `read_structure(cif)` in every field (4 / 4). The FASTA of the fused run differs from `design sample` on the CIFs it wrote **because of the
+  process, not the input**: RFD4's pipeline sets `torch.set_float32_matmul_precision("medium")` (TF32 matmuls) while the stage thread decodes, and the
+  stage inherits that global switch; a fresh `design sample` runs at `highest`. The same `design sample` with TF32 matmuls on gives the fused FASTA byte for byte
+  (`fused vs sample: DIFF`, `fused vs sample with TF32: same`; the file route is deterministic run to run, `same` twice). Scores differ in the 3rd decimal and a
+  few residues at T 0.2 otherwise; with a generator that leaves the switch alone (apnovo, PXDesign) the two routes are identical. The stage cannot pin the switch
+  (it is process-wide and RFD4 needs its own value at the same time).
+* **Native loop** (`generation/native.py`) with the settings table (`model`, `variant`, `redesign`, `fix_interface`, `ligand: false`, `bias`, `backend: triton`):
+  no native backend returns atom37 yet, so `tools/design_measure/native_stage_check.py` runs the real loop, writer and stage with a replay backend: fused == `design sample --config` on the CIFs, 8 / 8.
+  `write_design_cif` now writes N, CA, C, O of a design that carries atom37 (the C-alpha trace otherwise), so the file holds what the stage was handed (before: CA only, the file route could not match).
+* **apnovo default variant** `ligandmpnn_v_32_030_25.pt` (found at `cssb:~/mpnn_cards/lig_shared/ligand_params`, copied to the private checkpoint directory): `--mpnn` alone resolves it,
+  and equals `design sample --model ligandmpnn --variant v_32_030_25` (48 / 48).
+* **Engine hand-over**: the graph reuse no longer touches `model._static`: the engine's `APNovoDenoiser.bind_static` returns the motif side, `use_static` makes it the slot
+  of the forward, `rebind_static(bound, source, x)` overwrites it in place and re-signs it. 48 designs, bytes (PDB, JSON, FASTA, summary) identical to the previous commit; steady util (window.py) 99.64 / 99.91 / 99.61 %, whole 70 / 76 / 77 %.
+* **Noise memory** (`-- --noise auto|ahead|single`): `auto` stages the next batch's noise beside the replays while `runner.RESERVE` (3 GiB) stays free, else draws into the run's own buffers
+  once the previous batch is enqueued. Same bytes in all modes (48 designs; 16 designs of L 264-280). Peak allocated is **not** set by the noise (5.74 GiB both ways at B 8, L 320; 4.2 GiB at the default
+  manifest); reserved memory falls 8.53 -> 7.21 GiB. A ballast leaving 6.5 GiB switched the run to `single` for 3 of 6 batches. The apnovo step kernels do not build on an A5000 (sm86, `nvcc` on that node refuses torch's headers), so no A5000 / 5090 peak was measured.
+* **PXDesign at N 128, 200 steps, bf16** (chunk 4): generation window steady 99.99 % (fused) / 99.92 % (plain), whole 66 / 73 %, wall 29.3 / 26.8 s warm; the stage costs 2.5 s after the dumper. Nothing to change in PXDesign's loop.

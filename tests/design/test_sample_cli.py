@@ -67,3 +67,23 @@ def test_console_keeps_the_exit_code_and_the_output():
     )
     assert done.returncode == 2, done.stderr
     assert "STRUCTURE" in done.stderr or "Missing argument" in done.stderr
+
+
+def test_esm3_commands_skip_finalisation_and_other_generate_models_do_not(monkeypatch):
+    """``design generate esm3`` and ``design esm3`` end with ``os._exit``; other models keep their handlers."""
+    from foldjet import cli
+
+    monkeypatch.setattr(cli, "main", lambda: 0)
+    ended = []
+    monkeypatch.setattr(cli.os, "_exit", ended.append)
+    cases = (
+        (["design", "generate", "esm3", "--help"], True),
+        (["design", "esm3"], True),
+        (["design", "generate", "boltzgen"], False),
+        (["design", "generate"], False),
+    )
+    for argv, skipped in cases:
+        ended.clear()
+        monkeypatch.setattr(sys, "argv", ["foldjet", *argv])
+        cli.console()
+        assert bool(ended) is skipped, argv

@@ -25,6 +25,7 @@ import torch
 from torch import nn
 
 from foldjet.design.esm3.model import tf32_matmul
+from foldjet.design.loading import meta_build
 
 DEPTH = 8
 LSH_BITS = 8
@@ -347,7 +348,7 @@ def read_decoder_state(weights: str | Path) -> dict:
 
 
 def load_decoder(weights: str | Path, device: torch.device | str, state: dict | None = None) -> FunctionDecoder:
-    with torch.device("meta"):
+    with meta_build():
         model = FunctionDecoder()
     state = read_decoder_state(weights) if state is None else state
     # the TF-IDF head (a third of the checkpoint) is not used to decode: not built, not copied
