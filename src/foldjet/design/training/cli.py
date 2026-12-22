@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import rich_click as click
 
+from foldjet.design.training import logs, runtime
 from foldjet.design.training.config import parse_overrides
 
 if TYPE_CHECKING:
@@ -68,7 +69,8 @@ def run(request: Request) -> int:
     if request.data is None and request.model not in DATA_OPTIONAL:
         message = "--data is required"
         raise click.UsageError(message)
-    return TRAINERS[request.model](request)
+    with runtime.deterministic_run():
+        return TRAINERS[request.model](request)
 
 
 def _one_gpu(request: Request, name: str) -> None:
@@ -171,7 +173,7 @@ def pxdesign(request: Request) -> int:
         pad=True,
     )
     summary = pxdesign_train.train(cfg, source)
-    pxdesign_train.dump(summary, Path(request.out) / "summary.json")
+    logs.dump_summary(summary, Path(request.out) / "summary.json", indent=2)
     click.echo(
         f"PXDesign training: {summary['steps']} updates of {cfg.batch_size} examples, "
         f"{summary['step_s_mean']:.3f} s each; "
@@ -204,7 +206,7 @@ def boltzgen(request: Request) -> int:
         dtype=request.dtype,
         seed=request.seed,
     )
-    boltzgen_train.dump(summary, Path(request.out) / "summary.json")
+    logs.dump_summary(summary, Path(request.out) / "summary.json", tag="BOLTZGEN_TRAIN")
     click.echo(
         f"BoltzGen training: {summary['micro_batches']} micro-batches, "
         f"{summary['wall_per_batch_s']:.3f} s each; engine moved {summary['moved']}"

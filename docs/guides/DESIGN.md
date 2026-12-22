@@ -2771,9 +2771,12 @@ function `(Request) -> int` with `@trainer("name")`; `design train` only builds 
 | piece | file | used by |
 |---|---|---|
 | `--set KEY=VALUE` onto the model's config dataclass (typed by the field's default; unknown / reserved names refused) | `config.py` | AP-novo, MPNN, PXDesign (RFD4 / BoltzGen take upstream's OmegaConf dotlist, which is their configuration) |
-| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape) |
+| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape), PXDesign (per micro-step shape) |
 | log row `step=.. loss=.. ms_per_step=.. data_wait_fraction=..` (stdout + `log.jsonl`), steady-window meter, finite check, summary JSON | `logs.py` | AP-novo, MPNN, PXDesign / BoltzGen summaries |
-| `last.pt` write / resume | `checkpoint.py` | AP-novo, MPNN |
+| `last.pt` write / load / resume | `checkpoint.py` | AP-novo, MPNN |
+| EMA (`Ema`) and the optimizer step as one CUDA graph (`OptimizerGraph`) | `optim.py` | PXDesign, AP-novo (EMA); RFD4, PXDesign (graph) |
+| run-wide deterministic mode (`FOLDJET_DETERMINISTIC=1`), entered once by `design train` | `runtime.py` | every trainer |
+| launching an upstream `main()` (`DATA_PATH`, W&B off, `sys.argv`) | `upstream.py` | RFD4 flow, autoencoder |
 | the loop itself (`Trainer`): process seed, `config.json`, resume, loader, precapture, window, rows, periodic hook, final checkpoint; `make_loader`; the backend line | `loop.py` | AP-novo, MPNN; every trainer's backend line (`<model>: backends: ...`, via `design/report.py`) |
 
 RFD4-Proteina (flow, autoencoder), BoltzGen and PXDesign run *upstream's* training loop (Lightning, or Protenix's step) with the engine's

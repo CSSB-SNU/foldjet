@@ -16,7 +16,6 @@ import collections
 import contextlib
 import functools
 import os
-import sys
 import warnings
 from typing import TYPE_CHECKING
 
@@ -24,6 +23,7 @@ import torch
 
 from foldjet.design.rfd4 import core as rfd4
 from foldjet.design.rfd4 import data as rfd4_data
+from foldjet.design.training import upstream as upstream_run
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -88,7 +88,7 @@ def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN
     """
     from lightning import Callback
 
-    from foldjet.design.rfd4 import optim as rfd4_optim
+    from foldjet.design.training import optim as train_optim
 
     if "_foldjet_optim" in module.__dict__:
         return module.__dict__["_foldjet_optim"]
@@ -102,13 +102,13 @@ def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN
             module.__dict__["_foldjet_optim"] = None
             return None
     raw = [o.optimizer for o in optimizers]
-    why = rfd4_optim.unsupported(raw)
+    why = train_optim.unsupported(raw)
     if why is not None:
         return None
     runner = module.__dict__.get("_foldjet_step")
     callback, average = _average_callback(module)
     pairs = {} if average is None else _average_pairs(average, module)
-    graph = rfd4_optim.OptimizerGraph(
+    graph = train_optim.OptimizerGraph(
         raw,
         clip=clip,
         skip_nan=_skips_nan(module.trainer),
@@ -508,33 +508,6 @@ def overwritten_init(module: str) -> Iterator[None]:
         yield
     finally:
         owner.get_model_n_ckpt_resume = upstream
-
-
-@contextlib.contextmanager
-def deterministic_training() -> Iterator[None]:
-    """With ``FOLDJET_DETERMINISTIC=1`` (``runtime.deterministic``): torch's deterministic algorithms for the whole command.
-
-    The autoencoder command is not bit-reproducible run to run without it, from step 1 on: ``torch.nn.Embedding``'s backward adds
-    the rows of a table in an order that changes between runs (CUDA atomics), so the weights of ``charge_embedding`` differ in the last
-    bit from the first update, those of ``element_embedding`` and ``init_repr_factory.linear_out`` follow within 100 steps, and at
-    some step (the 156th, the 269th in two traces) a bf16 rounding in the forward flips and every weight differs. The embedding is
-    upstream's (``rfproteina.nn.feature_factory``), the kernel PyTorch's; the deterministic mode gives it a fixed-order implementation.
-    The mode is global, so it is in force while the graphs are captured, and a replay keeps the chosen kernels. No other op of the
-    step warns that it has no deterministic version. Not upstream's own ``torch_deterministic``: that one also turns the fused
-    attention backends off (``... can significantly reduce throughput``).
-    """
-    from foldjet.config import get_config
-
-    if not get_config().runtime.deterministic:
-        yield
-        return
-    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-    previous = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
-    torch.use_deterministic_algorithms(True, warn_only=True)  # noqa: FBT003
-    try:
-        yield
-    finally:
-        torch.use_deterministic_algorithms(previous[0], warn_only=previous[1])
 
 
 @contextlib.contextmanager
@@ -1156,25 +1129,18 @@ def train(
         )
         raise ImportError(msg) from error
 
-    os.environ.setdefault("DATA_PATH", str(data.resolve()))
-    os.environ.setdefault("WANDB_MODE", "disabled")
     _bind_local_gpu()
-    previous = sys.argv
-    sys.argv = argv
-    try:
-        with (
-            deterministic_training(),
-            _fast_ckpt_load(),
-            rfd4.engine_trunk(
-                graph=False, compile=False, network=False, share_parameters=True
-            )
-            if engine
-            else contextlib.nullcontext(),
-            rfd4_data.fast_data_pipeline(),
-            overwritten_init("rfproteina.train"),
-            graph_training_step(graph=graph, engine=engine) as runners,
-        ):
-            upstream()
-    finally:
-        sys.argv = previous
+    with (
+        upstream_run.launched(argv, data),
+        _fast_ckpt_load(),
+        rfd4.engine_trunk(
+            graph=False, compile=False, network=False, share_parameters=True
+        )
+        if engine
+        else contextlib.nullcontext(),
+        rfd4_data.fast_data_pipeline(),
+        overwritten_init("rfproteina.train"),
+        graph_training_step(graph=graph, engine=engine) as runners,
+    ):
+        upstream()
     return runners
