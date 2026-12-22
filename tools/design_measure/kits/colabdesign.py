@@ -148,6 +148,18 @@ def fj_cmd(n: int, out: Path, binder_len: int) -> list[str]:
     return cmd
 
 
+def fj_work(out: Path) -> dict:
+    """Steps, termination and s/step per design from FoldJet's summary.json (trajectories can stop at BindCraft's first pLDDT gate: compare s/step)."""
+    path = out / "summary.json"
+    rows = json.loads(path.read_text()) if path.exists() else []
+    return {
+        "steps": [r.get("steps") for r in rows],
+        "terminate": [r.get("terminate") for r in rows],
+        "plddt": [r.get("plddt") for r in rows],
+        "s_per_step": [round(r["seconds"] / r["steps"], 4) if r.get("steps") else None for r in rows],
+    }
+
+
 def run_foldjet(n: int, binder_len: int, work: Path) -> None:
     out = work / "foldjet"
     res = run_foldjet_command(fj_cmd(n, out, binder_len), env=fj_env(), log=work / "foldjet.log", cwd=FJ_WT)
@@ -160,7 +172,7 @@ def run_foldjet(n: int, binder_len: int, work: Path) -> None:
         "kit": KIT, "mode": "foldjet", "model": "bindcraft(FoldJet native AF2-multimer port)", "input": f"PDL1 chain A, binder {binder_len}, no hotspot, 4stage_multimer",
         "n": n, "wall_s": round(res.wall_s, 1), "per_design_s": median_warm(per_rep), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
         "env": {"gpu": "H100", "cmd": "foldjet design hallucinate bindcraft --num-designs n", "one_process_per_design": False, "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-        "notes": json.dumps({"SMOKE": True, "rc": res.rc, "per_rep_design_s": per_rep, "window": res.stats}),
+        "notes": json.dumps({"SMOKE": True, "rc": res.rc, "per_rep_design_s": per_rep, "window": res.stats, **fj_work(out)}),
     })  # fmt: skip
 
 

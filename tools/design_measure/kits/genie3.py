@@ -6,13 +6,12 @@ Run inside an H100 sbatch job (never on the login node)::
 
 Input (both sides): unconditional generation, one length (default 100), ``--n`` designs in ONE batch (kit ``--batch_size n``; FoldJet
 ``--num n``), seed 0, release weights ``yeqinglin/genie3`` v1 (the kit's downloader fetched them into a private directory; FoldJet reads
-the same files). Kit side: ``run.sh design --mode M`` in a fresh process, ``--reps`` passes; the first pass of ``fast`` compiles (new length
-and batch size) and is dropped. ``per_design_s`` = the kit's own ``sampling_loop_s / n_designs`` (``timings.json``; ``off`` has no such file:
-its figure is the ``ready t=`` seconds / n and is flagged in ``notes``). FoldJet side: the ``design seconds`` it prints. Conditional kit
-requests (binder design, motif scaffolding) have no FoldJet counterpart: FoldJet's Genie 3 is unconditional only (docs/guides/DESIGN.md).
+the same files). Both arms run ``--reps`` fresh processes; the first pass is cold (the kit's ``fast`` compiles per new length and batch size; FoldJet captures
+its graphs) and is dropped from the median. ``per_design_s`` = command wall / n on BOTH arms (start-up included: ``design generate`` prints no per-design
+timing); the kit's own ``sampling_loop_s / n_designs`` (``timings.json``; ``off`` writes none: ``ready t / n``) is in ``notes`` as ``kit_internal_s_per_design``.
+Conditional kit requests (binder design, motif scaffolding) have no FoldJet counterpart: FoldJet's Genie 3 is unconditional only (docs/guides/DESIGN.md).
 
-FoldJet's genie3 CLI lives on agent kw-gen3's branch until merged: if ``design generate genie3`` is absent in ``FJ_WT`` the runner writes a
-``pending`` row. ``--fj-wt/--fj-engine`` (or FJ_WT / FJ_ENGINE) point at another tree for a smoke.
+FoldJet's ``design generate genie3`` is on ``design`` since the Genie 3 merge; if absent in ``FJ_WT`` the runner writes a ``pending`` row.
 """
 
 from __future__ import annotations
@@ -105,15 +104,15 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
         print(f"[kit {mode} rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s per_design={secs} ({basis}) pdbs={pdbs} steady={res.stats['steady']} whole={res.stats['whole']}", flush=True)
         emit({
             "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0", "n": n,
-            "wall_s": round(res.wall_s, 1), "per_design_s": secs, "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
+            "wall_s": round(res.wall_s, 1), "per_design_s": round(res.wall_s / n, 3), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
             "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode},
-            "notes": json.dumps({"SMOKE": True, "rep": rep, "rc": res.rc, "basis": basis, "pdbs": pdbs, "cold": rep == 0}), "rep": rep,
+            "notes": json.dumps({"SMOKE": True, "rep": rep, "rc": res.rc, "per_design_s_basis": "command wall / n (start-up included, same basis as the FoldJet arm)", "kit_internal_s_per_design": secs, "kit_internal_basis": basis, "pdbs": pdbs, "cold": rep == 0}), "rep": rep,
         })  # fmt: skip
     last = rows[-1]
     emit({  # summary row; the per-rep rows below were written as they finished
         "rep": "summary",
         "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0",
-        "n": n, "wall_s": round(sum(r["res"].wall_s for r in rows), 1), "per_design_s": median_warm([r["secs"] for r in rows]),
+        "n": n, "wall_s": round(sum(r["res"].wall_s for r in rows), 1), "per_design_s": median_warm([r["res"].wall_s / n for r in rows]),
         "steady": last["res"].stats["steady"], "whole": last["res"].stats["whole"], "backend_line": last["active"],
         "env": {"gpu": "H100", "cmd": "run.sh design --config h100 --mode " + mode, "one_process_per_pass": True},
         "notes": json.dumps({"SMOKE": True, "rcs": [r["res"].rc for r in rows], "per_rep_s": [r["secs"] for r in rows], "basis": last["basis"], "pdbs": [r["pdbs"] for r in rows],
@@ -126,7 +125,7 @@ def foldjet_present() -> bool:
     return "genie3" in cli and (FJ_WT / "src/foldjet/design/genie3").is_dir()
 
 
-def run_foldjet(n: int, length: int, work: Path) -> None:
+def run_foldjet(n: int, length: int, reps: int, work: Path) -> None:
     base = {"kit": KIT, "mode": "foldjet", "model": "genie3 v1 (FoldJet native)", "input": f"unconditional L={length}, num {n}, seed 0", "n": n}
     if not foldjet_present():
         emit({**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "", "env": {"gpu": "H100"},
@@ -140,15 +139,20 @@ def run_foldjet(n: int, length: int, work: Path) -> None:
         "python", "-c", "import sys; from foldjet.cli import console; sys.exit(console())", "design", "generate", "genie3", "--spec", str(spec),
         "--weights", str(WEIGHTS / "checkpoints"), "--out", str(out), "--num", str(n), "--seed", "0",
     ]  # fmt: skip
-    res = run_foldjet_command(cmd, env=fj_env(pixi), log=work / "foldjet.log", cwd=FJ_WT)
-    text = res.text()
-    secs = re.search(r"design seconds: (\[[^\]]*\])", text)
-    per_rep = json.loads(secs.group(1)) if secs else []
-    backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), "")
-    print(f"[foldjet genie3] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} design seconds={per_rep}", flush=True)
-    emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": (sum(per_rep) / n if per_rep and len(per_rep) == 1 else median_warm(per_rep)), "steady": res.stats["steady"],
-                    "whole": res.stats["whole"], "backend_line": backend.strip(), "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
-                    "notes": json.dumps({"SMOKE": True, "rc": res.rc, "design_seconds_raw": per_rep, "tail": text.strip().splitlines()[-3:]})})  # fmt: skip
+    rows = []
+    backend = ""
+    for rep in range(reps):
+        res = run_foldjet_command(cmd, env=fj_env(pixi), log=work / f"foldjet_r{rep}.log", cwd=FJ_WT)
+        text = res.text()
+        backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), backend)
+        print(f"[foldjet genie3 rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']}", flush=True)
+        rows.append(res)
+        emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": round(res.wall_s / n, 3), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
+              "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
+              "notes": json.dumps({"SMOKE": True, "rep": rep, "rc": res.rc, "per_design_s_basis": "command wall / n (start-up included; `design generate` prints no per-design timing)", "cold": rep == 0}), "rep": rep})  # fmt: skip
+    emit({**base, "wall_s": round(sum(r.wall_s for r in rows), 1), "per_design_s": median_warm([r.wall_s / n for r in rows]), "steady": rows[-1].stats["steady"], "whole": rows[-1].stats["whole"],
+          "backend_line": backend.strip(), "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},
+          "notes": json.dumps({"SMOKE": True, "rcs": [r.rc for r in rows], "wall_per_rep_s": [round(r.wall_s, 1) for r in rows]}), "rep": "summary"})  # fmt: skip
 
 
 def main() -> int:
@@ -167,7 +171,7 @@ def main() -> int:
         for mode in a.modes.split(","):
             run_kit(mode, a.n, a.reps, a.length, a.work)
     if a.foldjet or a.foldjet_only:
-        run_foldjet(a.n, a.length, a.work)
+        run_foldjet(a.n, a.length, a.reps, a.work)
     return 0
 
 
