@@ -51,7 +51,8 @@ MSA_KERNEL_MIN_ROWS = 128
 _STACK_TYPES = ((EvoformerStack, "evoformer"), (ExtraMSAStack, "extra_msa"))
 
 
-#: the deepest MSA the engine's shallow row-attention route takes (``MSARowAttentionWithPairBias.SHALLOW_ROWS``)
+#: the deepest MSA the engine's shallow row-attention route takes
+#: (``MSARowAttentionWithPairBias.SHALLOW_ROWS``)
 SHALLOW_ROW_MAX = 4
 
 
@@ -98,9 +99,15 @@ def msa_backend_for(rows: int, *, column: bool = False) -> str:
 
     """
     if rows < MSA_KERNEL_MIN_ROWS:
-        # the row attention of a shallow MSA on an H100: the engine's fused pair-bias pass (the pair-bound part of the call) with the
-        # module's own attention statements; the column attention has no such part and stays upstream
-        return "cuda" if (not column and rows <= SHALLOW_ROW_MAX and _is_h100()) else "pytorch"
+        # the row attention of a shallow MSA on an H100: the engine's fused pair-bias
+        # pass (the pair-bound part of the call) with the
+        # module's own attention statements; the column attention has no such part and
+        # stays upstream
+        return (
+            "cuda"
+            if (not column and rows <= SHALLOW_ROW_MAX and _is_h100())
+            else "pytorch"
+        )
     return "cuda" if column or rows >= MSA_KERNEL_MIN_ROWS else "pytorch"
 
 

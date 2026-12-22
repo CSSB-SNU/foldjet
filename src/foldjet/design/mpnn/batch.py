@@ -240,7 +240,11 @@ def _up(
 
 
 def _backbones(structures: list[Structure], device: torch.device) -> torch.Tensor:
-    """The group's ``[B, L, 4, 3]`` coordinates: stacked on the card when every structure holds them there (no host copy, no upload)."""
+    """Return the group's ``[B, L, 4, 3]`` coordinates.
+
+    They are stacked on the card when every structure holds them there (no host copy, no
+    upload).
+    """
     if all(s.device_backbone is not None for s in structures):
         return torch.stack([s.device_backbone.to(device) for s in structures])
     return _up(np.stack([host_backbone(s) for s in structures]), device)

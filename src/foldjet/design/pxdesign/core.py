@@ -125,15 +125,23 @@ ATOM_BLOCK = _block_map({**_ATTENTION, **_ATTENTION_KV})
 BUCKET = connector.BUCKET
 
 #: Backend -> the tile that backend's own token kernels need, where it is more than
-#: :data:`BUCKET`. A ``cuda`` block off the engine's H100 tile is not served more slowly, it is
-#: refused (``BackendUnsupported``, no torch fallback under it: ``docs/guides/DESIGN.md``, "The
-#: bucket and the tile"), so the token path pads to the tile inside :func:`_engine_forward` and
-#: masks the rest, and the bucket this module publishes is the design bucket. The tile is the
-#: card's: the fused H100 inference block runs 128-query tiles whose last one may hold 64 real
+#: :data:`BUCKET`. A ``cuda`` block off the engine's H100 tile is not served more
+#: slowly, it is
+#: refused (``BackendUnsupported``, no torch fallback under it:
+#: ``docs/guides/DESIGN.md``, "The
+#: bucket and the tile"), so the token path pads to the tile inside
+#: :func:`_engine_forward` and
+#: masks the rest, and the bucket this module publishes is the design bucket. The tile
+#: is the
+#: card's: the fused H100 inference block runs 128-query tiles whose last one may hold
+#: 64 real
 #: rows (the cores mask it), so on an H100 :func:`token_tile` reads 64 off the engine
-#: (``foldjet_engine.kernels.integrations.token_dit.length_tile``, bf16 and fp32); this table
-#: is the 128 of any other ``cuda`` card. The ``triton`` blocks compute the token stack in
-#: torch (``TokenDiTProtenix._forward_triton``), which tiles nothing, so they take the bucket
+#: (``foldjet_engine.kernels.integrations.token_dit.length_tile``, bf16 and fp32); this
+#: table
+#: is the 128 of any other ``cuda`` card. The ``triton`` blocks compute the token stack
+#: in
+#: torch (``TokenDiTProtenix._forward_triton``), which tiles nothing, so they take the
+#: bucket
 #: as it is.
 _TOKEN_TILES = {"cuda": 128}
 
@@ -298,16 +306,29 @@ def engine_atom_transformer(
     return _maybe_checkpointed(connector.real(stack, "atom"))
 
 
-def token_tile(stack: torch.nn.Module, dtype: torch.dtype | None = None, device: torch.device | None = None) -> int:
+def token_tile(
+    stack: torch.nn.Module,
+    dtype: torch.dtype | None = None,
+    device: torch.device | None = None,
+) -> int:
     """Return the multiple ``stack``'s own kernels need, never below :data:`BUCKET`.
 
     :data:`BUCKET` for a backend that tiles nothing, its tile for one that does
-    (:data:`_TOKEN_TILES`). The fused H100 block serves bf16 and fp32 at a multiple of 64 (its last 128-row tile may hold 64 real rows),
-    so with the call's ``dtype`` and ``device`` the engine's own :func:`length_tile` answers: the design bucket itself.
+    (:data:`_TOKEN_TILES`). The fused H100 block serves bf16 and fp32 at a multiple of
+    64 (its last 128-row tile may hold 64 real rows),
+    so with the call's ``dtype`` and ``device`` the engine's own :func:`length_tile`
+    answers: the design bucket itself.
     """
     tile = _TOKEN_TILES.get(stack.backend, BUCKET)
-    if stack.backend == "cuda" and dtype is not None and device is not None and device.type == "cuda":
-        from foldjet_engine.kernels.integrations.token_dit import length_tile
+    if (
+        stack.backend == "cuda"
+        and dtype is not None
+        and device is not None
+        and device.type == "cuda"
+    ):
+        from foldjet_engine.kernels.integrations.token_dit import (  # noqa: PLC0415
+            length_tile,
+        )
 
         tile = length_tile(dtype, device)
     return max(BUCKET, tile)
@@ -336,7 +357,9 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         single = a.reshape(-1, 1, length, width)  # [A, B=1, L, d]
         cond = s.expand(*a.shape[:-1], s.shape[-1]).reshape(-1, 1, length, s.shape[-1])
         pair = z.unsqueeze(0)
-        padded = connector.pad_to(length, token_tile(stack, single.dtype, single.device))
+        padded = connector.pad_to(
+            length, token_tile(stack, single.dtype, single.device)
+        )
         mask = None
         real = _PADDING["token"]
         if real is not None:

@@ -106,6 +106,7 @@ __all__ = [
 #: AF2 design run on another card raises here rather than falling back to the portable
 #: Triton path, which on an H100 would be a bug and on another card is unmeasured.
 _BACKENDS = {(9, 0): "cuda"}
+_SHALLOW_MSA_ROWS = 128  # a row-attention MSA with fewer rows takes the shallow route
 
 #: The pair widths each operation's engine kernels serve. **This is the one place a
 #: kernel's arrival changes.** ``tri_mul_*`` serves 128 and 64: the H100 bias kernels
@@ -198,12 +199,15 @@ def pair_backends(
 
 
 def opm_backend_for(d_msa: int, backend: str, rows: int = 1) -> str:  # noqa: ARG001
-    """Which backend the outer product mean takes at MSA width ``d_msa`` and depth ``rows``.
+    """Return the backend the outer product mean takes (for ``d_msa`` and ``rows``).
+
+    This is the choice at MSA width ``d_msa`` and depth ``rows``.
 
     ``backend`` (the H100 ``cuda``) for a SHALLOW MSA (1-4 rows: a design run has one or
     two) on an H100, ``"pytorch"`` otherwise. AlphaFold 2's outer product carries a bias
     on both projections and divides by the pair count AFTER the out-projection; the
-    engine's deep-MSA kernels (S a multiple of 256, no such bias at ``d_msa`` 256) do not
+    engine's deep-MSA kernels (S a multiple of 256, no such bias at ``d_msa`` 256) do
+    not
     serve it, and at one or two rows they would spend almost all of their time on the
     [L, L, 1024] outer product anyway. The shallow-MSA route
     (``foldjet_engine.kernels.outer_product_mean.small_s``) folds the out-projection
@@ -895,8 +899,12 @@ def _msa_rows(block: nn.Module) -> int:
 
 
 def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
-    """Upstream's row attention on the engine's shallow route: the MSA in the kernels' dtype, the pair as the stream has it (the fused
-    pair-bias pass reads float32 as is), the UPDATE back in the stream's dtype -- no ``out - m`` on a bf16 sum."""
+    """Run upstream's row attention on the engine's shallow route.
+
+    The MSA is in the kernels' dtype, the pair as the stream has it (the fused
+    pair-bias pass reads float32 as is), the UPDATE back in the stream's dtype -- no
+    ``out - m`` on a bf16 sum.
+    """
 
     def forward(
         m: torch.Tensor,
@@ -974,7 +982,8 @@ def _engine_opm(opm: nn.Module, backend: str, rows: int = 1) -> tuple[nn.Module,
         unit="module",
     )
     engine = connector.real(engine, "outer product mean")
-    # the update is added into the float32 pair stream: a kernel route that can hand it over in float32 does (one rounding fewer, one
+    # the update is added into the float32 pair stream: a kernel route that can hand it
+    # over in float32 does (one rounding fewer, one
     # pass fewer); the reference route ignores it
     engine.update_dtype = torch.float32
     return engine, want
@@ -1195,8 +1204,10 @@ def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
             continue
         engine, taken = _engine_msa_op(block, name, want)
         target = getattr(block, name)
-        if want == "cuda" and name == "msa_att_row" and _msa_rows(block) < 128:
-            # shallow MSA: the engine hands back the update (the residual stays in the stream's own dtype), on bf16 activations
+        shallow = _msa_rows(block) < _SHALLOW_MSA_ROWS
+        if want == "cuda" and name == "msa_att_row" and shallow:
+            # shallow MSA: the engine hands back the update (the residual stays in the
+            # stream's own dtype), on bf16 activations
             engine.update_only = True
             wrap = _msa_shallow_forward(engine, connector.activation_dtype(backend))
         else:

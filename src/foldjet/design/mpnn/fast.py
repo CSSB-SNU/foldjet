@@ -30,10 +30,17 @@ import numpy as np
 import torch
 
 from foldjet.design.prefetch import ReadError, read_backbone
-from foldjet.design.inputs import backbone_seed
-from foldjet.design.sequence.core import counted_positions, decoding_orders, encode_sequence
-from foldjet.design.generation.sequence_base import round_up
-from foldjet.design.structure import BUCKET, bucketed, host_backbone, nearest_ligand_atoms
+from foldjet.design.sequence.core import (
+    counted_positions,
+    decoding_orders,
+    encode_sequence,
+)
+from foldjet.design.structure import (
+    BUCKET,
+    bucketed,
+    host_backbone,
+    nearest_ligand_atoms,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence

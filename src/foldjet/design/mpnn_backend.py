@@ -21,5 +21,9 @@ def mpnn_backend(device: torch.device) -> str:
 
 
 def sample_backend(backend: str, device: str | torch.device) -> str:
-    """``design sample``'s ``--backend``: ``auto`` is the family's policy (:func:`mpnn_backend`), any other value is the caller's."""
+    """Return ``design sample``'s ``--backend``.
+
+    ``auto`` is the family's policy (:func:`mpnn_backend`); any other value is the
+    caller's.
+    """
     return mpnn_backend(torch.device(device)) if backend == "auto" else backend

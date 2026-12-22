@@ -27,7 +27,7 @@ DECIMALS = None
 
 
 @contextlib.contextmanager
-def sequence_handoff(stage: Any) -> Iterator[None]:  # noqa: ANN401
+def sequence_handoff(stage: Any) -> Iterator[None]:
     """Enter once PXDesign's package can be imported (the driver does, after connecting the engine)."""
     from pxdesign.runner import dumper  # noqa: PLC0415
 
@@ -36,7 +36,7 @@ def sequence_handoff(stage: Any) -> Iterator[None]:  # noqa: ANN401
 
     written = dumper.DataDumper._save_structure  # noqa: SLF001
 
-    def save(self: Any, pred_coordinates: Any, prediction_save_dir: Any, sample_name: Any, atom_array: Any, entity_poly_type: Any = None) -> None:  # noqa: ANN401, PLR0913
+    def save(self: Any, pred_coordinates: Any, prediction_save_dir: Any, sample_name: Any, atom_array: Any, entity_poly_type: Any = None) -> None:
         written(self, pred_coordinates, prediction_save_dir, sample_name, atom_array, entity_poly_type)
         coordinates = pred_coordinates.detach().cpu().numpy()
         chain = np.asarray(atom_array.chain_id)

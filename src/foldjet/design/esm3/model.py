@@ -36,7 +36,7 @@ from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.frames import frames_from_backbone
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 _HEAD_OUT = {
     "sequence": 64,
@@ -54,17 +54,21 @@ _HEAD_NAME = {
 }
 
 
-#: the decoders' fp32 GEMMs on TF32 tensor cores (off = IEEE fp32; the measurement scripts flip it for same-process A/B)
+#: the decoders' fp32 GEMMs on TF32 tensor cores (off = IEEE fp32; the measurement
+#: scripts flip it for same-process A/B)
 TF32_DECODERS = True
 _TF32_LOCK = threading.Lock()
 _TF32_STATE = {"depth": 0, "saved": False}
 
 
 @contextlib.contextmanager
-def tf32_matmul():
-    """fp32 matmuls on the TF32 tensor cores inside the block (the structure and function decoders: fp32 FFMA GEMMs otherwise).
+def tf32_matmul() -> Iterator[None]:
+    """Run fp32 matmuls on the TF32 tensor cores inside the block.
 
-    The flag is process-wide, so the block counts its users: it is restored when the last one leaves. Graph replays and bf16 GEMMs are not affected.
+    These are the structure and function decoders (fp32 FFMA GEMMs otherwise).
+
+    The flag is process-wide, so the block counts its users: it is restored when the
+    last one leaves. Graph replays and bf16 GEMMs are not affected.
     """
     if not TF32_DECODERS:
         yield
@@ -424,7 +428,8 @@ def load_trunk(path: str, device: torch.device | str, dtype: torch.dtype = torch
     """Build the open small model and read ``esm3_sm_open_v1.pth`` (a state dict) into it, ``strict``."""
     with torch.device("meta"):
         model = ESM3(**C.TRUNK_CONFIG)
-    try:  # memory-mapped: the pages go straight to the card (no second host copy of 2.8 GB)
+    # memory-mapped: the pages go straight to the card (no second host copy of 2.8 GB)
+    try:
         state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     except RuntimeError:  # a checkpoint in the legacy (non-zip) format cannot be mapped
         state = torch.load(path, map_location="cpu", weights_only=True)

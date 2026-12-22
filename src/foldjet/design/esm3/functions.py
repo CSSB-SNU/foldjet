@@ -273,7 +273,10 @@ class FunctionDecoder(nn.Module):
         """Run the network once on a full chunk (library plans, allocator), so the first decode is not the cold one."""
         device = next(self.parameters()).device
         with tf32_matmul():
-            self(torch.full((rows, DEPTH), LSH_OFFSET, dtype=torch.long, device=device), ("interpro_logits", "keyword_logits"))
+            self(
+                torch.full((rows, DEPTH), LSH_OFFSET, dtype=torch.long, device=device),
+                ("interpro_logits", "keyword_logits"),
+            )
 
     @torch.no_grad()
     def decode_many(
@@ -301,8 +304,10 @@ class FunctionDecoder(nn.Module):
         # no host wait inside the loop: the thresholded masks of a few chunks are collected on the card and
         # read once (a single `nonzero` per head and super-chunk of `rows_per_read` rows)
         for lo in range(0, len(rows), chunk):
-            with tf32_matmul():  # fp32 GEMMs on TF32 tensor cores (IEEE FFMA otherwise: 4x slower)
-                out = self(rows[lo : lo + chunk], tuple(limits))  # the TF-IDF head is not used to decode
+            # fp32 GEMMs on TF32 tensor cores (IEEE FFMA otherwise: 4x slower)
+            with tf32_matmul():
+                # the TF-IDF head is not used to decode
+                out = self(rows[lo : lo + chunk], tuple(limits))
             for name, limit in limits.items():
                 masks[name].append(out[name].sigmoid_() >= limit)
             if (lo + chunk) % rows_per_read == 0 or lo + chunk >= len(rows):

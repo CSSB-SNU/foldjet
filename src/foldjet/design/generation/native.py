@@ -256,8 +256,10 @@ def run_native_generation(
 ) -> list[Path]:
     """Run the unified native generation pipeline for any registered model.
 
-    ``stage``: a :class:`foldjet.design.fused.SequenceStage` that takes every design as it is sampled (push form: this loop is the
-    backend's, the stage runs on a thread beside it); the design files are written as without it.
+    ``stage``: a :class:`foldjet.design.fused.SequenceStage` that takes every design as
+    it is sampled (push form: this loop is the
+    backend's, the stage runs on a thread beside it); the design files are written as
+    without it.
     """
     dev = torch.device(device)
     backend = get_backend(task.model)

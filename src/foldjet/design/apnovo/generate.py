@@ -52,7 +52,10 @@ def mpnn_input(world: np.ndarray, atom_mask: np.ndarray, residues: np.ndarray, r
     ``run_ligandmpnn.py`` keeps (``--fixed_residues``). Chain letters and numbers are the file's (``chain_index`` 1 -> A, 2 -> B, ...).
     """
     from foldjet.design.apnovo.constants import AA_ONE  # noqa: PLC0415
-    from foldjet.design.apnovo.ligand import INCLUDED_ELEMENTS, NUM_PROTEIN_TYPES  # noqa: PLC0415
+    from foldjet.design.apnovo.ligand import (  # noqa: PLC0415
+        INCLUDED_ELEMENTS,
+        NUM_PROTEIN_TYPES,
+    )
     from foldjet.design.fused import structure_from_atom37  # noqa: PLC0415
 
     lig = raw.is_ligand.astype(bool)
@@ -70,13 +73,21 @@ def mpnn_input(world: np.ndarray, atom_mask: np.ndarray, residues: np.ndarray, r
     return structure, raw.fixed_seq_mask[protein][atom_mask[protein][:, 1] > 0] > 0
 
 
-def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, backend: str = "cuda", compile_: bool = False, ccd: Path | None = None, stage: dict | None = None) -> int:
+def run(  # noqa: C901, PLR0915
+    *, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int = 0, batch: int = 8, steps: int | None = None, backend: str = "cuda", compile_: bool = False, ccd: Path | None = None, stage: dict | None = None) -> int:
     """Design every job of the manifest, ``batch`` designs at a time (each batch is one padded shape, one captured graph).
 
     ``ccd``: the wwPDB ``components.cif[.gz]`` for fixed ligands that are wwPDB components (a ligand the input file describes by SMILES needs nothing).
     ``stage``: the keywords of a :class:`foldjet.design.fused.SequenceStage` (``--mpnn``): the sequence stage then runs in this process on the designs'
-    coordinates as they come out, and the design files are written by a pool beside the card (as they are without it)."""
-    from foldjet.design.fused import Ahead, BoundedWriter, Download, SequenceStage, fixed_entries  # noqa: PLC0415
+    coordinates as they come out, and the design files are written by a pool beside the card (as they are without it).
+    """
+    from foldjet.design.fused import (  # noqa: PLC0415
+        Ahead,
+        BoundedWriter,
+        Download,
+        SequenceStage,
+        fixed_entries,
+    )
     from foldjet.design.inputs import Options  # noqa: PLC0415
 
     terms.require("apnovo", accepted=accepted, weights=weights)
