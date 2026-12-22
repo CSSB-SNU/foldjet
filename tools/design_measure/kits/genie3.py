@@ -128,9 +128,7 @@ def run_foldjet(n: int, length: int, work: Path) -> None:
     spec = work / "fj_spec.yaml"
     spec.write_text(f"length: {length}\n")
     out = work / "foldjet"
-    pixi = ENGINE / ".pixi/envs/default"
-    if not pixi.exists():
-        pixi = HOME / "foldjet-engine/.pixi/envs/default"
+    pixi = HOME / "foldjet/.pixi/envs/default"
     cmd = [
         "python", "-c", "import sys; from foldjet.cli import console; sys.exit(console())", "design", "generate", "genie3", "--spec", str(spec),
         "--weights", str(WEIGHTS / "checkpoints"), "--out", str(out), "--num", str(n), "--seed", "0",

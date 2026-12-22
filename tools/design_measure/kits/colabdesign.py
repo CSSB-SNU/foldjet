@@ -42,7 +42,7 @@ TARGET = KDIR / "stock/src/bindcraft/example/PDL1.pdb"
 SETTINGS = KDIR / "stock/src/bindcraft/settings_advanced/default_4stage_multimer.json"
 FJ_WT = Path(os.environ.get("FJ_WT", HOME / "kw-kitC/foldjet"))
 ENGINE = Path(os.environ.get("FJ_ENGINE", HOME / "foldjet-engine"))
-PIXI = ENGINE / ".pixi/envs/default"
+PIXI = HOME / "foldjet/.pixi/envs/default"  # the FoldJet env of the kern rules (PYTHONPATH adds the worktree + engine sources)
 AF2_WEIGHTS = Path(os.environ.get("AF2_WEIGHTS", HOME / "ext/bc2/weights/alphafold"))  # same released v3 files the kit's downloader fetches
 LICENCE = "AlphaFold-Multimer v3 parameters: CC BY 4.0 (DeepMind); ColabDesign: Beerware; BindCraft: MIT; Anthropic kit: Apache-2.0"
 
@@ -51,7 +51,7 @@ def kit_env() -> dict[str, str]:
     env = dict(os.environ)
     envdir = KROOT / "env"
     env.update(
-        PATH=f"{envdir}/bin:{env['PATH']}",
+        PATH=f"{KROOT}/ffbin:{envdir}/bin:{env['PATH']}",  # ffbin: static ffmpeg (imageio-ffmpeg wheel): the conda ffmpeg needs glibc 2.34 for libsystemd, this cluster has 2.28 and BindCraft writes its trajectory animation at the end
         CONDA_PREFIX=str(envdir),
         LD_LIBRARY_PATH=f"{envdir}/lib:{env.get('LD_LIBRARY_PATH', '')}",
         COLABDESIGN_PARAMS_DIR=str(PARAMS),

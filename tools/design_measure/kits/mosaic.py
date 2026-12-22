@@ -42,7 +42,7 @@ WEIGHTS = KROOT / "weights"
 TARGET_PDB = KROOT / "inputs/1BRS.pdb"  # RCSB 1BRS, sha256 0076aae5... (the kit's pin); chain D = barstar
 FJ_WT = Path(os.environ.get("FJ_WT", HOME / "kw-kitC/foldjet"))
 ENGINE = Path(os.environ.get("FJ_ENGINE", HOME / "foldjet-engine"))
-PIXI = ENGINE / ".pixi/envs/default"
+PIXI = HOME / "foldjet/.pixi/envs/default"  # the FoldJet env of the kern rules (PYTHONPATH adds the worktree + engine sources)
 BOLTZ2_FJ_WEIGHTS = Path(os.environ.get("FJ_BOLTZ2_WEIGHTS", HOME / "kitenv/mosaic/fj_weights/boltz2.miniworld.pt"))  # converted privately: `foldjet weights download boltz2; convert boltz2`
 LICENCE = "Boltz-2 weights: MIT; mosaic/joltz: MIT; ProteinMPNN: MIT; Anthropic kit: Apache-2.0"
 BINDER = 80
