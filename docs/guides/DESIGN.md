@@ -4422,6 +4422,17 @@ LigandMPNN, T 0.1, 1 sequence, omit X; PXDesign T 1e-4, omit C; BoltzGen T 0.1; 
 Options: `--mpnn-checkpoint`, `--mpnn-model` (checked against the checkpoint), `--mpnn-samples`, `--mpnn-temperature`, `--mpnn-out`,
 `--mpnn-fix-motif/--no-mpnn-fix-motif`, `--mpnn-graph/--no-mpnn-graph`.
 
+**The card never waits for the host between two batches (apnovo).** The generator's loop is three threads and one CUDA graph. The main thread only
+replays the captured step and enqueues the batch's results' copy (`fused.Download`: pinned, non-blocking, an event); `fused.Ahead` builds the next
+batch on a thread of its own while this one replays (features, pinned uploads, the model's motif binding, the noise draw); a finishing thread
+(`BoundedWriter(1, ...)`, in order) waits for the event, does the postprocessing, queues the files and `offer`s the designs to the stage, which runs on
+its own thread (push form), so a group's featurisation in the stage never delays the sampler. The captured graph is reused for every batch of the same
+shape (`Run(..., reuse=previous)`): the new batch's inputs and its bound motif side are copied into the graph's memory in place, so there is no capture
+(0.05-0.12 s of idle card per batch) between batches. The model's process-wide switches (TF32 flags, the engine LayerNorm switch) are not thread-safe,
+so everything that runs the model outside the replays (the motif binding, the warm-up and capture, the final denoise) holds `runner.MODEL`; the bound
+motif side lives in a slot of the model that the next batch's binding overwrites, so each `Run` puts its own back before it runs the model. Same
+bytes as before (PDB, JSON, FASTA, `summary.tsv`); steady-window util of the whole fused command 93.2 % -> 99.7 %.
+
 **Contract of the hand-off: bit-identical to the file route.** The file holds each coordinate at 3 decimals, so the stage gets the coordinate
 *as the file would give it back*: `fused.as_written` (round half to even on the exact binary value, as `printf("%.3f")`, then float32 -- negative zero
 kept). Every field of the `Structure` equals `read_structure(file)` of the file written by FoldJet's PDB / mmCIF writer (`tests/design/test_fused.py`:

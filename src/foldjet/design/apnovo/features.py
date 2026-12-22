@@ -692,18 +692,22 @@ def _drop_missing(sampled: str, struct: Structure) -> str:
 
 
 # ------------------------------------------------------------------------------------------------------------------ batching
-def batch(designs: list[Prepared], device: torch.device) -> tuple[Static, torch.Tensor, torch.Tensor, int]:
-    """Pad ``B`` designs to the design bucket (a multiple of 64 rows) and their motif rows to a multiple of 8, and stack them: ``(Static, initial positions, initial aatype, padded length)``; the initial state is what ``preprocess_diffusion_input`` hands to the sampler (the motif for a de novo run, the aligned input structure for partial diffusion)."""
+def batch(designs: list[Prepared], device: torch.device, *, pinned: bool = False) -> tuple[Static, torch.Tensor, torch.Tensor, int]:
+    """Pad ``B`` designs to the design bucket (a multiple of 64 rows) and their motif rows to a multiple of 8, and stack them: ``(Static, initial positions, initial aatype, padded length)``; ``pinned``: the uploads go through pinned memory and do not wait (the host thread that builds the next batch must not wait for the card to finish the previous one); the initial state is what ``preprocess_diffusion_input`` hands to the sampler (the motif for a de novo run, the aligned input structure for partial diffusion)."""
     padded = round_up(max(d.length for d in designs), BUCKET)
     k = max(ROW_BUCKET, round_up(max(len(d.raw.u_aatype) for d in designs), ROW_BUCKET))
     b = len(designs)
+
+    def up(a: np.ndarray) -> torch.Tensor:
+        t = torch.as_tensor(a)
+        return t.pin_memory().to(device, non_blocking=True) if pinned else t.to(device)
 
     def rows(name: str, dtype, shape: tuple[int, ...] = (), *, source=lambda d: d, size=None) -> torch.Tensor:  # noqa: ANN001
         out = np.zeros((b, size or padded, *shape), dtype)
         for i, d in enumerate(designs):
             v = getattr(source(d), name)
             out[i, : len(v)] = v
-        return torch.as_tensor(out).to(device)
+        return up(out)
 
     seq_mask = np.zeros((b, padded), np.float32)
     hyb = np.zeros((b, padded), np.int64)
@@ -712,10 +716,10 @@ def batch(designs: list[Prepared], device: torch.device) -> tuple[Static, torch.
         hyb[i, : d.length] = d.raw.ligand_hybridization
     raw = lambda n, dt, sh=(), size=None: rows(n, dt, sh, source=lambda d: d.raw, size=size)  # noqa: E731
     static = Static(
-        atom_mask=rows("atom_mask", np.float32, (ATOMS,)), sequence_mask=torch.as_tensor(seq_mask).to(device), chain_index=raw("chain_index", np.int64),
+        atom_mask=rows("atom_mask", np.float32, (ATOMS,)), sequence_mask=up(seq_mask), chain_index=raw("chain_index", np.int64),
         residue_index=raw("residue_index", np.int64), fixed_atom_mask=raw("fixed_atom_mask", np.float32, (ATOMS,)), fixed_seq_mask=raw("fixed_seq_mask", np.float32),
         crop_cond_positions=rows("crop_positions", np.float32, (ATOMS, 3)), crop_cond_aatype=rows("crop_aatype", np.int64), ligand_charge=raw("ligand_charge", np.float32),
-        ligand_hybridization=torch.as_tensor(hyb).to(device), unindexed_positions=rows("u_positions", np.float32, (ATOMS, 3), size=k),
+        ligand_hybridization=up(hyb), unindexed_positions=rows("u_positions", np.float32, (ATOMS, 3), size=k),
         unindexed_atom_mask=raw("u_mask", np.float32, (ATOMS,), size=k), unindexed_aatype=raw("u_aatype", np.int64, size=k), unindexed_aatype_mask=raw("u_aatype_mask", np.float32, size=k),
         unindexed_res_id=raw("u_res_id", np.int64, size=k), unindexed_chain=raw("u_chain", np.int64, size=k),
     )

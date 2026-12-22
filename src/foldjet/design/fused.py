@@ -51,7 +51,9 @@ if TYPE_CHECKING:
 __all__ = [
     "FILE_DECIMALS",
     "UPSTREAM_DEFAULTS",
+    "Ahead",
     "BoundedWriter",
+    "Download",
     "SequenceStage",
     "as_written",
     "as_written_device",
@@ -234,6 +236,95 @@ class BoundedWriter:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+class Ahead:
+    """An iterator whose items are produced on a thread of their own, at most ``ahead`` items beyond the one the consumer holds.
+
+    The generator's host work for batch k + 1 (features, uploads, the noise draw) runs beside the card while batch k is replayed, so the
+    card never waits for the host between two batches. ``ahead`` bounds what is alive at once (one batch is a few GB of buffers): the
+    producer needs a permit per item and the consumer gives one back each time it asks for the next. An error of the producer is raised
+    in the consumer at the item it belongs to; :meth:`close` (or leaving the ``with``) stops the producer.
+    """
+
+    _END = object()
+
+    def __init__(self, items: Iterable[Any], ahead: int = 1, name: str = "foldjet-ahead") -> None:
+        self._items = iter(items)
+        self._permits = threading.Semaphore(ahead + 1)
+        self._queue: queue.Queue = queue.Queue()
+        self._stop = threading.Event()
+        self._taken = False
+        self._thread = threading.Thread(target=self._produce, name=name, daemon=True)
+        self._thread.start()
+
+    def _produce(self) -> None:
+        try:
+            while True:
+                self._permits.acquire()
+                if self._stop.is_set():
+                    return
+                try:
+                    item = next(self._items)
+                except StopIteration:
+                    break
+                self._queue.put((item, None))
+        except BaseException as error:  # noqa: BLE001 -- re-raised by the consumer
+            self._queue.put((None, error))
+            return
+        self._queue.put((self._END, None))
+
+    def __iter__(self) -> Self:
+        return self
+
+    def __next__(self) -> Any:  # noqa: ANN401
+        if self._taken:
+            self._permits.release()  # the consumer is done with the previous item: room for one more
+        item, error = self._queue.get()
+        if error is not None:
+            raise error
+        if item is self._END:
+            self._taken = False
+            raise StopIteration
+        self._taken = True
+        return item
+
+    def close(self) -> None:
+        """Stop producing (an item being built is finished first) and wait for the thread."""
+        self._stop.set()
+        self._permits.release()
+        self._thread.join()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+class Download:
+    """Tensors of the card on their way to the host: the copies are enqueued behind the work that produced them (pinned, not waited for) and :meth:`arrays` waits for them.
+
+    What a blocking ``.cpu()`` does on the generator's thread -- it returns only when the card has drained -- the finishing thread does instead, so the thread that
+    enqueues the next batch never stops for the previous one. The values are the ones ``.float().cpu().numpy()`` gives (floating tensors as float32, others as they are).
+    """
+
+    def __init__(self, *tensors: Any) -> None:
+        import torch  # noqa: PLC0415
+
+        self._host = []
+        for x in tensors:
+            x = x.float() if x.is_floating_point() else x  # noqa: PLW2901
+            host = torch.empty(x.shape, dtype=x.dtype, pin_memory=True)
+            host.copy_(x, non_blocking=True)
+            self._host.append(host)
+        self._event = torch.cuda.Event()
+        self._event.record()
+
+    def arrays(self) -> list[np.ndarray]:
+        """Wait for the copies; the arrays."""
+        self._event.synchronize()
+        return [h.numpy() for h in self._host]
 
 
 class _Pushed:
