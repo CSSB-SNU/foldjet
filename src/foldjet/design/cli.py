@@ -1064,15 +1064,24 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 #: generators whose designs reach the sequence stage in this process (``--mpnn``); the
 #: others write files for ``design sample``.
-_MPNN_CONNECTED = ("apnovo", "bindcraft", "bindcraft2")
+_MPNN_CONNECTED = ("apnovo", "bindcraft", "bindcraft2", "genie3")
 #: generators run through the program driver whose sampled coordinates FoldJet holds
 #: (``GenerationSpec.handoff``).
 _HANDOFF_MODELS = ("pxdesign", "rfd4")
-#: native generators with no sequence stage to hand designs to, and why
-_NO_MPNN = {
-    "genie3": "Genie 3 designs are C-alpha traces; the sequence stage needs N, CA, C, O backbones "
-    "(upstream scores Genie designs with C-alpha-only ProteinMPNN, which FoldJet does not have)",
-}
+#: native generators with no sequence stage to hand designs to, and why (none now: Genie 3 and the native RFD4 hand their C-alpha traces to the
+#: C-alpha-only MPNN checkpoint)
+_NO_MPNN: dict[str, str] = {}
+
+
+def _calpha_stage(model: str, settings: dict) -> bool:
+    """Whether the sequence stage reads a C-alpha trace: the native generators (Genie 3, RFD4's native path) hold nothing else.
+
+    Genie 3 has no other route; RFD4 has its upstream program (full atoms) and takes the native path only when the settings name a C-alpha-only
+    checkpoint (``--mpnn-variant ca_v_48_020``).
+    """
+    if model == "genie3":
+        return True
+    return Path(str(settings.get("checkpoint", ""))).name.startswith("ca_")
 
 
 def _output_of(arguments: tuple[str, ...]) -> Path | None:
@@ -1346,7 +1355,7 @@ def generate_command(
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
     # Native generation path (--spec/--weights/--out, no passthrough arguments)
-    native = model in generation.NATIVE_MODELS and not arguments and stage is None
+    native = model in generation.NATIVE_MODELS and not arguments and (stage is None or _calpha_stage(model, stage))
     if model in generation.NOT_NATIVE and not arguments and (spec_file is not None or weights is not None):
         msg = (
             f"{model} has no native generation path: {generation.NOT_NATIVE[model]}. "
@@ -1363,7 +1372,10 @@ def generate_command(
                 num_designs=num,
                 seed=seed,
             )
-            paths = generation.run_native_generation(task, device="cuda")
+            native_stage = _sequence_stage(stage)
+            paths = generation.run_native_generation(task, device="cuda", stage=native_stage)
+            if native_stage is not None:
+                click.echo(f"sequences: {json.dumps(native_stage.report())}", err=True)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             raise click.ClickException(str(error)) from error
         click.echo(f"native {model}: wrote {len(paths)} CIF(s) to {out}", err=True)

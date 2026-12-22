@@ -114,3 +114,12 @@ def test_the_runner_refuses_models_without_coordinates():
     for model in ("boltzdesign1", "ef2inv"):
         with pytest.raises(click.UsageError, match="--mpnn is wired for bindcraft, bindcraft2"):
             runner.check(runner.Options(model=model, out=__import__("pathlib").Path("o"), weights=(__import__("pathlib").Path("w"),), ccd=__import__("pathlib").Path("c"), mpnn={}))
+
+
+@pytest.mark.parametrize("model", sorted(fused.UPSTREAM_DEFAULTS))
+def test_every_generators_upstream_row_resolves(model):
+    """Each row of ``UPSTREAM_DEFAULTS`` (also those a port plugs into: mosaic, colabdesign, genie3) is a valid layer of the settings table."""
+    resolved = mpnn_settings.resolve({}, upstream=fused.UPSTREAM_DEFAULTS[model])
+    assert resolved.model in ("proteinmpnn", "ligandmpnn")
+    assert resolved.sources["temperature"] == "upstream"
+    assert mpnn_settings.checkpoint_file(resolved.model, resolved.variant)

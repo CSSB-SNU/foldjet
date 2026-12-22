@@ -406,3 +406,38 @@ def test_a_device_resident_structure_gives_the_same_sequences_as_the_host_one(tm
         assert stage.run(designs)["done"] == 3
         outs[label] = {name: (tmp_path / label / f"{name}.fa").read_bytes() for name in sets}
     assert outs["host"] == outs["card"]
+
+
+@pytest.mark.parametrize("sequence", ["", "ARNDCQEGHILKMFPSTWYVB"])
+def test_calpha_trace_hand_off_is_the_written_files_bit_for_bit(tmp_path, sequence):
+    """Genie 3 / the native RFD4 hand over a C-alpha trace: what ``write_design_cif`` writes and ``design sample`` reads back."""
+    from foldjet.design.generation.native import GeneratedDesign
+    from foldjet.design.generation.sampler_base import write_design_cif
+    from foldjet.design.structure import is_trace
+
+    rng = np.random.default_rng(3)
+    length = 21
+    design = GeneratedDesign(
+        design_id="d", coords_ca=_coordinates(rng, (length, 3)), sequence=sequence,
+        chain_ids=["A"] * 12 + ["B"] * 9, residue_indices=np.concatenate([np.arange(1, 13), np.arange(1, 10)]).astype(np.int32),
+    )  # fmt: skip
+    path = write_design_cif(design, tmp_path / "d.cif")
+    from_file = read_structure(path)
+    handed = fused.structure_from_design(design)
+    _assert_equal(handed, from_file)
+    assert is_trace(handed)
+    assert handed.residue_mask.all()
+    assert handed.backbone[:, [0, 2, 3]].any() == 0
+
+
+def test_a_calpha_trace_is_refused_by_the_full_backbone_model():
+    from foldjet.design.mpnn import batch as mpnn_batch
+
+    trace = fused.structure_from_design(
+        __import__("types").SimpleNamespace(
+            coords_atom37=None, atom37_mask=None, coords_ca=np.cumsum(np.full((6, 3), 2.0, np.float32), 0), sequence="", chain_ids=None, residue_indices=None,
+        )
+    )
+    model = __import__("types").SimpleNamespace(config=__import__("types").SimpleNamespace(ca_only=False))
+    with pytest.raises(ValueError, match="Calpha-only"):
+        mpnn_batch._encode_group(model, [trace], __import__("torch").device("cpu"))

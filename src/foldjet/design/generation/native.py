@@ -286,7 +286,12 @@ def run_native_generation(
         if stage is not None:
             from foldjet.design.fused import structure_from_design  # noqa: PLC0415
 
-            stage.offer(design.design_id, structure_from_design(design))
+            chains = design.chain_ids or []
+            binder = (chains[-1],) if len(set(chains)) > 1 else ()  # a design with a target: the last chain is the generated one
+            from foldjet.design.inputs import Options  # noqa: PLC0415
+
+            stage.paths[design.design_id] = str(task.out_dir / f"{design.design_id}.cif")
+            stage.offer(design.design_id, structure_from_design(design), Options(chains=binder) if binder else None)
 
     if stage is not None:
         stage.start()
