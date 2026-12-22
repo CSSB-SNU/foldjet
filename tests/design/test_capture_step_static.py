@@ -1,11 +1,11 @@
-# ruff: noqa: E501, ANN202, FBT003, PLR2004
+# ruff: noqa: E501, ANN202, FBT003
 """``foldjet.design.graphs.capture_step``: the one step capture, and the engine's static scopes it applies (``static`` / ``model`` / env switches)."""
 
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from foldjet.design import graphs  # noqa: E402
+from foldjet.design import graphs
 
 
 def test_static_mode_follows_the_argument_and_the_switches(monkeypatch):
@@ -30,7 +30,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
 def _flags():
     from foldjet_engine.kernels import _capture
 
-    return _capture._STATIC[0], _capture._STATIC_INPUTS[0]  # noqa: SLF001
+    return _capture._STATIC[0], _capture._STATIC_INPUTS[0]
 
 
 @cuda
@@ -83,7 +83,8 @@ def test_the_inputs_scope_is_on_during_warmup_and_capture(monkeypatch):
         return x * 2
 
     graphs.capture_step(body, static="inputs")
-    assert len(seen) == 3 and all(flags == (True, True) for flags in seen)
+    assert len(seen) == 3
+    assert all(flags == (True, True) for flags in seen)
     seen.clear()
     graphs.capture_step(body, static="weights")
     assert all(flags == (True, False) for flags in seen)

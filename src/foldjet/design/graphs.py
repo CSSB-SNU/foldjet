@@ -102,10 +102,11 @@ def capture_step(
 
 
 def static_mode(static: str | None, model: str = "") -> str | None:
-    """What a capture is declared static: ``"inputs"`` (weights and the conditioning / pair inputs), ``"weights"`` or ``None``.
+    """Return what a capture is declared static: ``"inputs"`` (weights and conditioning / pair inputs), ``"weights"`` or ``None``.
 
-    ``FOLDJET_STATIC=0`` switches the scopes off for every model, ``FOLDJET_STATIC_<MODEL>=0`` for one (``=weights`` keeps only the weights static):
-    the A/B tools flip them."""
+    ``FOLDJET_STATIC=0`` switches the scopes off for every model, ``FOLDJET_STATIC_<MODEL>=0`` for one (``=weights`` keeps only the weights
+    static): the A/B tools flip them.
+    """
     if static is None or os.environ.get("FOLDJET_STATIC", "1") == "0":
         return None
     value = os.environ.get(f"FOLDJET_STATIC_{model.upper()}", "") if model else ""
@@ -124,7 +125,7 @@ def _static_scope(static: str | None, model: str) -> AbstractContextManager[Any]
         return _Scope(static_weights())
     from foldjet.models.execution import _static_inputs  # noqa: PLC0415
 
-    return _static_inputs(True)
+    return _static_inputs(on=True)
 
 
 class _Scope(contextlib.AbstractContextManager):
@@ -142,7 +143,9 @@ class _Scope(contextlib.AbstractContextManager):
 
 
 def refresh_static(graph: torch.cuda.CUDAGraph) -> int:
-    """After a graph's conditioning / pair inputs were refilled IN PLACE for a new item: re-make the hoisted tables made from them (the engine's
-    ``StaticTables.refresh``); the number refreshed (0 for a graph captured without the static scopes)."""
+    """Re-make the engine tables hoisted from a graph's conditioning / pair inputs after those were refilled IN PLACE for a new item.
+
+    Calls the engine's ``StaticTables.refresh``; returns the number refreshed (0 for a graph captured without the static scopes).
+    """
     tables = getattr(graph, "static_tables", None)
     return 0 if tables is None or not hasattr(tables, "refresh") else int(tables.refresh())
