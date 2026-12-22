@@ -54,6 +54,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from foldjet.design.hallucination._nvtx import phase
+from foldjet.design.hallucination.optim import make_optimiser
 from foldjet.utils import seed as seed_module
 from foldjet.design.hallucination.losses import (
     Layout,
@@ -369,6 +370,7 @@ class Hallucination:
         select_models: Callable[[list[int]], None] | None = None,
         swap_models: bool = False,
         extra_gradients: ExtraGradients | None = None,
+        protocol: Any | None = None,
         seed: int | None = None,
         device: torch.device | None = None,
         dtype: torch.dtype = torch.float32,
@@ -425,6 +427,23 @@ class Hallucination:
             hotspot=None if hotspot is None else hotspot.to(device=device),
             seq_mask=seq_mask,
         )
+        #: ColabDesign's protocol data (:class:`~foldjet.design.hallucination.colabdesign.Protocol`);
+        #: ``None`` is BindCraft's own target-plus-binder complex.
+        self.protocol = protocol
+        self.copies = 1 if protocol is None else int(protocol.copies)
+        self.chain_lengths = (
+            (self.target_len, binder_len) if protocol is None else tuple(protocol.chain_lengths)
+        )
+        #: Which rows of a prediction are the designed sequence (of the first copy).
+        self.design_slice = (
+            slice(-binder_len, None)
+            if protocol is None
+            else slice(self.target_len, self.target_len + binder_len)
+        )
+        self.optimiser = make_optimiser(spec.optimiser, self.params)
+        #: ``design_pssm_semigreedy``: the logits a mutation is biased by (set by a
+        #: ``keep_logits`` stage).
+        self.pssm_logits: Tensor | None = None
 
         #: Whether the trunk runs with dropout (set per stage by :meth:`run_stage`).
         self.dropout = False
@@ -433,7 +452,7 @@ class Hallucination:
         self._bias_host: np.ndarray | None = None
         #: One captured step per parameter shape, empty unless :meth:`capture` ran;
         #: see :mod:`foldjet.design.hallucination.graph`.
-        self.graphs: dict[tuple[tuple[int, ...], bool], Any] = {}
+        self.graphs: dict[tuple[Any, ...], Any] = {}
         self.log: list[StepRecord] = []
         self.best: dict[str, Any] = {}
         self._pending: list[Any] = []
@@ -466,6 +485,9 @@ class Hallucination:
                 fresh = project_simplex(fresh)
                 self.previous.copy_(fresh)
             self.params.copy_(fresh)
+        if self.optimiser is not None:
+            self.optimiser.reset()
+        self.pssm_logits = None
         self.step_index = 0
         self.log = []
         self.best = {}
@@ -484,7 +506,13 @@ class Hallucination:
 
     # -- the model ----------------------------------------------------------------
     def full_sequence(self, binder_seq: Tensor) -> Tensor:
-        """Concatenate the target's one-hot in front of the binder's sequence."""
+        """Concatenate the target's one-hot in front of the binder's sequence.
+
+        With ``copies`` the designed sequence is tiled (ColabDesign's ``expand_copies``:
+        every copy of a homo-oligomer or repeat reads the same parameters).
+        """
+        if self.copies > 1:
+            binder_seq = binder_seq.repeat(self.copies, 1)
         return torch.cat([self.target_onehot, binder_seq], dim=0)
 
     def model_numbers(self) -> list[int]:
@@ -541,6 +569,18 @@ class Hallucination:
         self, output: Predicted, seq: Mapping[str, Tensor], temp: float | Tensor
     ) -> dict[str, Tensor]:
         """Compute every loss term for one forward pass."""
+        if self.protocol is not None:
+            from foldjet.design.hallucination.colabdesign import protocol_losses  # noqa: PLC0415
+
+            return protocol_losses(
+                output,
+                self.spec,
+                self.layout,
+                self.protocol,
+                aatype=self.full_sequence(seq["pseudo"]).argmax(-1),
+                seq_logits=seq["logits"],
+                temp=temp,
+            )
         return binder_losses(
             output, self.spec, self.layout, seq_logits=seq["logits"], temp=temp
         )
@@ -548,7 +588,7 @@ class Hallucination:
     # -- one step -----------------------------------------------------------------
     def binder_plddt(self, output: Predicted) -> Tensor:
         """Return the pLDDT of the binder residues only."""
-        return output.plddt[-self.binder_len :]
+        return output.plddt[self.design_slice]
 
     def record(
         self,
@@ -737,7 +777,7 @@ class Hallucination:
         best = self.best or self.last
         if not best or best.get("plddt") is None:
             return 0.0
-        value = float(best["plddt"][-self.binder_len :].mean())
+        value = float(best["plddt"][self.design_slice].mean())
         return round(value, 2) if rounded else value
 
     def best_iptm(self) -> float | None:
@@ -787,15 +827,98 @@ class Hallucination:
                 "hard": point,
                 "pseudo": point,
             }
-        return soft_sequence(
-            params,
-            self.bias,
-            alpha=self.alpha,
-            temp=values.temp,
-            soft=values.soft,
-            hard=values.hard,
-            linear_omit=self.spec.linear_omit_zero,
+        return self.hold_fixed(
+            soft_sequence(
+                params,
+                self.bias,
+                alpha=self.alpha,
+                temp=values.temp,
+                soft=values.soft,
+                hard=values.hard,
+                linear_omit=self.spec.linear_omit_zero,
+            )
         )
+
+    def hold_fixed(self, seq: dict[str, Tensor]) -> dict[str, Tensor]:
+        """ColabDesign's ``_fix_pos``: rows held at their native amino acid, in every view.
+
+        Every entry of the sequence dictionary -- the parameters, the logits, the
+        softmaxes and the sequence the predictor sees -- has those rows replaced by the
+        native one-hot, so they carry no gradient and the update never moves them.
+        """
+        protocol = self.protocol
+        if protocol is None or protocol.fix_rows is None:
+            return seq
+        rows, onehot = protocol.fix_rows, protocol.fix_onehot
+        return {k: torch.index_copy(v, 0, rows, onehot.to(v.dtype)) for k, v in seq.items()}
+
+    def _models_this_stage(self) -> int:
+        """How many parameter sets one step averages (a stage may ask for more than one)."""
+        return min(self.num_models, self.model_count)
+
+    def _descend(
+        self, params: Tensor, seq: Mapping[str, Tensor], values: StepValues, models: Sequence[int]
+    ) -> tuple[Predicted, dict[str, Tensor], Tensor, Tensor]:
+        """One forward and backward per parameter set, averaged (ColabDesign's ``run``).
+
+        Upstream stacks the auxiliary outputs of every model of the step and takes their
+        mean (the first one's coordinates, and every integer output): the loss, the
+        gradient and the confidences are averaged, which is what this does.
+        """
+        outputs, all_losses, totals, grads = [], [], [], []
+        for index, model in enumerate(models):
+            if index:
+                # a fresh sequence graph per model: retaining the first one would keep
+                # every earlier model's activations alive until the last backward
+                seq = self.sequence(params, values)
+            with self.grad_scope():
+                output = self.forward(seq["pseudo"], models=[model], hard=seq["hard"])
+                losses = self.losses(output, seq, values.temp)
+                total = weighted_total(losses, self.spec.weights)
+                (grad,) = torch.autograd.grad(total, params)
+            outputs.append(output)
+            all_losses.append(losses)
+            totals.append(total)
+            grads.append(grad)
+        if len(models) == 1:
+            return outputs[0], all_losses[0], totals[0], grads[0]
+        losses = {k: torch.stack([d[k] for d in all_losses]).mean(0) for k in all_losses[0]}
+        return (
+            _average_outputs(outputs),
+            losses,
+            torch.stack(totals).mean(0),
+            torch.stack(grads).mean(0),
+        )
+
+    def _graph_key(self) -> tuple[Any, ...]:
+        """One capture per shape, dropout, recycle count and number of models folded."""
+        key = (tuple(self.params.shape), bool(self.dropout))
+        if self.protocol is None:
+            return key  # the other models keep one capture per (shape, dropout)
+        return (*key, self.num_recycles, self._models_this_stage())
+
+    def _needs_eager(self, stage: Stage) -> bool:
+        """A step folding a random subset of several parameter sets cannot be captured.
+
+        The subset is drawn on the host each step; a capture would repeat one draw.
+        Every other stage -- ramped recycles, all models -- is a graph of its own key.
+        """
+        count = self._models_this_stage()
+        if self.protocol is None:  # the other models: one capture per shape, as before
+            return bool(stage.ramp_recycles or count > 1)
+        return bool(self.sample_models and 1 < count < self.model_count)
+
+    def update(self, params: Tensor, grad: Tensor, values: StepValues) -> Tensor:
+        """The parameters after one step: ColabDesign's normalise, optimiser and ``-lr * g``."""
+        normalise = norm_seq_grad if self.spec.normalise_gradient else (lambda g: g)
+        update = normalise(grad)
+        if self.optimiser is not None:
+            update = self.optimiser(update)
+        if self.extra_gradients is not None:
+            for weight, extra in self.extra_gradients(self, params, values):
+                update = update + weight * normalise(extra)
+        scale = values.lr_scale if self.spec.scale_learning_rate else 1.0
+        return params.detach() - self.learning_rate * scale * update
 
     def gradient_step(
         self, stage: Stage, values: StepValues, *, defer: bool = False
@@ -810,17 +933,23 @@ class Hallucination:
         If this shape has a captured step (:meth:`capture`), the step is that graph's
         replay -- the same seven lines, issued once.
         """
-        captured = self.graphs.get((tuple(self.params.shape), bool(self.dropout)))
-        if captured is not None:
+        key = self._graph_key()
+        captured = self.graphs.get(key)
+        if (
+            captured is None
+            and self.protocol is not None
+            and self.graphs
+            and not self._needs_eager(stage)
+        ):
+            # a ColabDesign stage that changes the recycle count or the models folded:
+            # one more graph, sharing the first capture's buffers and stream
+            captured = self.capture(stage, values, warmup=1)
+        if captured is not None and not self._needs_eager(stage):
             return captured.step(stage, values, defer=defer)
         params = self.params.detach().requires_grad_(requires_grad=True)
         seq = self.sequence(params, values)
         models = self.model_numbers()
-        with self.grad_scope():
-            output = self.forward(seq["pseudo"], models=models, hard=seq["hard"])
-            losses = self.losses(output, seq, values.temp)
-            total = weighted_total(losses, self.spec.weights)
-            (grad,) = torch.autograd.grad(total, params)
+        output, losses, total, grad = self._descend(params, seq, values, models)
         if self.previous is not None:
             # the design a row is filed against is the iterate the step led to (Mosaic's
             # ``best_x``), so the update runs before the row is recorded
@@ -847,13 +976,13 @@ class Hallucination:
         row = self.record(
             stage, values, output, losses=losses, total=total, models=models
         )
-        normalise = norm_seq_grad if self.spec.normalise_gradient else (lambda g: g)
-        update = normalise(grad)
-        if self.extra_gradients is not None:
-            for weight, extra in self.extra_gradients(self, params, values):
-                update = update + weight * normalise(extra)
-        scale = values.lr_scale if self.spec.scale_learning_rate else 1.0
-        self.params = params.detach() - self.learning_rate * scale * update
+        new = self.update(params, grad, values)
+        if self.graphs:
+            # a captured step owns the buffer the parameters live in: write into it
+            with torch.no_grad():
+                self.params.copy_(new)
+        else:
+            self.params = new
         self.step_index += 1
         return row
 
@@ -868,8 +997,22 @@ class Hallucination:
         """
         from foldjet.design.hallucination.graph import capture_step  # noqa: PLC0415
 
-        captured = capture_step(self, stage, values, **kwargs)
-        self.graphs[(tuple(self.params.shape), bool(self.dropout))] = captured
+        saved = None
+        if self.optimiser is not None:
+            saved = [t.clone() for t in (self.optimiser.count, self.optimiser.first, self.optimiser.second)]
+        try:
+            captured = capture_step(self, stage, values, **kwargs)
+        finally:
+            if saved is not None:
+                # the warm-up steps are not steps of the trajectory: put the state back
+                with torch.no_grad():
+                    for tensor, value in zip(
+                        (self.optimiser.count, self.optimiser.first, self.optimiser.second),
+                        saved,
+                        strict=True,
+                    ):
+                        tensor.copy_(value)
+        self.graphs[self._graph_key()] = captured
         return captured
 
     # -- the stages ---------------------------------------------------------------
@@ -887,16 +1030,30 @@ class Hallucination:
         if stage.clear_best:
             self.clear_best()
         self.dropout = bool(self.spec.stage_dropout and stage.dropout)
-        if stage.kind == "semigreedy":
-            with phase(f"stage.{stage.name}"):
-                if self.spec.mutation_weighting == "interface_iptm":
-                    self.run_mutation(stage)
-                else:
-                    self.run_semigreedy(stage)
-            return
-        for i in range(stage.iters):
-            self.gradient_step(stage, stage.values(i), defer=True)
-            yield
+        run_models, run_recycles = self.num_models, self.num_recycles
+        if stage.num_models is not None:
+            self.num_models = stage.num_models
+        try:
+            if stage.kind == "semigreedy":
+                with phase(f"stage.{stage.name}"):
+                    if self.spec.mutation_weighting == "interface_iptm":
+                        self.run_mutation(stage)
+                    else:
+                        self.run_semigreedy(stage)
+                return
+            for i in range(stage.iters):
+                if stage.ramp_recycles:
+                    # ColabDesign: round(0 + (num_recycles - 0) * (i + 1) / iters)
+                    self.num_recycles = round(run_recycles * (i + 1) / stage.iters)
+                self.gradient_step(stage, stage.values(i), defer=True)
+                yield
+        finally:
+            self.num_models, self.num_recycles = run_models, run_recycles
+        if stage.keep_logits:
+            self.flush()
+            # upstream keeps the last step's logits (before that step's update)
+            logits = self.last["params"] * self.alpha + self.bias
+            self.pssm_logits = self.hold_fixed({"logits": logits})["logits"].detach().clone()
         with phase("stage.flush"):
             self.flush()
             if stage.resume_best:
@@ -957,18 +1114,34 @@ class Hallucination:
             device=self.device, dtype=self.dtype
         )
         with torch.no_grad():
-            seq = soft_sequence(
-                params,
-                None,
-                alpha=self.alpha,
-                temp=1.0,
-                soft=0.0,
-                hard=1.0,
+            seq = self.hold_fixed(
+                soft_sequence(
+                    params,
+                    None,
+                    alpha=self.alpha,
+                    temp=1.0,
+                    soft=0.0,
+                    hard=1.0,
+                )
             )
-            output = self.forward(
-                seq["pseudo"], models=models, select=select, hard=seq["hard"]
-            )
-            losses = self.losses(output, seq, 1.0)
+            outputs, all_losses = [], []
+            for model in models if len(models) > 1 else [None]:
+                output = self.forward(
+                    seq["pseudo"],
+                    models=models if model is None else [model],
+                    select=select,
+                    hard=seq["hard"],
+                )
+                outputs.append(output)
+                all_losses.append(self.losses(output, seq, 1.0))
+            if len(outputs) == 1:
+                output, losses = outputs[0], all_losses[0]
+            else:
+                output = _average_outputs(outputs)
+                losses = {
+                    k: torch.stack([d[k] for d in all_losses]).mean(0)
+                    for k in all_losses[0]
+                }
             total = weighted_total(losses, self.spec.weights)
         return {
             "params": params,
@@ -985,6 +1158,8 @@ class Hallucination:
         plddt: np.ndarray,
         mutation_rate: int = 1,
         weight: np.ndarray | None = None,
+        *,
+        use_pssm: bool = False,
     ) -> np.ndarray:
         """Draw one point mutation, ColabDesign's ``_mutate``.
 
@@ -1006,10 +1181,17 @@ class Hallucination:
         if self._bias_host is None:
             self._bias_host = self.bias.detach().cpu().numpy()
         bias = self._bias_host
+        pssm = None if self.pssm_logits is None or not use_pssm else self.pssm_logits.cpu().numpy()
+        fixed = self.protocol.fix_rows if self.protocol is not None else None
+        if fixed is not None:
+            rows = fixed.cpu().numpy()
+            out[rows] = self.protocol.fix_onehot.argmax(-1).cpu().numpy()
+            i_prob[rows] = 0
         width = self.spec.width
         for _ in range(mutation_rate):
             i = self.rng.choice(np.arange(out.shape[-1]), p=i_prob / i_prob.sum())
-            a_logits = bias[i] - np.eye(width)[out[i]] * MUTATE_EXCLUDE
+            a_logits = bias[i] + (0 if pssm is None else pssm[i])
+            a_logits = a_logits - np.eye(width)[out[i]] * MUTATE_EXCLUDE
             p = np.exp(a_logits - a_logits.max())
             p = p / p.sum()
             out[i] = int((p.cumsum(-1) >= self.rng.uniform()).argmax(-1))
@@ -1027,12 +1209,18 @@ class Hallucination:
         index = self.current_index()
         state = self.predict(index, models=self.model_numbers())
         plddt = self.binder_plddt(state["output"]).cpu().numpy()
-        for _ in range(stage.iters):
+        last = stage.tries if stage.end_tries is None else stage.end_tries
+        for it in range(stage.iters):
             models = self.model_numbers()
             index_np = index.cpu().numpy()
+            # ColabDesign: int(tries + (e_tries - tries) * (i + 1) / iters)
+            tries_now = int(stage.tries + (last - stage.tries) * ((it + 1) / stage.iters))
             candidates = [
-                torch.as_tensor(self.mutate(index_np, plddt), device=self.params.device)
-                for _ in range(stage.tries)
+                torch.as_tensor(
+                    self.mutate(index_np, plddt, use_pssm=stage.pssm),
+                    device=self.params.device,
+                )
+                for _ in range(tries_now)
             ]
             tries = [self.predict(cand, models=models) for cand in candidates]
             totals = torch.stack([t["total"].detach() for t in tries]).cpu().tolist()
@@ -1122,7 +1310,11 @@ class Hallucination:
     def current_index(self) -> Tensor:
         """Return the current sequence as indices, ``aux["seq"]["logits"].argmax``."""
         logits = self.params * self.alpha + self.bias
-        return logits.argmax(-1)
+        index = logits.argmax(-1)
+        if self.protocol is not None and self.protocol.fix_rows is not None:
+            index = index.clone()
+            index[self.protocol.fix_rows] = self.protocol.fix_onehot.argmax(-1)
+        return index
 
     # -- the whole trajectory -----------------------------------------------------
     def run(
@@ -1247,3 +1439,24 @@ def _detached(output: Predicted, name: str, *, keep: bool = False) -> Tensor | N
 
 #: The name the loop had while BindCraft was the only one of these in the repository.
 BinderHallucination = Hallucination
+
+
+def _average_outputs(outputs: Sequence[Predicted]) -> Predicted:
+    """The mean of several models' predictions, ColabDesign's ``avg_or_first``.
+
+    Floating-point heads (confidences, logits) are averaged; the coordinates, the atom
+    mask and anything that is not a floating-point tensor are the first model's.
+    """
+    import dataclasses  # noqa: PLC0415
+
+    first = outputs[0]
+    if not dataclasses.is_dataclass(first):
+        return first
+    keep = {"positions", "atom_mask"}
+    changes: dict[str, Any] = {}
+    for field in dataclasses.fields(first):
+        value = getattr(first, field.name)
+        if field.name in keep or not (isinstance(value, Tensor) and value.is_floating_point()):
+            continue
+        changes[field.name] = torch.stack([getattr(o, field.name) for o in outputs]).mean(0)
+    return dataclasses.replace(first, **changes)

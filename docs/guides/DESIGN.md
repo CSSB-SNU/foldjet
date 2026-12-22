@@ -7,7 +7,7 @@ Connected today (the CLI is `foldjet design generate | sequence score|sample | h
 | capability | models |
 |---|---|
 | `generate` (diffusion / masked decoding) | **RFD4-Proteina** (generation and training), **PXDesign**, **BoltzGen** (inference and training), **AlphaProtein Novo** (inference and training, assumed recipe), **ESM3-open** |
-| `hallucinate` (gradient through a predictor) | **BindCraft**, **BindCraft2**, **BoltzDesign1**, **ef2inv** |
+| `hallucinate` (gradient through a predictor) | **BindCraft**, **BindCraft2**, **BoltzDesign1**, **ef2inv**, **ColabDesign** |
 | `sequence` (fixed backbone) | **ProteinMPNN**, **LigandMPNN** (scoring, sampling, training), **ESM-IF1** |
 
 Numbers: [../design_benchmark_results.md](../design_benchmark_results.md) (one unified table, steady and whole GPU utilisation).
@@ -24,7 +24,7 @@ implementation; a model is a row of that spec plus a file for whatever is genuin
 
 | capability | package | spec rows | one implementation |
 |---|---|---|---|
-| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv`, `mosaic` | `loop.py` + `losses.py` |
+| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv`, `mosaic`, `colabdesign` | `loop.py` + `losses.py` |
 | design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` (AlphaProtein Novo and ESM3 have packages of their own: `design/apnovo`, `design/esm3`) | `driver.py` |
 | sequence design | `foldjet.design.sequence` | — (the checkpoint is the model) | `core.py` |
 
@@ -2821,7 +2821,7 @@ One shape for all of them, so a reader of one model's code has read the others' 
 AlphaProtein Novo, ESM3-open, ESM-IF1, BindCraft2 -- were all unified onto it):
 
 * **Command line.** The verb is the capability and the first word after it is the model:
-  `design generate pxdesign|boltzgen|rfd4|apnovo|esm3`, `design hallucinate bindcraft|bindcraft2|boltzdesign1|ef2inv`,
+  `design generate pxdesign|boltzgen|rfd4|apnovo|esm3`, `design hallucinate bindcraft|bindcraft2|boltzdesign1|ef2inv|colabdesign`,
   `design score|sample proteinmpnn-or-ligandmpnn-checkpoint|esmif1`. A model with its own option set is reached through the
   verb and keeps its own `--help` (`foldjet design generate esm3 --help`). The older top-level spellings (`design esm3`,
   `design esmif1`) still work and are hidden from `--help`.
@@ -3606,6 +3606,49 @@ replay, from the device tensors the capture wrote. And the capture must be **war
 `torch.cuda.graph(graph, stream=side)` with the warm-up inside `torch.cuda.stream(side)`. Warming on a side stream and
 then capturing on the default one is the same trap under a different name -- the autograd nodes hold whichever stream
 warmed them.
+
+## ColabDesign (`design hallucinate colabdesign`)
+
+ColabDesign's `af_design` is the code BindCraft is built on, so its binder trajectory was already the `bindcraft` spec
+row. The other three protocols, the supervised losses and the stock schedules are options of the same
+`foldjet.design.hallucination` loop (spec row `colabdesign`, `hallucination/colabdesign.py`, `colabdesign_setup.py`), on
+FoldJet's native AlphaFold2-Multimer (`foldjet.design.af2`); nothing about the network is new.
+
+| ColabDesign | status | where |
+|---|---|---|
+| `binder` (hotspot, `plddt`/`pae`/`con`/`i_con`/`i_pae`) | covered by BindCraft, reused | `losses.py` |
+| `binder` redesign (`--binder-chain`: `rmsd` after aligning the target, `dgram_cce`, `fape`) | added | `supervised.py`, `colabdesign.py` |
+| `hallucination` (`--binder-length`, `--copies`, `--homooligomer`, `--repeat`) | added | `colabdesign.py` |
+| `fixbb` (`dgram_cce`, `fape`, `rmsd`, `--fix-pos`, templates) | added | `supervised.py` |
+| `partial` (`--pos`, `--fix-pos`, `--fix-seq`) | added | `colabdesign.py` |
+| schedules `design_logits/soft/hard/3stage/semigreedy/pssm_semigreedy` (ramped recycles, models, tries, PSSM bias) | added | `colabdesign.schedule` |
+| optimisers sgd / adam / adagrad / rmsprop (`--optimizer`) | added | `optim.py` |
+| monomer `*_ptm` network, `sc_rmsd`/`sc_fape`, `exp_res` with a weight, `mlm`, `recycle_mode != last`, `use_initial_guess`, `design_mcmc`, other optax optimisers | not ported | `colabdesign.NOT_PORTED` |
+
+The ProteinMPNN / ESM-IF wrappers of ColabDesign are the existing `sequence` models. The Kabsch step of `rmsd` is a
+differentiable cyclic-Jacobi eigendecomposition in float64 because `torch.linalg.svd` cannot be captured in a CUDA graph.
+Multi-model and ramped-recycle stages run eagerly (one graph per stage shape is only possible for a single model).
+
+```
+foldjet design hallucinate colabdesign --protocol fixbb --target pdl1.pdb --schedule design_3stage --out runs/fixbb
+foldjet design hallucinate colabdesign --protocol hallucination --binder-length 60 --copies 2 --out runs/c2
+```
+
+`tests/design/test_colabdesign.py` pins the losses and the schedules against closed forms and the Kabsch against SVD.
+Agreement with upstream JAX on real parameters (same schedule, same seed, dropout off, one model, PD-L1): the initial
+sequence draw agrees to 1.5e-9, and the first-step loss of every protocol agrees to 0.3 % (e.g. `fixbb` `dgram_cce`
+3.464 upstream / 3.472 here; `binder` 4.243 / 4.241; `partial` 7.416 / 7.425). The one-step-later loss agrees to
+0.1-2 %. Later steps diverge: a normalised-gradient SGD amplifies the small numeric difference between the two
+AlphaFold2 implementations, so the trajectories are statistically alike (both descend) but not step-identical.
+
+Speed and utilisation (H100, PD-L1 + 40-residue binder, `design_3stage` 40/30/10, one model, 155 residues folded, CLI run,
+`tools/design_measure/window.py`; shared node, so noisy): FoldJet 14.4 s per design warm (8 designs minus 1, twice), steady
+utilisation 99.6-99.8 %, whole-command 90.0-90.6 % (8 designs). Upstream JAX `design_3stage(40, 30, 10)` on the same input:
+29.0 s per design (reps 2-6 of 7, cold and 2nd dropped), steady 91.9 %, whole 67.9 %. A stage that ramps the recycle count
+or folds several parameter sets is one CUDA graph per (recycle count, number of models) key, all in one memory pool; the
+graphs equal the eager steps exactly where the temperature is held constant (a temperature ramp makes the two differ at
+the rounding level, which the network amplifies to about 0.1 % of a loss term).
+
 
 
 ## Design binders by gradient descent on the simplex (Mosaic, over Boltz-2)

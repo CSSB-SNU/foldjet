@@ -11,6 +11,8 @@ from typing import Any
 
 import rich_click as click
 
+from foldjet.design.colabdesign_cli import colabdesign_options
+
 
 #: The whole-step graphs are on for every run size. They used to start at 64 designs (12 captures of
 #: ~1 s break even near 32), but the trunk-only path rounds some designs differently from the whole-step
@@ -1948,6 +1950,7 @@ def binder_command(
     "--dry-run", is_flag=True, help="Print the procedure even when --target is given."
 )
 @click.option("--json", "as_json", is_flag=True, help="Print the procedure as JSON.")
+@colabdesign_options
 @click.option(
     "--mpnn",
     "mpnn",
@@ -2007,7 +2010,7 @@ def hallucinate_command(
 ) -> int:
     """Binder design by gradient descent on a sequence, with MODEL as a parameter.
 
-    MODEL is bindcraft (the default), bindcraft2, boltzdesign1, ef2inv or mosaic. They are one
+    MODEL is bindcraft (the default), bindcraft2, boltzdesign1, ef2inv, mosaic or colabdesign. They are one
     procedure over rows of data (``foldjet.design.hallucination.spec``), and this
     prints the procedure the chosen row describes: every stage with the options that
     ramp over it, the loss terms and their weights, and the sequence parameterisation.
@@ -2028,6 +2031,7 @@ def hallucinate_command(
     :func:`foldjet.design.hallucination.ef2inv.predictor`, :func:`foldjet.design.hallucination.boltzdesign.predictor`
     or :class:`foldjet.design.af2.AF2Multimer`.
     """
+    from foldjet.design.colabdesign_cli import extras, runs_without_target
     from foldjet.design.hallucination import handoff, runner
 
     stage = None
@@ -2045,8 +2049,9 @@ def hallucinate_command(
         lanes=lanes, length_bucket=length_bucket, mpnn_weights=mpnn_weights,
         validation_weights=validation_weights, num_designs=num_designs, graph=graph,
         recycles=recycles, deterministic=deterministic, mpnn=stage, mpnn_rejected=mpnn_rejected,
+        extra=extras(**_mpnn),
     )
-    if target is not None and not dry_run:
+    if (target is not None or runs_without_target(model, options.extra, out)) and not dry_run:
         return runner.run(options)
     return runner.describe(options, as_json=as_json)
 
