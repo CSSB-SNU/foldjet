@@ -4029,6 +4029,53 @@ to make: with the chain re-rounded to bf16 by the very next operation, one exact
 out of five buys nothing. The mode is worth re-measuring when the two triangle modules
 land -- and not before. **It stays off by default.**
 
+*Re-measured on the real command (all three update-only modules now take `residual=False`; `residual="fp32"` runs
+`StreamAddCast` x54 for the fp32 add + the next cast).* `foldjet design hallucinate bindcraft2`, hPDL1 + binder 141
+(L = 256), five parameter sets, the same ten design seeds (`--num-designs 10 --seed 0`) in both arms, final loss and
+pLDDT of each design (BindCraft2 has no further success metric in this port: the summary carries `loss` and `plddt`):
+
+| | mean loss (sd) | mean pLDDT (sd) | design seconds |
+|---|---|---|---|
+| `residual="engine"` (default) | 4.11 (0.96) | 0.817 (0.07) | 34.7 |
+| `residual="fp32"` | 4.03 (1.80) | 0.752 (0.19) | 39.1 (+12.6 %) |
+
+The difference of the means (loss -0.08, pLDDT -0.065) is at most one standard error (Welch t 0.1 and 1.0), and
+the fp32 arm's spread is twice as large: ten seeds cannot tell the two apart, and the fp32 stream costs 12.6 % of the
+step. So the default stays `"engine"`; flipping it is a decision for the user, not for a measurement this size.
+
+#### Frozen model weights: no `dW`, in the model and in every engine op
+
+A design run descends the sequence only. `AF2Multimer.__init__` therefore ends with `self.requires_grad_(False)`: no
+parameter of the folded model is a leaf that needs a gradient, and `test_a_design_model_takes_no_weight_gradient` pins
+it (every `p.grad` stays `None`, the sequence gradient is still there). That is not cosmetic. An engine module decides
+whether to compute a weight gradient from `ctx.needs_input_grad`, and a weight that requires grad makes every connected
+op pay for it -- the weight-gradient GEMMs and reductions of the triangle attention, the MSA pair bias (`dgamma` / `dW`), the
+transitions and the outer product mean (`dW_out`). With the weights frozen those passes are never launched, and the engine's
+H100 triangle-attention and transition backwards additionally skip their parameter-gradient work when no parameter requires grad
+(`TriangleAttentionAF2` / `TransitionAF2` `backend_versions` 12 / 3), so a pair gradient is all that is left to compute.
+
+Measured on the captured step (BindCraft2, hPDL1 + binder, five parameter sets, H100, process-alternating, median of the
+warm replays): L = 256 263.6 ms with the weights frozen against 308.4 ms with `requires_grad_(True)` (1.17x); L = 384
+500.5 ms against 585-600 ms (1.17-1.20x). The sequence gradient is unchanged (the weight-gradient passes are separate
+launches, the pair/MSA gradient chain does not read them). Only a *training* run of the AF2 model (none exists here) would
+need the weights unfrozen; `AF2_WGRAD=1` in `tools/design_measure/af2_profile.py` restores the old behaviour for an A/B.
+
+#### Shallow-MSA attention cores: measured, and not kept
+
+With one or two MSA rows the attention *core* of the two MSA attentions is a small part of the step, which bounds what a
+fused kernel can give (H100, CUDA-graph replay of the captured step, both graphs captured in one process and replayed
+alternately, the first two reps dropped, spread in brackets; `tools/design_measure/af2_profile.py` with `AF2_INPROC=col`; the row micro-benchmark is in the history of `w-r4af2`, commit 45527b59):
+
+| candidate | L = 256 | L = 384 / 512 | verdict |
+|---|---|---|---|
+| row attention: fused flash-style SIMT core with the bias gradient summed once (engine branch `e-r4af2-rowattempt`) | OFF/ON 0.992 (264.8 vs 267.0 ms) | 0.971 at L = 512 (838 vs 863 ms) | slower: per call fwd+bwd 142 vs 95 us (L 256), 540 vs 213 us (L 512) -- the module's own fp32 einsum/softmax statements already run on tensor cores, and the whole core is 2.7 % (L 256) / 1.9 % (L 512) of the step, so even a free core would give at most 1.027x / 1.019x |
+| column attention: fused warp-per-(column, head) core (engine branch `e-kaf3-column`, commit 389ed2d8f) | 1.033 (256.2 vs 264.6 ms) | 1.019 at L = 384 (492.1 vs 501.2 ms) | below the 1.05x bar; its trajectories differ from the base's, so the 20-seed distribution test was not needed |
+
+The remaining elementwise glue of the AF2 step is spread over hundreds of sites: the attributed audit at L = 256 puts the
+largest single site (`tensor_utils.add` in the OPM block) at 1.3 %, the pair-stream casts in the connector at about 2.8 %
+together, and the elementwise-class kernels inside `_attend` (the q/k/v fp32 casts, the scale, the gate) at 3.7 % of the
+step, which as a whole could give at most 1.038x.
+
 #### The step captures, and the kernels reach it
 
 With the host copies gone and `compute_tm`'s two syncs replaced, **a whole AF2 design

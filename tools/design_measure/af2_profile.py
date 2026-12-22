@@ -46,6 +46,15 @@ if _ab in ("1", "row_only"):
 if _ab in ("1", "opm_only"):
     _conn.msa_backend_for = lambda rows, column=False: "pytorch"
 if os.environ.get(
+    "AF2_COLON"
+    # the shallow column route ON (engine branch e-kaf3-column, col_small):
+    # a column attention over <= 4 rows on "cuda"
+):
+    _mc = _conn.msa_backend_for
+    _conn.msa_backend_for = lambda rows, column=False: (
+        "cuda" if (column and rows <= 4) else _mc(rows, column=column)
+    )
+if os.environ.get(
     "AF2_COLOFF"
     # BASE for the column route: the column attention stays upstream, every
     # other route as in NEW
@@ -607,11 +616,67 @@ def capture(self, stage, values, **kw):
 
 if not os.environ.get("AF2_NOPROF"):
     L.Hallucination.capture = capture
-elif os.environ.get("AF2_WGRAD") or os.environ.get("AF2_STEPTIME"):
+elif (
+    os.environ.get("AF2_WGRAD")
+    or os.environ.get("AF2_STEPTIME")
+    or os.environ.get("AF2_INPROC")
+):
+
+    def _inproc_ab(self, stage, values, kw):
+        """Same-process alternating A/B of two captures of the step (AF2_INPROC=col).
+
+        ON is the engine's shallow column core (needs AF2_COLON=1 and the
+        e-kaf3-column engine); OFF is the module's own statements for the same
+        call. Both graphs are replayed alternately (the order flips every rep);
+        the first two reps are dropped.
+        """
+        import foldjet_engine.modules.msa as msa_module
+
+        col = msa_module.MSAColumnAttention
+
+        col.COL_ON = True
+        shipped = col._forward_cuda
+        col._forward_cuda = lambda s, msa, mask=None: (
+            shipped(s, msa, mask) if col.COL_ON else s._forward_pytorch(msa, mask)
+        )
+        key = (tuple(self.params.shape), bool(self.dropout))
+        graphs = {}
+        for name, on in (("ON", True), ("OFF", False)):
+            col.COL_ON = on
+            orig_capture(self, stage, values, **kw)
+            graphs[name] = self.graphs[key]
+        res = {"ON": [], "OFF": []}
+        for rep in range(int(os.environ.get("AF2_REPS", "9"))):
+            for name in ("ON", "OFF") if rep % 2 == 0 else ("OFF", "ON"):
+                self.graphs[key] = graphs[name]
+                for _ in range(5):
+                    self.gradient_step(stage, values)
+                torch.cuda.synchronize()
+                a = torch.cuda.Event(enable_timing=True)
+                b = torch.cuda.Event(enable_timing=True)
+                a.record()
+                for _ in range(20):
+                    self.gradient_step(stage, values)
+                b.record()
+                torch.cuda.synchronize()
+                res[name].append(a.elapsed_time(b) / 20)
+        med = {}
+        for name, runs in res.items():
+            t = sorted(runs[2:])
+            med[name] = t[len(t) // 2]
+            print(
+                f"INPROC {name} median {t[len(t) // 2]:.2f} ms/step spread "
+                f"{t[0]:.2f}-{t[-1]:.2f} all {[round(x, 2) for x in runs]}",
+                flush=True,
+            )
+        print(f"INPROC ratio OFF/ON {med['OFF'] / med['ON']:.4f}", flush=True)
+        os._exit(0)
 
     def _wg_capture(self, stage, values, **kw):
         if os.environ.get("AF2_WGRAD"):
             self.model.requires_grad_(True)  # BASE: weights require grad as before
+        if os.environ.get("AF2_INPROC"):
+            _inproc_ab(self, stage, values, kw)
         cap = orig_capture(self, stage, values, **kw)
         if os.environ.get(
             "AF2_STEPTIME"

@@ -298,7 +298,11 @@ def bindcraft_setup(
         report.say_backends(
             label,
             af2_connect_modules(taken),
-            detail="AlphaFold 2 pair stack on engine kernels; OuterProductMean and MSA attention by design on the reference / upstream",
+            detail=(
+                "AlphaFold 2 pair stack, outer product mean and MSA row attention "
+                "on engine kernels (the shallow-MSA routes); MSA column attention "
+                "upstream by design"
+            ),
         )
 
     if graph:
