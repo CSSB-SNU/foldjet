@@ -3200,7 +3200,7 @@ structure graph between the two tracks, 0.1-0.2 s of idle card inside the steady
 
 Measured (H100, real weights, real command line through the console entry point; outputs sha256-identical before and after for sequence,
 sequence + structure with a partial batch, sequence + function, and ESM-IF1's stdout): `design generate esm3 --structure 1utn.pdb --generate sequence --num 16`
-wall 8.2 -> 5.8 s, `--length 223 --generate sequence --generate structure --num 16` 8.9 -> 7.0 s (six alternating pairs each, medians); `design sample esmif1 ... --num 4`
+wall 8.2 -> 5.8 s, `--length 223 --generate sequence --generate structure --num 16` 8.9 -> 7.0 s (six alternating pairs each, medians; a second run on a loaded node: 8.1 -> 6.3 s and 8.6 -> 7.1 s); `design sample esmif1 ... --num 4`
 3.92 -> 3.80 s and `--num 64` 3.80 -> 3.60 s (eight alternating pairs, 3-5 %, inside the run-to-run spread of 0.2 s for N = 4).
 
 What the rest of a 16-design ESM3 command is (seconds since process start, `--generate sequence`): `import torch` 1.2-1.4, foldjet import +0.4, model load 1.3-1.7
@@ -3210,8 +3210,9 @@ kernel loading, not ours), step graphs 0.13, call 0.14. The graph is worth it ev
 
 **Steady window of the real ESM3 command** (`tools/design_measure/window.py`, 100 ms `nvidia-smi` samples, the console entry point): a window of 1.8-2 s is too short to
 say anything (a single 0.1 s dip is 5 %), so the honest measurement is `--num 128` (4 s for the sequence track, 8 s with the structure track) and `--num 256` (8 s / 16 s):
-sequence 99.40-99.70 % (8 runs, `min1s` >= 98.4), sequence + structure 99.45-99.76 % (6 runs after `prepare`, `min1s` >= 98.2; 98.32-99.45 % before it, `min1s` 88.8),
-256 designs 99.2-99.6 %. Whole-command utilisation with 128 designs: 44-51 % (sequence), 61-65 % (sequence + structure; two further runs on a busy node, wall 19-22 s instead of 13 s, 37 and 43 %), 63-65 % at 256 designs (sequence).
+sequence 99.40-99.70 % (13 runs, `min1s` >= 98.4), sequence + structure 98.00-99.76 % (11 runs after `prepare`, nine of them >= 99.29; the 98.00 run stalled 0.13 s at the track change while the node's load average was 16-21; 98.32-99.45 % before `prepare`, `min1s` 88.8),
+256 designs 99.45-99.66 % (sequence + structure) and 99.58-99.61 % (sequence). Whole-command utilisation with 128 designs: 33-51 % (sequence; the low end on a loaded node, wall 12 s), 55-65 % (sequence + structure), 54-65 % at 256 designs. ESM-IF1 is startup-bound:
+whole util 3-7 % for `--num 64` / `256`, 21-23 % for `--num 1024` (wall 4.6-5.0 s, steady 99.3-100 % over a 1 s window).
 
 The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
 `biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
