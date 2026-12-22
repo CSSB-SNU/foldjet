@@ -1223,6 +1223,51 @@ blocks) are within the error of upstream's bf16 autocast (`tests/gpu/test_rfd4_a
 leave the momentum buffers bit-identical to the torch-op graph and the parameters within 7e-6 (relative), through a NaN step
 (`tests/design/test_rfd4_optim.py`). Training quality (a run to convergence) was not assessed; resume and several GPUs were not tried.
 
+#### Run-to-run reproducibility of the autoencoder command (2026-12-22)
+
+Two runs of the same 320-step command (`opt.steps_per_epoch=320`, batch 4, 7 workers, the same seed) are not bit-identical: the logged
+loss of one row differs by up to 6-9x on a step, from step 155 (in other pairs 268) on, and 594 of 698 weights differ at step 320.
+`tools/design_measure/ae_trace.py` (fingerprints per step, nothing waits for the card) and `ae_trace_diff.py` found the first
+difference: not the data (a 0-worker run, in the loader's own order, parts at the same step: `charge_embedding` again) and not the
+fused optimizer passes (`FOLDJET_FUSED_OPT=0`: the same first difference), but one table, `encoder.init_repr_factory.feat_creators.5.
+charge_embedding.weight` (an `nn.Embedding(11, 16)`), whose weights differ in the last bit after the first updates. Its backward
+adds the rows in an order that changes between runs (CUDA atomics in PyTorch's `embedding_dense_backward`); `element_embedding` (step 43)
+and `init_repr_factory.linear_out` (step 83) follow, and at the step where one of those changes flips a bf16 rounding of the forward
+(the 156th in one pair) every weight differs. The module is upstream's (`rfproteina.nn.feature_factory`), the kernel PyTorch's: nothing
+of FoldJet's or the engine's is in the chain. Run in `torch.use_deterministic_algorithms(True, warn_only=True)` with
+`CUBLAS_WORKSPACE_CONFIG=:4096:8`, two runs are bit-identical over 320 steps (loss, weights, gradients; no op warned that it has no
+deterministic version). That is `FOLDJET_DETERMINISTIC=1` (`runtime.deterministic`) for the RFD4 training commands
+(`rfd4.train.deterministic_training`); upstream's own `torch_deterministic` is heavier (it also turns the fused attention backends off).
+It costs +4.2 % wall on the 320-step command (23.9 s -> 24.9 s, median of 5 interleaved processes), so by the rule of
+`DESIGN_SEED.md` section 7 (at most 3 %) it is **off by default**; the flow command is wired the same way (not measured).
+
+#### Start-up: the strict load of the released bundle (2026-12-22)
+
+After the random weight draws are skipped, the strict full load of the bundle (flow) or the pretrain checkpoint (autoencoder) is
+`load_state_dict(assign=True)` (`rfd4.train._assigned_load`): the parameters are the checkpoint's tensors instead of a copy of them.
+Same-process alternating A/B of the model build with each load (5 repetitions, cold and second dropped, median; H100,
+`tools/design_measure/rfd4_load_ab.py`): load 0.608 s -> 0.019 s and, with the move of the model to the card (0.265 -> 0.431 s, the pages are
+read there now), load + move 0.873 -> 0.450 s for the flow model (1.94x); autoencoder 0.317 -> 0.010 s, 0.465 -> 0.198 s (2.35x). Every
+parameter and buffer (name, dtype, shape, `requires_grad`, bytes) has the same digest, no parameter is tied, 558 / 698 tensors require
+grad in both. It is only used for models of these two classes without tied parameters or buffers (an assigned tensor would break a
+tie) and only for a strict load. The 4-5 s reported for this step did not appear here: with the file in the page cache (`prefetch` fills it behind the imports) the copy
+took 0.6 s; a cold read of the file from the file system would be added to either variant.
+
+#### Measured and not kept (2026-12-22)
+
+* **Lazy `wandb` import** (1.26 s `wandb.sdk` in `-X importtime`). A stand-in module that answers `wandb.run` (`None` before `wandb.init`, as the
+  real module's source defines it) and imports the real one on any other attribute or submodule import was written and tested
+  (the AE command only touches `wandb` through `wandb.run`, `wandb.Histogram` inside a `suppress`, and `wandb.Artifact` for a logger it
+  does not build when `log.log_wandb=false`). The import block of the autoencoder command, alternating processes, 6 warm repetitions: 5.27 s
+  with the import, 5.17 s without (1.02x, ranges overlap): the import runs beside `cuequivariance_torch` (about 5 s) and `lightning` on
+  their own threads, so it is not on the critical path. Below the 1.05x bar: not kept, code removed.
+* **Asynchronous checkpoint write** (the save of every epoch but the last one on a background thread, tensors copied to pinned host
+  memory at the save and serialised by `torch.save`, the file identical: every tensor record has the same CRC, only `data.pkl`
+  (`cpu` for `cuda:0`) and `serialization_id` differ; 2 epochs x 160 steps, deterministic mode, 2956 of 2956 zip members). Wall of the autoencoder command with 2 saves (3 GB each): 62.1 / 61.6 / 66.3 s synchronous against
+  61.9 / 63.2 / 68.3 s asynchronous (interleaved processes, median 62.1 vs 63.2); with 4 saves 105.2 / 105.5 s against 103.7 / 115.0 s.
+  The saves are not the cost of the command (a save is about 2-3 s): hiding one of them is at most 4 % and the copy to pinned memory,
+  the thread's Python work (the GIL) and the file system compete with the next epoch for what it gains. Below the 1.05x bar: not kept, code removed.
+
 ### Memory
 
 Memory grows with the physical batch, `dataloaders.batch_size`, which already counts upstream's noise candidates
@@ -2717,6 +2762,36 @@ supplying `build_loader`, `precapture`, `continues`, `step`, `log_due`, `row`, `
 `GraphCache.capture`, call `loop.announce(...)` once, and register `@trainer("model")` in `training/cli.py`. The loop, the row format, the
 checkpoint and the `--set` parser are then the shared ones. Equality of a refactor is checked with
 `tools/design_measure/train_run_compare.py DIR_A DIR_B` (log rows without timing columns, every tensor of `last.pt`).
+
+### Environments and tests that need more than the shared one (2026-12-22)
+
+**BoltzGen training** (`design train --model boltzgen`) runs in an environment that has BoltzGen's own packages and FoldJet's command
+line dependencies (`click`, `rich`, `rich-click`, declared in `pyproject.toml`; the old BoltzGen environment was built over an
+older base without them, which had been worked around with a `PYTHONPATH` of copies). `tools/design_measure/boltzgen_env.sh
+BOLTZGEN_ENV NEW_ENV` makes one: a venv over FoldJet's environment with the existing BoltzGen environment's site-packages added behind
+it (a `.pth` with `site.addsitedir`, so BoltzGen's editable install is found); nothing is installed anywhere. Then
+`PATH=NEW_ENV/bin:FOLDJET_ENV/bin`, `PYTHONPATH=<FoldJet src>:<engine src>` and `foldjet design train --model boltzgen --boltzgen-config small
+--smoke-data --data <train-smoke-data output> --out DIR --steps 12` runs (checked: `foldjet.cli`, `click`, `rich_click` from FoldJet's
+environment, `boltzgen` and `numpy` from BoltzGen's). Steady window of that command, H100, 192 micro-batches (`tools/design_measure/window.py`):
+99.43 % and 99.97 % in two runs, whole command 22.5 % / 59.4 % (imports, model build and CUDA graph capture come before the window;
+the first run started with a cold file cache, 120 s). Real BoltzGen training shards are not on this machine, so there is no real-shard row.
+
+**Tests that skip.** `tests/design/test_rfd4_train.py` has five tests that start the real command on the released weights and a
+data directory and skip unless `FOLDJET_RFD4_WEIGHTS` and `FOLDJET_RFD4_DATA` are set (`test_engine_training_follows_upstream`,
+`..._optimizer_graph_follows_upstream_with_accumulation`, `..._the_release_recipes_run_and_the_adapters_train`,
+`..._lora_finetune_follows_upstream`, `..._graphs_follow_recycling_noise_candidates_and_checkpointing`): they are subprocess runs of
+two to three commands each, and they had skipped on every machine without the weights since they were added (2026-12-10 to 12-13),
+which hid that three of them failed: the upstream arm (`--engine off`) stopped in the flow matcher's sequence loss with
+"where expected condition to be a boolean tensor, but got ... Long". Upstream's `product_space_flow_matcher` imports
+`UNIFIED_ATOM37_ENCODING` from `atomworks.ml.encoding_definitions`, which the adapter does not provide; the stub's `token_to_idx["<M>"]`
+made `sequence != <M>` a Python bool and the loss mask an integer tensor. `aw_patches.patch_flow_matcher_encoding` points that
+module at `rfproteina.encoding.UNIFIED_ATOM37_ENCODING`, the vocabulary packaged with RFD4 that the rest of upstream already uses.
+`test_rfd4_train.py` also skips one test without a CUDA device. `tests/design/test_pxdesign_train.py` imports
+`protenix.model.loss` first and skips the whole file without it; Protenix is not in the shared environment and is not installed there:
+put a directory with symlinks to `protenix`, `ml_collections` and `optree` (from a private PXDesign environment) on `PYTHONPATH`, and,
+because the environment's `flash_attn` is FlashAttention 4 (no `bert_padding`, which Protenix imports when it finds a `flash_attn`), a
+stand-in package `flash_attn` with `bert_padding.unpad_input` and `flash_attn_interface.flash_attn_unpadded_kvpacked_func` in front of it
+(never called by the loss tests). With both, the PXDesign file runs (12 tests). On an H100 with the weights, the data and that site: the RFD4 train and autoencoder-train files 22 passed, 0 skipped, the PXDesign file 12 passed.
 
 ## What every design model shares
 

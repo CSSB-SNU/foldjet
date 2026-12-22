@@ -78,3 +78,19 @@ def patch_metrics_pool(mod: Any) -> None:  # noqa: ANN401
 
 
 PATCHES["rfproteina.metrics.utils.metrics_utils"] = patch_metrics_pool
+
+
+def patch_flow_matcher_encoding(mod: Any) -> None:  # noqa: ANN401
+    """The flow matcher's sequence loss reads ``<M>`` from the vocabulary of the checkpoint.
+
+    Upstream imports ``UNIFIED_ATOM37_ENCODING`` from ``atomworks.ml.encoding_definitions``, a name the adapter does not
+    provide (it would be a stub whose ``token_to_idx["<M>"]`` makes ``sequence != <M>`` a Python bool, and the loss mask an
+    integer tensor that ``torch.where`` refuses). The same module's other readers (``rfproteina.proteina``, the data schema)
+    use ``rfproteina.encoding.UNIFIED_ATOM37_ENCODING``, the vocabulary packaged with RFD4: this module reads it too.
+    """
+    from rfproteina.encoding import UNIFIED_ATOM37_ENCODING  # noqa: PLC0415
+
+    mod.UNIFIED_ATOM37_ENCODING = UNIFIED_ATOM37_ENCODING
+
+
+PATCHES["rfproteina.flow_matching.product_space_flow_matcher"] = patch_flow_matcher_encoding

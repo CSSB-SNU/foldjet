@@ -570,6 +570,7 @@ def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRun
     sys.argv = argv
     try:
         with (
+            rfd4_train.deterministic_training(),
             rfd4_train._fast_ckpt_load(),
             rfd4_data.fast_data_pipeline(ae_only=True),
             rfd4_train.overwritten_init("rfproteina.partial_autoencoder.train"),

@@ -418,3 +418,71 @@ def test_overwritten_init_skips_draws_only_when_a_strict_load_follows(monkeypatc
         owner.get_model_n_ckpt_resume({"pretrain_ckpt_path": "p", "weight_loading": {"x": 1}})  # policy re-initialises
     assert owner.get_model_n_ckpt_resume is build  # restored
     assert seen == ["_undrawn", "kaiming_uniform_", "kaiming_uniform_", "kaiming_uniform_"]
+
+
+def _module_named(name, *, tied=False, frozen=()):
+    """A tiny module whose class has the name of an upstream model (``Proteina`` / ``AutoEncoder``)."""
+    torch = pytest.importorskip("torch")
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.first = torch.nn.Linear(3, 2)
+            self.second = torch.nn.Linear(3, 2)
+            if tied:
+                self.second.weight = self.first.weight
+            for parameter, flag in frozen:
+                getattr(self, parameter.split(".")[0]).get_parameter(parameter.split(".")[1]).requires_grad_(flag)
+
+    Model.__name__ = name
+    return Model()
+
+
+def _state(model):
+    torch = pytest.importorskip("torch")
+    return {k: torch.randn_like(v) for k, v in model.state_dict().items()}
+
+
+def test_assigned_load_makes_the_parameters_the_checkpoint_tensors_and_keeps_requires_grad():
+    model = _module_named("Proteina", frozen=[("first.bias", False)])
+    state = _state(model)
+    with rfd4_train._assigned_load():  # noqa: SLF001
+        model.load_state_dict(state, strict=True)
+    assert model.first.weight.data_ptr() == state["first.weight"].data_ptr()
+    assert model.first.weight.requires_grad
+    assert not model.first.bias.requires_grad  # the module's own flag, not the checkpoint tensor's
+    assert [p.dtype for p in model.parameters()] == [state[k].dtype for k, _ in model.named_parameters()]
+    assert type(model.first.weight).__name__ == "Parameter"
+
+
+def test_assigned_load_copies_for_other_models_tied_parameters_and_non_strict_loads():
+    torch = pytest.importorskip("torch")
+    for model, kwargs in (
+        (_module_named("Other"), {}),  # not one of the two models
+        (_module_named("Proteina", tied=True), {}),  # an assigned tensor would break the tie
+        (_module_named("Proteina"), {"strict": False}),  # a partial load is not the full load this is for
+    ):
+        state = _state(model)
+        if model.second.weight is model.first.weight:
+            state["second.weight"] = state["first.weight"].clone()  # a consistent checkpoint of a tied model
+        before = {k: v.data_ptr() for k, v in model.named_parameters()}
+        with rfd4_train._assigned_load():  # noqa: SLF001
+            model.load_state_dict(state, **kwargs)
+        assert {k: v.data_ptr() for k, v in model.named_parameters()} == before
+        assert all(torch.equal(model.state_dict()[k], v) for k, v in state.items() if k in model.state_dict())
+    assert torch.nn.Module.load_state_dict.__qualname__ == "Module.load_state_dict"  # restored
+
+
+def test_deterministic_training_follows_the_config_switch(monkeypatch):
+    torch = pytest.importorskip("torch")
+    import types
+
+    from foldjet import config
+
+    before = torch.are_deterministic_algorithms_enabled()
+    for flag in (False, True):
+        monkeypatch.setattr(config, "get_config", lambda flag=flag: types.SimpleNamespace(runtime=types.SimpleNamespace(deterministic=flag)))
+        with rfd4_train.deterministic_training():
+            assert torch.are_deterministic_algorithms_enabled() == (before or flag)
+            assert torch.is_deterministic_algorithms_warn_only_enabled() or not flag
+        assert torch.are_deterministic_algorithms_enabled() == before

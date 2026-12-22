@@ -434,6 +434,42 @@ def _direct_checkpoint_write() -> Iterator[None]:
         torch_io._atomic_save = upstream  # noqa: SLF001
 
 
+#: classes of the models whose strict full load :func:`_assigned_load` takes over (the flow model and the autoencoder)
+_ASSIGNED_MODELS = ("Proteina", "AutoEncoder")
+
+
+@contextlib.contextmanager
+def _assigned_load() -> Iterator[None]:
+    """Run the strict full load of the released bundle / pretrain checkpoint as ``load_state_dict(assign=True)``.
+
+    The plain load copies every tensor of the bundle into the parameters the random-draw-free build just allocated (flow model: 0.61 s;
+    autoencoder: 0.32 s; a read of every page of the file). With ``assign=True`` the parameters *are* the bundle's tensors (the module keeps
+    each parameter's own ``requires_grad``, the checkpoint keeps its dtype, as the copy converts to the parameter's), and the pages
+    are read when the model is moved to the card: load + move 0.87 -> 0.45 s (flow), 0.47 -> 0.20 s (autoencoder), the model bit-identical
+    (``tools/design_measure/rfd4_load_ab.py``). Only for a model without tied parameters or buffers (an assigned tensor would
+    break the tie) and only for the one top-level load, which is the model's.
+    """
+    original = torch.nn.Module.load_state_dict
+
+    def load(self, state_dict, strict=True, assign=False):  # noqa: ANN001, ANN202, FBT002
+        if strict and not assign and type(self).__name__ in _ASSIGNED_MODELS and not _has_ties(self):
+            assign = True
+        return original(self, state_dict, strict=strict, assign=assign)
+
+    torch.nn.Module.load_state_dict = load  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        torch.nn.Module.load_state_dict = original  # type: ignore[method-assign]
+
+
+def _has_ties(model: torch.nn.Module) -> bool:
+    return any(
+        len(list(listing(remove_duplicate=False))) != len(list(listing()))
+        for listing in (model.named_parameters, model.named_buffers)
+    )
+
+
 @contextlib.contextmanager
 def overwritten_init(module: str) -> Iterator[None]:
     """Skip the random weight draws of a model that a strict full load replaces right after it is built.
@@ -463,7 +499,7 @@ def overwritten_init(module: str) -> Iterator[None]:
     @functools.wraps(upstream)
     def get_model_n_ckpt_resume(cfg_exp, *args, **options):  # noqa: ANN001, ANN202
         if replaced(cfg_exp):
-            with rfd4._no_draws():  # noqa: SLF001
+            with rfd4._no_draws(), _assigned_load():  # noqa: SLF001
                 return upstream(cfg_exp, *args, **options)
         return upstream(cfg_exp, *args, **options)
 
@@ -472,6 +508,33 @@ def overwritten_init(module: str) -> Iterator[None]:
         yield
     finally:
         owner.get_model_n_ckpt_resume = upstream
+
+
+@contextlib.contextmanager
+def deterministic_training() -> Iterator[None]:
+    """With ``FOLDJET_DETERMINISTIC=1`` (``runtime.deterministic``): torch's deterministic algorithms for the whole command.
+
+    The autoencoder command is not bit-reproducible run to run without it, from step 1 on: ``torch.nn.Embedding``'s backward adds
+    the rows of a table in an order that changes between runs (CUDA atomics), so the weights of ``charge_embedding`` differ in the last
+    bit from the first update, those of ``element_embedding`` and ``init_repr_factory.linear_out`` follow within 100 steps, and at
+    some step (the 156th, the 269th in two traces) a bf16 rounding in the forward flips and every weight differs. The embedding is
+    upstream's (``rfproteina.nn.feature_factory``), the kernel PyTorch's; the deterministic mode gives it a fixed-order implementation.
+    The mode is global, so it is in force while the graphs are captured, and a replay keeps the chosen kernels. No other op of the
+    step warns that it has no deterministic version. Not upstream's own ``torch_deterministic``: that one also turns the fused
+    attention backends off (``... can significantly reduce throughput``).
+    """
+    from foldjet.config import get_config
+
+    if not get_config().runtime.deterministic:
+        yield
+        return
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    previous = (torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled())
+    torch.use_deterministic_algorithms(True, warn_only=True)  # noqa: FBT003
+    try:
+        yield
+    finally:
+        torch.use_deterministic_algorithms(previous[0], warn_only=previous[1])
 
 
 @contextlib.contextmanager
@@ -1100,6 +1163,7 @@ def train(
     sys.argv = argv
     try:
         with (
+            deterministic_training(),
             _fast_ckpt_load(),
             rfd4.engine_trunk(
                 graph=False, compile=False, network=False, share_parameters=True

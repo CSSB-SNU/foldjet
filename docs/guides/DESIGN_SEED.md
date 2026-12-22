@@ -229,6 +229,7 @@ if the cost is at most 3 % and it makes a same-seed rerun identical where it was
 |---|---|---|---|---|---|---|
 | pxdesign, N=64, 200 steps | 17.55 (14 %) | 20.48 (3 %) | +16.7 % | 0 of 4 | 4 of 4 | off |
 | rfd4, `--num 8` | 51.65 (3.5 %) | 56.89 (18 %) | +10 % | 4 of 4 | 4 of 4 | off |
+| rfd4 autoencoder training, 320 steps, batch 4 (`design train --model autoencoder`) | 23.9 (wall, 5 interleaved reps; one 39.9 outlier) | 24.9 (24.8-25.5) | +4.2 % (min to min +5 %) | 0 of 1 pair (weights differ in the last bit from step 1-3; the loss from step 155 / 268, up to 6-9x on a step) | 1 of 1 pair (320 steps: loss, every weight, every gradient bit-identical) | off (cost above 3 %) |
 | boltzgen, design step, 4 designs | 18.38 (6 %) | 18.26 (7 %) | -0.7 % | 4 of 4 | 4 of 4 | off (no gain) |
 | bindcraft, N=1 | 32.87 (5 %) | 37.45 (1 %) | +13.9 % | 4 of 4 | 4 of 4 | off |
 | boltzdesign1, N=1 | 152 (2 %) | 180 (2 %) | +17 % (4 + 3 runs; job hit its time limit) | 3 of 3 | 3 of 3 | off |
