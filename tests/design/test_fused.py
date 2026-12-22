@@ -269,8 +269,9 @@ def test_a_ca_only_design_is_refused_and_an_atom37_one_is_the_backbone():
     from foldjet.design.generation.native import GeneratedDesign
 
     trace = GeneratedDesign(design_id="t", coords_ca=np.zeros((5, 3), np.float32), sequence="AAAAA")
-    with pytest.raises(ValueError, match="no atom37"):
-        fused.structure_from_design(trace)
+    from foldjet.design.structure import is_trace
+
+    assert is_trace(fused.structure_from_design(trace))  # a C-alpha-only design is a trace: the Calpha-only model takes it
     design = _atom37_design("d", 9, 0)
     got = fused.structure_from_design(design)
     np.testing.assert_array_equal(got.backbone, fused.as_written(design.coords_atom37[:, [0, 1, 2, 4]]))
