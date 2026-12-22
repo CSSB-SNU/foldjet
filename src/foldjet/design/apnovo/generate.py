@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 
@@ -75,7 +76,8 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
     ``ccd``: the wwPDB ``components.cif[.gz]`` for fixed ligands that are wwPDB components (a ligand the input file describes by SMILES needs nothing).
     ``stage``: the keywords of a :class:`foldjet.design.fused.SequenceStage` (``--mpnn``): the sequence stage then runs in this process on the designs'
     coordinates as they come out, and the design files are written by a pool beside the card (as they are without it)."""
-    from foldjet.design.fused import BoundedWriter, SequenceStage  # noqa: PLC0415
+    from foldjet.design.fused import Ahead, BoundedWriter, Download, SequenceStage, fixed_entries  # noqa: PLC0415
+    from foldjet.design.inputs import Options  # noqa: PLC0415
 
     terms.require("apnovo", accepted=accepted, weights=weights)
     jobs, _ = features.read_manifest(manifest)
@@ -93,54 +95,67 @@ def run(*, manifest: Path, weights: Path, out: Path, accepted: bool, seed: int =
                                   is_ligand=raw.is_ligand, ligand_atom=raw.ligand_atom, ligand_name=names)
         (out / f"{name}.json").write_text(json.dumps(meta))
 
-    def designs():  # noqa: ANN202 -- the generator's designs, one batch of sampling at a time; the sequence stage pulls from it
+    def batches():  # noqa: ANN202 -- the host side of every batch, one after another, on the thread of :class:`Ahead`: while the card replays batch k this builds k + 1
         for job in jobs:
             structure = features.read_structure(job.input_file, components)
             partial = features.read_structure(job.partial_diffusion_input_file, components) if job.partial_diffusion_input_file else None
             cfg = SamplingConfig(num_timesteps=steps or job.num_sampling_steps, num_partial_diffusion_steps=job.partial_diffusion_num_steps if partial is not None else None)
             done = 0
+            last = None
             while done < job.design_count:
                 idx = list(range(done, min(done + batch, job.design_count)))
                 seeds = [job.seed_for(i) for i in idx]
                 prepared = [features.prepare(job, i, structure, seed, partial) for i in idx]
-                static, init, init_aatype, _ = features.batch(prepared, device)
-                handed = []
-                with timed("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]}"):
-                    res = Run(model, cfg, static).sample(seed, seeds, init, init_aatype)
-                    coords, aatype = (x.float().cpu().numpy() if x.is_floating_point() else x.cpu().numpy() for x in (res.coords, res.aatype))
-                    for j, i in enumerate(idx):
-                        d, raw = prepared[j], prepared[j].raw
-                        n = d.length
-                        lig = raw.is_ligand.astype(bool)
-                        p = postprocess.parse(coords[j, :n][~lig], d.atom_mask[~lig], aatype[j, :n][~lig], np.ones(int((~lig).sum())), raw.fixed_seq_mask[~lig], d.crop_aatype[~lig])
-                        positions, atom_mask, residues = coords[j, :n].copy(), d.atom_mask.copy(), raw.aatype.copy()
-                        positions[~lig], atom_mask[~lig], residues[~lig] = p["positions"], p["atom_mask"], p["aatype"]
-                        atom_mask[lig] = raw.atom_mask[lig]
-                        world = (positions @ d.rotation.T + d.center) * atom_mask[..., None]  # back to the input frame
-                        names = {int(raw.chain_index[k]): structure.chain_residues(t.source[0])[0].name for k, t in enumerate(raw.tokens) if t.ligand_atom is not None}
-                        name = f"{job.name}_{seeds[j]:04d}"
-                        designed = ~lig & (raw.chain_index == 1)
-                        meta = {"job": job.name, "design": i, "seed": seed, "design_seed": seeds[j], "sequence": postprocess.sequence(residues[designed], np.ones(int(designed.sum()))),
-                                "length": int(designed.sum()), "ligand_atoms": int(lig.sum()), "motif": d.sampled_motif, "unsupported_atoms": int(p["unsupported"].sum())}
-                        writer.submit(write_files, name, world, atom_mask, residues, raw, names, meta)
-                        if sequence is not None:
-                            from foldjet.design.fused import fixed_entries  # noqa: PLC0415
-                            from foldjet.design.inputs import Options  # noqa: PLC0415
-
-                            backbone, fixed = mpnn_input(world, atom_mask, residues, raw)
-                            handed.append((name, backbone, Options(fixed=fixed_entries(backbone, fixed) if fix_motif else ())))
+                static, init, init_aatype, _ = features.batch(prepared, device, pinned=True)
+                run = last = Run(model, cfg, static, reuse=last)
+                yield job, structure, idx, seeds, prepared, run, run.stage(seed, seeds, init, init_aatype)
                 done += len(idx)
-                yield from handed
 
+    def finish(job: object, structure: object, idx: list[int], seeds: list[int], prepared: list, down: Download, run: Run) -> None:
+        """One batch's designs on the host: the postprocessing, the files, the hand-off to the sequence stage (the finishing thread; no CUDA but the wait for the copy)."""
+        coords, aatype = down.arrays()
+        del run  # the card is done with the batch
+        for j, i in enumerate(idx):
+            d, raw = prepared[j], prepared[j].raw
+            n = d.length
+            lig = raw.is_ligand.astype(bool)
+            p = postprocess.parse(coords[j, :n][~lig], d.atom_mask[~lig], aatype[j, :n][~lig], np.ones(int((~lig).sum())), raw.fixed_seq_mask[~lig], d.crop_aatype[~lig])
+            positions, atom_mask, residues = coords[j, :n].copy(), d.atom_mask.copy(), raw.aatype.copy()
+            positions[~lig], atom_mask[~lig], residues[~lig] = p["positions"], p["atom_mask"], p["aatype"]
+            atom_mask[lig] = raw.atom_mask[lig]
+            world = (positions @ d.rotation.T + d.center) * atom_mask[..., None]  # back to the input frame
+            names = {int(raw.chain_index[k]): structure.chain_residues(t.source[0])[0].name for k, t in enumerate(raw.tokens) if t.ligand_atom is not None}
+            name = f"{job.name}_{seeds[j]:04d}"
+            designed = ~lig & (raw.chain_index == 1)
+            meta = {"job": job.name, "design": i, "seed": seed, "design_seed": seeds[j], "sequence": postprocess.sequence(residues[designed], np.ones(int(designed.sum()))),
+                    "length": int(designed.sum()), "ligand_atoms": int(lig.sum()), "motif": d.sampled_motif, "unsupported_atoms": int(p["unsupported"].sum())}
+            writer.submit(write_files, name, world, atom_mask, residues, raw, names, meta)
+            if sequence is not None:
+                backbone, fixed = mpnn_input(world, atom_mask, residues, raw)
+                sequence.offer(name, backbone, Options(fixed=fixed_entries(backbone, fixed) if fix_motif else ()))
+
+    finishing = BoundedWriter(1, 2, "foldjet-finish")  # one thread, in order: the designs reach the sequence stage in the order they were sampled
     try:
-        if sequence is None:
-            for _ in designs():
-                pass
-        else:
-            sequence.run(designs())
+        if sequence is not None:
+            sequence.start()
+        with Ahead(batches(), 1, "foldjet-batches") as ahead:
+            for job, structure, idx, seeds, prepared, run, staged in ahead:
+                with timed("apnovo", f"{job.name} designs {idx[0]}-{idx[-1]}"):
+                    res = run.replay(staged)
+                    down = Download(res.coords, res.aatype)  # enqueued behind the sampler: the card is never waited for here
+                del staged, res
+                finishing.submit(finish, job, structure, idx, seeds, prepared, down, run)  # the run (its graph and buffers) lives until the copy is done
+        finishing.wait()
+        report_stage = sequence.finish() if sequence is not None else None
         writer.wait()
+    except BaseException:
+        if sequence is not None and sequence._thread is not None:  # noqa: SLF001 -- stop the stage's thread, whatever it does with what it holds
+            with contextlib.suppress(Exception):
+                sequence.finish()
+        raise
     finally:
+        finishing.close()
         writer.close()
     if sequence is not None:
-        report.say("apnovo", f"sequence stage: {sequence.report()}")
+        report.say("apnovo", f"sequence stage: {report_stage}")
     return 0
