@@ -914,3 +914,19 @@ No gain (the node showed 1-2 stalled runs per arm); reverted. 98 % at N=8 is sti
 ### MPNN fixed-length step rows: Score and Train at L = 256 / 384 / 512 (2026-12-21, `w-meas3`)
 
 `tools/design_measure/stepu.py` (FoldJet arm only, Triton, bf16 autocast, random-init weights, one CUDA graph replayed for 20 s; Train = forward + backward graph + fused Adam, Score = teacher-forced forward only), batches of ~10k tokens (39x256, 26x384, 20x512), 7 runs per cell, cold + 2nd dropped (n=5), `row_stepu.sh` + `window.py` / `util.py` via `summarise.py`. Whole = the whole process (import, build, warm-up, capture, 20 s loop), not the real `design` command (no fixed-length CLI mode exists). No launch-config fallback warning in any log (A5000 and 5090 tables cover 384 and 512). Logs: A5000 `cssb:~/mpnn_train/mpnnu/logs/su_*` (jobs 1924214-1924217), 5090 `cssb-rtx:~/mwe/design/mpnnu/logs/su_*`.
+
+## Mosaic / BoltzDesign1 step at bucket 64: dead work removed (2026-12-23, H100 node01, branches `w-o4mos` / `e-o4mos`; logs `$HOME/kw-o4mos/logs/`)
+
+PDL1 chain A (115) + 60-residue binder = 175 tokens -> bucket 192, CUDA-graph step, same-process alternating A/B (`$HOME/kw-o4mos/run/ab_cfg.py`, 6 warm reps, cold + 2nd dropped, spread <= 0.6 ms). Identical losses (3 steps, 6 digits) and bit-identical
+designs (`design_00000.npz` cmp-equal, same sequences) between the start state and the final state, Mosaic and BoltzDesign1.
+
+| change | where | step 192 | step 320 / 448 |
+|---|---|---|---|
+| start (merged `design`: bucket 64, k2trimul, k1triattn) | | 139.0 ms | 309.3 / 584.5 ms |
+| distogram folds run `PairformerBlock.pair_track` (the single attention and single transition of all 64 blocks never feed the distogram) | `targets.py`, engine `modules/pairformer.py` | 136.6 -> 126.8 ms (1.077x alone) | |
+| Pairformer blocks keep their activations instead of being checkpointed (each block's forward ran twice) as far as `0.5 x` the free device memory allows (`trunk_kept_blocks`, 6000 B per pair entry per block) | `targets.py` | 126.8 -> 104.5 ms (both: 1.306x) | 251.4 (1.231x) / 529.2 ms (1.105x): 448 keeps about 27 of 64 blocks |
+| fused TriangleAttention backward skips `tri_wgrad` when no parameter requires grad (the design models are frozen) | engine `triattn_h100_sm90.py` (`FUSED_NOWG`), `h100_sm90.py` / `h100_up64.py` `wgrad=False` | 103.5 -> 97.2 ms (1.065x) | 296.4 -> 285.5 (1.038x) / 564.4 -> 546.4 ms (1.033x), forced checkpointing |
+| final, merged with `design` | | **99.5 ms (1.396x)** | 241.0 / 511.8 ms |
+
+Memory: peak +7.9 GiB (every block checkpointed) -> +20.8 GiB at 192 (12.9 GiB of kept activations); 448 peaks at about 62 GiB. Switches for an A/B: `FJ_DESIGN_CKPT=always|never|auto`, `FJ_DESIGN_PAIR_ONLY=0`, `FJ_DESIGN_ACT_SHARE`, `FJE_TRIATTN_FUSED_NOWG=0`.
+Real command (`design hallucinate mosaic` / `boltzdesign1`, 150 / 155 steps, `window.py`): design loop 20.9 s -> 14.9 s (Mosaic), 21.5 -> 15.1 s (BoltzDesign1); steady 99.87 / 100.00 / 99.99 % (Mosaic x2, BoltzDesign1), whole 59.5-61.0 %.

@@ -146,3 +146,46 @@ def test_graph_cache_captures_once_and_replays() -> None:
         float(x[0]) == 1.0
     )  # capture and warm-up do not touch x; the one replay adds 1
     assert cache.capture_seconds > 0
+
+
+def test_deterministic_run_follows_the_config_switch(monkeypatch) -> None:
+    import types
+
+    from foldjet import config
+    from foldjet.design.training import runtime
+
+    before = torch.are_deterministic_algorithms_enabled()
+    for flag in (False, True):
+        monkeypatch.setattr(
+            config,
+            "get_config",
+            lambda flag=flag: types.SimpleNamespace(
+                runtime=types.SimpleNamespace(deterministic=flag)
+            ),
+        )
+        monkeypatch.setattr(runtime, "get_config", config.get_config)
+        with runtime.deterministic_run():
+            assert torch.are_deterministic_algorithms_enabled() == (before or flag)
+            assert torch.is_deterministic_algorithms_warn_only_enabled() or not flag
+        assert torch.are_deterministic_algorithms_enabled() == before
+
+
+def test_ema_lerp_and_tensor_weight_updates() -> None:
+    from foldjet.design.training.optim import Ema
+
+    p = torch.nn.Parameter(torch.zeros(3))
+    lerp, ramp = Ema([p], 0.9), Ema([p])
+    with torch.no_grad():
+        p.fill_(1.0)
+    lerp.update()
+    ramp.update(torch.tensor(0.25))
+    assert torch.allclose(lerp.shadow[0], torch.full((3,), 0.1))
+    assert torch.allclose(ramp.shadow[0], torch.full((3,), 0.25))
+
+
+def test_checkpoint_load_reads_the_model_of_a_saved_state(tmp_path: Path) -> None:
+    source, target = torch.nn.Linear(2, 2), torch.nn.Linear(2, 2)
+    checkpoint.save(tmp_path / "last.pt", source, 5, Cfg())
+    state = checkpoint.load(tmp_path / "last.pt", target)
+    assert state["step"] == 5
+    assert torch.equal(source.weight, target.weight)

@@ -58,6 +58,16 @@ GAP = 31
 #: The Potts alphabet: the 20 amino acids, ``X`` and the gap, as indices of the token axis.
 POTTS_TOKENS = (*range(21), GAP)
 N_STATES = len(POTTS_TOKENS)
+_KEEP: dict[torch.device, torch.Tensor] = {}
+
+
+def _potts_keep(device: torch.device) -> torch.Tensor:
+    """:data:`POTTS_TOKENS` on ``device``, uploaded once (a pageable copy per call would wait for the card to drain)."""
+    if device not in _KEEP:
+        _KEEP[device] = torch.as_tensor(POTTS_TOKENS, device=device)
+    return _KEEP[device]
+
+
 #: Letters of the Potts states (``ALPHABET`` of the sampler's output); the gap has none.
 STATE_LETTERS = AF3_AMINO_ACIDS + "X-"
 _LETTER_TO_TOKEN = {letter: index for index, letter in enumerate(AF3_AMINO_ACIDS)}
@@ -277,7 +287,7 @@ class PottsHead(nn.Module):
         coupling = torch.matmul(left, right)
         field = field - field.mean(-1, keepdim=True)
         coupling = coupling - coupling.mean(-1, keepdim=True) - coupling.mean(-2, keepdim=True) + coupling.mean((-1, -2), keepdim=True)
-        keep = torch.as_tensor(POTTS_TOKENS, device=nodes.device)
+        keep = _potts_keep(nodes.device)
         field = field.index_select(-1, keep)
         coupling = coupling.index_select(-2, keep).index_select(-1, keep)
         # symmetrise: J_ij(a, b) <- (J_ij(a, b) + J_ji(b, a)) / 2 where the reverse edge exists

@@ -188,14 +188,6 @@ def _leaves(*, single_track: bool) -> connector.Leaves:
 #: own granule (128) inside the kernel instead of turning the call away.
 BUCKET = connector.BUCKET
 
-#: But Boltz-1's Pairformer has a **single** track, and the H100
-#: ``AttentionPairBias`` kernel takes whole tiles of 128 tokens with no padded route of
-#: its own ("L 192: a multiple of 128 only", measured 2026-12-14 at L 150 and 192), so
-#: a stack with single attention in it buckets to 128 and only a pair-only stack --
-#: ef2inv's trunk, where ``d_single = 0`` -- gets the design bucket. Raising this to
-#: 64 is one line here once that kernel takes a ragged length.
-SINGLE_TRACK_BUCKET = connector.GRANULE
-
 #: CUDA capability -> the engine backend of the blocks, and the dtype its kernels take.
 #: The same table :mod:`foldjet.design.pxdesign` keeps: the cards these blocks were
 #: measured on. The H100 Pairformer kernels are bf16, forward and backward.
@@ -370,16 +362,11 @@ _MASK_DIMS = 2
 def _install(stack: torch.nn.Module, upstream: torch.nn.Module):  # noqa: ANN202
     """The forward for ``stack``, in the dtype and the bucket its backend takes.
 
-    The bucket is the stack's, not the backend's: a Boltz-1 layer that updates the
-    single track carries an ``AttentionPairBias``, whose H100 kernel takes whole tiles
-    of 128 (:data:`SINGLE_TRACK_BUCKET`); without one, the design bucket of 64 is
-    enough, because every other kernel here pads a ragged length itself.
+    The bucket is the design bucket of 64 for every stack: the H100 ``AttentionPairBias`` of a layer that updates the single track
+    trains a ragged length through a differentiable pad to its 128 tile (engine ``backend_versions`` cuda:h100_sm90 8), and every
+    other kernel here takes the length itself or pads it.
     """
-    layers = _layers(upstream)
-    single_track = bool(layers) and not layers[0].no_update_s
-    kernels = stack.backend in _DTYPES
-    bucket = SINGLE_TRACK_BUCKET if single_track and kernels else BUCKET
-    return _engine_forward(stack, _DTYPES.get(stack.backend), bucket)
+    return _engine_forward(stack, _DTYPES.get(stack.backend), BUCKET)
 
 
 #: The stacks :func:`connect` moves, each on :func:`engine_pairformer`.

@@ -4,16 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 
-AA_ONE = "ARNDCQEGHILKMFPSTWYV"
-AA_THREE = ("ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL")
+from foldjet.design.residues import AA_ONE, AA_THREE, ATOM37, ATOM37_ORDER  # noqa: F401 -- re-exported: the one owner of the tables is foldjet.design.residues
+
 THREE_TO_INDEX = {n: i for i, n in enumerate(AA_THREE)}
 UNK = 20
 
-ATOM37 = (
-    "N", "CA", "C", "CB", "O", "CG", "CG1", "CG2", "OG", "OG1", "SG", "CD", "CD1", "CD2", "ND1", "ND2", "OD1", "OD2", "SD", "CE", "CE1", "CE2", "CE3",
-    "NE", "NE1", "NE2", "OE1", "OE2", "CH2", "NH1", "NH2", "OH", "CZ", "CZ2", "CZ3", "NZ", "OXT",
-)
-ATOM37_ORDER = {n: i for i, n in enumerate(ATOM37)}
 _RESIDUE_ATOMS = {
     "ALA": "C CA CB N O", "ARG": "C CA CB CG CD CZ N NE O NH1 NH2", "ASN": "C CA CB CG N ND2 O OD1", "ASP": "C CA CB CG N O OD1 OD2", "CYS": "C CA CB N O SG",
     "GLN": "C CA CB CG CD N NE2 O OE1", "GLU": "C CA CB CG CD N O OE1 OE2", "GLY": "C CA N O", "HIS": "C CA CB CG CD2 CE1 N ND1 NE2 O",

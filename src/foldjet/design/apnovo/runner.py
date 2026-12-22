@@ -93,7 +93,7 @@ class Run:
             self._allocate()
         self.base: Run = base if base is not None else self
         if base is None:
-            self.loop = StepGraph(self._body, device=self.device, graph=graph)
+            self.loop = StepGraph(self._body, device=self.device, graph=graph, model="apnovo")
 
     def _allocate(self) -> None:
         b, length, atoms = self.b, self.length, self.atoms
@@ -184,10 +184,7 @@ class Run:
                 if new is not self:
                     self._take(new)
                 self._own_keys()
-                if self.loop.enabled and not self.loop.captured:
-                    self._load(s)
-                    self.loop.prepare()
-                self._load(s)
+                self.loop.settle(lambda: self._load(s))
             self.loop.run(self.cfg.num_timesteps - self.t0)
             with MODEL:
                 self._own_keys()

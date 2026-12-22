@@ -914,16 +914,13 @@ class _ScoreStep:
         self, model: torch.nn.Module, fields: dict[str, torch.Tensor], orders: int
     ) -> None:
         self.inputs = {k: v.clone() for k, v in fields.items()}
-        side = torch.cuda.Stream()
-        side.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(side):
-            _score_forward(model, self.inputs, orders, cuda=True)  # compiles / tunes
-        torch.cuda.current_stream().wait_stream(side)
+        from foldjet.design.graphs import capture_step  # noqa: PLC0415
         from foldjet.design.mpnn.generate import uncached_autocast  # noqa: PLC0415
-        from foldjet.models.execution import capture_graph  # noqa: PLC0415
 
-        with uncached_autocast(), capture_graph() as self.graph:
-            self.outputs = _score_forward(model, self.inputs, orders, cuda=True)
+        # one warm-up (compiles / tunes) on a side stream, then the capture with autocast's weight-cast cache out of it
+        self.graph, self.outputs = capture_step(
+            lambda: _score_forward(model, self.inputs, orders, cuda=True), warmup=1, around=uncached_autocast(), synchronize=False
+        )
 
     def run(self, fields: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         for name, value in fields.items():

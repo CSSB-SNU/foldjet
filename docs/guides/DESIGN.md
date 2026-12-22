@@ -1302,8 +1302,48 @@ The checkpoint is read by a restricted unpickler (tensors only; the Lightning ch
 The DDIM sampler is the release's (1000 cosine steps, 100 sampled, eta 1, direction scale 0.8 up to 300 residues, 0 above), one CUDA graph per step,
 designs of different lengths in one bucket (64) sharing a batch (masked). The structure net's IPA is the engine's fused H100 `InvariantPointAttention`
 (multimer variant, `scalar_bias=True`); the latent triangle multiplications and transitions are the engine's `TriangleMultiplicationAF2` / `TransitionAF2`
-(fp32 reference backend: the H100 kernels are bf16 only); the pair geometry is PyTorch.
+(`precision: bf16`, the default on an H100: bf16 operands on the engine's kernels, the pair stream and every other part fp32; see "Pair-stack precision" below); the pair geometry is PyTorch.
 
+
+**Pair-stack precision** (spec key `precision`: `bf16` default on an H100, `tf32`, `fp32`). The latent stack's triangle multiplications and pair transitions are about three quarters of an fp32
+step (fp32 GEMMs 33 % + the reference statements' elementwise glue). `bf16` runs them on the engine's AlphaFold 2 H100 kernels (`TriangleMultiplicationAF2`,
+`TransitionAF2`, `cuda`) with bf16 operands and an **fp32 pair stream**: each kernel returns the *update* (`residual=False`, rounded once from its fp32 accumulator),
+and the engine's `StreamAddCast` adds it to the fp32 stream and casts the stream for the next operation in one pass (the other parts, the IPAs, the geometry, the
+single stream, stay fp32). The batched TriMul kernel needs `L % 16 == 0`, so the latent tokens (10 global + the bucket) get a masked tail (74 -> 80, 138 -> 144),
+which changes nothing. `tf32` runs the reference statements with TF32 matmuls in the pair stack only (the IPA point projections stay fp32: the engine's IPA identity is a
+cancellation). Measured on one H100, B = 16, L = 100 (bucket 128), 100 DDIM steps, CUDA graph, same process, alternating, 6 warm reps (`tools/design_measure/g3_ab.py`):
+
+| mode | s / 16 designs | vs fp32 | denoiser output vs float64, rms Angstrom, steps 0 / 50 / 99 |
+|---|---|---|---|
+| fp32 (reference statements) | 7.97 | 1.00x | 1e-7 / 3e-6 / 5e-5 |
+| tf32 | 6.15 | 1.30x | 4e-5 / 1.4e-4 / 1.5e-3 |
+| bf16, ops + torch glue | 2.38 | 3.36x | 3e-4 / 1.5e-3 / 1.5e-2 |
+| bf16 + `StreamAddCast` | 2.02 | 3.94x | same (bit-identical to the line above) |
+| bf16 + lean glue (the default before the two fusions below) | 1.89 | 4.22x | same (bit-identical) |
+
+**Pair prologue and pair input on the engine** (the next two groups of the step, 1.9 and 1.5 ms of the 18.4 ms of device kernels at B = 16, L = 100: the broadcast
+adds, masks, casts and the pad around the pair stack were separate memory-bound passes over the `[B, N, N, 128]` fp32 stream). `PairPrologueCast` (engine, new family
+`pair_prologue`) is `p + (left_i + right_j)` and the bf16 copy the first TriMul reads in one pass (bit-identical to the unfused statements); `TemplatePairInput` (new family
+`pair_input`) is the template term (distance-bin row, the quaternion's four columns), the sum with the single stream's projections and the static pair features, the pair
+mask and the zero pad of the global tokens / TriMul tail in one pass (it skips the reads where the pair mask is 0; equal to the statements to fp32 rounding, the quaternion
+Linear's four products added in order). Same process, alternating, CUDA graph, 6 warm reps (`g3_ab.py 16 100 bf16ip+bf16i+bf16`, suffixes `p` / `i` = that fusion off), H100:
+
+| mode | s / 16 designs | vs unfused | denoiser output vs float64, rms Angstrom, steps 0 / 50 / 99 |
+|---|---|---|---|
+| bf16, prologue and input unfused | 1.874 | 1.000x | 3.3e-4 / 1.5e-3 / 1.5e-2 |
+| + `PairPrologueCast` | 1.759 | 1.065x | same (bit-identical) |
+| + `TemplatePairInput` (default) | 1.656 | 1.132x | 2.9e-4 / 1.5e-3 / 1.5e-2 |
+
+(spread of the warm reps <= 2 ms in each row). What is left of the step (eager census, `g3_prof.py census`, `g3_gemm.py`): the engine's own kernels (TriMul 3.4 ms, stream add 2.4,
+Transition 2.1, structure IPA 1.9 + 1.7 for its pair kernels), and the **fp32 GEMMs, about 4.2 ms (23 %)**: the structure IPA's projections (`[2048, 2112] x [2112, 384]` x8: 0.66 ms,
+`[2048, 384] x [384, 1152]` x8: 0.48), the single-stream Linears (`384 x 384` x44: 1.1), the reduced IPA's read-out (`[2304, 1728] x [1728, 384]` x5: 0.49) and its pair bias /
+read-out (`[331776, 128] x [128, 12]` and a `bmm` over `[B*N, 12, 144] x [B*N, 144, 128]`, 0.94 ms together, two reads of the fp32 pair). The big GEMMs run at about 40 of the
+H100's 67 fp32 TFLOP/s (SIMT, cuBLAS `sm80_xmma ... ffma`); only a different arithmetic (3xTF32 for the projections, which keeps fp32 accuracy) or a fused reduced-IPA pair kernel
+(one read of the pair for the bias and the read-out) would move them. Neither is built.
+
+The sampler amplifies a per-step difference: the finished structures of fp32 and bf16 from the same noise differ by 1.8 A rms (fp32 against float64: 0.35 A; the release's
+eigh sign: 1.2 A), with the same statistics (CA-CA 3.851 +- 0.017 A in every mode, radius of gyration 14.05-14.09 A, closest non-bonded CA pair 4.19 A in bf16 against 4.33 A
+in fp32 on the mean of 16). `precision: fp32` keeps the previous numerics.
 - Not wired: motif scaffolding and binder conditioning (the release's conditioning features); (`--mpnn` is wired since the fourth round: Calpha-only ProteinMPNN, see there).
 - The release builds the pair-quaternion feature with `torch.linalg.eigh` of N^2 4x4 matrices, whose eigenvector sign is arbitrary (CPU and GPU agree on
   about half of the pairs, and fp32 and fp64 runs of the release differ by ~1 A rms for that reason). `load_model(..., quaternion_sign="eigh")` (library only) reproduces the release
@@ -1373,6 +1413,33 @@ submodules through in upstream's order and keeps the result of the branch the no
 sampler hands in the same four objects -- identity, with the tensors held and their version counters checked, so an
 in-place write or a new call rebuilds it. `use_conditioning=False` is left to upstream, which zeroes the trunk there and
 may do it in place. The outputs are bit-equal to upstream's at every noise level (`tests/design/test_pxdesign.py`).
+
+What the noise level does reach is the same for every sample of a step: the sampler builds `t_hat` as one scalar expanded
+over the sample axis, so the noise embedding, the two single transitions and the token embedding `linear_no_bias_s(layernorm_s(.))`
+(seven exact-fp32 `aten::mm`, 4.7 % of the step at 10 rows, upstream's torch under `highest`) were the same 10 rows (5 samples
+plus the `PAD_WIDTH` stand-ins). Inside the sampler's denoiser call (`_same_noise_level()`) the part now runs them on one
+sample row and the consumers broadcast it: same precision, same ops, 1.14 / 1.16 / 1.17x of the CUDA-graph step at L 192 / 320 /
+448 (alternating A/B, `tools/design_measure/px_cond_ab.py`), accuracy vs fp64 as before (1.7-1.9e-7 relative), the step output at the
+noise floor of a 1-ulp input change. `FOLDJET_PX_ONE_NOISE=0` turns it off. TF32 for those GEMMs was measured and not applied
+(1.011-1.014x on top, 2.4e-4 error); numbers in the engine's `docs/h100/token_dit_len64_followups.md` section 9.
+
+The token blocks' own conditioning side was checked for the same redundancy and has none left: the engine's blocks take the
+broadcast single as one conditioning (`cond.stride(0) == 0`), so their AdaLN / gate GEMMs already run on one row (16 GEMMs of 192
+rows, 2.8 % of the step's kernel time at L 192 in the graph-off profile). What a step graph still ran every replay, though not depending on the step at all,
+was found with a replay-level kernel profile (`tools/design_measure/px_replay_kernels.py`) and is now hoisted, same arithmetic:
+
+- the engine's weight packs and the trunk pair's bias (`token_pack_vector`, `pair_bias_tc_k`, the atom packs: 17 % of the replay at L 192):
+  the capture runs under the engine's `static_weights()` + `static_inputs()` (`_GraphedStep._capture`; the weights and the trunk pair are fixed for
+  the life of the graph, a new call re-captures; a tensor made inside the step is never served from an eager entry). 1.19 / 1.16 / 1.16x.
+  `FOLDJET_PX_STATIC=0` turns it off.
+- the atom encoder's atom conditioning `c_l` and trunked atom pair `p_lm` (the reference features, the trunk single and the trunk pair only, no
+  noisy coordinate, no noise level; ~17 small kernels, the pair LayerNorm / MLP and, because `p_lm` was a new tensor every step, the atom blocks'
+  pair LayerNorm and bias too): built once a call, by upstream's own encoder at the first step; later steps run what is left of it (noisy positions,
+  atom transformer, aggregation) on the kept tensors (`_one_sample_encoder`; `c_l` / `p_lm` bit-equal to a whole run,
+  `tests/design/test_pxdesign.py`). 1.15 / 1.16x on top. `FOLDJET_PX_ENCODER_ONCE=0` turns it off.
+
+Together 1.37 / 1.34 / 1.34x of the CUDA-graph step at L 192 / 320 / 448 (`tools/design_measure/px_hoist_ab.py`, alternating A/B, numbers in the
+engine's `docs/h100/token_dit_len64_followups.md` section 10).
 
 Needed, none of it installed by FoldJet: the upstream `pxdesign` and `protenix` packages (checked with PXDesign `0.1.0` and
 `protenix v0.5.0+pxd`), the release checkpoints and the CCD cache that upstream's own first run downloads.
@@ -1851,13 +1918,7 @@ which turns the eight initialisers into no-ops for the duration of a load that i
 **0.6 s**. 13.2 s off the start of every design run, and nothing else changes: what the parameters hold until the
 checkpoint lands is `torch.nn.Linear`'s own initialisation.
 
-**The bucket: 64 for a pair-only stack, 128 where there is a single track.** Padding a design's tokens to 64 rather than
-128 is the rule the other connectors follow, and the engine's row-padded TriMul training route (`update_rowpadded`) makes
-it free for the pair track. It does **not** carry here: Boltz-1's Pairformer layer updates the single track, and the H100
-`AttentionPairBias` kernel takes whole tiles of 128 with no padded route of its own -- at L = 150 and 192 a bucket of 64
-is refused by name ("`single_attention` (AttentionPairBias): L 192: a multiple of 128 only"). So `_install` reads the
-stack: `no_update_s` set means the design bucket, otherwise `SINGLE_TRACK_BUCKET`. ef2inv's trunk has `d_single = 0` and
-gets 64; this one gets 128 until that kernel takes a ragged length, and then it is one line here.
+**The bucket: 64 for every stack.** Padding a design's tokens to 64 rather than 128 is the rule the other connectors follow; the engine's row-padded TriMul training route makes it free for the pair track, and since engine `AttentionPairBias` `cuda:h100_sm90` 8 the single track trains a ragged length too (the call pads to the kernel's 128 tile with a differentiable pad / cut instead of being turned away to Triton: at L = 150 and 192 it was refused by name, "L 192: a multiple of 128 only"). `SINGLE_TRACK_BUCKET` is gone; ef2inv's trunk (`d_single = 0`) and the Boltz stacks all take `BUCKET`.
 
 ## Design binders (BoltzGen)
 
@@ -2771,9 +2832,12 @@ function `(Request) -> int` with `@trainer("name")`; `design train` only builds 
 | piece | file | used by |
 |---|---|---|
 | `--set KEY=VALUE` onto the model's config dataclass (typed by the field's default; unknown / reserved names refused) | `config.py` | AP-novo, MPNN, PXDesign (RFD4 / BoltzGen take upstream's OmegaConf dotlist, which is their configuration) |
-| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape) |
+| one captured CUDA graph per key: side-stream warm-up, one memory pool, capture seconds, `foldjet.models.execution.capture_graph` | `graphs.py` (`GraphCache`) | AP-novo (per self-conditioning case), MPNN (per padded shape), PXDesign (per micro-step shape) |
 | log row `step=.. loss=.. ms_per_step=.. data_wait_fraction=..` (stdout + `log.jsonl`), steady-window meter, finite check, summary JSON | `logs.py` | AP-novo, MPNN, PXDesign / BoltzGen summaries |
-| `last.pt` write / resume | `checkpoint.py` | AP-novo, MPNN |
+| `last.pt` write / load / resume | `checkpoint.py` | AP-novo, MPNN |
+| EMA (`Ema`) and the optimizer step as one CUDA graph (`OptimizerGraph`) | `optim.py` | PXDesign, AP-novo (EMA); RFD4, PXDesign (graph) |
+| run-wide deterministic mode (`FOLDJET_DETERMINISTIC=1`), entered once by `design train` | `runtime.py` | every trainer |
+| launching an upstream `main()` (`DATA_PATH`, W&B off, `sys.argv`) | `upstream.py` | RFD4 flow, autoencoder |
 | the loop itself (`Trainer`): process seed, `config.json`, resume, loader, precapture, window, rows, periodic hook, final checkpoint; `make_loader`; the backend line | `loop.py` | AP-novo, MPNN; every trainer's backend line (`<model>: backends: ...`, via `design/report.py`) |
 
 RFD4-Proteina (flow, autoencoder), BoltzGen and PXDesign run *upstream's* training loop (Lightning, or Protenix's step) with the engine's
@@ -3376,13 +3440,39 @@ in one process, 7 repeats with the cold and the second dropped, median):
 | A5000 | 128 | 3.997 s | 3.586 s | 0.90x |
 
 (upstream, one H100, 8 sequences: 6.80 s; not the same card, and there is no 5090 / A5000 baseline because upstream's environment is not on those
-machines). The graph path draws the same sequences as the eager one (checked at every Q). A graph is kept only where it wins by >= 1.05x, so
+machines). The graph path draws the same sequences as the eager one (checked at every Q). (Earlier text, superseded by the table below: a graph was kept only where it won by >= 1.05x, so
 `generate` replays graphs for up to 2 sequences per call (sm_86: 8) and runs eager above: the capture per call costs more than the launches saved once
-the card is busy. Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
+the card is busy.) Utilisation of the 100 ms `nvidia-smi` window (`window.py`): RTX 5090 Q = 8 / 32 / 128, 9 repeats: steady 99.27 %, whole 90.8 %;
 A5000 Q = 1 ... 128: steady 98.04 % (worst 1 s bin 46 %: the small Q are host bound), whole 45.6 % (a 12 s first capture is inside the command).
 **bf16 encoder** (the engine's Triton MPNN kernels, `--precision bf16`): the Potts model is 3.5e-03 (field) and 6.6e-03 (couplings) from float64
 on both cards against 3e-07 / 8e-07 for fp32, and the total time does not move (the encoder is a few percent of a run), so fp32 on the engine's
 reference ops is the default (the energies are divided by T = 0.01, which amplifies the error).
+
+**Utilisation of the command, final code** (`design sample DIR --model caliby`, real weights, 32 backbones of 68 / 93 / 106 / 354 residues, seed 37, 500 sweeps,
+`window.py` over the 100 ms `nvidia-smi` log; the A5000's driver refreshes the counter once a second, so its steady column moves in steps):
+
+| card | Q | steady before | steady now | whole before | whole now | command s before / now |
+|---|---|---|---|---|---|---|
+| RTX 5090 | 1 | 98.50 | 100.00 | 55.1 | 53.1 | 3.56 / 3.53 |
+| RTX 5090 | 2 | 98.29 | 100.00 | 63.7 | 56.7 | 3.54 / 3.52 |
+| RTX 5090 | 8 | 98.79 | 100.00 | 63.7 | 70.6 | 4.41 / 4.06 |
+| RTX 5090 | 16 | 80.38 | 100.00 | 64.3 | 77.6 | 6.80 / 4.91 |
+| RTX 5090 | 32 | 90.50 | 100.00 | 71.9 | 85.3 | 8.23 / 6.79 |
+| A5000 | 1 | 92.00 | 100.00 | 42.2 | 44.0 | - / 6.50 |
+| A5000 | 2 | 93.00 | 100.00 | 44.2 | 46.0 | - / 6.63 |
+| A5000 | 8 | 96.31 | 100.00 | 64.0 | 64.4 | - / 9.97 |
+| A5000 | 16 | 54.08 | 100.00 | 47.3 | 77.0 | - / 15.31 |
+| A5000 | 32 | 79.86 | 100.00 | 70.8 | 87.3 | - / 25.62 |
+
+Two causes, both on the host side. (1) Above 8 sequences a call ran the sweeps eagerly (about 100 small launches a sweep, host bound on the A5000: Q = 16 took 27 s);
+the graphs are kept between calls now, so the limit is 32 on every card (`GRAPH_MAX_DEFAULT`; see the comment at it for the A/B). (2) The backbones ran one after
+the other: each call ended with a blocking `.cpu()` and began with pageable uploads, a masked assignment and a `torch.as_tensor` of a constant, every one of which
+waits until the card has drained (`tools/design_measure/cal_sync.py` lists them). A call is now `generate.start` (everything enqueued, the result copied to pinned
+memory behind the work: `fused.Download`) and `Pending.result()`; `run.Overlap` (used by `design sample` and by `CalibyStage`) enqueues backbone k + 1 before it waits for
+k, so the host work of k + 1 and the files of k run beside the sweeps of k (`Plan.overlap=False` is the old order). Same-process alternating A/B over the 32 backbones
+(`tools/design_measure/cal_pipe_ab.py`, 7 reps, cold and 2nd dropped; identical FASTA files): A5000 1.036x / 1.030x / 1.018x / 1.013x at Q = 1 / 2 / 8 / 16 (steady 92 / 93 / 96 %
+-> 100 %: the idle gaps were the whole gap), RTX 5090 1.01x everywhere (its host is fast enough that the gap was under 2 %). The command stays short (3.5-26 s), so `whole`
+is dominated by process start, the model load and the first captures (about 1.6-1.9 s of the 5090's 3.5 s at Q = 1); whole at Q = 1 / 2 on the 5090 read 55.6 / 67.1 in an earlier run of the same code (53.1 / 56.7 above), the spread of a 3.5 s command under a 1 s counter, so no whole-util gain is claimed there.
 
 **Not in the port:** ligand and nucleic-acid tokens in the graph, side-chain conditioning (`fixed_pos_scn`) and the packer, the distilled students,
 the chromatic Gibbs proposal, symmetry and `pos_restrict_aatype` constraints, `--probs` and `--argmax` (a Potts model has no per-position
@@ -3673,8 +3763,7 @@ it): featuriser, loader, engine connection, backend line, `Hallucination`. Mosai
 designed sequence reaches the family's residue inputs **by value** (`sequence_inputs=True`): the `summed` input embedder's
 residue type and MSA profile (`SummedInputEmbedder.foldjet_sequence`) and the MSA query row (`Evoformer.foldjet_msa_rows`)
 are replaced for the binder's tokens by the relaxed sequence, which is Mosaic's `set_binder_sequence`; both hooks are
-`None` outside a design step. And the complex is padded to a multiple of **128** tokens, because Boltz-2's single track takes
-whole tiles of 128 in `AttentionPairBias` and at a 64-multiple that call is turned away to Triton (`connector.SINGLE_TRACK_BUCKET`).
+`None` outside a design step. And the complex is padded to the design bucket of **64** tokens (the engine's `AttentionPairBias` trains a ragged length since `cuda:h100_sm90` 8; the TriangleAttention training kernels take the 64-multiples unpadded since `cuda:h100_sm90` 14).
 
 **Not here**, because it is not the same procedure: the terms that read a *sampled structure* (`PLDDTLoss`, the PAE / ipTM /
 ipSAE family: they need Boltz-2's diffusion sampler and confidence head differentiated, which FoldJet's dense model does not
@@ -3926,6 +4015,45 @@ smoke test). The recipe is the paper's (lr 5e-4, diffusion batch 8, crop 640, di
    device flag read when the run ends.
 4. **A graph's inputs are static tensors copied into before each replay**; a stack keeps at most `MAX_GRAPHS` captured shapes
    and only captures a shape that has come round often enough to pay for the capture.
+
+### One step capture, and the engine's static scopes (2026-12-23)
+
+`foldjet.design.graphs.capture_step` is the one owner of a design model's step capture (side-stream warm-up, `capture_graph`). It also
+applies the engine's capture scopes, `static_weights()` + `static_inputs()` (`foldjet.models.execution._static_inputs`), around the warm-up and
+the capture, so a replay re-runs none of the kernels that make a weight pack (`token_pack_vector`) or a per-item table (`pair_bias_tc_k`):
+PXDesign's step gained 1.16-1.19x from them, 1.33-1.37x with its per-call encoder constants (section "Design binders (PXDesign)").
+
+* `static="inputs"` (default): the weights AND the conditioning / pair tensors the step reads keep their contents between replays. Valid for a
+  step whose varying inputs are only copied into static buffers that no hoisted table reads. A caller that refills those tensors in place for a
+  new item (a graph reused over batches) calls `refresh_static(graph)` (`StepGraph.refresh()`) before the next replay; the engine handle lives
+  on the graph (`graph.static_tables`). A tensor the step makes itself is never served from an eager entry (the engine keys the entries on the
+  storage of their input), which is why a step's own conditioning is safe.
+* `static="weights"`: only the weights are fixed (a step whose input buffers are reloaded between replays). `static=None`: neither (weights that
+  change between replays: training, BindCraft's swapped parameter sets; `around=` such as `mutable_weights()`, which the engine forbids with
+  `static_weights`, switches the scopes off by itself).
+* `model="name"` names the model for the switches: `FOLDJET_STATIC=0` is off everywhere, `FOLDJET_STATIC_<MODEL>=0` off for one model,
+  `=weights` demotes `inputs` to `weights` (`graphs.static_mode`).
+
+Every call site names its choice. Measured (replay-level kernel profile `tools/design_measure/replay_kernels.py`, then a same-process alternating
+A/B of the same step captured with and without the scopes, `tools/design_measure/static_ab.py`: 11 alternations, 256 MiB L2 flush before every
+block, first two dropped, median of 9, H100 node02; the "on" graph is `weights`, the weakest scope that could matter):
+
+| sampler (real command, real weights) | graph (kernels / replay, time) | pack / pair-bias / table kernels in a replay | off / on | scopes |
+|---|---|---|---|---|
+| AlphaProtein Novo (`StepGraph`, B 4, kemp manifest) | 560, 3.09 ms | 0 | 1.0007 (3091.2 vs 3093.4 us) | off (`StepGraph` default) |
+| Genie 3 (`StepGraph`, 16 x 100 residues) | 1264, 80.3 ms | 0 (fp32 GEMM 33 %, LayerNorm 15 %, copies 13 %, `magma_sgemmEx` 7 %) | 1.0001 | off |
+| ESM3-open (`_StepGraph`, 8 rows) | 710, 11.9 ms | 0 | 0.9993 | off (`static=None`) |
+| ESM-IF1 (decoding step) | 1226, 18.8 ms | 0 | 1.0006 | off |
+| RFD4 native trunk graph (`_TrunkGraph`; `design generate rfd4` default) | 261, 2.17 ms | 0 (`cast_k` / pair-bias fold <= 1.7 % of kernel time, an upper bound on any gain) | not run: bound < 1.05x | off |
+| RFD4 upstream route (`-- ...`, network graphs) | 2202, 35 ms | same kernels, 0 builders | not run: bound < 1.05x | off |
+
+None of them re-runs a weight pack or a table in a replay (their engine modules pack at the first eager call, and the pair / state tensors are
+rewritten at every replay), so the scopes cost nothing and gain nothing there; they stay a per-model opt-in. Per-call constants: the
+RFD4 native loop builds the time conditioning (`c`, the pair AdaLN `gamma` / `beta`) and the pair-feature GEMM every step outside the graph;
+all the non-graph kernels of a design are < 3 % of its kernel time (`tools/design_measure/cmd_kernels.py`, third design of a command) and
+are launched asynchronously ahead of the replays (host-side launch cost was not separated; the GPU share is the bound). The designs of 16 binders (seed 0) are bit-identical before and after the
+capture refactor (three runs each, md5 of all CIFs equal). Caliby's sweep body calls no engine module with weights (Potts tensors only) and is
+MPNN-family (5090 / A5000 only): not measured on the H100, scopes not applicable.
 
 ### On the engine (`foldjet.design.af2.connect`)
 

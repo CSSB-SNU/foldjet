@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.mpnn_backend import mpnn_backend
+from foldjet.design.residues import AA_ONE, ATOM37_ORDER, THREE_TO_ONE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -96,24 +98,6 @@ class Setup:
     keep: list[Any] = dataclasses.field(default_factory=list)
 
 
-_AA3_TO_1 = {
-    "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
-    "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
-    "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
-    "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
-}
-_ATOM37_ORDER = {
-    name: idx
-    for idx, name in enumerate((
-        "N", "CA", "C", "CB", "O", "CG", "CG1", "CG2", "OG", "OG1", "SG",
-        "CD", "CD1", "CD2", "ND1", "ND2", "OD1", "OD2", "SD",
-        "CE", "CE1", "CE2", "CE3", "NE", "NE1", "NE2", "OE1", "OE2", "CH2",
-        "NH1", "NH2", "OH", "CZ", "CZ2", "CZ3", "NZ", "OXT",
-    ))
-}
-_RESTYPE_ORDER = {ch: i for i, ch in enumerate("ARNDCQEGHILKMFPSTWYV")}
-
-
 def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     """One protein chain of a structure file as AlphaFold atom37 arrays."""
     from foldjet.design.structure import read_atoms  # noqa: PLC0415
@@ -128,13 +112,13 @@ def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     ends = [*starts[1:], len(keys)]
     letters, positions, masks, numbers = [], [], [], []
     for lo, hi in zip(starts, ends, strict=True):
-        letter = _AA3_TO_1.get(str(atoms.res_name[lo]), "X")
+        letter = THREE_TO_ONE.get(str(atoms.res_name[lo]), "X")
         if letter == "X":
             continue
         xyz = np.zeros((37, 3), np.float32)
         have = np.zeros(37, np.float32)
         for k in range(lo, hi):
-            slot = _ATOM37_ORDER.get(str(atoms.atom_name[k]))
+            slot = ATOM37_ORDER.get(str(atoms.atom_name[k]))
             if slot is not None:
                 xyz[slot] = atoms.coord[k]
                 have[slot] = 1.0
@@ -144,7 +128,7 @@ def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
         numbers.append(int(atoms.res_id[lo]))
     return {
         "sequence": "".join(letters),
-        "aatype": np.array([_RESTYPE_ORDER[c] for c in letters], np.int64),
+        "aatype": np.array([AA_ONE.index(c) for c in letters], np.int64),
         "positions": np.stack(positions),
         "mask": np.stack(masks),
         "residue_index": np.array(numbers, np.int64),
@@ -492,6 +476,34 @@ def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.devi
     return out.erfinv_().mul_(std * 2**0.5).clamp_(-3 * std, 3 * std)
 
 
+#: The distogram folds' trunk plan (one for every Boltz-family design model).  ``FJ_DESIGN_CKPT``: ``always`` checkpoints every
+#: Pairformer block (the step runs each block's forward twice), ``never`` keeps every block's activations, ``auto`` (default) keeps
+#: as many blocks' as fit ``ACTIVATION_SHARE`` of the free device memory (``trunk_kept_blocks``) and checkpoints the rest.
+#: ``FJ_DESIGN_PAIR_ONLY=0`` runs the single track too (a distogram reads the pair, which the single track never feeds).
+TRUNK_CKPT = os.environ.get("FJ_DESIGN_CKPT", "auto")
+PAIR_ONLY = os.environ.get("FJ_DESIGN_PAIR_ONLY", "1") != "0"
+#: saved activation bytes of one un-checkpointed pair-track block per pair entry (L * L), measured on the Boltz-2 trunk (d_pair 128:
+#: 12.9 GiB for 64 blocks at L 192)
+SAVED_BYTES_PER_PAIR_ENTRY = int(os.environ.get("FJ_DESIGN_SAVED_BPE", "6000"))
+#: share of the free device memory the kept activations may take
+ACTIVATION_SHARE = float(os.environ.get("FJ_DESIGN_ACT_SHARE", "0.5"))
+
+
+def trunk_kept_blocks(num_res: int, blocks: int, free_bytes: int, passes: int = 1) -> int:
+    """How many of ``blocks`` pair-track blocks of a ``num_res``-token fold keep their activations for the backward (the others are
+    checkpointed: their forward runs again in the backward) within ``ACTIVATION_SHARE`` of ``free_bytes``."""
+    per_block = SAVED_BYTES_PER_PAIR_ENTRY * num_res * num_res * passes  # a recycle pass keeps its own copy
+    return int(max(0, min(blocks, ACTIVATION_SHARE * free_bytes // per_block)))
+
+
+def trunk_plan(model: torch.nn.Module, num_res: int, blocks: int, passes: int = 1) -> tuple[int, bool]:
+    """(the first this-many blocks keep their activations, the rest are checkpointed; run the pair track alone) of a distogram fold."""
+    pair_only = PAIR_ONLY and not model.evoformer.spec.msa_single_from_recycle
+    if TRUNK_CKPT in ("always", "never"):
+        return (0 if TRUNK_CKPT == "always" else blocks), pair_only
+    return trunk_kept_blocks(num_res, blocks, torch.cuda.mem_get_info()[0], passes), pair_only
+
+
 def _native_af3_distogram_fold(
     model: torch.nn.Module,
     *,
@@ -602,12 +614,19 @@ def _native_af3_distogram_fold(
 
             orig_blocks = list(model.evoformer.trunk_pairformer)
             try:
-                # Checkpoint each Pairformer block to keep 48-block hallucination under ~15 GiB
-                for i, blk in enumerate(orig_blocks):
+                kept, pair_only = trunk_plan(model, batch_data.num_res, len(orig_blocks), passes)
+                for index, blk in enumerate(orig_blocks):
                     orig_fwd = blk.forward
 
-                    def _make_ckpt(fn: Any) -> Any:
+                    def _make_block(fn: Any, blk: Any = blk, checkpointed: bool = index >= kept) -> Any:
                         def _wrapped(*a: Any, **kw: Any) -> Any:
+                            if pair_only and hasattr(blk, "pair_track") and len(a) >= 2 and not kw:
+                                # the distogram reads the pair, which the single track never feeds: run the pair track alone
+                                # (the single stays what it was; nothing reads it)
+                                pair = _ckpt(blk.pair_track, *a[:2], use_reentrant=False) if checkpointed else blk.pair_track(*a[:2])
+                                return (pair, *a[2:3]) if len(a) > 2 else pair
+                            if not checkpointed:
+                                return fn(*a, **kw)
                             if kw:
                                 return _ckpt(lambda *x: fn(*x, **kw), *a, use_reentrant=False)
                             return _ckpt(fn, *a, use_reentrant=False)
@@ -615,7 +634,7 @@ def _native_af3_distogram_fold(
                         return _wrapped
 
                     blk.__dict__["_fj_orig_fwd"] = orig_fwd
-                    blk.forward = _make_ckpt(orig_fwd)
+                    blk.forward = _make_block(orig_fwd)
                 for pass_idx in range(passes):
                     embeddings = model.evoformer(
                         batch=batch_data,
@@ -815,9 +834,6 @@ def mosaic_setup(
         placeholder=placeholder,
         hotspot=mask,
         sequence_inputs=True,
-        # Boltz-2 has a single track: its pair-biased attention takes whole tiles of 128 tokens,
-        # and at a 64-multiple that is not one the call falls to Triton (connector.SINGLE_TRACK_BUCKET)
-        bucket=128,
         activation=activation,
     )
 
@@ -1226,6 +1242,7 @@ class ValidationFold:
                 lambda: self._forward(buffer, alone=alone, recycles=recycles),
                 warmup=1,
                 around=around,
+                static=None,  # the binder buffer changes between replays
             )
         except Exception:  # noqa: BLE001 - any refusal leaves the eager fold in place
             self.captured[alone] = None

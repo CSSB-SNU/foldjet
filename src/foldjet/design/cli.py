@@ -5,14 +5,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import threading
 from pathlib import Path
 from typing import Any
 
 import rich_click as click
 
+from foldjet.design import options as shared
+from foldjet.design import registry
 from foldjet.design.colabdesign_cli import colabdesign_options
-
 
 #: The whole-step graphs are on for every run size. They used to start at 64 designs (12 captures of
 #: ~1 s break even near 32), but the trunk-only path rounds some designs differently from the whole-step
@@ -23,85 +23,11 @@ from foldjet.design.colabdesign_cli import colabdesign_options
 #: MODEL is optional in front of a release's own ``-- ...`` arguments.
 BINDER_MODEL = "pxdesign"
 
-
-def _warm_the_card(device: str) -> threading.Thread | None:
-    """Start the first decoding step's one-off work behind the host's, or None.
-
-    A captured decoding step pays about 0.26 s the first time in a process, and
-    almost none of it is the sampler: modules Triton and torch import on demand
-    inside the capture (0.094 s), cuBLAS choosing an algorithm for each of the
-    step's GEMM shapes (0.048 s), and the process's first ``embedding``
-    (0.027 s), ``multinomial`` (0.024 s) and ``softmax``. The host meanwhile has
-    to load the checkpoint and read the structure whatever happens, so the two
-    are run together: measured 0.712 -> 0.615 s from the first call to the end of
-    a 32-sequence ``generate`` at 68 residues, and 3.556 -> 3.454 s at 3576
-    (RTX 5090), about 0.1 s either way.
-
-    What does NOT transfer is said rather than hidden: a cuBLAS handle is per
-    thread in torch, so the ``linear`` here warms this thread's and not the
-    caller's; it is kept because the module load and the algorithm cache behind
-    it are per context. Python imports hold the GIL, so the overlap is only as
-    good as the host work's own GIL-releasing (``read_structure`` is numpy,
-    ``torch.load`` is I/O).
-
-    Nothing here draws from the default CUDA generator -- ``multinomial`` is
-    given its own -- so no sampling stream moves, and a failure is swallowed: a
-    warm-up must never be the reason a command fails.
-
-    What is deliberately NOT warmed here is the engine's launch tables. The first
-    launch of each kernel family JSON-decodes one file: 2 ms on a local disk, but
-    **139 ms** on the A5000 box, whose home is NFS. Reading them from this thread
-    moved the median 68-residue command by 22 ms there and by nothing on the 5090,
-    because a JSON decode is Python holding the GIL and the host work it would hide
-    behind needs the same GIL. Measured and dropped, rather than carried.
-    """
-    import torch
-
-    from foldjet.utils import seed as seeding
-
-    if torch.device(device).type != "cuda" or not torch.cuda.is_available():
-        return None
-
-    def warm() -> None:
-        try:
-            with torch.no_grad():
-                torch.zeros(1, device=device)
-                width, rows, vocabulary = 128, 8, 21
-                nodes = torch.zeros((rows, width), device=device)
-                torch.nn.functional.linear(
-                    nodes, torch.zeros((width, width), device=device)
-                )
-                torch.embedding(
-                    torch.zeros((vocabulary, width), device=device),
-                    torch.zeros(rows, dtype=torch.long, device=device),
-                )
-                drawn = torch.full((rows, vocabulary), 1.0 / vocabulary, device=device)
-                torch.softmax(drawn, dim=-1)
-                torch.multinomial(
-                    drawn, 1, generator=seeding.sample_generator(0, 0, device)
-                )
-            torch.cuda.synchronize()
-        except RuntimeError:  # pragma: no cover - a warm-up never fails a command
-            return
-
-    thread = threading.Thread(target=warm, name="foldjet-warm", daemon=True)
-    thread.start()
-    return thread
-
-
-#: Per model: is `--deterministic` on without being asked (docs/guides/DESIGN_SEED.md section 7.1).
-_DETERMINISTIC_BY_DEFAULT: dict[str, bool] = {
-    # pxdesign: run-to-run identical only with it (0 of 4 repeats without, 4 of 4 with), but +17 %
-    # whole-command at N=64; rfd4, bindcraft, boltzdesign1, boltzgen: identical without it,
-    # +10 to +17 % with it (boltzgen: 0 %); ef2inv: see DESIGN_SEED.md section 7.1.
-    "pxdesign": False,
-    "boltzgen": False,
-    "rfd4": False,
-    "bindcraft": False,
-    "bindcraft2": False,
-    "boltzdesign1": False,
-    "ef2inv": False,
-}
+#: Per model: is `--deterministic` on without being asked (docs/guides/DESIGN_SEED.md section 7.1); the rows are in
+#: :mod:`foldjet.design.registry` (pxdesign: run-to-run identical only with it, 0 of 4 repeats without, 4 of 4 with, but
+#: +17 % whole-command at N=64; rfd4, bindcraft, boltzdesign1, boltzgen: identical without it, +10 to +17 % with it
+#: (boltzgen: 0 %); ef2inv: see DESIGN_SEED.md section 7.1).
+_DETERMINISTIC_BY_DEFAULT: dict[str, bool] = registry.deterministic_defaults()
 
 
 @click.group("design")
@@ -170,8 +96,8 @@ def _dispatching(delegates: dict[str, click.Command]) -> type[click.Command]:
 
 def _many_options(function):  # noqa: ANN001, ANN202
     """The options both commands take for a run over many backbones."""
-    for option in reversed(
-        (
+    return shared.apply(
+        function,
             click.option(
                 "--input",
                 "inputs",
@@ -239,10 +165,7 @@ def _many_options(function):  # noqa: ANN001, ANN202
                 show_default=True,
                 help="Resume: leave out the backbones whose output already exists.",
             ),
-        )
-    ):
-        function = option(function)
-    return function
+    )
 
 
 def _backbones(
@@ -281,15 +204,13 @@ def _backbones(
     if out_dir is None:
         message = "more than one structure (or a directory / glob / list / manifest): give --out-dir"
         raise click.UsageError(message)
-    try:
+    with shared.user_errors(ValueError, OSError):
         backbones = [b for m in manifests for b in selection.read_manifest(m)]
         if structures or inputs or listings:
             backbones += selection.plain(
                 selection.expand([*map(str, structures), *inputs], listings)
             )
         return selection.check_names(backbones)
-    except (ValueError, OSError) as error:
-        raise click.ClickException(str(error)) from error
 
 
 @design.command("score", cls=_dispatching(_SCORE_MODELS))
@@ -319,14 +240,9 @@ def _backbones(
     type=click.IntRange(min=1),
     help="Random decoding orders to average.",
 )
-@click.option("--seed", default=0, show_default=True, type=int)
-@click.option(
-    "--backend",
-    default="triton",
-    show_default=True,
-    type=click.Choice(["triton", "cuda", "pytorch"]),
-)
-@click.option("--device", default="cuda", show_default=True)
+@shared.seed()
+@shared.backend(("triton", "cuda", "pytorch"), "triton")
+@shared.device()
 @click.option(
     "--out",
     type=click.Path(dir_okay=False, path_type=Path),
@@ -372,7 +288,7 @@ def score_command(
             raise click.UsageError(message)
         from foldjet.design.mpnn import run as mpnn_run
 
-        try:
+        with shared.user_errors():
             report = mpnn_run.run_score(
                 paths,
                 checkpoint=checkpoint,
@@ -388,12 +304,10 @@ def score_command(
                 chains=chains,
                 orders=orders,
             )
-        except (ImportError, OSError, ValueError, RuntimeError) as error:
-            raise click.ClickException(str(error)) from error
         click.echo(mpnn_run.dumps(report))
         return 0
     structure = structures[0]
-    try:
+    with shared.user_errors():
         import numpy as np
 
         from foldjet.design import mpnn
@@ -411,8 +325,6 @@ def score_command(
             orders=orders,
             seed=seed,
         )
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(
         json.dumps(
             {
@@ -473,11 +385,11 @@ def _caliby_sample(  # noqa: PLR0913
     )
     backend = "auto" if resolved.sources.get("backend") == "default" else resolved.backend
     paths = _backbones(structures, inputs, listings, resolved.out, manifests)
-    try:
+    with shared.user_errors():
         if paths is not None:
             if ensemble:
                 message = "--ensemble holds the conformations of ONE structure; give that structure alone"
-                raise click.UsageError(message)  # noqa: TRY301
+                raise click.UsageError(message)
             report = caliby_run.run_sample(
                 paths, checkpoint=resolved.checkpoint, out_dir=resolved.out, summary=resolved.summary, skip_existing=skip_existing,
                 read_workers=read_workers, device=resolved.device, precision=resolved.precision, backend=backend, plan=plan,
@@ -492,8 +404,6 @@ def _caliby_sample(  # noqa: PLR0913
         model = caliby_generate.load_model(resolved.checkpoint, backend=backend, device=resolved.device, precision=resolved.precision)
         name = structures[0].stem
         designs, heat, _ = caliby_run.design_one(model, structure, name, Options(), dataclasses.replace(plan, per_backbone_seed=False), members)
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     if out is not None:
         out.write_text(caliby_generate.fasta(structure, designs, name=name, temperature=heat))
     click.echo(
@@ -615,9 +525,10 @@ def sample_command(
         if out or probs:
             message = "--out and --probs are for one structure; use --out-dir / --tables-dir"
             raise click.UsageError(message)
+        from foldjet.design.loading import warm_first_step
         from foldjet.design.mpnn import run as mpnn_run
 
-        try:
+        with shared.user_errors():
             report = mpnn_run.run_sample(
                 paths,
                 checkpoint=checkpoint,
@@ -640,15 +551,13 @@ def sample_command(
                 argmax=argmax,
                 graph=graph,
                 precision=precision,
-                warm=_warm_the_card,
+                warm=warm_first_step,
                 redesign=resolved.redesign,
                 ligand=resolved.ligand,
                 fix_interface=resolved.fix_interface,
                 interface=resolved.interface,
                 record=resolved.record(),
             )
-        except (ImportError, OSError, ValueError, RuntimeError) as error:
-            raise click.ClickException(str(error)) from error
         click.echo(mpnn_run.dumps(report))
         return 0
     if resolved.redesign or not resolved.ligand or resolved.fix_interface > 0:
@@ -658,9 +567,10 @@ def sample_command(
         )
         raise click.UsageError(message)
     structure = structures[0]
-    try:
+    with shared.user_errors():
         import numpy as np
 
+        from foldjet.design.loading import warm_first_step
         from foldjet.design.mpnn import core as mpnn
         from foldjet.design.mpnn import generate as mpnn_generate
         from foldjet.design.mpnn_backend import sample_backend
@@ -669,7 +579,7 @@ def sample_command(
 
         backend = sample_backend(backend, device)
         reading = start(structure)  # before any thread or CUDA context: it forks
-        warming = _warm_the_card(device)
+        warming = warm_first_step(device)
         model = mpnn.load_model(checkpoint, backend=backend, device=device)
         parsed = reading()
         keep = mpnn_generate.fixed_positions(parsed, fixed) if fixed else None
@@ -692,8 +602,6 @@ def sample_command(
             graph=graph,
             precision=precision,
         )
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(
         json.dumps(
             {
@@ -737,8 +645,8 @@ def sample_command(
 
 def _esmif1_options(function):  # noqa: ANN001, ANN202
     """Add the options of every ``esmif1`` spelling (``design sample esmif1``, ``design score esmif1``, ``design esmif1``)."""
-    for option in reversed(
-        (
+    return shared.apply(
+        function,
             click.argument("structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
             click.option(
                 "--checkpoint",
@@ -754,7 +662,7 @@ def _esmif1_options(function):  # noqa: ANN001, ANN202
                 help="The chain to design / score; the other chains of the file are context. Repeat it to design several chains of the file in one run "
                 "(sampling only; the batches of all chains are pipelined on the card).",
             ),
-            click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Sequences to sample (per chain)."),
+            shared.num("Sequences to sample (per chain)."),
             click.option(
                 "--batch",
                 default=256,
@@ -770,13 +678,10 @@ def _esmif1_options(function):  # noqa: ANN001, ANN202
                 multiple=True,
                 help="Score this sequence (one letter per residue of CHAIN); repeatable. Required by `score`, refused by `sample`.",
             ),
-            click.option("--seed", default=0, show_default=True, type=int),
-            click.option("--precision", type=click.Choice(["bf16", "fp32"]), default="bf16", show_default=True),
-            click.option("--device", default="cuda", show_default=True),
-        )
-    ):
-        function = option(function)
-    return function
+            shared.seed(),
+            shared.precision(),
+            shared.device(),
+    )
 
 
 def _esmif1(
@@ -805,19 +710,13 @@ def _esmif1(
         message = "scoring takes exactly one --chain"
         raise click.UsageError(message)
 
-    import threading
+    from foldjet.design.prefetch import prefetch
 
-    def _warm_file() -> None:  # the checkpoint is read into the page cache while torch / CUDA start up (the load then maps warm pages)
-        with checkpoint.open("rb") as handle:
-            buffer = bytearray(16 << 20)
-            while handle.readinto(buffer):
-                pass
-
-    threading.Thread(target=_warm_file, daemon=True).start()
+    prefetch(checkpoint)  # the checkpoint is read into the page cache while torch / CUDA start up (the load then maps warm pages)
 
     from foldjet.design import esmif1
 
-    try:
+    with shared.user_errors(*shared.RUN_ERRORS, KeyError):
         model = esmif1.load_model(checkpoint, device=device)
         every = esmif1.read_chains(structure)
         backbones = [esmif1.backbone_of(every, chain, structure.stem) for chain in chains]
@@ -843,8 +742,6 @@ def _esmif1(
                 rows.append(
                     [{"sequence": d.sequence, "negative_log_likelihood": d.negative_log_likelihood, "sequence_recovery": d.recovery} for d in designs]
                 )
-    except (ImportError, OSError, ValueError, RuntimeError, KeyError) as error:
-        raise click.ClickException(str(error)) from error
     chain_rows = [{"chain": c, "residues": b.target_length, "results": r} for c, b, r in zip(chains, backbones, rows, strict=True)]
     document = {"model": "esm_if1_gvp4_t16_142M_UR50", **chain_rows[0]} if len(chains) == 1 else {"model": "esm_if1_gvp4_t16_142M_UR50", "chains": chain_rows}
     click.echo(json.dumps(document, indent=2))
@@ -898,10 +795,7 @@ def esmif1_command(**options: Any) -> int:
     help="Downloaded nvidia/RFD4-Proteina directory (training starts from it); apnovo: the "
     "directory of your own generator.bin.zst to start from (needs --accept-terms).",
 )
-@click.option(
-    "--accept-terms",
-    "accept_terms",
-    is_flag=True,
+@shared.accept_terms(
     help="apnovo with --weights: you have read the weights terms printed on every run and accept them yourself; never implied.",
 )
 @click.option(
@@ -924,13 +818,7 @@ def esmif1_command(**options: Any) -> int:
     type=click.IntRange(min=1),
     help="BoltzGen: stop after this many optimiser updates (default: upstream's own).",
 )
-@click.option(
-    "--seed",
-    default=0,
-    show_default=True,
-    type=int,
-    help="The run's seed (docs/guides/DESIGN_SEED.md).",
-)
+@shared.seed("The run's seed (docs/guides/DESIGN_SEED.md).")
 @click.option(
     "--dtype",
     default="tf32",
@@ -986,12 +874,7 @@ def esmif1_command(**options: Any) -> int:
     type=click.Choice(["auto", "off"]),
     help="auto: trunk on foldjet-engine (H100, RTX 5090). off: upstream's trunk. Flow only.",
 )
-@click.option(
-    "--graph/--no-graph",
-    default=True,
-    show_default=True,
-    help="Run the forward and backward of a step as a CUDA graph.",
-)
+@shared.graph("Run the forward and backward of a step as a CUDA graph.")
 @click.option(
     "--gpus",
     default=1,
@@ -1036,10 +919,8 @@ def train_command(  # noqa: PLR0913
         steps=steps, gpus=gpus, nodes=nodes, engine=engine, dtype=dtype, smoke_data=smoke_data,
         accept_terms=accept_terms, boltzgen_config=boltzgen_config, experiment=experiment, recipe=recipe,
     )
-    try:
+    with shared.user_errors(*shared.BUILD_ERRORS):
         return training_cli.run(request)
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
 
 
 @design.command(
@@ -1047,15 +928,13 @@ def train_command(  # noqa: PLR0913
     help="Write protein structures (.cif / .cif.gz) as atom37 .npz shards for `design train --model apnovo --data DIR`.",
 )
 @click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@shared.out_dir(required=True)
 def apnovo_train_data_command(cif: tuple[Path, ...], out: Path) -> int:
     """``foldjet design apnovo-train-data a.cif b.cif --out DIR``."""
-    try:
+    with shared.user_errors(*shared.BUILD_ERRORS):
         from foldjet.design.apnovo import train_data
 
         written = train_data.prepare(list(cif), out)
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(f"{written} structures under {out}")
     return 0
 
@@ -1065,19 +944,17 @@ def apnovo_train_data_command(cif: tuple[Path, ...], out: Path) -> int:
     help="Featurize PDB complexes (a directory of .cif / .cif.gz) into PXDesign training shards.",
 )
 @click.argument("cif_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@shared.out_dir(required=True)
 @click.option("--count", default=200, show_default=True, type=int, help="Entries to try (first by name).")
 @click.option("--crop", default=640, show_default=True, type=int)
-@click.option("--seed", default=0, show_default=True, type=int)
+@shared.seed()
 @click.option("--workers", default=12, show_default=True, type=int)
 def pxdesign_build_data_command(cif_dir: Path, out: Path, count: int, crop: int, seed: int, workers: int) -> int:
     """``foldjet design pxdesign-build-data ~/data/cif_raw --out SHARDS --count 200``."""
-    try:
+    with shared.user_errors(*shared.BUILD_ERRORS):
         from foldjet.design.pxdesign import data as pxdesign_data
 
         names = pxdesign_data.build_real(pxdesign_data.plain_cifs(cif_dir, count, out, seed), out, seed=seed, crop=crop, workers=workers)
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(f"{len(names)} shards under {out}")
     return 0
 
@@ -1087,16 +964,14 @@ def pxdesign_build_data_command(cif_dir: Path, out: Path, count: int, crop: int,
 )
 @click.argument("cif", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option("--pair", "pairs", multiple=True, required=True, help="TARGET:BINDER[:CROP] chains of CIF; repeatable.")
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@shared.out_dir(required=True)
 def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) -> int:
     """``foldjet design pxdesign-smoke-data 5o45.cif --pair A:B:1-116 --out DIR``."""
-    try:
+    with shared.user_errors(*shared.BUILD_ERRORS):
         from foldjet.design.pxdesign import data as pxdesign_data
 
         entries = [(cif, *pxdesign_data.parse_entry(p)) for p in pairs]
         names = pxdesign_data.build(entries, out)
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(f"{len(names)} records under {out}: {', '.join(names)}")
     return 0
 
@@ -1106,7 +981,7 @@ def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) ->
     help="Build a few-structure BoltzGen training set (upstream's parser) for smoke runs and timing.",
 )
 @click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@shared.out_dir(required=True)
 @click.option(
     "--mols-zip",
     required=True,
@@ -1115,12 +990,10 @@ def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) ->
 )
 def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -> int:
     """``foldjet design train-smoke-data a.cif b.cif --out DIR --mols-zip mols.zip``."""
-    try:
+    with shared.user_errors(*shared.BUILD_ERRORS):
         from foldjet.design.boltzgen import data as boltzgen_data
 
         ids = boltzgen_data.build(cif, out, mols_zip)
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(f"{len(ids)} records under {out}: {', '.join(ids)}")
     return 0
 
@@ -1135,13 +1008,10 @@ def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tup
 
 #: generators whose designs reach the sequence stage in this process (``--mpnn``); the
 #: others write files for ``design sample``.
-_MPNN_CONNECTED = ("apnovo", "bindcraft", "bindcraft2", "genie3")
+_MPNN_CONNECTED = registry.mpnn_stage_models()
 #: generators run through the program driver whose sampled coordinates FoldJet holds
 #: (``GenerationSpec.handoff``).
-_HANDOFF_MODELS = ("pxdesign", "rfd4")
-#: native generators with no sequence stage to hand designs to, and why (none now: Genie 3 and the native RFD4 hand their C-alpha traces to the
-#: C-alpha-only MPNN checkpoint)
-_NO_MPNN: dict[str, str] = {}
+_HANDOFF_MODELS = registry.mpnn_handoff_models()
 
 
 def _calpha_stage(model: str, settings: dict) -> bool:
@@ -1211,7 +1081,7 @@ def _mpnn_stage(
             row = None
         if row is None or row.handoff is None:
             why = (
-                row.no_handoff if row is not None else _NO_MPNN.get(model, "")
+                row.no_handoff if row is not None else ""
             ) or f"{model} writes structure files that `foldjet design sample` reads"
             wired = f"{', '.join(_MPNN_CONNECTED)} and {', '.join(_HANDOFF_MODELS)}"
             message = f"--mpnn is wired for {wired}; {why}"
@@ -1267,33 +1137,13 @@ def _mpnn_settings(function):  # noqa: ANN001, ANN202
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="rfd4: an rfd4-proteina input YAML.",
 )
-@click.option(
-    "--weights",
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="rfd4: downloaded nvidia/RFD4-Proteina directory.",
-)
-@click.option(
-    "--out",
-    type=click.Path(file_okay=False, path_type=Path),
-    help="rfd4: output directory. Designs already there are not generated again.",
-)
-@click.option(
-    "--num",
-    default=1,
-    show_default=True,
-    type=click.IntRange(min=1),
-    help="rfd4: designs per entry of --spec.",
-)
-@click.option("--seed", default=0, show_default=True, type=int)
-@click.option(
-    "--deterministic/--no-deterministic",
-    default=None,
-    show_default=True,
-    envvar="FOLDJET_DETERMINISTIC",
-    help=(
-        "torch deterministic algorithms + the cuBLAS workspace setting: the same "
-        "--seed gives the same designs bit for bit in bf16 too (see docs/guides/DESIGN_SEED.md for the cost)."
-    ),
+@shared.weights_dir("rfd4: downloaded nvidia/RFD4-Proteina directory.")
+@shared.out_dir(help="rfd4: output directory. Designs already there are not generated again.")
+@shared.num("rfd4: designs per entry of --spec.")
+@shared.seed()
+@shared.deterministic(
+    "torch deterministic algorithms + the cuBLAS workspace setting: the same "
+    "--seed gives the same designs bit for bit in bf16 too (see docs/guides/DESIGN_SEED.md for the cost)."
 )
 @click.option(
     "--engine",
@@ -1339,11 +1189,8 @@ def _mpnn_settings(function):  # noqa: ANN001, ANN202
     metavar="KEY=VALUE",
     help="rfd4: a further rfd4-generate override; repeatable.",
 )
-@click.option(
-    "--accept-terms",
+@shared.accept_terms(
     "--accept-apn-terms",
-    "accept_terms",
-    is_flag=True,
     help="apnovo: you have read the weights terms printed on every run and accept them yourself; never implied "
     "(--accept-apn-terms is the older spelling of the same flag).",
 )
@@ -1434,7 +1281,7 @@ def generate_command(
         )
         raise click.UsageError(msg)
     if native and spec_file is not None and weights is not None and out is not None:
-        try:
+        with shared.user_errors():
             task = generation.parse_design_spec(
                 spec_file,
                 model=model,
@@ -1447,15 +1294,11 @@ def generate_command(
             paths = generation.run_native_generation(task, device="cuda", stage=native_stage)
             if native_stage is not None:
                 click.echo(f"sequences: {json.dumps(native_stage.report())}", err=True)
-        except (ImportError, OSError, ValueError, RuntimeError) as error:
-            raise click.ClickException(str(error)) from error
         click.echo(f"native {model}: wrote {len(paths)} CIF(s) to {out}", err=True)
         return generation.leave(0)
 
-    try:
+    with shared.user_errors(KeyError):
         row = generation.spec_for(model)
-    except KeyError as error:
-        raise click.ClickException(str(error)) from error
 
     live = _sequence_stage(stage)
     use_engine = engine == "auto"
@@ -1473,7 +1316,7 @@ def generate_command(
         raise click.UsageError(message)
 
     if through:
-        try:
+        with shared.user_errors():
             moved = generation.generate(
                 row,
                 arguments,
@@ -1482,15 +1325,13 @@ def generate_command(
                 deterministic=deterministic,
                 stage=live,
             )
-        except (ImportError, OSError, ValueError, RuntimeError) as error:
-            raise click.ClickException(str(error)) from error
         if live is not None:
             click.echo(f"sequences: {json.dumps(live.report())}", err=True)
         for one in moved:
             click.echo(f"engine: {json.dumps(one)}", err=True)
         return generation.leave(0)
 
-    try:
+    with shared.user_errors():
         from foldjet.design import rfd4
 
         runners = generation.generate(
@@ -1511,8 +1352,6 @@ def generate_command(
             compile=compile_,
             network=True if network is None else network,
         )
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     if live is not None:
         click.echo(f"sequences: {json.dumps(live.report())}", err=True)
     if use_engine:
@@ -1529,13 +1368,10 @@ def generate_command(
 
 
 @design.command("esm3", hidden=True, short_help="ESM3-open masked decoding (sequence, structure, SS8, SASA, function).")
-@click.option(
-    "--weights",
-    required=True,
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    help="The directory you downloaded biohub/esm3-sm-open-v1 into (data/weights/*.pth). FoldJet ships no weights.",
+@shared.weights_dir(
+    "The directory you downloaded biohub/esm3-sm-open-v1 into (data/weights/*.pth). FoldJet ships no weights.", required=True
 )
-@click.option("--out", required=True, type=click.Path(file_okay=False, path_type=Path))
+@shared.out_dir(required=True)
 @click.option(
     "--generate",
     "generate_tracks",
@@ -1557,7 +1393,7 @@ def generate_command(
     "a function keyword (5-20=kinase) or a residue annotation (7=active site). Repeatable.",
 )
 @click.option("--format", "structure_format", default="pdb", show_default=True, type=click.Choice(["pdb", "cif", "both"]), help="Structure files to write.")
-@click.option("--num", default=1, show_default=True, type=click.IntRange(min=1), help="Designs.")
+@shared.num("Designs.")
 @click.option("--steps", default=20, show_default=True, type=click.IntRange(min=1), help="Decoding steps per track.")
 @click.option("--strategy", default="random", show_default=True, type=click.Choice(["random", "entropy"]))
 @click.option("--schedule", default="cosine", show_default=True, type=click.Choice(["cosine", "linear"]))
@@ -1572,13 +1408,11 @@ def generate_command(
     help="coordinates: the geometric attention only (the release's default); tokens: the structure tokens as well.",
 )
 @click.option("--batch-size", default=16, show_default=True, type=click.IntRange(min=1))
-@click.option("--seed", default=0, show_default=True, type=int)
-@click.option("--graph/--no-graph", default=True, show_default=True, help="Replay the forward from a CUDA graph.")
-@click.option(
-    "--accept-terms",
+@shared.seed()
+@shared.graph("Replay the forward from a CUDA graph.")
+@shared.accept_terms(
     "--i-have-read-the-esm3-terms",
-    "acknowledged",
-    is_flag=True,
+    name="acknowledged",
     help="Required in every command: you have read the terms of the weights that are printed first. FoldJet accepts nothing for you "
     "(--i-have-read-the-esm3-terms is the older spelling of the same flag).",
 )
@@ -1655,10 +1489,8 @@ def esm3_command(
         batch_size=batch_size,
         acknowledged=acknowledged,
     )
-    try:
+    with shared.user_errors(PermissionError, *shared.RUN_ERRORS):
         esm3_run.run(request)
-    except (PermissionError, ImportError, OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     return 0
 
 
@@ -1686,7 +1518,7 @@ def mpnn_prepare_command(
     ligands: bool,
 ) -> int:
     """Build the ProteinMPNN training cache from the unit DB's lmdb directory."""
-    try:
+    with shared.user_errors(*shared.BUILD_ERRORS):
         from foldjet.design.mpnn import data as mpnn_data
 
         written = mpnn_data.prepare(
@@ -1697,8 +1529,6 @@ def mpnn_prepare_command(
             limit=limit,
             ligands=ligands,
         )
-    except (ImportError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
     click.echo(json.dumps(written))
     return 0
 
@@ -1736,7 +1566,7 @@ def mpnn_prepare_command(
 )
 @click.option("--dropout", default=0.1, show_default=True, type=float)
 @click.option("--compile/--no-compile", "compile_", default=False, show_default=True)
-@click.option("--graph/--no-graph", default=True, show_default=True)
+@shared.graph()
 @click.option(
     "--precapture/--no-precapture",
     default=True,
@@ -1744,7 +1574,7 @@ def mpnn_prepare_command(
     help="Capture the graph of every padded shape before the first step.",
 )
 @click.option("--workers", default=6, show_default=True, type=int)
-@click.option("--seed", default=0, show_default=True, type=int)
+@shared.seed()
 @click.option("--log-every", default=500, show_default=True, type=int)
 @click.option("--validate-every", default=5000, show_default=True, type=int)
 @click.option("--validation-clusters", default=3000, show_default=True, type=int)
@@ -1768,7 +1598,7 @@ def mpnn_train_command(
     **options: float | str | None,
 ) -> int:
     """Train ProteinMPNN or LigandMPNN on CACHE (from mpnn-prepare) into OUTPUT."""
-    try:
+    with shared.user_errors():
         from foldjet.design.mpnn import train as mpnn_train
 
         neighbors, noise = mpnn_train.model_defaults(str(options["model"]))
@@ -1786,8 +1616,6 @@ def mpnn_train_command(
             click.echo(json.dumps(mpnn_train.evaluate(config)))
         else:
             mpnn_train.train(config)
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     return 0
 
 
@@ -1795,7 +1623,7 @@ def mpnn_train_command(
     "binder",
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
-@click.option("--seed", default=0, show_default=True, type=int)
+@shared.seed()
 @click.option(
     "--backend",
     default="auto",
@@ -1831,19 +1659,13 @@ def binder_command(
     model, arguments = generation.model_and_arguments(
         model, arguments, default=BINDER_MODEL
     )
-    try:
+    with shared.user_errors(KeyError):
         row = generation.spec_for(model)
-    except KeyError as error:
-        raise click.ClickException(str(error)) from error
     if row.arguments is not generation.passthrough:
         message = f"{model} is not a passthrough release; use `foldjet design generate`"
         raise click.UsageError(message)
-    try:
+    with shared.user_errors():
         moved = generation.generate(row, arguments, backend=backend, seed=seed)
-    except ImportError as error:
-        raise click.ClickException(str(error)) from error
-    except (OSError, ValueError, RuntimeError) as error:
-        raise click.ClickException(str(error)) from error
     for one in moved:
         click.echo(f"engine: {json.dumps(one)}", err=True)
     return generation.leave(0)
@@ -1895,7 +1717,7 @@ def binder_command(
     show_default=True,
     help="Residues to hallucinate (the greedy stage's tries scale with it).",
 )
-@click.option("--seed", default=0, show_default=True, help="Trajectory seed.")
+@shared.seed("Trajectory seed.")
 @click.option(
     "--target",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -1933,12 +1755,7 @@ def binder_command(
     help="Designs run back to back in this one process; design i uses "
     "derive(seed, 'trajectory', i).",
 )
-@click.option(
-    "--graph/--no-graph",
-    default=True,
-    show_default=True,
-    help="Capture the gradient step once and replay it for every design.",
-)
+@shared.graph("Capture the gradient step once and replay it for every design.")
 @click.option(
     "--recycles",
     default=0,
@@ -1973,13 +1790,7 @@ def binder_command(
     hidden=True,
     help="With --mpnn: also hand over the trajectories the filters rejected (upstream does not); for smoke tests of a model whose filters pass nothing at a small budget.",
 )
-@click.option(
-    "--deterministic/--no-deterministic",
-    default=None,
-    show_default=True,
-    envvar="FOLDJET_DETERMINISTIC",
-    help="torch deterministic algorithms + the cuBLAS workspace setting for the run.",
-)
+@shared.deterministic("torch deterministic algorithms + the cuBLAS workspace setting for the run.")
 def hallucinate_command(
     *,
     deterministic: bool | None,
@@ -2080,7 +1891,7 @@ def _apnovo_generate(
         options[key] = next(it) if key in ("--ccd", "--noise") else int(next(it))
     if options["--noise"] not in ("auto", "ahead", "single"):
         raise click.UsageError("apnovo: --noise is auto, ahead or single")
-    try:
+    with shared.user_errors(terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError):
         return generate.run(
             manifest=manifest,
             weights=weights,
@@ -2093,17 +1904,9 @@ def _apnovo_generate(
             stage=stage,
             noise=options["--noise"],
         )
-    except (
-        terms.TermsNotAccepted,
-        features.NotPorted,
-        FileNotFoundError,
-        ValueError,
-    ) as error:
-        raise click.ClickException(str(error)) from error
 
 
 # The models whose own command line a capability verb dispatches to (`design generate esm3 ...`,
 # `design sample esmif1 ...`, `design score esmif1 ...`); their older top-level spellings stay, hidden.
-_GENERATE_MODELS["esm3"] = esm3_command
-_SAMPLE_MODELS["esmif1"] = esmif1_sample_command
-_SCORE_MODELS["esmif1"] = esmif1_score_command
+for _verb, _delegates in (("generate", _GENERATE_MODELS), ("sample", _SAMPLE_MODELS), ("score", _SCORE_MODELS)):
+    _delegates.update({model: globals()[command] for model, command in registry.dispatch_commands(_verb).items()})

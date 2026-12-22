@@ -295,3 +295,22 @@ def test_the_fused_stage_samples_pulled_and_pushed_designs_with_the_standalone_s
     assert pushed.finish()["done"] == 2
     for name in ("x", "y"):
         assert (tmp_path / "pull" / f"{name}.fa").read_text() == (tmp_path / "push" / f"{name}.fa").read_text()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
+def test_kept_graphs_take_the_next_models_data_and_match_eager(structure):
+    """A graph captured for one model is replayed for the next call of the same shape with that call's model copied in, and draws what eager draws."""
+    first = generate.load_model(random_seed=0, device="cuda")
+    second = generate.load_model(random_seed=1, device="cuda")
+    sampler.clear_graph_cache()
+    args = {"sweeps": 60, "seed": 3}
+    a = generate.generate(first, structure, sequences=2, graph=True, **args)
+    kept = len(sampler._BLOCKS)  # noqa: SLF001
+    assert kept == 2  # 50 + 10 sweeps
+    b = generate.generate(second, structure, sequences=2, graph=True, **args)
+    assert len(sampler._BLOCKS) == kept  # noqa: SLF001  # replayed, nothing captured
+    eager = generate.generate(second, structure, sequences=2, graph=False, **args)
+    assert [d.sequence for d in b] == [d.sequence for d in eager]
+    assert [d.energy for d in b] == pytest.approx([d.energy for d in eager], rel=1e-5)
+    assert [d.sequence for d in a] != [d.sequence for d in b]
+    sampler.clear_graph_cache()

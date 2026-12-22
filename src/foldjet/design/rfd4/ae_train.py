@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import collections
 import contextlib
-import os
-import sys
 import warnings
 from typing import TYPE_CHECKING
 
@@ -21,6 +19,7 @@ import torch
 from foldjet.design.rfd4 import core as rfd4
 from foldjet.design.rfd4 import data as rfd4_data
 from foldjet.design.rfd4 import train as rfd4_train
+from foldjet.design.training import upstream as upstream_run
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -564,19 +563,12 @@ def train(argv: list[str], *, data: Path, graph: bool) -> list[rfd4.TrainStepRun
         )
         raise ImportError(msg) from error
 
-    os.environ.setdefault("DATA_PATH", str(data.resolve()))
-    os.environ.setdefault("WANDB_MODE", "disabled")
-    previous = sys.argv
-    sys.argv = argv
-    try:
-        with (
-            rfd4_train.deterministic_training(),
-            rfd4_train._fast_ckpt_load(),
-            rfd4_data.fast_data_pipeline(ae_only=True),
-            rfd4_train.overwritten_init("rfproteina.partial_autoencoder.train"),
-            graph_training_step(graph=graph) as runners,
-        ):
-            upstream()
-    finally:
-        sys.argv = previous
+    with (
+        upstream_run.launched(argv, data),
+        rfd4_train._fast_ckpt_load(),
+        rfd4_data.fast_data_pipeline(ae_only=True),
+        rfd4_train.overwritten_init("rfproteina.partial_autoencoder.train"),
+        graph_training_step(graph=graph) as runners,
+    ):
+        upstream()
     return runners

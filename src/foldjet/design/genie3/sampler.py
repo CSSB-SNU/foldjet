@@ -102,7 +102,7 @@ class Run:
         self.dscale = torch.full((b, 1, 1), 0.8, device=device)
         self.k = torch.zeros((), dtype=torch.long, device=device)
         self.mask = static.token_mask[..., None].to(torch.get_default_dtype())
-        self.loop = StepGraph(self._body, device=device, graph=graph)
+        self.loop = StepGraph(self._body, device=device, graph=graph, model="genie3")
 
     def load(self, static: Static) -> None:
         """Make this run's buffers hold ``static`` (in place: the captured step reads them)."""
@@ -129,10 +129,7 @@ class Run:
     def sample(self, x_init: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
         """``x_init`` ``[B, N, 3]`` (the first noisy state), ``noise`` ``[S, B, N, 3]`` (one draw per step) -> the final positions ``[B, N, 3]``."""
         with torch.no_grad():
-            if self.loop.enabled and not self.loop.captured:
-                self._start(x_init, noise)
-                self.loop.prepare()
-            self._start(x_init, noise)
+            self.loop.settle(lambda: self._start(x_init, noise))
             self.loop.run(self.cfg.steps)
         return self.x.clone()
 

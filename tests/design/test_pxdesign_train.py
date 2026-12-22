@@ -27,8 +27,10 @@ def test_task_dict(tmp_path):
 
 
 def test_ema_lerp():
+    from foldjet.design.training import optim as train_optim
+
     p = torch.nn.Parameter(torch.zeros(3))
-    ema = pxdesign_train.Ema([p], 0.9)
+    ema = train_optim.Ema([p], 0.9)
     with torch.no_grad():
         p.fill_(1.0)
     ema.update()

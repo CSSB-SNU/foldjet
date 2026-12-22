@@ -21,7 +21,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
-import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -29,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import rich_click as click
 
 from foldjet.config import get_config
+from foldjet.design.report import say
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -348,23 +348,6 @@ def describe(options: Options, *, as_json: bool) -> int:
     return 0
 
 
-def _warm_cuda(device: Any) -> threading.Thread:
-    """Start the CUDA context and cuBLAS while the host builds the model (a thread).
-
-    The first CUDA call of a process creates the context and the first matmul loads
-    cuBLAS; both release the GIL, and both otherwise sit inside the first step.
-    """
-    import torch  # noqa: PLC0415
-
-    def run() -> None:
-        a = torch.randn(256, 256, device=device)
-        (a @ a).sum().item()
-
-    thread = threading.Thread(target=run, daemon=True, name="foldjet-cuda-warm")
-    thread.start()
-    return thread
-
-
 def _weight_files(weights: tuple[Path, ...]) -> list[Path]:
     """Return the files to read ahead: a weight file, or a directory's safetensors."""
     files: list[Path] = []
@@ -476,7 +459,9 @@ def run(options: Options) -> int:
 
     marks["imports"] = time.time()
     device = torch.device("cuda")
-    _warm_cuda(device)
+    from foldjet.design.loading import warm_cublas, warm_the_card  # noqa: PLC0415
+
+    warm_the_card(device, lambda: warm_cublas(device))  # the context and cuBLAS, behind the host building the model
     entry = SETUPS[options.model]
     validate_stage, validator = None, None
     try:
@@ -531,10 +516,10 @@ def run(options: Options) -> int:
     marks["closed"] = time.time()
     if get_config().design.hallucination.timings:
         _echo_timings(timings, marks, rows, validator)
-    click.echo(
-        f"{options.model}: {len(rows)} designs -> {options.out} "
+    say(
+        options.model,
+        f"{len(rows)} designs -> {options.out} "
         f"({report.get('files', 0)} files, {len(report.get('bad', []))} bad)",
-        err=True,
     )
     for bad in report.get("bad", []):
         click.echo(f"  bad: {bad}", err=True)

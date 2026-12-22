@@ -58,6 +58,7 @@ from foldjet.design.apnovo.checkpoint import read_checkpoint
 from foldjet.design.apnovo.fourier import FOURIER_BIAS, FOURIER_WEIGHT
 from foldjet.design.training import checkpoint, logs, loop
 from foldjet.design.training.graphs import GraphCache
+from foldjet.design.training.optim import Ema
 from foldjet.utils import seed as seeding
 
 STATS = (
@@ -299,7 +300,8 @@ class Stepper:
             fused=True,
             capturable=True,
         )
-        self.ema = [p.detach().clone() for p in self.params]
+        self.averager = Ema(self.params)
+        self.ema = self.averager.shadow
         self.ema_w = torch.zeros((), device=dev)
         self.window = torch.zeros(len(STATS), device=dev)
         self.buffers: dict[str, torch.Tensor] | None = None
@@ -351,11 +353,7 @@ class Stepper:
             return torch.cat([stats[:-1], norm.detach().float().view(1)])
         norm = torch.nn.utils.clip_grad_norm_(self.params, self.cfg.clip, foreach=True)
         self.opt.step()
-        diff = torch._foreach_sub(  # noqa: SLF001
-            [p.detach() for p in self.params], self.ema
-        )
-        torch._foreach_mul_(diff, self.ema_w)
-        torch._foreach_add_(self.ema, diff)
+        self.averager.update(self.ema_w)
         return torch.cat([stats[:-1], norm.detach().float().view(1)])
 
     def _body(self, *, sc: bool) -> torch.Tensor:
@@ -455,8 +453,7 @@ def load_init(model: APNovoDenoiser, init: str) -> None:
     """Start from a checkpoint of this trainer or the release's own weights."""
     path = Path(init)
     if path.suffix == ".pt":
-        state = torch.load(path, map_location="cpu", weights_only=True)
-        model.load_state_dict(state["model"])
+        checkpoint.load(path, model)
     else:
         load_flax_params(model, read_checkpoint(path))
 

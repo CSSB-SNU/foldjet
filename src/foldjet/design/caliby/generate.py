@@ -34,7 +34,7 @@ from foldjet.design.caliby.core import (
 from foldjet.design.caliby.sampler import PottsSampler
 from foldjet.design.generation.sequence_base import (
     announce_backend,
-    fasta_text,
+    chain_fasta,
     require_positive_temperature,
 )
 from foldjet.design.sequence.core import counted_positions
@@ -49,11 +49,14 @@ if TYPE_CHECKING:
 DEFAULT_SWEEPS = 500
 DEFAULT_TEMPERATURE = 0.01
 #: ``graph=True`` replays the sweeps as CUDA graphs only up to this many sequences per call, by compute capability (``GRAPH_MAX_SEQUENCES``; default
-#: :data:`GRAPH_MAX_DEFAULT`). Measured (231 residues, 500 sweeps, alternating graph/eager in one process, median of 7, whole `generate` call):
-#: RTX 5090 (sm_120) graph/eager 1.23x at 1, 1.13x at 2, 1.02x at 3, 0.95x at 6, 0.93x at 8, 0.90x at 32; A5000 (sm_86, slower host: eager is launch-bound)
-#: 2.46x at 1, 2.32x at 2, 1.47x at 8, 0.88x at 32, 0.90x at 128. Beyond the limit the card is busy enough that the capture per call costs more than the launches saved.
-GRAPH_MAX_DEFAULT = 2
-GRAPH_MAX_SEQUENCES = {(8, 6): 8}
+#: :data:`GRAPH_MAX_DEFAULT`); the graphs are kept between calls (``sampler.GRAPH_CACHE``: a call of the same shape binds its model into the kept block and
+#: replays). Measured (231 residues, 500 sweeps, 7 reps alternating eager / a graph captured by every call / kept graphs in one process, sessions of 6 calls,
+#: cold and 2nd dropped, medians; ``tools/design_measure/caliby_cache_ab.py``), graph captured by every call over eager: RTX 5090 1.54x at 1, 1.50x at 2, 1.40x at
+#: 4, 1.24x at 8, 1.02x at 16, 0.85x at 32; A5000 (slower host: eager is launch-bound) 2.34x at 1, 2.22x at 2, 1.37x at 8, 0.88x at 32. Kept graphs over eager: 5090 2.52x at 1,
+#: 2.39x at 2, 2.15x at 4, 1.80x at 8, 1.36x at 16, 1.03x at 32; A5000 5.4x, 4.7x, 2.0x (at 8), 1.06x at 32. A call that captures its own graph loses beyond 8 sequences
+#: to eager, but a kept graph does not: 5090 at 106 residues, kept graphs over eager 1.80x at 16 and 1.37x at 32 (354 residues: 1.04x / 1.06x), and the command over 32 backbones (``design sample``) at 16 / 32 sequences went from 80 / 90 % steady (eager is host-bound) to 100 %, 6.07 -> 4.24 s and 7.47 -> 6.17 s; A5000 54 / 80 % -> 100 %, 27 -> 13.6 s and 32 -> 23.9 s. So the limit is 32 on every card (beyond it eager).
+GRAPH_MAX_DEFAULT = 32
+GRAPH_MAX_SEQUENCES: dict[tuple[int, int], int] = {}
 
 
 def graph_limit(device: torch.device) -> int:
@@ -116,12 +119,18 @@ def load_model(
     return network
 
 
+def upload(array: np.ndarray, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    """``array`` on ``device``, enqueued behind the card's work and not waited for (pinned staging; a pageable copy returns only when the card has drained)."""
+    host = torch.as_tensor(np.ascontiguousarray(array)).to(dtype)
+    return host.pin_memory().to(device, non_blocking=True) if device.type == "cuda" else host.to(device)
+
+
 def _arrays(structure: Structure, device: torch.device) -> dict[str, torch.Tensor]:
     return {
-        "backbone": torch.as_tensor(host_backbone(structure), dtype=torch.float32, device=device),
-        "mask": torch.as_tensor(structure.residue_mask, dtype=torch.float32, device=device),
-        "index": torch.as_tensor(structure.residue_index, dtype=torch.long, device=device),
-        "chain": torch.as_tensor(structure.chain_index, dtype=torch.long, device=device),
+        "backbone": upload(host_backbone(structure), torch.float32, device),
+        "mask": upload(structure.residue_mask, torch.float32, device),
+        "index": upload(structure.residue_index, torch.long, device),
+        "chain": upload(structure.chain_index, torch.long, device),
     }
 
 
@@ -162,8 +171,44 @@ def _allowed(tokens: np.ndarray, designable: np.ndarray, omit: str) -> np.ndarra
     return np.where(designable[:, None], free, own)
 
 
+class _Host:
+    """The :class:`~foldjet.design.fused.Download` of tensors that are already on the host (the CPU path)."""
+
+    def __init__(self, *tensors: torch.Tensor) -> None:
+        self._arrays = [t.numpy() for t in tensors]
+
+    def arrays(self) -> list[np.ndarray]:
+        return self._arrays
+
+
+@dataclass
+class Pending:
+    """A backbone whose sampling is enqueued on the card and whose sequences are on their way to the host (:func:`start`); :meth:`result` waits for them."""
+
+    structure: Structure
+    designable: np.ndarray
+    download: object
+
+    def result(self) -> list[Design]:
+        """The designs (waits for the copies of the tokens and energies)."""
+        tokens, energy = self.download.arrays()  # type: ignore[attr-defined]
+        length = len(self.structure.sequence)
+        native = np.array(list(self.structure.sequence))
+        designs = []
+        for row in range(len(tokens)):
+            letters = "".join(STATE_LETTERS[t] for t in tokens[row, :length])
+            recovery = float((np.array(list(letters)) == native)[self.designable].mean())
+            designs.append(Design(letters, self.designable, float(energy[row]), recovery))
+        return designs
+
+
+def generate(*args: object, **kwargs: object) -> list[Design]:
+    """:func:`start` and wait: the designs of one backbone (same arguments)."""
+    return start(*args, **kwargs).result()  # type: ignore[arg-type]
+
+
 @torch.no_grad()
-def generate(
+def start(
     model: CalibyNetwork,
     structure: Structure,
     *,
@@ -203,8 +248,8 @@ def generate(
     pad = total - length
     token_row = np.array(tokens_of(structure.sequence) + [UNKNOWN] * pad)
     designable_row = np.concatenate([designable, np.zeros(pad, bool)])
-    conditioned = torch.as_tensor(~designable_row & np.concatenate([structure.residue_mask, np.zeros(pad, bool)]), dtype=torch.float32, device=device)
-    sequence_in = torch.as_tensor(token_row, dtype=torch.long, device=device)
+    conditioned = upload(~designable_row & np.concatenate([structure.residue_mask, np.zeros(pad, bool)]), torch.float32, device)
+    sequence_in = upload(token_row, torch.long, device)
 
     members = []
     for item in padded:
@@ -220,40 +265,30 @@ def generate(
         shift = torch.zeros(N_STATES, dtype=field.dtype, device=device)
         for letter, value in bias.items():
             shift[STATE_LETTERS.index(letter)] = float(value)
-        field = field - torch.as_tensor(designable_row, device=device).unsqueeze(-1) * shift
+        field = field - upload(designable_row, torch.bool, device).unsqueeze(-1) * shift
     present = potts.node_mask[0]
     chain = padded[0].chain_index
-    numbered = torch.as_tensor(chain - chain.min() + 1, dtype=torch.long, device=device) * present.long()
+    numbered = upload(chain - chain.min() + 1, torch.long, device) * present.long()
     sampler = PottsSampler(field, potts.coupling_t[0], potts.neighbor_indices[0], numbered)
-    allowed = torch.as_tensor(_allowed(token_row, designable_row, omit), device=device)
-    start = torch.as_tensor(token_row, dtype=torch.long, device=device)
+    allowed = upload(_allowed(token_row, designable_row, omit), torch.bool, device)
+    first = upload(token_row, torch.long, device)
     tokens, energy = sampler.sample(
-        start, allowed, sweeps=sweeps, temperature=temperature, penalty=regularize == "lcp",
-        seed=seed, indices=list(range(sequences)), graph=graph and sequences <= graph_limit(device),
+        first, allowed, sweeps=sweeps, temperature=temperature, penalty=regularize == "lcp",
+        seed=seed, indices=list(range(sequences)),
+        graph=graph and sequences <= graph_limit(device),
     )
-    tokens, energy = tokens.cpu().numpy(), energy.cpu().numpy()
-    designs = []
-    for row in range(sequences):
-        letters = "".join(STATE_LETTERS[t] for t in tokens[row, :length])
-        recovery = float((np.array(list(letters)) == np.array(list(structure.sequence)))[designable].mean())
-        designs.append(Design(letters, designable, float(energy[row]), recovery))
-    return designs
+    if tokens.is_cuda:
+        from foldjet.design.fused import Download
+
+        return Pending(structure, designable, Download(tokens, energy))
+    return Pending(structure, designable, _Host(tokens, energy))
 
 
 def fasta(structure: Structure, designs: list[Design], *, name: str, temperature: float) -> str:
     """The designs as FASTA, chains split by ``/``; the header carries the Potts energy as ``score`` (lower is better)."""
-    breaks = np.flatnonzero(np.diff(structure.chain_index)) + 1
-
-    def chained(sequence: str) -> str:
-        parts, start = [], 0
-        for stop in (*breaks, len(sequence)):
-            parts.append(sequence[start:stop])
-            start = stop
-        return "/".join(parts)
-
-    records = [(f"{name}, T={temperature}, native", chained(structure.sequence))]
-    records.extend(
-        (f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}", chained(d.sequence))
-        for i, d in enumerate(designs, start=1)
+    return chain_fasta(
+        structure.chain_index,
+        structure.sequence,
+        ((f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}", d.sequence) for i, d in enumerate(designs, start=1)),
+        native_header=f"{name}, T={temperature}, native",
     )
-    return fasta_text(records)

@@ -4,7 +4,7 @@
 ``--spec`` is the flat spec the native path reads (``length: 50-100``; no target: an unconditional chain of Calpha tokens), ``--weights`` the
 release directory (``pretrained/v1`` holding ``config.yaml`` and ``checkpoints/step=N.ckpt``) or a ``.ckpt``; the designs are Calpha traces
 written as mmCIF by the shared writer. The spec's own keys: ``direction_scale`` (0.8 up to 300 residues, 0.0 above, as the release's README
-says), ``n_sample_step`` (default 100), ``eta``, ``noise_scale``, ``batch_size``.
+says), ``n_sample_step`` (default 100), ``eta``, ``noise_scale``, ``batch_size``, ``precision`` (``bf16`` default: the pair stack on the engine's bf16 TriMul / transition kernels with an fp32 stream; ``tf32``; ``fp32``).
 
 Designs are padded to the 64-token design bucket and masked, so one captured graph serves every length of a bucket, and a batch holds designs
 of different lengths (``pad_across_lengths``).
@@ -32,9 +32,12 @@ __all__ = ["NativeGenie3Backend", "load_model"]
 
 #: The README's ``direction_scale``: chains up to this many residues take 0.8, longer ones 0.0.
 SHORT_CHAIN = 300
+#: The pair stack's precision unless the spec says ``precision``: ``bf16`` (the engine's AlphaFold 2 TriMul / transition kernels on bf16 operands, the pair stream and every
+#: other part fp32), ``tf32`` (the reference statements' matmuls on TF32 tensor cores) or ``fp32``. Off an H100 the reference statements run whatever is named.
+DEFAULT_PRECISION = "bf16"
 
 
-def load_model(weights: Path, device: torch.device, *, precision: str = "fp32", quaternion_sign: str = "canonical", reference: bool = False) -> tuple[Genie3Denoiser, list[str]]:
+def load_model(weights: Path, device: torch.device, *, precision: str = DEFAULT_PRECISION, quaternion_sign: str = "canonical", reference: bool = False) -> tuple[Genie3Denoiser, list[str]]:
     """The release's weights in a :class:`Genie3Denoiser` (v1 or legacy, by the checkpoint's parameter names), and the tensors it has no place for."""
     ckpt, _ = checkpoint.find_checkpoint(weights)
     state = checkpoint.read_state_dict(ckpt)
@@ -59,21 +62,32 @@ class NativeGenie3Backend:
 
     def __init__(self) -> None:
         self.model: Genie3Denoiser | None = None
-        self._runs: dict[tuple[int, int, DDIMConfig], Run] = {}
+        self._models: dict[str, Genie3Denoiser] = {}
+        self._weights: Path | None = None
+        self._runs: dict[tuple[str, int, int, DDIMConfig], Run] = {}
 
     def load(self, weights: Path, device: torch.device) -> None:
         terms.require("genie3", accepted=False, weights=weights, once=True)
         self.device = device
-        self.model, unused = load_model(Path(weights), device)
+        self._weights = Path(weights)
+        self.model, unused = load_model(self._weights, device)
         assert self.model is not None
+        self._models[self.model.engine.precision] = self.model
         cfg = self.model.cfg
         if unused:
             report.say("genie3", f"{len(unused)} checkpoint tensors are not used by the unconditional sampler (e.g. {unused[:2]})")
         announce_backends(
             "genie3",
             self.model.engine.backends(),
-            detail=f"{cfg.variant}: engine IPA fused kernels (fp32) + AF2 triangle / transition reference + PyTorch geometry" if self.model.engine.h100 else f"{cfg.variant}: engine reference ops",
+            detail=f"{cfg.variant}: engine IPA fused kernels (fp32) + AF2 triangle / transition ({self.model.engine.precision}) + PyTorch geometry" if self.model.engine.h100 else f"{cfg.variant}: engine reference ops",
         )
+
+    def _model_for(self, precision: str) -> Genie3Denoiser:
+        """The denoiser of one pair-stack precision (the weights are read again for each: the engine's backends are fixed when a module is built)."""
+        if precision not in self._models:
+            assert self._weights is not None
+            self._models[precision] = load_model(self._weights, self.device, precision=precision)[0]
+        return self._models[precision]
 
     def target_length(self, task: DesignTask) -> int:  # noqa: ARG002
         return 0
@@ -100,7 +114,7 @@ class NativeGenie3Backend:
         device: torch.device,
         binder_lens: list[int] | None = None,
     ) -> list[GeneratedDesign]:
-        assert self.model is not None
+        model = self._model_for(str(task.extra.get("precision", DEFAULT_PRECISION)))
         lengths = list(binder_lens) if binder_lens else [binder_len] * len(design_indices)
         if min(lengths) < 4:
             msg = f"genie3 needs chains of at least 4 residues (got {min(lengths)})"
@@ -108,11 +122,11 @@ class NativeGenie3Backend:
         b, n = len(lengths), bucket_len
         cfg = self._config(task)
         scales = [self._direction_scale(task, length) for length in lengths]
-        static = build_static(self.model, lengths, n, device)
-        key = (b, n, cfg)
+        static = build_static(model, lengths, n, device)
+        key = (model.engine.precision, b, n, cfg)
         run = self._runs.get(key)
         if run is None:
-            run = self._runs[key] = Run(self.model, static, cfg, graph=device.type == "cuda")
+            run = self._runs[key] = Run(model, static, cfg, graph=device.type == "cuda")
         else:
             run.load(static)
         run.set_direction_scale(scales)
