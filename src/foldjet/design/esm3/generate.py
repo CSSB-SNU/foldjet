@@ -199,7 +199,7 @@ class _StepGraph:
     def _capture(self, pool) -> None:  # noqa: ANN001
         from foldjet.design.graphs import capture_step  # noqa: PLC0415
 
-        self.graph, self.out = capture_step(lambda: self.model.logits(self._prompt(), self.track), pool=pool)
+        self.graph, self.out = capture_step(lambda: self.model.logits(self._prompt(), self.track), pool=pool, static=None, model="esm3")
 
     def load(self, tokens: dict[str, torch.Tensor], coordinates: torch.Tensor | None, real: torch.Tensor | None) -> None:
         """Copy a batch's prompt into the static inputs (the release's special-position overrides and frames included)."""

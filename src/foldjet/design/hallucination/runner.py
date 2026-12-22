@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import rich_click as click
 
 from foldjet.config import get_config
+from foldjet.design.report import say
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -515,10 +516,10 @@ def run(options: Options) -> int:
     marks["closed"] = time.time()
     if get_config().design.hallucination.timings:
         _echo_timings(timings, marks, rows, validator)
-    click.echo(
-        f"{options.model}: {len(rows)} designs -> {options.out} "
+    say(
+        options.model,
+        f"{len(rows)} designs -> {options.out} "
         f"({report.get('files', 0)} files, {len(report.get('bad', []))} bad)",
-        err=True,
     )
     for bad in report.get("bad", []):
         click.echo(f"  bad: {bad}", err=True)

@@ -49,11 +49,14 @@ if TYPE_CHECKING:
 DEFAULT_SWEEPS = 500
 DEFAULT_TEMPERATURE = 0.01
 #: ``graph=True`` replays the sweeps as CUDA graphs only up to this many sequences per call, by compute capability (``GRAPH_MAX_SEQUENCES``; default
-#: :data:`GRAPH_MAX_DEFAULT`). Measured (231 residues, 500 sweeps, alternating graph/eager in one process, median of 7, whole `generate` call):
-#: RTX 5090 (sm_120) graph/eager 1.23x at 1, 1.13x at 2, 1.02x at 3, 0.95x at 6, 0.93x at 8, 0.90x at 32; A5000 (sm_86, slower host: eager is launch-bound)
-#: 2.46x at 1, 2.32x at 2, 1.47x at 8, 0.88x at 32, 0.90x at 128. Beyond the limit the card is busy enough that the capture per call costs more than the launches saved.
-GRAPH_MAX_DEFAULT = 2
-GRAPH_MAX_SEQUENCES = {(8, 6): 8}
+#: :data:`GRAPH_MAX_DEFAULT`); the graphs are kept between calls (``sampler.GRAPH_CACHE``: a call of the same shape binds its model into the kept block and
+#: replays). Measured (231 residues, 500 sweeps, 7 reps alternating eager / a graph captured by every call / kept graphs in one process, sessions of 6 calls,
+#: cold and 2nd dropped, medians; ``tools/design_measure/caliby_cache_ab.py``), graph captured by every call over eager: RTX 5090 1.54x at 1, 1.50x at 2, 1.40x at
+#: 4, 1.24x at 8, 1.02x at 16, 0.85x at 32; A5000 (slower host: eager is launch-bound) 2.34x at 1, 2.22x at 2, 1.37x at 8, 0.88x at 32. Kept graphs over eager: 5090 2.52x at 1,
+#: 2.39x at 2, 2.15x at 4, 1.80x at 8, 1.36x at 16, 1.03x at 32; A5000 5.4x, 4.7x, 2.0x (at 8), 1.06x at 32. Beyond 8 sequences a call that captures its own graph loses
+#: to eager (the card is busy enough), so the limit is 8 on every card and a kept graph serves the repeats.
+GRAPH_MAX_DEFAULT = 8
+GRAPH_MAX_SEQUENCES: dict[tuple[int, int], int] = {}
 
 
 def graph_limit(device: torch.device) -> int:
@@ -229,7 +232,8 @@ def generate(
     start = torch.as_tensor(token_row, dtype=torch.long, device=device)
     tokens, energy = sampler.sample(
         start, allowed, sweeps=sweeps, temperature=temperature, penalty=regularize == "lcp",
-        seed=seed, indices=list(range(sequences)), graph=graph and sequences <= graph_limit(device),
+        seed=seed, indices=list(range(sequences)),
+        graph=graph and sequences <= graph_limit(device),
     )
     tokens, energy = tokens.cpu().numpy(), energy.cpu().numpy()
     designs = []

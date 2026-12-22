@@ -130,3 +130,50 @@ def test_model_is_registered_as_native_with_terms():
 
     assert "genie3" in native.NATIVE_MODELS
     assert terms.REGISTRY["genie3"].accept_required is False
+
+
+def _h100() -> bool:
+    return torch.cuda.is_available() and torch.cuda.get_device_capability() == (9, 0)
+
+
+def _random_denoiser(precision: str, dev: torch.device):
+    from foldjet.utils import seed as seeding
+
+    seeding.seed_all(0)
+    m = gm.Genie3Denoiser(gm.Genie3Config.named("v1"), dev, precision, "canonical").to(dev).eval()
+    g = torch.Generator(device=dev).manual_seed(5)
+    with torch.no_grad():
+        for p in m.parameters():
+            p.copy_(torch.randn(p.shape, device=dev, generator=g) * 0.05)
+        m.prepare()
+    return m
+
+
+def test_precision_is_validated():
+    with pytest.raises(ValueError, match="precision"):
+        gm._Engine("cpu", "fp8")  # noqa: SLF001
+
+
+@pytest.mark.skipif(not _h100(), reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)")
+def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
+    """bf16 operands + fp32 stream: close to the fp32 reference statements; the fused stream add and the lean glue (no pair-mask multiply, one contiguous
+    latent pair) change nothing on the valid tokens; a masked tail (the batched TriMul kernel needs L % 16 == 0: 10 global + 64 = 74 -> 80) neither."""
+    dev = torch.device("cuda")
+    length, n = 50, 64
+    ref = _random_denoiser("fp32", dev)
+    fast = _random_denoiser("bf16", dev)
+    assert fast.engine.pair_backend == "cuda"
+    g = torch.Generator(device=dev).manual_seed(7)
+    x = torch.randn(2, n, 3, device=dev, generator=g) * 10
+    x[:, length:] = 0
+    t = torch.tensor(300, device=dev)
+    outs = {}
+    with torch.no_grad():
+        outs["fp32"] = ref(gm.build_static(ref, [length, length], n, dev), x, t)[:, :length]
+        for name, fused, reference_glue in (("lean", True, False), ("glue", True, True), ("unfused", False, True)):
+            fast.engine.fused_stream, fast.engine.reference_glue = fused, reference_glue
+            outs[name] = fast(gm.build_static(fast, [length, length], n, dev), x, t)[:, :length]
+    assert torch.equal(outs["lean"], outs["glue"])
+    assert torch.equal(outs["lean"], outs["unfused"])
+    scale = outs["fp32"].square().mean().sqrt()
+    assert (outs["lean"] - outs["fp32"]).square().mean().sqrt() < 0.03 * scale

@@ -23,7 +23,8 @@ from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 from safetensors.torch import load_file
 
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
-from foldjet.models.execution import capture_graph
+from foldjet.design.graphs import capture_step
+from foldjet.design.residues import THREE_TO_ONE
 
 __all__ = ["NativeRFD4Backend"]
 
@@ -94,12 +95,12 @@ class _TrunkGraph:
         self.c_in = torch.zeros((1, bucket_len, cond_dim), device=device, dtype=torch.bfloat16)
         self.mask = torch.ones((1, bucket_len), device=device, dtype=torch.bool)
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            # 2 warmups outside capture to populate engine weight caches & cuBLAS workspaces
-            for _ in range(2):
-                trunk(self.s_in, self.z_in, self.c_in, self.mask)
-            torch.cuda.synchronize()
-            with capture_graph(pool=pool) as self.graph:
-                self.s_out, self.z_out = trunk(self.s_in, self.z_in, self.c_in, self.mask)
+            # 2 warmups outside the capture populate the engine's weight caches and cuBLAS workspaces. The step's pair input is refilled at every
+            # replay, so no static scope (the engine's pair-keyed hoists would go stale); the trunk's kernels build no weight pack in a replay
+            # (replay profile: nothing flagged)
+            self.graph, (self.s_out, self.z_out) = capture_step(
+                lambda: trunk(self.s_in, self.z_in, self.c_in, self.mask), pool=pool, static=None, model="rfd4"
+            )
 
     def replay(
         self,
@@ -251,33 +252,14 @@ class NativeRFD4Backend:
         key = f"{task.target_cif}:{','.join(task.target_chains)}"
         if key in self._target_cache:
             return self._target_cache[key]
-        from foldjet.structure import cif as fj_cif  # noqa: PLC0415
+        from foldjet.design.structure import read_atoms  # noqa: PLC0415
 
-        doc = fj_cif.read_cif(task.target_cif)
-        # Extract CA coordinates natively from foldjet.structure
-        ca_coords = []
-        seq_chars = []
-        aa3_to_1 = {
-            "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C",
-            "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H", "ILE": "I",
-            "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P",
-            "SER": "S", "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
-        }
-        want_chains = set(task.target_chains) if task.target_chains else None
-        atom_site = doc.get("_atom_site", {}) if isinstance(doc, dict) else {}
-        names = atom_site.get("label_atom_id", [])
-        chains = atom_site.get("auth_asym_id") or atom_site.get("label_asym_id") or []
-        comps = atom_site.get("label_comp_id", [])
-        xs = atom_site.get("Cartn_x", [])
-        ys = atom_site.get("Cartn_y", [])
-        zs = atom_site.get("Cartn_z", [])
-        for name, ch, comp, x, y, z in zip(names, chains, comps, xs, ys, zs, strict=False):
-            if name != "CA":
-                continue
-            if want_chains and ch not in want_chains:
-                continue
-            ca_coords.append((float(x), float(y), float(z)))
-            seq_chars.append(aa3_to_1.get(comp, "G"))
+        atoms = read_atoms(task.target_cif)
+        keep = (atoms.atom_name == "CA") & ~atoms.hetero.astype(bool)  # a protein C-alpha (not a calcium ion named CA)
+        if task.target_chains:
+            keep &= np.isin(atoms.chain_id, list(task.target_chains))
+        ca_coords = [tuple(float(v) for v in xyz) for xyz in atoms.coord[keep]]
+        seq_chars = [THREE_TO_ONE.get(str(comp), "G") for comp in atoms.res_name[keep]]
         arr = (
             np.asarray(ca_coords, dtype=np.float32)
             if ca_coords

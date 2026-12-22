@@ -49,6 +49,7 @@ from foldjet.design.generation.sequence_base import SummaryTable
 from foldjet.design import registry
 from foldjet.design.mpnn.settings import MpnnSettings as StageSettings
 from foldjet.design.mpnn.settings import SettingsError
+from foldjet.design.residues import ATOM37_BACKBONE, ONE_LETTER, ONE_TO_THREE
 from foldjet.design.structure import ATOMIC_NUMBER, Structure, chain_order, renumbered
 
 if TYPE_CHECKING:
@@ -76,15 +77,11 @@ __all__ = [
 #: Decimals of a coordinate in the structure files FoldJet's writers produce (PDB ``%8.3f``, mmCIF ``%.3f``).
 FILE_DECIMALS = 3
 
-#: atom37 slots of N, CA, C, O (``foldjet.design.apnovo.constants.ATOM37``; the AlphaFold ordering every atom37 user shares).
-ATOM37_BACKBONE = (0, 1, 2, 4)
 
 #: What each generator's own pipeline does after it (``~/design-refs/mpnn_handoff.md``): the defaults of ``--mpnn``. ``None`` entries
 #: for a generator whose upstream has no MPNN stage (RFD4-Proteina co-designs the sequence): there the stage is our addition and
 #: the ProteinMPNN defaults apply.
 UPSTREAM_DEFAULTS: dict[str, dict[str, Any]] = registry.upstream_mpnn_defaults()
-
-_ONE_LETTER = frozenset("ACDEFGHIKLMNPQRSTVWY")
 
 
 def _host(value: Any, dtype: Any = None) -> np.ndarray:
@@ -163,7 +160,7 @@ def structure_from_backbone(
         residue_index=renumbered(_host(residue_number)),
         chain_index=chain_order(chains),
         chain_id=chains,
-        sequence="".join(letter if letter in _ONE_LETTER else "X" for letter in sequence),
+        sequence="".join(letter if letter in ONE_LETTER else "X" for letter in sequence),
         ligand_coordinates=ligand[keep],
         ligand_types=types[keep],
     )
@@ -621,8 +618,6 @@ def structure_from_trace(design: Any, decimals: int | None = FILE_DECIMALS) -> S
     holds no N, C or O: :func:`foldjet.design.structure.structure_from_atoms`), so only a C-alpha-only MPNN checkpoint (``ca_v_48_020``) accepts it.
     Residue names are the writer's: the design's letter, ``G`` for anything it has no name for.
     """
-    from foldjet.design.generation.sampler_base import _AA1_TO_AA3 as AA1_TO_AA3  # noqa: PLC0415, PLC2701
-
     count = len(design.coords_ca)
     backbone = np.zeros((count, 4, 3), np.float32)
     backbone[:, 1] = _host(design.coords_ca, np.float32)
@@ -631,7 +626,7 @@ def structure_from_trace(design: Any, decimals: int | None = FILE_DECIMALS) -> S
         backbone,
         chain_id=np.asarray(design.chain_ids if design.chain_ids and len(design.chain_ids) == count else ["A"] * count),
         residue_number=design.residue_indices if design.residue_indices is not None and len(design.residue_indices) == count else np.arange(1, count + 1),
-        sequence="".join(c if c in AA1_TO_AA3 else "G" for c in letters),
+        sequence="".join(c if c in ONE_TO_THREE else "G" for c in letters),
         decimals=decimals,
     )
 

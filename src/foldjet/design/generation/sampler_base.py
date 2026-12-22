@@ -38,6 +38,7 @@ import torch
 
 from foldjet.design import report
 from foldjet.design.connector import BUCKET, round_up
+from foldjet.design.residues import ATOM37, ATOM37_BACKBONE, ONE_TO_THREE
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -76,12 +77,18 @@ class StepGraph:
     """One step body replayed from a captured CUDA graph, or called eagerly (no card, or ``graph=False``).
 
     ``body`` reads and writes the model's static buffers (the state, the step counter, this step's noise row) and takes
-    no arguments, so a replay is the step. :meth:`prepare` warms it up on a side stream and captures it
+    no arguments, so a replay is the step. The state changes at every replay, so a step loop is declared static for the WEIGHTS at most (``static="weights"``:
+    the engine's weight packs are the eager ones); measured on AlphaProtein Novo and Genie 3 it changes nothing (no pack is re-run in a replay:
+    1.0007x / 1.0001x), so the default is ``None`` (the scopes off). A model whose step reads nothing but conditioning that is fixed for the life
+    of the graph passes ``static="inputs"`` (and calls :meth:`refresh` after refilling it); ``model`` names it for the ``FOLDJET_STATIC_<MODEL>`` switches. :meth:`prepare` warms it up on a side stream and captures it
     (:func:`foldjet.design.graphs.capture_step`); :meth:`run` replays it ``steps`` times.
     """
 
-    def __init__(self, body: Callable[[], Any], *, device: torch.device, graph: bool = True) -> None:
+    def __init__(
+        self, body: Callable[[], Any], *, device: torch.device, graph: bool = True, model: str = "", static: str | None = None
+    ) -> None:
         self.body = body
+        self.model, self.static = model, static
         self.enabled = graph and device.type == "cuda"
         self.graph: torch.cuda.CUDAGraph | None = None
 
@@ -94,7 +101,20 @@ class StepGraph:
         from foldjet.design.graphs import capture_step  # noqa: PLC0415 -- the models.execution import waits for the first capture
 
         with torch.no_grad():
-            self.graph, _ = capture_step(self.body)
+            self.graph, _ = capture_step(self.body, static=self.static, model=self.model)
+
+    def refresh(self) -> int:
+        """After the buffers the step reads (its conditioning / pair inputs) were refilled in place for a new batch: re-make the engine tables hoisted from them."""
+        from foldjet.design.graphs import refresh_static  # noqa: PLC0415
+
+        return 0 if self.graph is None else refresh_static(self.graph)
+
+    def settle(self, load: Callable[[], Any]) -> None:
+        """Load the buffers, capture the step on the first call (a capture leaves them moved on), load them again."""
+        if self.enabled and not self.captured:
+            load()
+            self.prepare()
+        load()
 
     def run(self, steps: int) -> None:
         """``steps`` steps: a replay each when captured, the eager body otherwise."""
@@ -157,16 +177,8 @@ def group_by_bucket(plan: Sequence[tuple[int, int, int]], *, across_lengths: boo
 
 # ------------------------------------------------------------------------------------------------------ output writing
 
-_AA1_TO_AA3 = {
-    "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
-    "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
-    "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
-    "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
-}  # fmt: skip
-
-
 #: atom37 slots (N, CA, C, O) and their names / elements: what a design with all-atom coordinates writes (the residues' backbone, which is what the sequence stage reads back).
-_BACKBONE = ((0, "N", "N"), (1, "CA", "C"), (2, "C", "C"), (4, "O", "O"))
+_BACKBONE = tuple((slot, ATOM37[slot], ATOM37[slot][0]) for slot in ATOM37_BACKBONE)
 
 
 def write_design_cif(design: Any, path: Path) -> Path:  # noqa: ANN401 - a ``GeneratedDesign``
@@ -189,7 +201,7 @@ def write_design_cif(design: Any, path: Path) -> Path:  # noqa: ANN401 - a ``Gen
         np.int32,
     )
     bfactors = np.asarray(design.plddt if design.plddt is not None and len(design.plddt) == n_res else np.full(n_res, 100.0, dtype=np.float32), np.float64)
-    names = np.array([_AA1_TO_AA3.get(letter, "GLY") for letter in seq])
+    names = np.array([ONE_TO_THREE.get(letter, "GLY") for letter in seq])
     if full:
         slots = [slot for slot, _, _ in _BACKBONE]
         held = np.asarray(design.atom37_mask, bool)[:, slots]  # [L, 4]
@@ -221,6 +233,10 @@ class DesignWriter:
 
     def __init__(self, write: Callable[[Any, Path], Path] = write_design_cif) -> None:
         self._write = write
+        # imported here, before the card has work: left to the first writer thread the import (native libraries, ~0.2 s) holds the GIL while the next
+        # batch is being prepared, and the card idles for as long
+        from foldjet.structure import build_atom_table, write_cif  # noqa: F401, PLC0415
+
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="foldjet-cif")
         self._futures: list[concurrent.futures.Future[Path]] = []
 

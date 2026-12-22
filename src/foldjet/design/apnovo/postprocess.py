@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from foldjet.design.apnovo.constants import AA_ONE, AA_THREE, ATOM37, ATOM37_ORDER, BACKBONE_ATOM37_MASK, RESIDUE_ATOM37_MASK
+from foldjet.design.apnovo.constants import AA_ONE, AA_THREE, ATOM37_ORDER, BACKBONE_ATOM37_MASK, RESIDUE_ATOM37_MASK
+from foldjet.design.residues import atom37_columns
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -52,26 +53,27 @@ def write_complex(
     from foldjet.structure import build_atom_table  # noqa: PLC0415
     from foldjet.structure import write_pdb  # noqa: PLC0415
 
-    rows: list[tuple] = []
-    for i in range(len(aatype)):
-        chain = chr(ord("A") + (int(chain_index[i]) - 1) % 26)
-        if is_ligand[i]:
-            if not atom_mask[i, 0]:
-                continue
-            element = INCLUDED_ELEMENTS[int(aatype[i]) - NUM_PROTEIN_TYPES] if aatype[i] >= NUM_PROTEIN_TYPES else "X"
-            rows.append((positions[i, 0], chain, max(int(residue_index[i]), 1), ligand_name.get(int(chain_index[i]), "LIG"), ligand_atom[i] or element, element.upper(), True))
-            continue
-        res = AA_THREE[int(aatype[i])]
-        for a in np.flatnonzero(atom_mask[i]):
-            atom = ATOM37[a]
-            rows.append((positions[i, a], chain, int(residue_index[i]), res, atom, atom[0], False))
+    count = len(aatype)
+    protein = ~np.asarray(is_ligand, bool)
+    letters = np.array([chr(ord("A") + (int(c) - 1) % 26) for c in chain_index])
+    names = np.array([AA_THREE[int(a)] if p else "" for a, p in zip(aatype, protein, strict=True)])
+    atoms = atom37_columns(positions, np.asarray(atom_mask).astype(bool) & protein[:, None], names, letters, residue_index)
+    coord, chain, res_id, res_name, atom_name = (atoms[k] for k in ("coord", "chain_id", "res_id", "res_name", "atom_name"))
+    element, hetero, order = np.array([a[0] for a in atom_name]), np.zeros(len(coord), bool), atoms["residue"]
+    # fixed ligands: one row per heavy atom (the first atom37 slot), placed among the protein rows by residue
+    lig = [i for i in range(count) if not protein[i] and atom_mask[i, 0]]
+    if lig:
+        kind = [INCLUDED_ELEMENTS[int(aatype[i]) - NUM_PROTEIN_TYPES] if aatype[i] >= NUM_PROTEIN_TYPES else "X" for i in lig]
+        coord = np.concatenate([coord, np.array([positions[i, 0] for i in lig], np.float32).reshape(-1, 3)])
+        chain = np.concatenate([chain, letters[lig]])
+        res_id = np.concatenate([res_id, np.array([max(int(residue_index[i]), 1) for i in lig], np.int32)])
+        res_name = np.concatenate([res_name, np.array([ligand_name.get(int(chain_index[i]), "LIG") for i in lig])])
+        atom_name = np.concatenate([atom_name, np.array([ligand_atom[i] or e for i, e in zip(lig, kind, strict=True)])])
+        element = np.concatenate([element, np.array([e.upper() for e in kind])])
+        hetero = np.concatenate([hetero, np.ones(len(lig), bool)])
+        order = np.concatenate([order, np.array(lig)])
+    sort = np.argsort(order, kind="stable")  # residue order; within a residue the protein atoms keep their slot order
     table = build_atom_table(
-        coord=np.array([r[0] for r in rows], np.float32).reshape(-1, 3),
-        chain_id=np.array([r[1] for r in rows]),
-        res_id=np.array([r[2] for r in rows], np.int32),
-        res_name=np.array([r[3] for r in rows]),
-        atom_name=np.array([r[4] for r in rows]),
-        element=np.array([r[5] for r in rows]),
-        hetero=np.array([r[6] for r in rows], bool),
+        coord=coord[sort], chain_id=chain[sort], res_id=res_id[sort], res_name=res_name[sort], atom_name=atom_name[sort], element=element[sort], hetero=hetero[sort],
     )
     write_pdb(path, table)

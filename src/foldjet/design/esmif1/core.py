@@ -18,12 +18,12 @@ import torch
 from foldjet.design import report, terms
 from foldjet.design.generation.sequence_base import round_up
 from foldjet.design.loading import warm_the_card
+from foldjet.design.residues import THREE_TO_ONE
 from foldjet.design.structure import (
     BUCKET,
     _backbone_atoms,
     _is_protein,
     _residue_codes,
-    _THREE_TO_ONE,
     read_atoms,
 )
 
@@ -131,7 +131,7 @@ def read_chains(path: str | Path, chains: tuple[str, ...] = ()) -> dict[str, tup
     coords = backbone[:, :3].copy()
     coords[~present[:, :3]] = np.nan
     chain_id = atoms.chain_id[ca].astype(str)
-    sequence = np.array([_THREE_TO_ONE.get(name, "X") for name in atoms.res_name[ca]])
+    sequence = np.array([THREE_TO_ONE.get(name, "X") for name in atoms.res_name[ca]])
     out = {}
     for c in np.unique(chain_id):
         mask = chain_id == c
