@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Audit profile of the AF2 design step (BindCraft / BindCraft2): run the real CLI, then
 at the first
 ``Hallucination.capture``:
@@ -577,6 +578,62 @@ def capture(self, stage, values, **kw):
             )
         sys.stdout.flush()
         os._exit(0)
+    if os.environ.get("AF2_COPY"):
+        # attribution of aten::copy_ in one eager gradient step: shape, dtypes, 4 python frames
+        orig_capture(self, stage, values, **kw)
+        models = [0]
+        for _ in range(2):
+            grad_vec(self, stage, values, models)
+        sync()
+        import traceback
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        tally = collections.Counter()
+        cnt = collections.Counter()
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                kwargs = kwargs or {}
+                out = func(*args, **kwargs)
+                n = str(func)
+                if os.environ.get("AF2_COPY") == "gemm":
+                    if n.startswith(("aten.mm.", "aten.addmm.", "aten.bmm.", "aten.baddbmm.")):
+                        ts = [a for a in args if isinstance(a, torch.Tensor)]
+                        if ts and all(t.dtype == torch.float32 for t in ts):
+                            a, b = (ts[-2], ts[-1]) if len(ts) >= 2 else (ts[0], ts[0])
+                            fl = 2 * a.numel() * (b.shape[-1] if b.dim() > 1 else 1) * (a.shape[0] if a.dim() == 3 else 1) // (a.shape[0] if a.dim() == 3 else 1)
+                            fr = [
+                                f"{f.filename.split('/src/')[-1].split('site-packages/')[-1]}:{f.lineno}"
+                                for f in traceback.extract_stack(limit=12)
+                                if "foldjet" in f.filename and "af2_profile" not in f.filename
+                            ][-2:]
+                            key = (n.split(".")[1], tuple(a.shape), tuple(b.shape), " < ".join(reversed(fr)) or "autograd/backward")
+                            tally[key] += fl / 1e9
+                            cnt[key] += 1
+                    return out
+                if n.startswith(("aten.copy_", "aten._to_copy", "aten.clone", "aten.contiguous")):
+                    src = args[1] if n.startswith("aten.copy_") and len(args) > 1 else args[0]
+                    dst = out
+                    if isinstance(src, torch.Tensor) and isinstance(dst, torch.Tensor):
+                        fr = [
+                            f"{f.filename.split('/src/')[-1].split('site-packages/')[-1]}:{f.lineno}"
+                            for f in traceback.extract_stack(limit=12)
+                            if "foldjet" in f.filename and "af2_profile" not in f.filename
+                        ][-3:]
+                        key = (n.split(".")[1], tuple(dst.shape), str(src.dtype).replace("torch.", ""), str(dst.dtype).replace("torch.", ""), " < ".join(reversed(fr)) or "autograd/backward")
+                        tally[key] += max(2.5e-6, dst.numel() * (src.element_size() + dst.element_size()) / 2.5e12) * 1e6
+                        cnt[key] += 1
+                return out
+
+        with Mode():
+            grad_vec(self, stage, values, models)
+        sync()
+        tot = sum(tally.values())
+        print(f"COPY(gemm: GFLOP) est total {tot / 1e3:.2f} ms (max(2.5us, bytes/2.5TB/s)), {sum(cnt.values())} calls")
+        for key, b in tally.most_common(45):
+            print(f"COPY {100 * b / tot:5.1f}% {b / 1e3:7.3f} ms n={cnt[key]:4d} {key}")
+        sys.stdout.flush()
+        os._exit(0)
     hs = hook_ops(
         self.model
     )  # fires in the connected warm-up step the capture runs (not while capturing)
@@ -621,6 +678,46 @@ elif (
     or os.environ.get("AF2_STEPTIME")
     or os.environ.get("AF2_INPROC")
 ):
+
+    def _inproc_msa(self, stage, values, kw):
+        """Same-process alternating A/B of captures with the shallow-MSA routes of ``connect.SHALLOW_MSA`` set per arm (AF2_INPROC=msa).
+
+        Arms OFF (upstream's column attention and MSA transition), COL, TR, BOTH; one graph each, replayed in a rotating order,
+        AF2_REPS reps (default 9), the first two dropped.
+        """
+        conn = importlib.import_module("foldjet.design.af2.connect")
+        every = {"OFF": (False, False), "COL": (True, False), "TR": (False, True), "BOTH": (True, True)}
+        arms = {a: every[a] for a in os.environ.get("AF2_ARMS", "OFF:BOTH").split(":")}
+        key = (tuple(self.params.shape), bool(self.dropout))
+        graphs = {}
+        for name, (c, t) in arms.items():
+            conn.SHALLOW_MSA["col"], conn.SHALLOW_MSA["transition"] = c, t
+            orig_capture(self, stage, values, **kw)
+            graphs[name] = self.graphs[key]
+        res = {n: [] for n in arms}
+        names = list(arms)
+        for rep in range(int(os.environ.get("AF2_REPS", "9"))):
+            order = names[rep % len(names) :] + names[: rep % len(names)]
+            for name in order:
+                self.graphs[key] = graphs[name]
+                for _ in range(5):
+                    self.gradient_step(stage, values)
+                torch.cuda.synchronize()
+                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                a.record()
+                for _ in range(20):
+                    self.gradient_step(stage, values)
+                b.record()
+                torch.cuda.synchronize()
+                res[name].append(a.elapsed_time(b) / 20)
+        med = {}
+        for name, runs in res.items():
+            t = sorted(runs[2:])
+            med[name] = t[len(t) // 2]
+            print(f"INPROC {name} median {med[name]:.2f} ms/step spread {t[0]:.2f}-{t[-1]:.2f} all {[round(x, 2) for x in runs]}", flush=True)
+        for name in names[1:]:
+            print(f"INPROC ratio OFF/{name} {med['OFF'] / med[name]:.4f}", flush=True)
+        os._exit(0)
 
     def _inproc_ab(self, stage, values, kw):
         """Same-process alternating A/B of two captures of the step (AF2_INPROC=col).
@@ -675,6 +772,8 @@ elif (
     def _wg_capture(self, stage, values, **kw):
         if os.environ.get("AF2_WGRAD"):
             self.model.requires_grad_(True)  # BASE: weights require grad as before
+        if os.environ.get("AF2_INPROC") == "msa":
+            _inproc_msa(self, stage, values, kw)
         if os.environ.get("AF2_INPROC"):
             _inproc_ab(self, stage, values, kw)
         cap = orig_capture(self, stage, values, **kw)
