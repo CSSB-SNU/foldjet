@@ -84,14 +84,14 @@ def run_fj(a) -> None:
             if prec != "default":
                 env["BOLTZGEN_DIFFUSION_PREC"] = prec
             argv = ["python", "-u", str(Path(B.__file__).resolve().parent / "shim" / "fj_generate.py"), "boltzgen", "0", "--no-deterministic", "--",
-                    "run", str(B.SPEC), "--output", str(out), "--cache", str(B.W / "weights"), "--devices", "1", *B.upstream_options(a.n, a.n)]
+                    "run", str(B.SPEC), "--output", str(out), "--cache", str(B.W / "weights"), "--devices", "1", *B.upstream_options(a.n, a.n), *a.extra.replace("+", " ").split()]
             run = T.run_ts(argv, cwd=B.W / "tmp", env=env, log=log)
             sp = fj_spans(str(log))
             util = C.measure_window(run.smi, *sp["win"]) if sp["win"] else {}
             prof = next((ln for _, ln in T.lines(str(log)) if "GPU profile:" in ln), "")
             row = {"model": "boltzgen", "arm": "foldjet", "prec": prec, "rep": rep, "n": a.n, "rc": run.rc, "wall_s": round(run.wall_s, 2), **{k: sp[k] for k in ("per_step_s", "loop_union_s", "capture_s")},
                    "loop_minus_capture_s": round(sp["loop_union_s"] - sp["capture_s"], 3), "loop_steady_util": util.get("steady"), "whole_util": run.stats.get("whole"), "profile": prof[-160:],
-                   "slurm_job": __import__("os").environ.get("SLURM_JOB_ID", "-")}
+                   "slurm_job": __import__("os").environ.get("SLURM_JOB_ID", "-"), "tag": a.tag, "note": a.steps_scale}
             OUT.parent.mkdir(parents=True, exist_ok=True)
             with open(OUT, "a") as f:
                 f.write(json.dumps(row) + "\n")
@@ -120,6 +120,9 @@ def main() -> None:
     f.add_argument("--prec", default="default,tf32,ieee")
     f.add_argument("--reps", type=int, default=5)
     f.add_argument("--n", type=int, default=8)
+    f.add_argument("--tag", default="")
+    f.add_argument("--extra", default="", help="extra upstream CLI words, words joined by +, e.g. --extra=--config+design+matmul_precision=highest")
+    f.add_argument("--steps-scale", default="", help="free-text note stored in the row (e.g. smaller N used for scaling)")
     f.add_argument("--work", default=str(Path.home() / "kit-runs"))
     f.add_argument("--fjsrc", default=str(Path(__file__).resolve().parents[3] / "src"))
     f.add_argument("--engsrc", default=str(Path.home() / "foldjet-engine/src"))
