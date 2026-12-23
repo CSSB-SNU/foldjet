@@ -302,13 +302,14 @@ def finish_af2(
     from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
     from foldjet.design.af2.connect import backend_modules as af2_connect_modules  # noqa: PLC0415
     from foldjet.design.af2.features import padded_length  # noqa: PLC0415
+    from foldjet.design.connector import af2_extent  # noqa: PLC0415
 
     # activation checkpointing recomputes the trunk in the backward (about 11 % of a
     # step); a short enough complex fits one lane's whole backward in memory, so it is
     # off there. The size that decides is the PADDED one: a length bucket makes the
     # captured step run -- and allocate -- at the padded length.
     model.length_bucket = int(length_bucket)  # pad to a multiple of this (0 = exact)
-    padded = padded_length(total_len, model.length_bucket)
+    padded = padded_length(total_len, af2_extent(model.length_bucket))  # the extent the step really runs at (16 rows on an H100), which also decides the checkpointing
     blocks = checkpoint_blocks(padded)
     if force_checkpointing:
         blocks = 1

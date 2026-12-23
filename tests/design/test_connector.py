@@ -647,3 +647,34 @@ def test_fine_bucket_follows_the_engine_switch_and_the_tight_extent_config():
         assert connector.fine_bucket(128) == 128  # only the default design bucket is refined
         with scoped_config({"design.tight_extent": False}):
             assert connector.fine_bucket() == connector.BUCKET
+
+
+def test_af2_extent_is_16_rows_on_an_h100_only_and_follows_the_tight_extent_config(monkeypatch):
+    from foldjet.config import scoped_config
+
+    monkeypatch.setattr(connector, "_hopper", lambda: False)
+    assert connector.af2_extent() == connector.BUCKET  # any other card keeps the 64 bucket
+    monkeypatch.setattr(connector, "_hopper", lambda: True)
+    assert connector.af2_extent() == connector.FINE_BUCKET
+    assert connector.af2_extent(128) == 128 and connector.af2_extent(0) == 0  # only the default design bucket is refined
+    with scoped_config({"design.tight_extent": False}):
+        assert connector.af2_extent() == connector.BUCKET
+
+
+def test_af2_fine_kernels_scope_turns_the_engine_granule_16_attention_on_and_back_off(monkeypatch):
+    pytest.importorskip("foldjet_engine")
+    from foldjet.config import scoped_config
+
+    from foldjet_engine import _switches
+    from foldjet_engine.kernels.triangle_attention.cuda import h100_up64
+
+    monkeypatch.setattr(connector, "_hopper", lambda: True)
+    before = h100_up64.FINE
+    with connector.af2_fine_kernels(connector.BUCKET):
+        assert h100_up64.FINE == 1 and _switches.ENV.get(connector.FINE_ENV, "0") == "1"
+        assert h100_up64.fine(160) and not h100_up64.fine(192)
+    assert h100_up64.FINE == before
+    with connector.af2_fine_kernels(128):  # another bucket: nothing changes
+        assert h100_up64.FINE == before
+    with scoped_config({"design.tight_extent": False}), connector.af2_fine_kernels(connector.BUCKET):
+        assert h100_up64.FINE == before

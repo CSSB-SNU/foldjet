@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 from torch import nn
 
-from foldjet.design.connector import fine_bucket as _fine_bucket
+from foldjet.design.connector import af2_extent as _fine_bucket
 
 from . import features as _features
 from ._openfold.model import primitives as _primitives
