@@ -41,6 +41,82 @@ def report() -> None:
 
 
 atexit.register(report)
+
+# --- PAD_STEPS=1: wall time of every replayed hallucination step (sync before and after), one STEPMS line at exit -------------------
+# --- PAD_TIGHT=n: the design token bucket and the boltz-family trunk bucket become n (the near-padding-free arm of the A/B); the AF2 models take --length-bucket n ---
+steps_ms: dict[str, list[float]] = {}
+if os.environ.get("PAD_STEPS"):
+    import time
+
+    import importlib
+
+    def _timed(cls, name, tag):  # noqa: ANN001, ANN202
+        orig = getattr(cls, name)
+        store = steps_ms.setdefault(tag, [])
+        prof = {"on": None}
+
+        def wrapped(self, *a, **k):  # noqa: ANN001, ANN002, ANN003, ANN202
+            if os.environ.get("PAD_PROF") and tag == "STEPMS" and len(store) == 12:  # profile three replays of the captured step: kernel names + times
+                from torch.profiler import ProfilerActivity, profile
+
+                torch.cuda.synchronize()
+                with profile(activities=[ProfilerActivity.CUDA]) as pr:
+                    for _ in range(3):
+                        orig(self, *a, **k)
+                    torch.cuda.synchronize()
+                tot = 0.0
+                rows = []
+                for ev in pr.key_averages():
+                    t = getattr(ev, "self_device_time_total", 0) or getattr(ev, "self_cuda_time_total", 0)
+                    if t and ev.count:
+                        rows.append((t, ev.count, ev.key))
+                        tot += t
+                rows.sort(reverse=True)
+                print("PROFTOT " + json.dumps({"kernel_ms_per_step": round(tot / 3e3, 3)}), flush=True)
+                for t, c, key in rows[:60]:
+                    print("PROF " + json.dumps({"ms_per_step": round(t / 3e3, 4), "calls_per_step": c / 3, "kernel": key[:110]}), flush=True)
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            out = orig(self, *a, **k)
+            torch.cuda.synchronize()
+            store.append((time.perf_counter() - t0) * 1e3)
+            return out
+
+        setattr(cls, name, wrapped)
+
+    for _mod, _cls, _fn, _tag in (("foldjet.design.hallucination.graph", "CapturedStep", "step", "STEPMS"), ("foldjet.design.generation.rfd4_native", "_TrunkGraph", "replay", "TRUNKMS")):
+        try:
+            _timed(getattr(importlib.import_module(_mod), _cls), _fn, _tag)
+        except Exception as _e:  # noqa: BLE001  - a model whose env lacks this path
+            print("pad_census: no timer for", _tag, type(_e).__name__, flush=True)
+
+    def _report_steps() -> None:
+        for tag, vals in steps_ms.items():
+            s = sorted(vals[3:])  # drop the first replays
+            if s:
+                print(tag + " " + json.dumps({"n": len(s), "median_ms": round(s[len(s) // 2], 3), "p10_ms": round(s[len(s) // 10], 3), "p90_ms": round(s[(9 * len(s)) // 10], 3)}), flush=True)
+
+    atexit.register(_report_steps)
+if os.environ.get("PAD_TIGHT"):
+    _n = int(os.environ["PAD_TIGHT"])
+    from foldjet.design import connector as _connector
+    from foldjet.models import bucketing as _bucketing
+
+    _connector.BUCKET = _n
+    _bucketing.design_token_bucket = lambda size, _n=_n: -(-size // _n) * _n
+    try:
+        from foldjet.design.hallucination import boltzdesign as _bd
+
+        _bd.BUCKET = _n
+    except ImportError:
+        pass
+    try:  # generate-style models (RFD4 ...): the bucket the plan groups designs into
+        from foldjet.design.generation import native as _native
+
+        _plan = _native.plan_designs
+        _native.plan_designs = lambda **kw: _plan(**{**kw, "bucket_size": _n})
+    except ImportError:
+        pass
 if sys.argv[1] == "cli":
     from foldjet.cli import console
 
