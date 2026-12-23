@@ -2998,6 +2998,15 @@ Per part, of the 4.60 s: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `
 ProteinMPNN redesign was never worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
 anyway (the MPNN family's kernels are Triton-only and are measured on 5090 / A5000).
 
+**The tight extent.** Inside a 64-token bucket a model whose kernels take any row count runs its captured step at the
+longest real design of the batch rounded up to the kernels' quantum, not at the bucket (`connector.tight_rows`; the rows
+past the longest design are masked in every operation, so the valid positions do not depend on where the extent ends). The
+bucket still groups the designs into batches and keys the graph. Connected: Genie 3 (the pair stack, structure module and
+graph at `n_global + n` a multiple of 8, the engine's batched AlphaFold 2 TriMul quantum) and ESM3 (the trunk at a multiple
+of 8 rows). `tight_extent: false` in the spec (`--no-tight-extent` for ESM3) restores the whole bucket. Models whose
+kernels take whole 64-row tiles (the token DiT of PXDesign / RFD4 / AlphaProtein Novo, every gradient step: the training
+TriMul / TriangleAttention granule) stay on the bucket.
+
 ## Generative sampling: one base per family (`foldjet.design.generation`)
 
 Models of one structure are bundled, never copied. Two bases, each model supplies only its network and what is its own:

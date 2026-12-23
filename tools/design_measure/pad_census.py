@@ -32,7 +32,7 @@ def pre(mod, args, kwargs=None):  # noqa: ANN001, ANN202
             r["real"] = max(r["real"], int(a.sum(-1).max()))
 
 
-torch.nn.modules.module.register_module_forward_pre_hook(lambda m, a, k: pre(m, a, k), with_kwargs=True)
+torch.nn.modules.module.register_module_forward_pre_hook(lambda m, a: pre(m, a))
 
 
 def report() -> None:

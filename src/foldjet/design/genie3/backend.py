@@ -20,7 +20,7 @@ import torch
 
 from foldjet.design import report, terms
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
-from foldjet.design.generation.sampler_base import announce_backends, sample_streams
+from foldjet.design.generation.sampler_base import announce_backends, sample_streams, tight_rows
 from foldjet.design.genie3 import checkpoint
 from foldjet.design.genie3.model import PAIR_QUANTUM, Genie3Config, Genie3Denoiser, build_static
 from foldjet.design.genie3.sampler import DDIMConfig, Run
@@ -43,7 +43,7 @@ def tight_extent(longest: int, bucket_len: int, n_global: int, quantum: int = PA
     structure module and the graph take only as many rows as the longest design of the batch needs up to the pair kernels' 8-row quantum
     (``n_global + n`` a multiple of 8, no tail), never more than the bucket. The tokens beyond the longest chain are masked in every
     operation, so the valid positions do not depend on where the extent ends (``test_padding_does_not_change_a_design``)."""
-    return min(bucket_len, -(-(longest + n_global) // quantum) * quantum - n_global)
+    return min(bucket_len, tight_rows(longest + n_global, quantum=quantum) - n_global)
 
 
 def load_model(weights: Path, device: torch.device, *, precision: str = DEFAULT_PRECISION, quaternion_sign: str = "canonical", reference: bool = False) -> tuple[Genie3Denoiser, list[str]]:
