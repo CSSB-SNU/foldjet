@@ -37,7 +37,7 @@ from foldjet.design.esm3.model import (
     load_trunk,
     tf32_matmul,
 )
-from foldjet.design.generation.sequence_base import round_up, sample_streams
+from foldjet.design.generation.sequence_base import round_up, sample_streams, tight_rows
 from foldjet.design.loading import warm_the_card
 
 if TYPE_CHECKING:
@@ -93,6 +93,8 @@ class GenerationConfig:
     #: Condition on the coordinates through the geometric attention only (the release's default),
     #: or on the structure tokens as well.
     condition_on_coordinates_only: bool = True
+    #: Run each batch at its longest design rounded up to 8 rows instead of the whole 64-token bucket (the rows past a design are masked: the same logits, fewer rows).
+    tight_extent: bool = True
 
     def __post_init__(self) -> None:
         if self.track not in TRACKS:
@@ -445,7 +447,7 @@ class Esm3:
             keyed.setdefault((round_up(design.length + 2), design.coordinates is None, design.function is None, design.residue is None), []).append(i)
         return [members[lo : lo + batch_size] for members in keyed.values() for lo in range(0, len(members), batch_size)]
 
-    def prepare(self, designs: Sequence[Design], tracks: Sequence[str], *, batch_size: int = 16) -> None:
+    def prepare(self, designs: Sequence[Design], tracks: Sequence[str], *, batch_size: int = 16, tight: bool = True) -> None:
         """Capture the step graphs of every track of a multi-track run before the first track decodes.
 
         Each capture is the same host work wherever it happens; made here it no longer sits between two tracks, where the card waits for it
@@ -456,7 +458,7 @@ class Esm3:
             return
         for group in self._groups(designs, batch_size):
             members = [designs[i] for i in group]
-            width = round_up(max(d.length + 2 for d in members))
+            width = tight_rows(max(d.length + 2 for d in members), tight=tight)
             padded = any(d.length + 2 != width for d in members)
             coordinates = any(d.coordinates is not None for d in members)
             for track in tracks:
@@ -467,7 +469,7 @@ class Esm3:
         device, track = self.device, config.track
         batch = len(designs)
         lengths = [d.length + 2 for d in designs]
-        width = round_up(max(lengths))
+        width = tight_rows(max(lengths), tight=config.tight_extent)
         padded = any(n != width for n in lengths)
 
         def stack(name: str, depth: int | None = None, source: str | None = None) -> torch.Tensor:

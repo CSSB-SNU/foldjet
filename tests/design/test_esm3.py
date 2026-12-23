@@ -285,9 +285,12 @@ def test_prepare_captures_every_track_for_the_shapes_generate_groups_the_designs
         (2, 64, "structure", False, True, False, False),
         (2, 64, "sequence", False, True, False, False),
         (2, 64, "structure", False, True, False, False),
-        (1, 128, "sequence", False, True, False, False),
-        (1, 128, "structure", False, True, False, False),
+        (1, 104, "sequence", False, True, False, False),
+        (1, 104, "structure", False, True, False, False),
     ]
+    calls.clear()
+    model.prepare(designs, ("sequence", "structure"), batch_size=2, tight=False)  # the whole 64-token bucket: the widths the bucket gives
+    assert [c[1] for c in calls] == [64, 64, 64, 64, 128, 128]
     calls.clear()
     model.prepare(designs, ("sequence",), batch_size=2)  # one track: nothing to move
     model.use_graph = False

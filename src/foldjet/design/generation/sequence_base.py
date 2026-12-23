@@ -22,7 +22,7 @@ import csv
 import os
 from typing import TYPE_CHECKING
 
-from foldjet.design.generation.sampler_base import BUCKET, announce_backends, round_up, sample_streams
+from foldjet.design.generation.sampler_base import BUCKET, announce_backends, round_up, sample_streams, tight_rows
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -41,6 +41,7 @@ __all__ = [
     "require_positive_temperature",
     "round_up",
     "sample_streams",
+    "tight_rows",
 ]
 
 

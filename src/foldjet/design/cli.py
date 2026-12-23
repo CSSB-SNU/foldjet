@@ -1407,6 +1407,12 @@ def generate_command(
     type=click.Choice(["coordinates", "tokens"]),
     help="coordinates: the geometric attention only (the release's default); tokens: the structure tokens as well.",
 )
+@click.option(
+    "--tight-extent/--no-tight-extent",
+    default=True,
+    show_default=True,
+    help="Run each batch at its longest design rounded up to 8 rows, not the whole 64-token bucket (the padding is masked: the same logits).",
+)
 @click.option("--batch-size", default=16, show_default=True, type=click.IntRange(min=1))
 @shared.seed()
 @shared.graph("Replay the forward from a CUDA graph.")
@@ -1437,6 +1443,7 @@ def esm3_command(
     anneal: bool,
     top_p: float,
     condition_on: str,
+    tight_extent: bool,
     batch_size: int,
     seed: int,
     graph: bool,
@@ -1483,6 +1490,7 @@ def esm3_command(
             "temperature_annealing": anneal,
             "top_p": top_p,
             "condition_on_coordinates_only": condition_on == "coordinates",
+            "tight_extent": tight_extent,
         },
         seed=seed,
         graph=graph,

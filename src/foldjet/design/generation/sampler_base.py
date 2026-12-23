@@ -37,7 +37,7 @@ import numpy as np
 import torch
 
 from foldjet.design import report
-from foldjet.design.connector import BUCKET, round_up
+from foldjet.design.connector import BUCKET, round_up, tight_rows
 from foldjet.design.residues import ATOM37, ATOM37_BACKBONE, ONE_TO_THREE
 from foldjet.utils import seed as seeding
 
@@ -56,6 +56,7 @@ __all__ = [
     "plan_designs",
     "round_up",
     "sample_streams",
+    "tight_rows",
     "timed",
     "write_design_cif",
 ]

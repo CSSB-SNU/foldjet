@@ -369,6 +369,18 @@ def round_up(length: int, multiple: int = BUCKET) -> int:
     return -(-length // multiple) * multiple
 
 
+#: The finest row extent a forward whose kernels take any row count (a sequence transformer's GEMMs and attention: bf16 rows of 16 bytes)
+#: runs at INSIDE its design bucket. The bucket still groups the designs into batches; only the rows a captured step computes shrink.
+TIGHT = 8
+
+
+def tight_rows(length: int, *, tight: bool = True, multiple: int = BUCKET, quantum: int = TIGHT) -> int:
+    """The rows a step runs at for ``length`` real rows: the next multiple of ``quantum`` (never past the bucket's ``multiple``), or the
+    whole bucket when ``tight`` is off (a model's ``tight_extent`` spec key). The rows past ``length`` are masked in every operation, so
+    the valid positions do not depend on where the extent ends."""
+    return round_up(length, quantum) if tight else round_up(length, multiple)
+
+
 class Padded(NamedTuple):
     """What :func:`cast_and_pad` gives back: the call, and the rows it grew by."""
 
