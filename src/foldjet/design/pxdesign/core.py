@@ -160,6 +160,7 @@ def padding_masks(token: torch.Tensor | None, atom: torch.Tensor | None) -> None
 #: What a pair holds without a leading sample axis: ``(L, L, d_pair)``.
 _PAIR_DIMS = 3
 
+
 #: What the trunked atom pair holds without a leading sample axis:
 #: ``(n_window, 32, 128, d_pair)``.
 _ATOM_PAIR_DIMS = 4
@@ -348,7 +349,11 @@ _PADDED_PAIRS: dict[tuple, tuple[Any, torch.Tensor]] = {}
 _PADDED_MASKS: dict[tuple, tuple[Any, torch.Tensor]] = {}
 
 
-def _kept(store: dict, key: tuple, source: torch.Tensor | None, make) -> torch.Tensor:  # noqa: ANN001
+#: The last value made for each (store, slot): what a step graph captured from this design reads, so a refill writes the new call's value into it.
+_LATEST: dict[tuple, torch.Tensor] = {}
+
+
+def _kept(store: dict, key: tuple, source: torch.Tensor | None, make, slot: tuple = ()) -> torch.Tensor:  # noqa: ANN001
     if source is not None:  # the tensor the call's view comes from (a view is made afresh per call; its base lives as long as the design's trunk pair)
         while source._base is not None:
             source = source._base
@@ -356,6 +361,13 @@ def _kept(store: dict, key: tuple, source: torch.Tensor | None, make) -> torch.T
     if hit is not None and (source is None or hit[0]() is source):
         return hit[1]
     value = make()
+    if slot:
+        old = _LATEST.get((id(store), slot))
+        if _REFILL[0] and old is not None and _same_layout(old, value):
+            # a captured step reads `old`: it takes this call's values
+            old.copy_(value)
+            value = old
+        _LATEST[(id(store), slot)] = value
     if len(store) >= _PAD_KEEP:
         store.pop(next(iter(store)))
     store[key] = ((lambda: source) if source is None else weakref.ref(source), value)
@@ -364,7 +376,7 @@ def _kept(store: dict, key: tuple, source: torch.Tensor | None, make) -> torch.T
 
 def _padded_pair(pair: torch.Tensor, padded: int) -> torch.Tensor:
     key = (pair.data_ptr(), pair._version, tuple(pair.shape), pair.dtype, padded)
-    return _kept(_PADDED_PAIRS, key, pair, lambda: torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded)))
+    return _kept(_PADDED_PAIRS, key, pair, lambda: torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded)), slot=(tuple(pair.shape), pair.dtype, padded))
 
 
 def _padded_mask(mask: torch.Tensor | None, length: int, padded: int, device: torch.device) -> torch.Tensor:
@@ -374,7 +386,7 @@ def _padded_mask(mask: torch.Tensor | None, length: int, padded: int, device: to
         head = torch.ones(1, length, dtype=torch.bool, device=device) if mask is None else mask
         return torch.cat([head, torch.zeros(1, padded, dtype=torch.bool, device=device)], dim=1)
 
-    return _kept(_PADDED_MASKS, key, mask, make)
+    return _kept(_PADDED_MASKS, key, mask, make, slot=(length, padded, device))
 
 
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
@@ -564,6 +576,7 @@ def _one_sample_encoder(encoder: torch.nn.Module):
             if torch.cuda.is_current_stream_capturing():
                 # a capture must not own the tensors a later replay reads
                 return inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
+            old = dict(kept) if _REFILL[0] else {}
             kept.clear()
             seen: list[torch.Tensor] = []
 
@@ -576,6 +589,11 @@ def _one_sample_encoder(encoder: torch.nn.Module):
             finally:
                 handle.remove()
             if len(seen) == 2 and seen[0] is out[2] and seen[1] is out[3]:  # noqa: PLR2004
+                if old and _same_layout(old["c"], seen[0]) and _same_layout(old["p"], seen[1]):
+                    # a graph reads the kept tensors: this call's values go into them
+                    old["c"].copy_(seen[0])
+                    old["p"].copy_(seen[1])
+                    seen[:] = [old["c"], old["p"]]
                 kept.update(
                     key=key,
                     dict=input_feature_dict,
@@ -669,6 +687,93 @@ def _same_call(held: tuple, inputs: tuple) -> bool:
     )
 
 
+#: Set by :class:`_GraphedStep` around the eager pass that refills a kept graph's inputs: the hoists
+#: (:func:`_hoisted_conditioning`, :func:`_one_sample_encoder`) then write what they rebuild into the tensors
+#: they kept (which the graph reads) instead of keeping new ones.
+_REFILL = [False]
+
+
+def _same_layout(a: torch.Tensor, b: torch.Tensor) -> bool:
+    return a.shape == b.shape and a.dtype == b.dtype and a.stride() == b.stride() and a.device == b.device
+
+
+def _zero_dims(t: torch.Tensor) -> tuple[int, ...]:
+    """The dims over which ``t`` is one broadcast value (stride 0, size > 1)."""
+    return tuple(d for d in range(t.dim()) if t.stride(d) == 0 and t.shape[d] > 1)
+
+
+def _one_of(t: torch.Tensor, dims: tuple[int, ...]) -> torch.Tensor:
+    """``t`` with each of ``dims`` narrowed to its first row (a view)."""
+    return t[tuple(slice(0, 1) if d in dims else slice(None) for d in range(t.dim()))]
+
+
+def _static_copy(value: Any) -> Any:  # noqa: ANN401
+    """A copy of ``value`` (dicts / lists / tuples of tensors and plain scalars) whose tensors are fresh storage.
+
+    A broadcast tensor (the stride-0 trunk of the samples) stays one broadcast of one row, so the layout the
+    code below keys on survives. ``NotImplementedError`` for anything else: the graph is then not reusable.
+    """
+    if isinstance(value, torch.Tensor):
+        dims = _zero_dims(value)
+        return _one_of(value, dims).detach().clone().expand(value.shape)
+    if isinstance(value, dict):
+        return {k: _static_copy(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_static_copy(v) for v in value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    raise NotImplementedError(type(value).__name__)
+
+
+def _refill_from(static: Any, live: Any) -> bool:  # noqa: ANN401
+    """Write ``live`` into ``static`` in place; False (and nothing promised) if they are not the same structure."""
+    if isinstance(static, torch.Tensor):
+        if not isinstance(live, torch.Tensor) or static.shape != live.shape or static.dtype != live.dtype:
+            return False
+        dims = _zero_dims(static)
+        if any(live.stride(d) != 0 for d in dims):
+            return False
+        _one_of(static, dims).copy_(_one_of(live, dims))
+        return True
+    if isinstance(static, dict):
+        return (
+            isinstance(live, dict)
+            and static.keys() == live.keys()
+            and all(_refill_from(v, live[k]) for k, v in static.items())
+        )
+    if isinstance(static, (list, tuple)):
+        return (
+            isinstance(live, type(static))
+            and len(live) == len(static)
+            and all(_refill_from(s, v) for s, v in zip(static, live, strict=True))
+        )
+    return type(static) is type(live) and static == live
+
+
+def _structure_ok(static: Any, live: Any) -> bool:  # noqa: ANN401
+    """Whether ``live`` has ``static``'s structure, shapes, dtypes, broadcast dims and plain values (nothing is written)."""
+    if isinstance(static, torch.Tensor):
+        return (
+            isinstance(live, torch.Tensor)
+            and static.shape == live.shape
+            and static.dtype == live.dtype
+            and all(live.stride(d) == 0 for d in _zero_dims(static))
+        )
+    if isinstance(static, dict):
+        return (
+            isinstance(live, dict)
+            and static.keys() == live.keys()
+            and all(_structure_ok(v, live[k]) for k, v in static.items())
+        )
+    if isinstance(static, (list, tuple)):
+        return (
+            isinstance(live, type(static))
+            and len(live) == len(static)
+            and all(_structure_ok(s, v) for s, v in zip(static, live, strict=True))
+        )
+    return type(static) is type(live) and static == live
+
+
 def _held(inputs: tuple) -> tuple:
     """Pair each of ``inputs`` with the version it has, for :func:`_same_call`."""
     return tuple(
@@ -725,6 +830,7 @@ def _hoisted_conditioning(
             # drop the last call's before building this one's: a trunk pair is
             # [N_token, N_token, c_z] and two of them at once is a peak upstream
             # does not have
+            old = (kept.get("pair"), kept.get("single")) if _REFILL[0] else (None, None)
             kept.clear()
             pair = torch.cat([z_trunk, module.relpe(input_feature_dict)], dim=-1)
             pair = module.linear_no_bias_z(module.layernorm_z(pair))
@@ -733,6 +839,11 @@ def _hoisted_conditioning(
             single = module.linear_no_bias_s(
                 module.layernorm_s(torch.cat([s_trunk, s_inputs], dim=-1))
             )
+            if old[0] is not None and _same_layout(old[0], pair) and _same_layout(old[1], single):
+                # a graph reads the kept tensors: this call's values go into them
+                old[0].copy_(pair)
+                old[1].copy_(single)
+                pair, single = old
             kept["from"], kept["pair"], kept["single"] = _held(inputs), pair, single
         pair, single = kept["pair"], kept["single"]
         # the sampler hands every sample of a step the one noise level (an expand
@@ -774,6 +885,10 @@ def _one_noise_row() -> bool:
 #: replay re-makes them, as before; the A/B tools set it).
 def _hoist_static() -> bool:
     return bool(get_config().design.pxdesign.hoist_static)
+
+
+def config_reuse() -> bool:
+    return bool(get_config().design.pxdesign.graph_reuse)
 
 #: Set by :func:`_same_noise_level` while the sampler runs a step: every row of
 #: ``t_hat_noise_level`` is the same number.
@@ -839,6 +954,10 @@ class _GraphedStep:
         self.stream: torch.cuda.Stream | None = None
         #: The engine's handle of the hoisted tables the graph reads (:func:`_hoist_static`).
         self.tables: Any = None
+        #: The static copy of the call's fixed inputs that the graph reads (``None``: it reads the call's own
+        #: tensors, so a new call captures again).
+        self.fixed: tuple | None = None
+        self.refills = 0
 
     def __repr__(self) -> str:
         state = f"off ({self.off})" if self.off else f"{self.captured} captures"
@@ -867,20 +986,56 @@ class _GraphedStep:
             _SAME_NOISE_LEVEL and _one_noise_row(),
         )
         same = key == self.key and _same_call(self.held, fixed[: len(fixed) - 3])
+        if not same and key == self.key and self._refill(fixed[: len(fixed) - 3], run):
+            same = True
         if not same:
-            self.graph, self.out, self.statics, self.tables = None, None, (), None
+            self.graph, self.out, self.statics, self.tables, self.fixed = None, None, (), None, None
             self.key, self.held, self.hits = key, _held(fixed[: len(fixed) - 3]), 0
         if self.graph is None:
             self.hits += 1
-            if self.hits <= STEP_CAPTURE_AFTER or not self._capture(varying, run):
+            if self.hits <= STEP_CAPTURE_AFTER or not self._capture(varying, run, fixed[: len(fixed) - 3]):
                 return run()
         for static, live in zip(self.statics, varying, strict=True):
             static.copy_(live)
         self.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
         return self.out.clone()  # pyright: ignore[reportOptionalMemberAccess]
 
-    def _capture(self, varying: tuple, run) -> bool:  # noqa: ANN001
+    def _refill(self, live: tuple, run) -> bool:  # noqa: ANN001
+        """A new call of the same shape: write its inputs into the ones the graph reads and remake what is derived from them.
+
+        The graph reads a static copy of the trunk tensors and the input features. The hoists made from them (the
+        conditioning's pair and single, the atom encoder's conditioning and pair, the engine's hoisted tables) are
+        rebuilt in place by one eager pass over the copy (:data:`_REFILL`) and the engine's ``refresh``.
+        Nothing is captured again: ~60 ms of host with the card idle per seed.
+        """
+        if self.graph is None or self.fixed is None or not config_reuse():
+            return False
+        if _PADDING["token"] is not None or _PADDING["atom"] is not None:
+            return False
+        if not _structure_ok(self.fixed, live):
+            return False
+        for static, source in zip(self.fixed, live, strict=True):
+            _refill_from(static, source)
+        _REFILL[0] = True
+        try:
+            run(self.statics, self.fixed)
+        finally:
+            _REFILL[0] = False
+        if self.tables is not None and hasattr(self.tables, "refresh"):
+            self.tables.refresh()
+        torch.cuda.synchronize()  # the rebuilt tables must be complete before the graph reads them
+        self.held = _held(live)
+        self.refills += 1
+        return True
+
+    def _capture(self, varying: tuple, run, live: tuple = ()) -> bool:  # noqa: ANN001
         statics = tuple(t.clone() for t in varying)
+        fixed4 = None
+        if config_reuse():
+            try:
+                fixed4 = tuple(_static_copy(t) for t in live[:4])
+            except NotImplementedError:
+                fixed4 = None
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
         try:
@@ -899,19 +1054,19 @@ class _GraphedStep:
                 self.stream.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(self.stream):
                     for _ in range(_STEP_WARMUPS):
-                        run(statics)
+                        run(statics, fixed4)
                 torch.cuda.current_stream().wait_stream(self.stream)
                 torch.cuda.synchronize()
                 # thread_local for the same reason the BoltzGen connector needs it: a
                 # global capture mode fails any other thread's CUDA call for the duration
                 with capture_graph(stream=self.stream) as graph:
-                    out = run(statics)
+                    out = run(statics, fixed4)
             self.tables = tables  # the graph reads what the handle holds
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
             # eager from here: a replay is an optimisation, never the arithmetic
             self.off = f"{type(exc).__name__}: {exc}"
             return False
-        self.graph, self.statics, self.out = graph, statics, out
+        self.graph, self.statics, self.out, self.fixed = graph, statics, out, fixed4
         self.captured += 1
         return True
 
@@ -932,16 +1087,19 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
         chunk_size=None,  # noqa: ANN001
         use_conditioning=True,  # noqa: ANN001, FBT002
     ):
-        def run(statics: tuple | None = None):  # noqa: ANN202
+        def run(statics: tuple | None = None, fixed4: tuple | None = None):  # noqa: ANN202
             live = (x_noisy, t_hat_noise_level)
             noisy, level = statics if statics is not None else live
+            features, single_in, single_trunk, pair_trunk = (
+                fixed4 if fixed4 is not None else (input_feature_dict, s_inputs, s_trunk, z_trunk)
+            )
             return inner(
                 x_noisy=noisy,
                 t_hat_noise_level=level,
-                input_feature_dict=input_feature_dict,
-                s_inputs=s_inputs,
-                s_trunk=s_trunk,
-                z_trunk=z_trunk,
+                input_feature_dict=features,
+                s_inputs=single_in,
+                s_trunk=single_trunk,
+                z_trunk=pair_trunk,
                 inplace_safe=inplace_safe,
                 chunk_size=chunk_size,
                 use_conditioning=use_conditioning,
@@ -1539,11 +1697,66 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         upstream.get_inference_dataloader = inner
 
 
+#: Upstream's ``ProtenixDesign.get_condition_embedding`` while :func:`streamed_dump` has it replaced.
+_CONDITION: Any = None
+
 #: The state of the dump being streamed: set by :func:`streamed_dump` for the batch in hand.
 _STREAM: dict[str, Any] = {}
 
 #: The next seed's batch iterator (``iterator``) and the persistent loader (``loader``: original, replacement) behind it.
 _PREFETCH: dict[str, Any] = {}
+
+def _on_device(obj: Any, pinned: list) -> None:  # noqa: ANN401
+    """Upstream's ``to_device`` for a batch, but from pinned memory without a wait: the copies queue on the stream."""
+    device = torch.device("cuda", torch.cuda.current_device())
+    for key, value in obj.items():
+        if isinstance(value, dict):
+            _on_device(value, pinned)
+        elif isinstance(value, torch.Tensor) and value.device.type == "cpu":
+            held = value.pin_memory()
+            pinned.append(held)
+            obj[key] = held.to(device, non_blocking=True)
+
+
+def _precompute_trunk(batch: Any) -> None:  # noqa: ANN401
+    """Queue the next seed's condition embedding (upstream's ``get_condition_embedding``) now: its host side has a read of the card in it,
+    which at the start of the next seed would wait for every queued kernel of this one."""
+    model = _PREFETCH.get("model")
+    data = batch[0][0]
+    if model is None or not isinstance(data, dict) or batch[0][2] or not isinstance(data.get("input_feature_dict"), dict):
+        return
+    owner, chunk_size, amp = model
+    features = data["input_feature_dict"]
+    with torch.autocast("cuda", dtype=amp) if amp is not None else contextlib.nullcontext():
+        result = _CONDITION(owner, features, chunk_size)
+    _PREFETCH["trunk"] = (features, result)
+
+def upload_next_batch() -> None:
+    """Take the next seed's batch from the loader (its worker has featurized it while the card sampled) and queue its upload.
+
+    Upstream moves a batch with a blocking copy at the start of the seed, which waits for every kernel queued before it: the
+    host would then sit out the card's last steps instead of preparing the next seed under them.
+    """
+    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+
+    if switched_off("upload"):
+        return
+    iterator = _PREFETCH.get("iterator")
+    if iterator is None or "first" in _PREFETCH:
+        return
+    try:
+        batch = next(iterator)
+    except StopIteration:
+        return
+    pinned: list = []
+    data = batch[0][0]
+    if isinstance(data, dict) and not batch[0][2] and isinstance(data.get("input_feature_dict"), dict):
+        _on_device(data["input_feature_dict"], pinned)
+    _precompute_trunk(batch)
+    done = torch.cuda.Event()
+    done.record()
+    _PREFETCH["first"] = batch
+    _PREFETCH["pinned"] = (pinned, done)  # alive until the next seed starts
 
 class _SeededItems(torch.utils.data.Dataset):
     """A dataset whose items are drawn as if upstream had just called ``seed_everything(seed)``.
@@ -1576,17 +1789,20 @@ def _writer_loop(jobs: Any, results: Any) -> None:
 
     from pxdesign.runner import dumper  # noqa: PLC0415
 
-    target: tuple = ()
+    targets: dict[int, tuple] = {}
     while (job := jobs.get()) is not None:
         try:
             if job[0] == "target":
-                target = job[1:]
+                # a target is named: the files of the last chunk of one seed are handed over after the next seed's target arrives
+                targets[job[1]] = job[2:]
+                for old in sorted(targets)[:-4]:
+                    del targets[old]
                 continue
-            atom_array, entity_poly_type, sample_name, directory = target
+            atom_array, entity_poly_type, sample_name, directory = targets[job[1]]
             pred = copy.deepcopy(atom_array)
-            pred.coord = job[2]
+            pred.coord = job[3]
             dumper.save_atoms_to_cif(
-                os.path.join(directory, f"{sample_name}_sample_{job[1]}.cif"),
+                os.path.join(directory, f"{sample_name}_sample_{job[2]}.cif"),
                 pred,
                 entity_poly_type,
                 sample_name,
@@ -1621,6 +1837,27 @@ class _WriterPool:
 
 
 _POOL: dict[int, _WriterPool] = {}
+
+#: The number of the last target handed to the writers (a target is named, so a seed whose last chunk is still queued is not mixed up with the next).
+_TARGETS = [0]
+
+#: The writers of finished seeds whose files are still being written: a seed hands its last chunk to the writers and returns, the next one settles them.
+_DEFERRED: list[Any] = []
+
+
+def settle_writers(*, wait: bool = True) -> None:
+    """The files of the deferred seeds are written: write their success markers (a marker never exists before its files).
+
+    ``wait=False`` settles only the seeds whose files are already done (a sampler loop must not stall on the writers).
+    """
+    while _DEFERRED:
+        held = _DEFERRED[0]
+        if not wait and not held.poll():
+            return
+        _DEFERRED.pop(0)
+        held.finish()
+        for write, owner, directory in held.marks:
+            write(owner, directory)
 
 
 def _writer_pool(workers: int) -> _WriterPool:
@@ -1658,11 +1895,18 @@ class _Writers:
                 "occupancy", np.round(np.ones(len(atom_array)), 2)
             )
         self.count = count
+        self.directory = directory
+        _TARGETS[0] += 1
+        self.tid = _TARGETS[0]
+        #: (function, owner, dump_dir): the success markers held back until the files are written (a deferred seed).
+        self.marks: list[tuple[Any, Any, str]] = []
         self.pool = _writer_pool(workers)
         for queue in self.pool.jobs:
-            queue.put(("target", atom_array, entity_poly_type, sample_name, directory))
+            queue.put(("target", self.tid, atom_array, entity_poly_type, sample_name, directory))
         self.sent = 0
         self.pending: list[tuple[int, Any, Any]] = []
+        self.received = 0
+        self.failures: list[str] = []
 
     def stage(self, offset: int, piece: torch.Tensor) -> None:
         """Start the copy of one finished chunk to the host; the card goes on."""
@@ -1684,18 +1928,37 @@ class _Writers:
             coordinates = host.numpy()
             for row in range(coordinates.shape[0]):
                 pool.jobs[pool.turn % pool.workers].put(
-                    ("design", offset + row, coordinates[row])
+                    ("design", self.tid, offset + row, coordinates[row])
                 )
                 pool.turn += 1
                 self.sent += 1
         self.pending = keep
 
+    def poll(self) -> bool:
+        """Hand over what is ready and take the answers that are in, without waiting; whether every file is written."""
+        import queue  # noqa: PLC0415
+
+        self.flush()
+        while self.received < self.sent:
+            try:
+                answer = self.pool.results.get_nowait()
+            except queue.Empty:
+                break
+            self.received += 1
+            if answer:
+                self.failures.append(answer)
+        return not self.pending and self.received == self.sent
+
     def finish(self) -> None:
         """Wait for every file; raise if a writer failed."""
         self.flush(wait=True)
-        failures = [r for r in (self.pool.results.get() for _ in range(self.sent)) if r]
-        if failures:
-            msg = f"a structure writer failed: {failures[0]}"
+        while self.received < self.sent:
+            answer = self.pool.results.get()
+            self.received += 1
+            if answer:
+                self.failures.append(answer)
+        if self.failures:
+            msg = f"a structure writer failed: {self.failures[0]}"
             raise RuntimeError(msg)
 
 
@@ -1732,14 +1995,19 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
 
         def __iter__(self):  # noqa: ANN204
             batches = _PREFETCH.pop("iterator", None)
+            first = _PREFETCH.pop("first", None)
+            if first is not None and batches is not None:
+                import itertools  # noqa: PLC0415
+
+                batches = itertools.chain([first], batches)
             if batches is None:
                 if self.ahead is not None:
                     self.ahead.seed.value = self.now
                 batches = iter(self.loader)
             for batch in batches:
-                seed, held = _STREAM.get("seed"), _STREAM.get("dumper")
+                seed, held, defer = _STREAM.get("seed"), _STREAM.get("dumper"), _STREAM.get("defer", False)
                 _STREAM.clear()
-                _STREAM.update(seed=seed, dumper=held, workers=workers)
+                _STREAM.update(seed=seed, dumper=held, workers=workers, defer=defer)
                 data, atom_array, message = batch[0]
                 if not message:
                     _STREAM.update(
@@ -1757,9 +2025,10 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
                 yield batch
 
     def inference_with_stash(self: Any, seed: int) -> Any:
-        _STREAM.update(seed=seed, dumper=self.dumper, workers=workers)
         loader = self.design_test_dl
         seeds = list(getattr(self.configs, "seeds", None) or [])
+        # the last seed of a command settles its files before it returns; the others let the next seed do it
+        _STREAM.update(seed=seed, dumper=self.dumper, workers=workers, defer=bool(seeds) and seed != seeds[-1] and not switched_off("defer"))
         ahead = (
             bool(seeds)
             and seed != seeds[-1]
@@ -1807,7 +2076,9 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
         entity_poly_type: Any = None,
     ) -> None:
         writers = _STREAM.pop("writers", None)
+        defer = _STREAM.get("defer", False)
         if writers is None:
+            settle_writers()
             return save(
                 self,
                 pred_coordinates,
@@ -1816,16 +2087,89 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
                 atom_array,
                 entity_poly_type,
             )
+        if defer:
+            # the last chunk's files are still being written: the next seed settles them (and the success marker)
+            _DEFERRED.append(writers)
+            return None
+        settle_writers()
         writers.finish()
         return None
 
+    mark = dumper.DataDumper._mark_task_complete  # noqa: SLF001
+
+    def mark_task_complete(self: Any, dump_dir: str) -> None:
+        if _DEFERRED and _STREAM.get("defer", False) and os.path.normpath(os.path.join(dump_dir, "predictions")) == os.path.normpath(_DEFERRED[-1].directory):
+            _DEFERRED[-1].marks.append((mark, self, dump_dir))
+            return
+        mark(self, dump_dir)
+
+    from pxdesign.model import pxdesign as released  # noqa: PLC0415
+
+    condition = released.ProtenixDesign.get_condition_embedding
+    global _CONDITION  # noqa: PLW0603
+    _CONDITION = condition
+
+    def get_condition_embedding(self: Any, input_feature_dict: Any, chunk_size: Any = None) -> Any:  # noqa: ANN401
+        held = _PREFETCH.get("trunk")
+        if held is not None and held[0] is input_feature_dict:
+            del _PREFETCH["trunk"]
+            return held[1]
+        amp = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else None
+        _PREFETCH["model"] = (self, chunk_size, amp)
+        out = condition(self, input_feature_dict=input_feature_dict, chunk_size=chunk_size)
+        return out
+
+    from protenix.model import generator as _generator  # noqa: PLC0415
+
+    schedule = _generator.InferenceNoiseScheduler.__call__
+    schedules: dict[tuple, torch.Tensor] = {}
+
+    def cached_schedule(self: Any, N_step: int = 200, device: Any = None, dtype: Any = torch.float32) -> torch.Tensor:  # noqa: ANN401, N803
+        # upstream ends the schedule with ``t[..., -1] = 0``, a host-scalar copy into a card tensor: it waits for every queued kernel.
+        # The schedule is a function of its arguments only, and nothing writes into it
+        key = (self.sigma_data, self.s_max, self.s_min, self.rho, N_step, device, dtype)
+        if key not in schedules:
+            schedules[key] = schedule(self, N_step=N_step, device=device, dtype=dtype)
+        return schedules[key]
+
+    to_device = inference.to_device
+
+    def to_device_features_only(obj: Any, device: Any) -> Any:  # noqa: ANN401
+        # a batch's own scalars (N_asym ...) stay on the host: upstream reads them (``.item()``) to log the sample, which on the card would wait for
+        # every queued kernel, and only the features reach the model
+        if isinstance(obj, dict) and isinstance(obj.get("input_feature_dict"), dict):
+            to_device(obj["input_feature_dict"], device)
+            return obj
+        return to_device(obj, device)
+
+    empty_cache = torch.cuda.empty_cache
+
+    def empty_cache_unless_in_flight() -> None:
+        # freeing cached blocks waits for the whole device: not while the last seed's steps are still queued
+        if not _DEFERRED:
+            empty_cache()
+
     inference.InferenceRunner._inference = inference_with_stash  # noqa: SLF001
+    if not switched_off("todevice"):
+        inference.to_device = to_device_features_only
+    if not switched_off("sched"):
+        _generator.InferenceNoiseScheduler.__call__ = cached_schedule
+    if not switched_off("emptycache"):
+        torch.cuda.empty_cache = empty_cache_unless_in_flight
+    released.ProtenixDesign.get_condition_embedding = get_condition_embedding
     dumper.DataDumper._save_structure = save_structure  # noqa: SLF001
+    dumper.DataDumper._mark_task_complete = mark_task_complete  # noqa: SLF001
     try:
         yield
     finally:
         inference.InferenceRunner._inference = run  # noqa: SLF001
         dumper.DataDumper._save_structure = save  # noqa: SLF001
+        dumper.DataDumper._mark_task_complete = mark  # noqa: SLF001
+        settle_writers()
+        torch.cuda.empty_cache = empty_cache
+        inference.to_device = to_device
+        released.ProtenixDesign.get_condition_embedding = condition
+        _generator.InferenceNoiseScheduler.__call__ = schedule
 
 
 def _start_writers(count: int) -> _Writers | None:
@@ -1858,6 +2202,9 @@ def _start_writers(count: int) -> _Writers | None:
 # 36.77 s against 36.66 / 36.80 s at 48 designs and five seeds, and no `7. dumper.dump`
 # section in either breakdown (docs/guides/DESIGN.md).
 
+
+#: The step of the last chunk at which the next seed's batch is taken from the loader and queued for upload.
+UPLOAD_STEP = 8
 
 #: Steps whose draws a sample's stream hands out in one launch (a different number would be a
 #: different stream design: a draw of ``[K, ...]`` is not ``K`` draws of ``[...]`` on the card).
@@ -2014,7 +2361,7 @@ def unblocked_sampler() -> Iterator[None]:
             msg = "Unsupported eta schedule!"
             raise ValueError(msg)
 
-        def one_chunk(count: int, first: int) -> torch.Tensor:
+        def one_chunk(count: int, first: int, *, final: bool = False) -> torch.Tensor:
             # The denoiser's kernels (cuBLAS, the engine's tiles) round differently for a
             # different number of rows, so a design would depend on the size of the call
             # that produced it. Every call has the same ``PAD_WIDTH`` rows, whatever N and
@@ -2038,8 +2385,15 @@ def unblocked_sampler() -> Iterator[None]:
             # not a stream sync): the launch of the next step overlaps the replay of
             # this one, and nsys (node trace) dies on a deeper queue of graph launches.
             ahead = get_config().design.pxdesign.ahead
+            final_pipelined = final and _STREAM.get("defer", False)
+            if final and _STREAM.get("defer", False):
+                # the last chunk of a seed that is not the command's last: the host runs this far in front, so the next seed's
+                # host work (the files, the batch, the trunk, the sampler's set-up) is queued behind the replays instead of after them
+                ahead = max(ahead, get_config().design.pxdesign.ahead_last)
             marks: list[Any] = []
             for step_t in range(total - 1):
+                if final_pipelined and step_t == UPLOAD_STEP:
+                    upload_next_batch()
                 if ahead and len(marks) >= ahead:
                     marks[-ahead].synchronize()
                 c_tau_last, c_tau = noise_schedule[step_t], noise_schedule[step_t + 1]
@@ -2086,7 +2440,9 @@ def unblocked_sampler() -> Iterator[None]:
                 x_l = x_noisy + eta_of(step_t, total) * dt[..., None, None] * delta
                 if writers is not None and step_t % 16 == 3:
                     # the previous chunk's copy finished long ago: its files start now
-                    writers.flush()
+                    settle_writers(wait=False)
+                    if not _DEFERRED:
+                        writers.flush()
             return x_l[..., :count, :, :]
 
         writers = _start_writers(N_sample)
@@ -2098,7 +2454,7 @@ def unblocked_sampler() -> Iterator[None]:
         # the call size: the constant when padding, else the user's chunk
         call = PAD_WIDTH if padded else diffusion_chunk_size
         if call is None:
-            piece = one_chunk(N_sample, 0)
+            piece = one_chunk(N_sample, 0, final=True)
             if writers is not None:
                 writers.stage(0, piece)
             return piece
@@ -2111,7 +2467,7 @@ def unblocked_sampler() -> Iterator[None]:
                 if i < chunks - 1
                 else N_sample - i * call
             )
-            pieces.append(one_chunk(count, i * call))
+            pieces.append(one_chunk(count, i * call, final=i == chunks - 1))
             if writers is not None:
                 writers.stage(i * call, pieces[-1])
         return torch.cat(pieces, -3)
@@ -2122,7 +2478,8 @@ def unblocked_sampler() -> Iterator[None]:
 
     def seed_everything(*args: Any, **options: Any) -> Any:
         _RUN["seed"] = int(options["seed"] if "seed" in options else args[0])
-        return seeded(*args, **options)
+        out = seeded(*args, **options)
+        return out
 
     released.sample_diffusion = sample_diffusion
     inference.seed_everything = seed_everything

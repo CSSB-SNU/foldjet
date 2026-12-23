@@ -114,11 +114,13 @@ opt_in = []                 # e.g. ["diffusion", "confidence"]
 
 [design.pxdesign]
 ahead = 2
+ahead_last = 48
 pad_chunks = true
 compat = true
 encoder_once = true
 one_noise = true
 hoist_static = true
+graph_reuse = false
 
 [design.rfd4]
 main_threads = 1
