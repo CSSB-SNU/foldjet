@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn.functional as F
 from torch import nn
+from foldjet_engine.kernels.ipa.cuda.fused import linear_splitk
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -266,10 +267,27 @@ class ReducedIPA(nn.Module):
         self.linear_b = nn.Linear(c_z, n_head)
         self.linear_out = nn.Linear(n_head * (c_z + c_hidden), c_s)
 
+    def _qkv(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The query and key / value Linears as one ``[3 H C, c_s]`` weight and bias (built once per parameter version)."""
+        params = (self.linear_q.weight, self.linear_kv.weight, self.linear_q.bias, self.linear_kv.bias)
+        key = tuple((p.data_ptr(), p._version) for p in params)  # noqa: SLF001
+        if getattr(self, "_qkv_key", None) != key:
+            self._qkv_cache = (torch.cat([params[0], params[1]], 0).detach(), torch.cat([params[2], params[3]], 0).detach())
+            self._qkv_key = key
+        return self._qkv_cache
+
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         b, n = s.shape[:2]
         if self.attention is not None and self.engine[0].fused_rpa:
             # the bias Linear, the softmax and both read-outs in ONE pass over the pair stream (the engine's ReducedPairAttention); the output Linear reads its concatenation
+            hc = self.n_head * self.c_hidden
+            if self.engine[0].fused_glue:
+                # q and kv in ONE GEMM (cuBLAS fills the SMs better with 576 columns than with 192 + 384), the attention reads the two slices in place; the output Linear (K = 1728) as batched
+                # GEMMs over K (one GEMM fills 84 of the 132 SMs)
+                qkv = F.linear(s, *self._qkv())
+                q, kv = qkv[..., :hc].view(b, n, self.n_head, -1), qkv[..., hc:]
+                out = self.attention[0](q, kv, z, self.linear_b.weight, self.linear_b.bias, mask.to(z.dtype))
+                return linear_splitk(out.view(b * n, -1), self.linear_out.weight, self.linear_out.bias, 3).view(b, n, -1)
             q = self.linear_q(s).view(b, n, self.n_head, -1)
             kv = self.linear_kv(s)  # [k (H, C) | v (H, C)]: the weight rows are laid out so at load
             return self.linear_out(self.attention[0](q, kv, z, self.linear_b.weight, self.linear_b.bias, mask.to(z.dtype)))
@@ -316,6 +334,15 @@ class LatentBlock(nn.Module):
             self.linear_pj = nn.Linear(c_s, c_z, bias=False)
             self.linear_p = nn.Linear(c_z, c_z, bias=False)
 
+    def _pair_projections(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """``linear_p . linear_pi`` and ``linear_p . linear_pj`` (constants of the weights: built once per parameter version)."""
+        params = (self.linear_p.weight, self.linear_pi.weight, self.linear_pj.weight)
+        key = tuple((p.data_ptr(), p._version) for p in params)  # noqa: SLF001
+        if getattr(self, "_pp_key", None) != key:
+            self._pp_cache = (params[0] @ params[1], params[0] @ params[2])
+            self._pp_key = key
+        return self._pp_cache
+
     def forward(self, s: torch.Tensor | None, p: torch.Tensor, mask: torch.Tensor, pair_mask: torch.Tensor) -> tuple[torch.Tensor | None, torch.Tensor]:
         pair_op = self.engine.pair_op
         cast = None  # the bf16 copy of the stream when the prologue already made it
@@ -324,8 +351,11 @@ class LatentBlock(nn.Module):
             s = self.ipa_layer_norm(s + self.ipa(s, p, mask))
             s = self.ipa_transition(s) * mask[..., None]
             # linear_p(linear_pi(s)_i + linear_pj(s)_j) is linear in the sum: two per-token projections and a broadcast add, not an N x N GEMM
-            w = self.linear_p.weight
-            left, right = F.linear(s, w @ self.linear_pi.weight), F.linear(s, w @ self.linear_pj.weight)
+            if self.engine.fused_glue:
+                wl, wr = self._pair_projections()
+            else:
+                wl, wr = self.linear_p.weight @ self.linear_pi.weight, self.linear_p.weight @ self.linear_pj.weight
+            left, right = F.linear(s, wl), F.linear(s, wr)
             fused = self.engine.pair_bf16 and self.engine.pair_backend == "cuda" and self.engine.fused_stream and self.engine.fused_prologue
             if fused:
                 # ONE pass: the stream plus the broadcast sum of the two projections, and its bf16 copy for the first TriMul (the engine's PairPrologueCast)
@@ -364,6 +394,7 @@ class StructureLayer(nn.Module):
         self.bb_update = nn.Linear(cfg.c_s, 6)
 
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor, rots: torch.Tensor, trans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        self.ipa.inference_glue = 3 if self.engine[0].fused_glue else None  # the engine's constant-parameter path: cached projection weights, the output projection as 3 GEMMs over K
         s = self.ipa_layer_norm(s + self.ipa(s, z, mask, rots, trans))
         s = self.transition(s)
         if self.frame_update is not None and self.engine[0].fused_frame:
@@ -403,6 +434,8 @@ class _Engine:
         self.fused_input = True  # False: the pair input (template term, broadcast sum, pair mask, pad) as separate torch ops (the A/B reference of the fused input)
         self.fused_rpa = True  # False: the reduced IPA's bias Linear, softmax and read-outs as separate torch ops (the A/B reference of the fused attention)
         self.fused_frame = True  # False: a structure layer's frame update as separate torch ops (the A/B reference of the fused frame update)
+        self.fused_glue = True  # False: the latent attention's Linears and the structure IPA's output projection as the plain per-call GEMMs (the A/B reference of the GEMM glue)
+        self.fused_geom = False  # OFF: the kernel quaternion matches the reference to 4e-7 on every pair, yet the model output moves 4e-3 rms (bf16 level) with it and 3e-5 with the reference quaternion - unexplained, so not enabled; False: the frames, quaternions and distance bins as separate torch ops (the A/B reference of the fused geometry)
         from foldjet_engine.modules.pair_input import TemplatePairInput  # noqa: PLC0415
         from foldjet_engine.modules.pair_prologue import PairPrologueCast  # noqa: PLC0415
         from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
@@ -410,6 +443,11 @@ class _Engine:
         self.stream_add = StreamAddCast(128, backend="cuda" if h100 and precision == "bf16" else "pytorch")
         self.prologue = PairPrologueCast(128, backend="cuda" if h100 and precision == "bf16" else "pytorch")
         self.pair_input = TemplatePairInput(128, n_bins=65, n_global=10, backend="cuda" if h100 and precision == "bf16" else "pytorch")
+        self.pair_geometry = None
+        if h100 and precision == "bf16":
+            from foldjet_engine.modules.pair_geometry import PairGeometry  # noqa: PLC0415
+
+            self.pair_geometry = PairGeometry(0.0, 32.0, 65, backend="cuda")
         self.pair_tf32 = precision == "tf32"
 
     def pair_op(self, module: nn.Module, p: torch.Tensor, *args: object) -> torch.Tensor:
@@ -587,7 +625,12 @@ class Genie3Denoiser(nn.Module):
         cfg = self.cfg
         mask = static.token_mask
         mf = mask.to(xl.dtype)
-        rots, trans = self.frames(xl, static)
+        fused_geom = self.engine.pair_geometry is not None and self.engine.fused_geom and self.quaternion_sign == "canonical" and bool(cfg.n_global) and not cfg.legacy and self.engine.fused_input
+        if fused_geom:
+            # the frames, their quaternions, the pair quaternion and the distance bins in two kernels (the engine's PairGeometry)
+            rots, trans, bins, quat = self.engine.pair_geometry(xl, static.frame_c, static.frame_l, static.frame_r, mf)
+        else:
+            rots, trans = self.frames(xl, static)
         s0 = (static.single + self.ts_table.index_select(0, timestep_index.reshape(1))[0]) * mf[..., None]
         zi, zj = self.linear_zi(s0), self.linear_zj(s0)
         tail = 0
@@ -598,8 +641,9 @@ class Genie3Denoiser(nn.Module):
             # the template term, the broadcast sum, the pair mask and the pad of the global tokens / tail in ONE pass (the engine's TemplatePairInput)
             lo, hi, n_bins = cfg.bins
             table, w4 = self._template_tables()
-            bins = distance_bins(trans, lo, hi, n_bins)
-            quat = pair_quaternion(rots, legacy=cfg.legacy, sign=self.quaternion_sign)
+            if not fused_geom:
+                bins = distance_bins(trans, lo, hi, n_bins)
+                quat = pair_quaternion(rots, legacy=cfg.legacy, sign=self.quaternion_sign)
             z = self.engine.pair_input(zi, zj, static.pair, static.pair_mask, bins, quat, table, w4, cfg.n_global, tail)
         else:
             z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + self._template(trans, rots, static)

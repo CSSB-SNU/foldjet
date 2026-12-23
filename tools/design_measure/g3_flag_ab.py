@@ -16,7 +16,7 @@ from foldjet.design.genie3.sampler import DDIMConfig, Run
 L = int(sys.argv[1])
 B = int(sys.argv[2]) if len(sys.argv) > 2 else 16
 REPS = int(sys.argv[3]) if len(sys.argv) > 3 else 7
-ATTRS = sys.argv[4].split(",") if len(sys.argv) > 4 else ["fused_rpa"]
+ATTRS = sys.argv[4].replace("+", ",").split(",") if len(sys.argv) > 4 else ["fused_rpa"]
 bucket = (L + 63) // 64 * 64
 n = tight_extent(L, bucket, 10)
 dev = torch.device("cuda")
