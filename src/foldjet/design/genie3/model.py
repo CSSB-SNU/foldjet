@@ -40,7 +40,6 @@ __all__ = ["PAIR_QUANTUM", "Genie3Config", "Genie3Denoiser", "Static", "build_st
 
 #: The engine's batched TriMul kernel takes ``n_global + n + tail`` in multiples of this many rows (planes of 16-byte rows: 8 bf16).
 PAIR_QUANTUM = 8
-FUSED_RPA_MAX_N = 288  # the engine ReducedPairAttention is used up to this many tokens (global + residues + tail); beyond it the torch statements are faster (measured 0.981x at 522)
 
 INF = 1e5  # the release's additive attention mask
 
@@ -279,7 +278,7 @@ class ReducedIPA(nn.Module):
 
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         b, n = s.shape[:2]
-        if self.attention is not None and self.engine[0].fused_rpa and n <= FUSED_RPA_MAX_N:  # slower than the torch ops at N = 522 (0.981x), faster at 112 and 272
+        if self.attention is not None and self.engine[0].fused_rpa:
             # the bias Linear, the softmax and both read-outs in ONE pass over the pair stream (the engine's ReducedPairAttention); the output Linear reads its concatenation
             hc = self.n_head * self.c_hidden
             if self.engine[0].fused_glue:
