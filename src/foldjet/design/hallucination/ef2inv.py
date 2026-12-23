@@ -42,6 +42,7 @@ plan (``recompute``).
 from __future__ import annotations
 
 import contextlib
+import functools
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -456,10 +457,22 @@ LM_LOSS_BATCH_SIZE = 128
 LM_MASK_PASSES = 4
 PLM_WEIGHT = 0.15
 
-#: ESM-C's ``<cls>`` and ``<eos>`` ids, and where the 20 amino acids sit in its
-#: vocabulary -- the same block the folding trunk uses, which is why the cookbook
-#: writes ``input_ids[:, 1:-1, 4:24]``.
+#: ESM-C's ``<cls>`` and ``<eos>`` ids, and where the 20 amino acids sit in its vocabulary (ids 4..23, in ESM-C's own order, not AlphaFold's: the design
+#: columns are taken there by :func:`design_to_lm_matrix`).
 _LM_CLS, _LM_EOS, _LM_AA = 0, 2, slice(4, 24)
+
+
+@functools.cache
+def design_to_lm_matrix(device: torch.device) -> torch.Tensor:
+    """``[20, 20]`` 0/1 matrix taking the design's columns (:data:`foldjet.design.hallucination.spec.AA_ALPHABET`, AlphaFold's order) to ESM-C's amino-acid
+    ids 4..23 (``<cls> <pad> <eos> <unk> L A G V S E R T ...``): the cookbook's ``_folding_trunk_to_lm_aa_vocab_matrix``."""
+    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+    from foldjet.modules.language_model import ESMC_VOCAB  # noqa: PLC0415
+
+    matrix = torch.zeros(20, 20)
+    for column, letter in enumerate(AA_ALPHABET):
+        matrix[column, ESMC_VOCAB.index(letter) - 4] = 1
+    return matrix.to(device)
 
 
 def pseudo_perplexity_gradient(
@@ -496,10 +509,12 @@ def pseudo_perplexity_gradient(
     mask_id = int(esmc_model.config.mask_token_id)
     esmc = esmc_model.esmc
 
-    held: dict[str, Any] = {"joint": None, "loss": None, "rows": None}
+    held: dict[str, Any] = {"joint": None, "loss": None, "rows": None, "index": None}
 
     def inputs(loop: object, params: torch.Tensor, values: object) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        design = loop.sequence(params, values)["soft"].unsqueeze(0)
+        soft = loop.sequence(params, values)["soft"].unsqueeze(0)
+        held["index"] = soft.detach().argmax(-1)[0]
+        design = soft @ design_to_lm_matrix(soft.device)  # the 20 design columns (AlphaFold order) onto ESM-C's ids 4..23 (the cookbook's `_folding_trunk_to_lm_aa_vocab_matrix`)
         dtype = esmc.embed.weight.dtype
         device = design.device
         n_pos = design.shape[1]
@@ -550,7 +565,7 @@ def pseudo_perplexity_gradient(
             return
         design, copies, rows, cols = inputs(loop, params, values)
         lb = design.shape[1]
-        index = design.detach().argmax(-1)[0]
+        index = held["index"]  # the binder in the design's own column order: the fold's letter table reads it
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=design.device.type == "cuda"):
             ids = torch.cat([complex_.lm_prefix[:1], complex_.binder_ids[index], complex_.lm_suffix])[None].to(torch.long)
             x = torch.cat([copies @ esmc.embed.weight.to(copies.dtype), tower.embed(ids)])
@@ -597,6 +612,7 @@ def pseudo_perplexity_gradient(
         return [(weight, torch.autograd.grad(loss, params)[0])]
 
     term.inputs = inputs  # type: ignore[attr-defined]
+    term.held_index = lambda: held["index"]  # type: ignore[attr-defined]
     term.loss_of = loss_of  # type: ignore[attr-defined]
     term.attach = attach  # type: ignore[attr-defined]
     term.prepare = prepare  # type: ignore[attr-defined]
