@@ -1023,7 +1023,6 @@ class _GraphedStep:
             _REFILL[0] = False
         if self.tables is not None and hasattr(self.tables, "refresh"):
             self.tables.refresh()
-        torch.cuda.synchronize()  # the rebuilt tables must be complete before the graph reads them
         self.held = _held(live)
         self.refills += 1
         return True

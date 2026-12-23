@@ -36,6 +36,7 @@ def main() -> None:
     ap.add_argument("--det", action="store_true")
     ap.add_argument("--off", default="")
     ap.add_argument("--noreuse", action="store_true", help="design.pxdesign.graph_reuse = false (a tree that has the field)")
+    ap.add_argument("--reuse", action="store_true", help="design.pxdesign.graph_reuse = true")
     ap.add_argument("--tag", default="")
     ap.add_argument("--work", default=str(Path.home() / "kw-n4pxd/work/pxd"))
     a = ap.parse_args()
@@ -57,7 +58,7 @@ def main() -> None:
                 opts[opts.index("--sample_diffusion_chunk_size") + 1] = str(a.n)
                 env = {"PATH": f"{P.UP_ENV}/bin:{fj}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": fj / "lib", "CUDA_HOME": fj, "CUTLASS_PATH": Path.home() / "cutlass",
                        "PYTHONPATH": f"{a.fjsrc}:{a.engsrc}", "PYTHONNOUSERSITE": "1", "PROTENIX_DATA_ROOT_DIR": ccd, "WANDB_MODE": "disabled", "PYTHONHASHSEED": "0",
-                       **fjconf.env({"design.tight_extent": arm == "tight", "runtime.off": [t for t in a.off.split(",") if t], **({"design.pxdesign.graph_reuse": False} if a.noreuse else {})})}
+                       **fjconf.env({"design.tight_extent": arm == "tight", "runtime.off": [t for t in a.off.split(",") if t], **({"design.pxdesign.graph_reuse": bool(a.reuse)} if (a.reuse or a.noreuse) else {})})}
                 argv = ["python", "-u", str(Path(P.__file__).resolve().parent / "shim" / "fj_generate.py"), "pxdesign", a.seeds.replace("+", ",").split(",")[0], ("--deterministic" if a.det else "--no-deterministic"), "--", "infer", *opts, "--seeds", a.seeds.replace("+", ",")]
                 run = T.run_ts(argv, cwd=UP, env=env, log=log)
                 sp = F.spans(str(log))
