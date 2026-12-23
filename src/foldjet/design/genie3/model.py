@@ -255,9 +255,11 @@ class ReducedIPA(nn.Module):
 
     ``a = softmax(q k / sqrt(2 c) + b(z) / sqrt(2) + mask)``; out = ``Linear([a v, sum_j a_ij z_ij])``."""
 
-    def __init__(self, c_s: int, c_z: int, c_hidden: int, n_head: int) -> None:
+    def __init__(self, c_s: int, c_z: int, c_hidden: int, n_head: int, attention: nn.Module | None = None, engine: _Engine | None = None) -> None:
         super().__init__()
         self.c_hidden, self.n_head = c_hidden, n_head
+        self.attention = [attention] if attention is not None else None  # the engine's fused attention (a list: not a submodule, it has no parameters)
+        self.engine = [engine]  # for the A/B switch ``fused_rpa`` read at call time
         hc = c_hidden * n_head
         self.linear_q = nn.Linear(c_s, hc)
         self.linear_kv = nn.Linear(c_s, 2 * hc)
@@ -266,8 +268,13 @@ class ReducedIPA(nn.Module):
 
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         b, n = s.shape[:2]
+        if self.attention is not None and self.engine[0].fused_rpa:
+            # the bias Linear, the softmax and both read-outs in ONE pass over the pair stream (the engine's ReducedPairAttention); the output Linear reads its concatenation
+            q = self.linear_q(s).view(b, n, self.n_head, -1)
+            kv = self.linear_kv(s)  # [k (H, C) | v (H, C)]: the weight rows are laid out so at load
+            return self.linear_out(self.attention[0](q, kv, z, self.linear_b.weight, self.linear_b.bias, mask.to(z.dtype)))
         q = self.linear_q(s).view(b, n, self.n_head, -1)
-        k, v = torch.split(self.linear_kv(s).view(b, n, self.n_head, -1), self.c_hidden, dim=-1)
+        k, v = (t.reshape(b, n, self.n_head, -1) for t in torch.split(self.linear_kv(s), self.n_head * self.c_hidden, dim=-1))
         bias = self.linear_b(z).permute(0, 3, 1, 2)  # [B, H, N, N]
         a = torch.einsum("bihc,bjhc->bhij", q, k) * math.sqrt(1.0 / (2 * self.c_hidden)) + math.sqrt(1.0 / 2) * bias
         m = mask.to(a.dtype)
@@ -302,7 +309,7 @@ class LatentBlock(nn.Module):
         self.pair_transition = engine.transition(c_z, cfg.pair_transition_n)
         self.has_single = not cfg.legacy
         if self.has_single:
-            self.ipa = ReducedIPA(c_s, c_z, cfg.c_hidden_latent, cfg.n_head_latent)
+            self.ipa = ReducedIPA(c_s, c_z, cfg.c_hidden_latent, cfg.n_head_latent, engine.reduced_attention(), engine)
             self.ipa_layer_norm = nn.LayerNorm(c_s)
             self.ipa_transition = _Transition(c_s)
             self.linear_pi = nn.Linear(c_s, c_z, bias=False)
@@ -349,6 +356,8 @@ class StructureLayer(nn.Module):
     def __init__(self, cfg: Genie3Config, engine: _Engine) -> None:
         super().__init__()
         self.ipa = engine.ipa(cfg)
+        self.engine = [engine]  # for the A/B switch ``fused_frame`` read at call time
+        self.frame_update = engine.frame_update()
         self.ipa_layer_norm = engine.layer_norm(cfg.c_s)
         self.transition = _Transition(cfg.c_s)
         self.transition.layer_norm = engine.layer_norm(cfg.c_s)
@@ -357,6 +366,10 @@ class StructureLayer(nn.Module):
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor, rots: torch.Tensor, trans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         s = self.ipa_layer_norm(s + self.ipa(s, z, mask, rots, trans))
         s = self.transition(s)
+        if self.frame_update is not None and self.engine[0].fused_frame:
+            # the bb_update Linear, the unit quaternion and the frame composition in ONE kernel (the engine's BackboneFrameUpdate)
+            new_rots, new_trans = self.frame_update(s, self.bb_update.weight, self.bb_update.bias, rots, trans)
+            return s, new_rots, new_trans
         params = self.bb_update(s)
         quats, shift = params[..., :3], params[..., 3:]
         denom = torch.sqrt(quats.square().sum(-1) + 1)
@@ -388,6 +401,8 @@ class _Engine:
         self.fused_stream = True  # False: the update, the add and the cast as separate torch ops (the A/B reference of the fused stream)
         self.fused_prologue = True  # False: the pair prologue (stream + projections, then the bf16 cast) as separate torch ops (the A/B reference of the fused prologue)
         self.fused_input = True  # False: the pair input (template term, broadcast sum, pair mask, pad) as separate torch ops (the A/B reference of the fused input)
+        self.fused_rpa = True  # False: the reduced IPA's bias Linear, softmax and read-outs as separate torch ops (the A/B reference of the fused attention)
+        self.fused_frame = True  # False: a structure layer's frame update as separate torch ops (the A/B reference of the fused frame update)
         from foldjet_engine.modules.pair_input import TemplatePairInput  # noqa: PLC0415
         from foldjet_engine.modules.pair_prologue import PairPrologueCast  # noqa: PLC0415
         from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
@@ -409,6 +424,22 @@ class _Engine:
             finally:
                 torch.backends.cuda.matmul.allow_tf32 = saved
         return module(p, *args)
+
+    def frame_update(self) -> nn.Module | None:
+        """The engine's fused frame update where the IPA runs its CUDA kernels (``fused_frame`` switches it off at call time), else None."""
+        if not (self.h100 and self.ipa_backend == "cuda"):
+            return None
+        from foldjet_engine.modules.backbone_update import BackboneFrameUpdate  # noqa: PLC0415
+
+        return BackboneFrameUpdate(384, backend="cuda")
+
+    def reduced_attention(self) -> nn.Module | None:
+        """The engine's fused reduced-IPA attention where the pair stack runs its CUDA kernels (``fused_rpa`` switches it off at call time), else None (the statements in :class:`ReducedIPA`)."""
+        if not (self.pair_bf16 and self.pair_backend == "cuda"):
+            return None
+        from foldjet_engine.modules.reduced_pair_attention import ReducedPairAttention  # noqa: PLC0415
+
+        return ReducedPairAttention(12, 16, 128, backend="cuda")
 
     def trimul(self, c_z: int, c_hidden: int, *, outgoing: bool) -> nn.Module:
         from foldjet_engine.modules.triangle import TriangleMultiplicationAF2  # noqa: PLC0415
@@ -639,6 +670,9 @@ class Genie3Denoiser(nn.Module):
                 if block.has_single:
                     put(block.ipa.linear_q, p + "ipa.linear_q")
                     put(block.ipa.linear_kv, p + "ipa.linear_kv")
+                    kvl = block.ipa.linear_kv  # the release's rows are (head, k | v, channel); the module reads [k (head, channel) | v (head, channel)]
+                    kvl.weight.data = kvl.weight.data.view(cfg.n_head_latent, 2, cfg.c_hidden_latent, -1).transpose(0, 1).reshape(kvl.weight.shape).contiguous()
+                    kvl.bias.data = kvl.bias.data.view(cfg.n_head_latent, 2, cfg.c_hidden_latent).transpose(0, 1).reshape(-1).contiguous()
                     put(block.ipa.linear_b, p + "ipa.linear_b")
                     put(block.ipa.linear_out, p + "ipa.linear_out")
                     put(block.ipa_layer_norm, p + "ipa_layer_norm")
