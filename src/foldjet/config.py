@@ -101,6 +101,8 @@ class PXDesignConfig:
     """PXDesign inference settings."""
 
     ahead: int = 2
+    #: Steps the host runs in front of the card in the last chunk of a seed that is not the last of its command (the next seed's host work is queued behind them).
+    ahead_last: int = 48
     pad_chunks: bool = True
     #: PXDesign on the native structure stand-ins (False: the real biotite, the
     #: reference build).
@@ -111,6 +113,8 @@ class PXDesignConfig:
     one_noise: bool = True
     #: The step graph is captured under the engine's static weights + static inputs (False: a replay re-makes them).
     hoist_static: bool = True
+    #: One step graph serves every seed of a command: a new seed writes its inputs into the graph's static copy and rebuilds the hoists in place (False: a capture per seed).
+    graph_reuse: bool = False
 
 
 @dataclass(frozen=True)

@@ -101,6 +101,7 @@ declarations. The contract is `foldjet.design.connector`; nothing in it knows ab
   design bucket (`pxdesign.token_tile`: the fused H100 token block does not serve a length off its 128 tile at all).
 * **the context.** A model declares a table of `connector.Part(name, path, build, wrap)` and its `connect` is one call of
   `connector.connected(...)`: the names it takes, a part that needs another, a part a release has not got, `{part: blocks
+- **PXDesign seed-to-seed pipelining.** The host runs ahead of the card across seeds: next-seed upload and trunk are queued during the last chunk (`ahead_last`), CIF writes and `SUCCESS_FILE` markers are deferred until the files are on disk (`settle_writers`), and host-sync points of the upstream sampler are patched out. `graph_reuse` (default off) refills the captured step in place instead of recapturing per seed; it is experimental because a rare NaN in the engine token-DiT bias tables after `refresh()` is not understood yet.
   moved}`, and upstream's own `forward` back in a `finally`. `connector.on_first_use` is the same for a run that builds its
   models itself.
 
