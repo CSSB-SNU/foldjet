@@ -960,6 +960,10 @@ class _GraphedStep:
         self.refills = 0
         #: The sampler's step program (state, tables) whose arithmetic the graph holds around the module call (:func:`_StepProgram`), or ``None``.
         self.program: Any = None
+        #: With :attr:`pair`: the second chunk's step program, captured in the same graph on a side stream (the two chunks of a seed run concurrently).
+        self.program_b: Any = None
+        #: A capture of two chunks in one graph failed (memory): the chunks run one after the other from here.
+        self.pair_off = False
 
     def __repr__(self) -> str:
         state = f"off ({self.off})" if self.off else f"{self.captured} captures"
@@ -1003,13 +1007,15 @@ class _GraphedStep:
         self.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
         return self.out.clone()  # pyright: ignore[reportOptionalMemberAccess]
 
-    def step_program(self, varying: tuple, fixed: tuple, run, factory, signature: tuple):  # noqa: ANN001, ANN201
+    def step_program(self, varying: tuple, fixed: tuple, run, factory, signature: tuple, pair: bool = False):  # noqa: ANN001, ANN201
         """The step program whose graph holds the sampler's own arithmetic as well (:class:`_StepProgram`), or ``None``.
 
         Same settling as :meth:`__call__` (a new call of the same shape is refilled in place, a new shape captures); the
         graph reads and writes the program's static state, so one replay is a whole step and the sampler launches nothing
         else. ``None``: the graph is off or the call is not capturable and the caller steps as before.
         """
+        if pair and self.pair_off:
+            return None
         if not self._usable(varying):
             return None
         key = (
@@ -1017,6 +1023,7 @@ class _GraphedStep:
             *fixed[len(fixed) - 3 :],
             _SAME_NOISE_LEVEL and _one_noise_row(),
             signature,
+            pair,
         )
         live = fixed[: len(fixed) - 3]
         same = key == self.key and _same_call(self.held, live)
@@ -1024,11 +1031,11 @@ class _GraphedStep:
             same = True
         if not same:
             self.graph, self.out, self.statics, self.tables, self.fixed = None, None, (), None, None
-            self.program = None
+            self.program = self.program_b = None
             self.key, self.held, self.hits = key, _held(live), 0
-        if self.graph is None and not self._capture(varying, run, live, factory):
+        if self.graph is None and not self._capture(varying, run, live, factory, pair=pair):
             return None
-        return self.program
+        return (self.program, self.program_b) if pair else self.program
 
     def _refill(self, live: tuple, run) -> bool:  # noqa: ANN001
         """A new call of the same shape: write its inputs into the ones the graph reads and remake what is derived from them.
@@ -1057,7 +1064,7 @@ class _GraphedStep:
         self.refills += 1
         return True
 
-    def _capture(self, varying: tuple, run, live: tuple = (), factory=None) -> bool:  # noqa: ANN001
+    def _capture(self, varying: tuple, run, live: tuple = (), factory=None, *, pair: bool = False) -> bool:  # noqa: ANN001
         statics = tuple(t.clone() for t in varying)
         fixed4 = None
         if config_reuse():
@@ -1066,6 +1073,8 @@ class _GraphedStep:
             except NotImplementedError:
                 fixed4 = None
         program = factory(statics) if factory is not None else None
+        statics_b = tuple(t.clone() for t in varying) if pair else ()
+        program_b = factory(statics_b) if pair and factory is not None else None
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
         try:
@@ -1085,24 +1094,45 @@ class _GraphedStep:
                 with torch.cuda.stream(self.stream):
                     for _ in range(_STEP_WARMUPS):
                         run(statics, fixed4)
+                    if pair:
+                        run(statics_b, fixed4)
                 torch.cuda.current_stream().wait_stream(self.stream)
                 torch.cuda.synchronize()
                 # thread_local for the same reason the BoltzGen connector needs it: a
                 # global capture mode fails any other thread's CUDA call for the duration
                 with capture_graph(stream=self.stream) as graph:
+                    if pair and program_b is not None:
+                        # the seed's second chunk: its own statics and program, a branch of the same graph on a side stream (the two chunks
+                        # fill each other's gaps between dependent kernels)
+                        side = torch.cuda.Stream(device=statics[0].device)
+                        side.wait_stream(self.stream)
+                        with torch.cuda.stream(side):
+                            program_b.pre()
+                            out_b = run(statics_b, fixed4)
+                            program_b.post(out_b)
                     if program is not None:
                         program.pre()
                     out = run(statics, fixed4)
                     if program is not None:
                         program.post(out)
+                    if pair and program_b is not None:
+                        self.stream.wait_stream(side)
             self.tables = tables  # the graph reads what the handle holds
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
+            if pair:
+                # two chunks in one graph did not fit (or capture): the caller runs the chunks one after the other, the graphs stay on
+                self.graph = None
+                self.pair_off = True
+                return False
             # eager from here: a replay is an optimisation, never the arithmetic
             self.off = f"{type(exc).__name__}: {exc}"
             return False
         self.graph, self.statics, self.out, self.fixed = graph, statics, out, fixed4
         if program is not None:
             program.graph = graph
+        if program_b is not None:
+            program_b.graph = graph
+        self.program_b = program_b
         self.program = program
         self.captured += 1
         return True
@@ -1183,6 +1213,7 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
         signature,  # noqa: ANN001
         inplace_safe=False,  # noqa: ANN001, FBT002
         chunk_size=None,  # noqa: ANN001
+        pair=False,  # noqa: ANN001, FBT002
         use_conditioning=True,  # noqa: ANN001, FBT002
     ):
         """The sampler's step program of this module (:meth:`_GraphedStep.step_program`); ``x_noisy`` and ``t_hat_noise_level`` give the statics' shapes."""
@@ -1195,6 +1226,7 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
             run,
             factory,
             signature,
+            pair,
         )
 
     forward.engine_step_program = step_program
@@ -2691,6 +2723,71 @@ def unblocked_sampler() -> Iterator[None]:
                 x_l = program.x_l.clone()
             return x_l[..., :count, :, :]
 
+        def pair_chunks(spec_a: tuple[int, int], spec_b: tuple[int, int], *, final: bool = False) -> tuple[torch.Tensor, torch.Tensor] | None:
+            # Two chunks of a seed in one step graph (two branches on two streams: ``design.pxdesign.pair_graph``). Each chunk is what
+            # :func:`one_chunk` makes of it (its own sample streams, coordinates, step program); only the replay is shared.
+            width = PAD_WIDTH
+            rows = math.prod(batch_shape) * width
+            total = len(noise_schedule)
+
+            def prepare(count: int, first: int) -> tuple[list[torch.Generator], torch.Tensor]:
+                streams = [
+                    seed_utils.sample_generator(run_seed, first + row % width if row % width < count else -1 - row, device, "noise")
+                    for row in range(rows)
+                ]
+                x_first = noise_schedule[0] * _rows(streams, 3 * n_atom, device).reshape(*batch_shape, width, n_atom, 3).to(dtype)
+                return streams, x_first
+
+            streams_a, x_a = prepare(*spec_a)
+            streams_b, x_b = prepare(*spec_b)
+            table = step_constants()
+            x_like = torch.empty_like(x_a)
+            level_like = torch.empty(*batch_shape, width, device=device, dtype=dtype)
+            made: list[_StepProgram] = []
+
+            def make(statics: tuple) -> _StepProgram:
+                program_made = _StepProgram(
+                    statics, rows=rows, width=width, n_atom=n_atom, batch_shape=batch_shape, total=total, dtype=dtype, device=device
+                )
+                program_made.load(x_b if made else x_a, table)
+                program_made.seed_statics()
+                made.append(program_made)
+                return program_made
+
+            with _same_noise_level():
+                both = step_program(
+                    x_like, level_like, input_feature_dict, s_inputs, s_trunk, z_trunk, make, (rows, width, n_atom, total),
+                    inplace_safe=inplace_safe, chunk_size=attn_chunk_size, pair=True,
+                )
+            if both is None or both[0] is None or both[1] is None:
+                return None
+            program_a, program_b = both
+            program_a.load(x_a, table)
+            program_b.load(x_b, table)
+            ahead = get_config().design.pxdesign.ahead
+            final_pipelined = final and _STREAM.get("defer", False)
+            if final_pipelined:
+                ahead = max(ahead, get_config().design.pxdesign.ahead_last)
+            marks: list[Any] = []
+            for step_t in range(total - 1):
+                if final_pipelined and step_t == UPLOAD_STEP:
+                    upload_next_batch()
+                if ahead and len(marks) >= ahead:
+                    marks[-ahead].synchronize()
+                if step_t % NOISE_BLOCK == 0:
+                    program_a.refill_block(streams_a, step_t)
+                    program_b.refill_block(streams_b, step_t)
+                program_a.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
+                if ahead:
+                    mark = torch.cuda.Event()
+                    mark.record()
+                    marks.append(mark)
+                if writers is not None and step_t % 16 == 3:
+                    settle_writers(wait=False)
+                    if not _DEFERRED:
+                        writers.flush()
+            return program_a.x_l.clone()[..., : spec_a[0], :, :], program_b.x_l.clone()[..., : spec_b[0], :, :]
+
         writers = _start_writers(N_sample)
         padded = get_config().design.pxdesign.pad_chunks
         run_seed = _RUN.get("seed")
@@ -2707,15 +2804,25 @@ def unblocked_sampler() -> Iterator[None]:
         print("diffusion_chunk_size: ", call)
         pieces = []
         chunks = N_sample // call + (N_sample % call != 0)
-        for i in range(chunks):
-            count = (
-                call
-                if i < chunks - 1
-                else N_sample - i * call
-            )
+        pairing = fused and padded and chunks % 2 == 0 and get_config().design.pxdesign.pair_graph
+        i = 0
+        while i < chunks:
+            count = call if i < chunks - 1 else N_sample - i * call
+            if pairing and i + 1 < chunks:
+                count_b = call if i + 1 < chunks - 1 else N_sample - (i + 1) * call
+                both = pair_chunks((count, i * call), (count_b, (i + 1) * call), final=i + 2 == chunks)
+                if both is not None:
+                    for k, piece in enumerate(both):
+                        pieces.append(piece)
+                        if writers is not None:
+                            writers.stage((i + k) * call, piece)
+                    i += 2
+                    continue
+                pairing = False
             pieces.append(one_chunk(count, i * call, final=i == chunks - 1))
             if writers is not None:
                 writers.stage(i * call, pieces[-1])
+            i += 1
         return torch.cat(pieces, -3)
 
     from pxdesign.runner import inference  # noqa: PLC0415

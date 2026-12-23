@@ -1634,6 +1634,25 @@ capture itself is paid once a *call*, because a call's trunk tensors are new obj
 and the key holds the tensors rather than their addresses -- and it costs
 `_STEP_WARMUPS + 1` steps and an instantiate, which is why the repeats are flat anyway.
 
+### Steady window 98 -> 98.9 %: the two chunks of a seed in one graph (2026-12-24)
+
+What was left after the fused step (97.95 / 98.54 / 97.97 %) is the card's idle time *between dependent kernels of one replay*: the step graph is 345 nodes, the card idles 0.2-0.3 us between two of them (nvidia-smi counts it; the graph-level nsys trace, which sees a replay as one span, does not -- over the warm seeds it reads 99.5 % busy, of which 0.16 % are the 8 us between two replays and 0.3 % the eager refill of a new seed, which keeps the card busy with small kernels). A node-level trace (`--cuda-graph-trace=node`, one seed) ranks them: 16 conditioning branches already run on side streams; the 128x128 TF32 GEMMs and the TMA attention show 2-10 us of "gap" before them that is the other branch's kernels (not idle); every other node is 0.4 us in the trace (inflated by the tracer), i.e. fusing a node away is worth 0.005 % and the 20 us of the seed boundary are not idle. Fusing and PDL on the engine's own kernels could win ~0.2-0.4 % at the price of new kernel variants, so they were not taken.
+
+`design.pxdesign.pair_graph` (default on): the two chunks of a seed (N = 16 is a chunk of 10 and a chunk of 6 padded to 10) are captured as **two branches of ONE step graph**, the second on a side stream forked from the capture stream and joined before its end, each with its own statics, step program, draws and sample streams (`_GraphedStep._capture(pair=True)`, `pair_chunks` in the sampler). A replay is the step of both chunks; while one branch waits between two dependent kernels the other's run, and the card's idle falls with it. The chunks do not depend on each other, nothing about a sample changes (its stream, its rows, its kernels' shapes), so the designs are the same bits. Needs the fused step and an even number of chunks (an odd count, one chunk, or a capture that does not fit -- `pair_off` -- runs the chunks one after the other as before). The graph is still captured once per command and refilled in place for every later seed.
+
+Same measurement as above (PDL1 quick start, binder 80, five seeds, H100, old/new alternating in one job, three repetitions; `h2pxutil_pxd.py`, old = the unmodified design trees, `--nopair`-equivalent):
+
+| N | | steady, warm seeds | steady, command's window | whole command | warm seed's loop |
+|---|---|---|---|---|---|
+| 16 | before | 97.94 / 97.97 / 98.53 | 97.77 / 97.81 / 98.54 | 61.4-63.0 | 1.92-1.93 s |
+| 16 | **pair_graph** | **98.81 / 98.89 / 98.81** | 98.82 / 98.91 / 98.84 | 60.9-61.8 | 1.77-1.78 s |
+| 32 | before | 98.81 / 98.60 / 98.24 | 98.61 / 98.55 / 98.17 | 76.1-76.3 | 3.73-3.83 s |
+| 32 | **pair_graph** | **98.96 / 98.93 / 98.93** | 98.95 / 98.84 / 98.93 | 72.5-76.2 | 3.47-3.53 s |
+
+The per-seed plateau of the warm seeds is 98.6-99.0 (before: 97.8-98.7). The step is also ~8 % faster (the gaps were card time). Binder 150, N = 16: 99.0 -> 99.3, the same loop time.
+
+Same seeds, same designs: `--deterministic`, 3 seeds x 16 designs: 48 CIFs byte-identical to the reference of the tree before this change, ten consecutive runs, no NaN; pair against one-after-the-other at N = 32 (four chunks, two graph launches a step), 20, 10, 12, 30 (three chunks, unpaired) and binder 150: 0 differing files. `tools/design_measure/px_fused_check.py` (real PXDesign environment, toy graphed denoiser) also checks 2 / 4 chunks paired and 3 unpaired, bit for bit against the unpaired run, and the second call that refills the graph. The engine is untouched, so no kernel, prebuild or judge case changes.
+
 ### Steady window 97 -> 98+ % (2026-12-24)
 
 What was left after the graph reuse (97.1-97.4 % steady over the warm seeds, N = 16, binder 80, PDL1, five seeds) was two things, both found with nsys (graph-level trace) and torch's sync debug mode:

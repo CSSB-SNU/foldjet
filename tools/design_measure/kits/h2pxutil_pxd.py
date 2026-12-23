@@ -22,7 +22,7 @@ import fair_pxdesign as F  # noqa: E402
 import fair_ts as T  # noqa: E402
 import pxdesign as P  # noqa: E402
 
-OUT = Path.home() / "kw-u1pxd/work/pxd_real.jsonl"
+OUT = Path.home() / "kw-x3pxd/work/pxd_real.jsonl"
 
 
 def main() -> None:
@@ -32,7 +32,7 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=16)
     ap.add_argument("--seeds", default="101,102,103,104,105")
     ap.add_argument("--fjsrc", default=str(Path(__file__).resolve().parents[3] / "src"))
-    ap.add_argument("--engsrc", default=str(Path.home() / "kw-t1nan/engine/src"))
+    ap.add_argument("--engsrc", default=str(Path.home() / "kw-x3pxd/engine/src"))
     ap.add_argument("--det", action="store_true")
     ap.add_argument("--off", default="")
     ap.add_argument("--noreuse", action="store_true", help="design.pxdesign.graph_reuse = false (a tree that has the field)")
@@ -41,8 +41,10 @@ def main() -> None:
     ap.add_argument("--nofuse", action="store_true", help="design.pxdesign.fused_step = false (the sampler's step arithmetic outside the graph)")
     ap.add_argument("--nsys-trace", default="graph", help="nsys --cuda-graph-trace (graph | node)")
     ap.add_argument("--nsys", default="", help="nsys report path prefix (wrapper: nsys profile, graph-level trace)")
+    ap.add_argument("--pair", action="store_true", help="design.pxdesign.pair_graph = true")
+    ap.add_argument("--nopair", action="store_true", help="design.pxdesign.pair_graph = false (the chunks one after the other)")
     ap.add_argument("--tag", default="")
-    ap.add_argument("--work", default=str(Path.home() / "kw-u1pxd/work/pxd"))
+    ap.add_argument("--work", default=str(Path.home() / "kw-x3pxd/work/pxd"))
     a = ap.parse_args()
     ckpt, ccd, UP = P.W / "weights/checkpoint", P.W / "weights/ccd_cache", P.UPSTREAM
     work = Path(a.work)
@@ -62,7 +64,7 @@ def main() -> None:
                 opts[opts.index("--sample_diffusion_chunk_size") + 1] = str(a.n)
                 env = {"PATH": f"{P.UP_ENV}/bin:{fj}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": fj / "lib", "CUDA_HOME": fj, "CUTLASS_PATH": Path.home() / "cutlass",
                        "PYTHONPATH": f"{a.fjsrc}:{a.engsrc}", "PYTHONNOUSERSITE": "1", "PROTENIX_DATA_ROOT_DIR": ccd, "WANDB_MODE": "disabled", "PYTHONHASHSEED": "0",
-                       **fjconf.env({"design.tight_extent": arm == "tight", "runtime.off": [t for t in a.off.split(",") if t], **({"design.pxdesign.graph_reuse": bool(a.reuse)} if (a.reuse or a.noreuse) else {}), **({"design.pxdesign.fused_step": False} if a.nofuse else {}), **({"design.pxdesign.ahead": a.ahead} if a.ahead >= 0 else {})})}
+                       **fjconf.env({"design.tight_extent": arm == "tight", "runtime.off": [t for t in a.off.split(",") if t], **({"design.pxdesign.graph_reuse": bool(a.reuse)} if (a.reuse or a.noreuse) else {}), **({"design.pxdesign.fused_step": False} if a.nofuse else {}), **({"design.pxdesign.pair_graph": True} if a.pair else {}), **({"design.pxdesign.pair_graph": False} if a.nopair else {}), **({"design.pxdesign.ahead": a.ahead} if a.ahead >= 0 else {})})}
                 argv = ["python", "-u", str(Path(P.__file__).resolve().parent / "shim" / "fj_generate.py"), "pxdesign", a.seeds.replace("+", ",").split(",")[0], ("--deterministic" if a.det else "--no-deterministic"), "--", "infer", *opts, "--seeds", a.seeds.replace("+", ",")]
                 wrapper = ("/usr/local/cuda/bin/nsys", "profile", "--trace=cuda", f"--cuda-graph-trace={a.nsys_trace}", "--force-overwrite=true", "-o", f"{a.nsys}{a.tag}{b}") if a.nsys else ()
                 run = T.run_ts(argv, cwd=UP, env=env, log=log, wrapper=wrapper)

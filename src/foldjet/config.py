@@ -117,6 +117,8 @@ class PXDesignConfig:
     graph_reuse: bool = True
     #: The sampler's own arithmetic of a step (augmentation, noise, the Euler update) is captured in the step graph, so a step is one graph launch (False: ~15 small kernels per step outside the graph, ~2 % of the card's time).
     fused_step: bool = True
+    #: The two chunks of a seed run in ONE step graph, as two branches on two streams (the gaps between a branch's dependent kernels are filled by the other's). Only with an even number of chunks and the fused step; False: the chunks run one after the other, each replaying the same single-chunk graph.
+    pair_graph: bool = True
 
 
 @dataclass(frozen=True)

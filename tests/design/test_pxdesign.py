@@ -974,3 +974,36 @@ def test_the_fused_step_is_the_eager_loops_step_bit_for_bit():
         assert torch.equal(eager, fused)
         assert torch.equal(eager, again)
         assert torch.isfinite(fused).all()
+
+
+def test_the_two_chunks_of_a_seed_in_one_graph_are_the_single_chunks_bit_for_bit():
+    """``design.pxdesign.pair_graph``: two chunks as two branches of one step graph (two streams) give the chunks' own samples, for 2 and 4 chunks and a
+    second call; an odd number of chunks runs unpaired."""
+    released = pytest.importorskip("pxdesign.model.pxdesign")
+
+    def run(options: dict, den, n_sample: int):  # noqa: ANN001, ANN202
+        pxdesign._RUN["seed"] = 7  # noqa: SLF001
+        schedule = torch.cat((torch.logspace(2.2, -0.5, 39, device="cuda"), torch.zeros(1, device="cuda")))
+        single = torch.linspace(-1, 1, 4, device="cuda")[None]
+        features = {"atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")}
+        with config.scoped_config(options), torch.no_grad():
+            return released.sample_diffusion(
+                denoise_net=den, input_feature_dict=features, s_inputs=single, s_trunk=single, z_trunk=single, noise_schedule=schedule,
+                N_sample=n_sample, diffusion_chunk_size=10, step_scale_eta={"type": "linear", "min": 1.0, "max": 2.5},
+            )
+
+    with pxdesign.unblocked_sampler():
+        for n_sample in (14, 40, 25):
+            single = run({"design.pxdesign.pair_graph": False}, _GraphedToy(), n_sample)
+            den = _GraphedToy()
+            paired = run({"design.pxdesign.pair_graph": True}, den, n_sample)
+            runner = den.forward.engine_runner
+            if n_sample == 25:
+                assert runner.program_b is None  # three chunks: unpaired
+            else:
+                assert runner.program_b is not None, runner.off
+                again = run({"design.pxdesign.pair_graph": True}, den, n_sample)
+                assert runner.captured == 1
+                assert torch.equal(single, again)
+            assert torch.equal(single, paired)
+            assert torch.isfinite(paired).all()
