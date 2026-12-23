@@ -22,11 +22,16 @@ import torch.nn.functional as F
 from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 from safetensors.torch import load_file
 
+from foldjet.design.connector import tight_extent_on, tight_rows
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
 from foldjet.design.graphs import capture_step
 from foldjet.design.residues import THREE_TO_ONE
 
 __all__ = ["NativeRFD4Backend"]
+
+#: The finest row extent the engine's H100 inference trunk takes (``RFD4Trunk``: 16-row ragged tails in the token attention, the pair-bias pass and the
+#: TriMul, any row count in the rest): a design runs at its length rounded up to this, inside its 64-token bucket.
+TIGHT_QUANTUM = 16
 
 
 def _sinusoidal_time_emb(t: torch.Tensor, dim: int = 256) -> torch.Tensor:
@@ -77,7 +82,7 @@ class _RMSLinear(nn.Module):
 
 
 class _TrunkGraph:
-    """One captured CUDA graph of a single ``RFD4Trunk`` pass for a fixed bucket length."""
+    """One captured CUDA graph of a single ``RFD4Trunk`` pass for a fixed extent (the bucket length, or a tight one inside it)."""
 
     def __init__(
         self,
@@ -90,6 +95,7 @@ class _TrunkGraph:
         device: torch.device,
         pool: Any,
     ) -> None:
+        self.extent = bucket_len
         self.s_in = torch.zeros((1, bucket_len, token_dim), device=device, dtype=torch.bfloat16)
         self.z_in = torch.zeros((1, bucket_len, bucket_len, pair_dim), device=device, dtype=torch.bfloat16)
         self.c_in = torch.zeros((1, bucket_len, cond_dim), device=device, dtype=torch.bfloat16)
@@ -134,6 +140,7 @@ class NativeRFD4Backend:
         self._pool: Any = None
         self._trunk_graphs: dict[int, _TrunkGraph] = {}
         self._target_cache: dict[str, tuple[np.ndarray, str]] = {}
+        self._tight_capable = False
 
         # Lightweight native heads & projections loaded directly from safetensors
         self.init_linear: torch.Tensor | None = None
@@ -181,6 +188,7 @@ class NativeRFD4Backend:
         # Build native RFD4Trunk on foldjet-engine (H100 CUDA / 5090 Triton+CUDA)
         cap = torch.cuda.get_device_capability(device)
         backend, trimul_backend = ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
+        self._tight_capable = cap == (9, 0)
         from foldjet.design.rfd4.core import announce_backends  # noqa: PLC0415
 
         announce_backends()
@@ -273,12 +281,25 @@ class NativeRFD4Backend:
         coords, _ = self._load_target(task)
         return int(coords.shape[0])
 
-    def _get_trunk_graph(self, bucket_len: int) -> _TrunkGraph:
-        if bucket_len not in self._trunk_graphs:
+    def _extent(self, task: DesignTask, real_len: int, bucket_len: int) -> int:
+        """The rows a design's trunk runs at: its real length up to the next 16 (the engine's inference kernels take any multiple of 16: ragged tails,
+        the rows past the length masked), never past the bucket; the whole bucket with the spec key ``tight_extent`` / ``FOLDJET_DESIGN_TIGHT_EXTENT=0`` off
+        and on cards whose trunk is not the H100 one."""
+        if not (self._tight_capable and task.extra.get("tight_extent", True) and tight_extent_on()):
+            return bucket_len
+        return min(bucket_len, tight_rows(real_len, quantum=TIGHT_QUANTUM))
+
+    def _get_trunk_graph(self, bucket_len: int, extent: int | None = None) -> _TrunkGraph:
+        """One graph per bucket, held at the widest extent its designs asked for so far (a longer design replaces it: a bucket holds at most one)."""
+        extent = bucket_len if extent is None else extent
+        held = self._trunk_graphs.get(bucket_len)
+        if held is None or held.extent < extent:
             assert self.trunk is not None
+            held = None  # (the old graph is dropped after the new one is captured: a pool left without a graph cannot be captured into)
+        if held is None:
             self._trunk_graphs[bucket_len] = _TrunkGraph(
                 self.trunk,
-                bucket_len,
+                extent,
                 token_dim=768,
                 pair_dim=384,
                 cond_dim=256,
@@ -301,20 +322,23 @@ class NativeRFD4Backend:
         t_len = int(target_ca.shape[0])
         real_len = t_len + binder_len
 
-        trunk_graph = self._get_trunk_graph(bucket_len)
-        mask = torch.zeros((1, bucket_len), device=device, dtype=torch.bool)
+        extent = self._extent(task, real_len, bucket_len)
+        trunk_graph = self._get_trunk_graph(bucket_len, extent)
+        n_rows = trunk_graph.extent  # the held graph may be wider than this design needs: every buffer below is that wide
+        mask = torch.zeros((1, n_rows), device=device, dtype=torch.bool)
         mask[0, :real_len] = True
-        emit = torch.zeros((1, bucket_len, 1), device=device, dtype=torch.float32)
+        emit = torch.zeros((1, n_rows, 1), device=device, dtype=torch.float32)
         emit[0, t_len:real_len, 0] = 1.0
 
         # Initialize coordinates (nm) and 32-dim local latents
-        x_ca = torch.randn((1, bucket_len, 3), device=device, dtype=torch.float32)
+        # the noise is drawn at the bucket length and cut to the extent: the same values (the same seeds) whatever the extent
+        x_ca = torch.randn((1, bucket_len, 3), device=device, dtype=torch.float32)[:, :n_rows].contiguous()
         if t_len > 0:
             x_ca[0, :t_len] = torch.from_numpy(target_ca * 0.1).to(device)
         # Zero-COM center designed binder coordinates
         b_mean = (x_ca * emit).sum(dim=1, keepdim=True) / max(binder_len, 1)
         x_ca = torch.where(emit > 0.5, x_ca - b_mean, x_ca)
-        x_ll = torch.randn((1, bucket_len, 32), device=device, dtype=torch.float32)
+        x_ll = torch.randn((1, bucket_len, 32), device=device, dtype=torch.float32)[:, :n_rows].contiguous()
 
         assert self.init_linear is not None and self.cond_linear is not None
         assert self.pair_init_linear is not None and self.pair_init_ln is not None
@@ -328,10 +352,10 @@ class NativeRFD4Backend:
         init_in_dim = self.init_linear.shape[1]
         cond_in_dim = self.cond_linear.shape[1]
         pair_in_dim = self.pair_init_linear.shape[1]
-        seq_feat_buf = torch.zeros((1, bucket_len, init_in_dim), device=device, dtype=torch.bfloat16)
-        cond_feat_buf = torch.zeros((1, bucket_len, cond_in_dim), device=device, dtype=torch.bfloat16)
+        seq_feat_buf = torch.zeros((1, n_rows, init_in_dim), device=device, dtype=torch.bfloat16)
+        cond_feat_buf = torch.zeros((1, n_rows, cond_in_dim), device=device, dtype=torch.bfloat16)
         pair_feat_buf = torch.zeros(
-            (1, bucket_len, bucket_len, pair_in_dim), device=device, dtype=torch.bfloat16
+            (1, n_rows, n_rows, pair_in_dim), device=device, dtype=torch.bfloat16
         )
 
         nsteps = task.num_steps
@@ -347,7 +371,7 @@ class NativeRFD4Backend:
             for step in range(nsteps):
                 t_val = ts[step]
                 dt = ts[step + 1] - t_val
-                t_vec = t_val.expand(1, bucket_len)
+                t_vec = t_val.expand(1, n_rows)
                 t_emb = _sinusoidal_time_emb(t_vec, 256).to(torch.bfloat16)
 
                 # Pack sequence features [x_ca (3), x_ll (32), ...]

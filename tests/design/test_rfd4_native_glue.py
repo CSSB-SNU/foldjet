@@ -130,3 +130,38 @@ def test_replay_without_pair_copy_uses_the_buffer():
     graph.z_in.copy_(z * 3)  # the glue kernels write here
     _, z_out = graph.replay(s, None, c, mask)
     assert torch.equal(z_out, (z * 3) * 2)
+
+
+def test_tight_extent_runs_a_ragged_trunk_and_matches_the_bucket():
+    """A 100-row design in a 128 bucket runs its trunk at 112 rows (a multiple of 16: the engine's ragged inference kernels); with the spec key off at the
+    bucket. The same noise (drawn at the bucket) gives the same design up to the kernels' rounding; one graph per bucket, widest extent so far."""
+    from foldjet.design.generation import rfd4_native as R
+    from foldjet.design.generation.native import DesignTask
+    from foldjet.utils.seed import seed_all
+
+    b = _backend()
+    b._tight_capable = True
+
+    def run(**extra):  # noqa: ANN202
+        b._trunk_graphs = {}
+        b._pool = torch.cuda.graph_pool_handle()
+        task = DesignTask(model="rfd4", weights="w", out_dir="o", num_steps=3, extra=extra)
+        seed_all(7)
+        out = b.sample_one(task, design_idx=0, binder_len=100, bucket_len=128, device=torch.device("cuda"))
+        return out, b._trunk_graphs[128].extent
+
+    tight, extent = run()
+    assert extent == 112 == R.tight_rows(100, quantum=R.TIGHT_QUANTUM)
+    full, extent_full = run(tight_extent=False)
+    assert extent_full == 128
+    assert np.isfinite(tight.coords_ca).all()
+    scale = float(np.abs(full.coords_ca).max())
+    assert float(np.abs(tight.coords_ca - full.coords_ca).max()) <= 2e-2 * max(scale, 1.0)
+    # a shorter design after a longer one replays the held, wider graph; a longer one replaces it
+    assert b._get_trunk_graph(128, 64).extent == 128  # the held (bucket-wide) graph serves it
+    b._trunk_graphs = {}
+    b._pool = torch.cuda.graph_pool_handle()
+    assert b._get_trunk_graph(128, 64).extent == 64
+    assert b._get_trunk_graph(128, 48).extent == 64
+    b._trunk_graphs[128] = R._TrunkGraph(b.trunk, 64, token_dim=768, pair_dim=384, cond_dim=256, device=torch.device("cuda"), pool=b._pool)
+    assert b._get_trunk_graph(128, 112).extent == 112
