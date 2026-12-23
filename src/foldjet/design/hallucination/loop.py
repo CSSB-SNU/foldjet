@@ -1032,7 +1032,7 @@ class Hallucination:
         cuda_state = seed_module.cuda_rng_state(device)
         offset = seed_module.cuda_rng_offset(device)
         numpy_state = seed_module.numpy_global_state()
-        torch_cpu = torch.get_rng_state()
+        torch_cpu = seed_module.torch_cpu_state()
         own = self.rng.get_state()
         draws = 0
         original = self.model_numbers
@@ -1052,7 +1052,7 @@ class Hallucination:
         if not _same_numpy_state(numpy_state, seed_module.numpy_global_state()) and self.rng is not np.random.mtrand._rand:  # noqa: SLF001
             msg = "a graph capture drew from NumPy's global stream: not reproducible ahead of time"
             raise RuntimeError(msg)
-        if not torch.equal(torch_cpu, torch.get_rng_state()):
+        if not seed_module.torch_cpu_state_unchanged(torch_cpu):
             msg = "a graph capture drew from torch's CPU stream: not reproducible ahead of time"
             raise RuntimeError(msg)
         seed_module.restore_cuda_rng_state(cuda_state, device)

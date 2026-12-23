@@ -497,6 +497,20 @@ def restore_numpy_global_state(state: Any) -> None:
     np.random.set_state(state)
 
 
+def torch_cpu_state() -> torch.Tensor:
+    """Torch's CPU generator state, read without advancing it."""
+    import torch  # noqa: PLC0415
+
+    return torch.get_rng_state()
+
+
+def torch_cpu_state_unchanged(state: torch.Tensor) -> bool:
+    """Whether torch's CPU generator is still at ``state`` (from :func:`torch_cpu_state`)."""
+    import torch  # noqa: PLC0415
+
+    return bool(torch.equal(state, torch.get_rng_state()))
+
+
 def entropy_numpy_rng() -> Any:
     """Return a private ``numpy.random.Generator`` seeded from OS entropy (for a caller that deliberately has no seed)."""
     import numpy as np  # noqa: PLC0415
