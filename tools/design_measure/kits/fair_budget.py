@@ -50,13 +50,17 @@ def replay(self):  # noqa: ANN001
                 cur, last = t, (s, t, nm)
         span = iv[-1][1] - iv[0][0]
         gaps.sort(reverse=True)
+        order = [(e.time_range.start, e.time_range.end, e.name[:70], e.device_index if hasattr(e, "device_index") else 0) for e in _state["prof"].events() if e.device_type == torch.autograd.DeviceType.CUDA]
+        order.sort()
+        first = next((i for i, o in enumerate(order) if "k1wb_d256_dplpipe_unpad" in o[2] and i > len(order) // 3), 0)
+        window = [(round(o[0] - order[first][0], 1), round(o[1] - o[0], 1), o[2]) for o in order[max(0, first - 12) : first + 40]]
         pairs: dict[str, list] = collections.defaultdict(lambda: [0, 0.0])
         for g, a, b in gaps:
             p = pairs[a + " -> " + b]
             p[0] += 1
             p[1] += g
         pairs = dict(sorted(pairs.items(), key=lambda kv: -kv[1][1])[:50])
-        res = {"gaps": gaps[:30], "gap_pairs": pairs, "gap_total_us": sum(g[0] for g in gaps), "span_us": span, "ngaps": len(gaps), "replays": NREP, "wall_s": _state["t1"] - _state["t0"], "kernels": dict(fam)}
+        res = {"window": window, "gaps": gaps[:30], "gap_pairs": pairs, "gap_total_us": sum(g[0] for g in gaps), "span_us": span, "ngaps": len(gaps), "replays": NREP, "wall_s": _state["t1"] - _state["t0"], "kernels": dict(fam)}
         json.dump(res, open(os.environ["BUDGET_OUT"], "w"))
         print(f"PROFTOT kernel_ms_total={sum(v[1] for v in fam.values()):.2f} replays={NREP} wall_s={res['wall_s']:.4f}", flush=True)
         _state["prof"] = None
