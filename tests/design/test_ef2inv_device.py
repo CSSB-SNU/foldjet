@@ -83,8 +83,14 @@ def test_every_amino_acid_alone_and_terminal(parts):
 
 @needs_release
 def test_lm_pair_equals_the_host_route(parts):
+    from foldjet.models import checkpoints
     from foldjet.models.io import language
 
+    try:  # private weights; a random-init tower has no trained shim to compare
+        checkpoints.resolve("esmc-6b")
+    except FileNotFoundError as err:
+        reason = str(err).splitlines()[0]
+        pytest.skip(f"the esmc-6b checkpoint is not installed here: {reason}")
     target, featurise, complex_ = parts
     binder = _random_binder(3)
     index = torch.tensor([AA.index(c) for c in binder], device="cuda")
