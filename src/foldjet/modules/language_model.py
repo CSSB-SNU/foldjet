@@ -214,6 +214,11 @@ class PairShim(torch.nn.Module):
         fifty, so TF32 matmuls here land at the same magnitude as a featurisation
         bug. The precision costs nothing measurable at this size.
         """
+        return self.pair(self.tokens(hidden))
+
+    def tokens(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Map (num_tokens, num_layers, width) to the per-token features (num_tokens, c): a function of each token's own rows, so a caller that holds some
+        tokens' hidden states fixed can run this on the others only."""
         x = F.layer_norm(
             hidden.float(), hidden.shape[-1:], self.lm_norm_scale, self.lm_norm_offset
         )
@@ -222,6 +227,10 @@ class PairShim(torch.nn.Module):
         # one matmul where the other does one per layer.
         x = torch.einsum("k,lkc->lc", self.combine, x) @ self.lm_projection_weights
         x = x @ self.downproject_weights + self.downproject_bias
+        return x
+
+    def pair(self, x: torch.Tensor) -> torch.Tensor:
+        """Map the per-token features (num_tokens, c) of :meth:`tokens` to the pair representation (num_tokens, num_tokens, c_pair)."""
         # The outer product carries BOTH a product and a difference, so the pair
         # sees magnitude and direction rather than only agreement.
         z = torch.concatenate(

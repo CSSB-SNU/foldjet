@@ -707,6 +707,17 @@ def _scaled_dot_product_attention(
     return context.transpose(1, 2).reshape(b, s, h * d_out)
 
 
+def _masked_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, n_heads: int, mask: torch.Tensor | None) -> torch.Tensor:
+    """:func:`_scaled_dot_product_attention` for the forward of a stack, with a chain mask built by the caller (once per stack, not per block; ``None``: one chain)."""
+    b, s, _ = q.shape
+    q = q.view(b, s, n_heads, -1).transpose(1, 2)
+    k = k.view(b, s, n_heads, -1).transpose(1, 2)
+    v = v.view(b, s, n_heads, -1).transpose(1, 2)
+    context = F.scaled_dot_product_attention(q, k, v, mask)
+    _, h, _, d_out = context.shape
+    return context.transpose(1, 2).reshape(b, s, h * d_out)
+
+
 class MultiHeadAttention(nn.Module):
     """Multi-head self-attention with QK LayerNorm and RoPE.
 
@@ -924,6 +935,15 @@ class UnifiedTransformerBlock(nn.Module):
 #: attention. ``False`` (or ``FOLDJET_OFF=esmcblock``): the torch statements (a same-process A/B switch).
 FUSED_BLOCK = "esmcblock" not in get_config().runtime.off
 
+#: ``True``: the folding tower (no gradient, bf16 stream, fp32 LayerNorm values, chain mask, hidden states collected) takes the same block glue in its
+#: forward. ``False`` (or ``FOLDJET_OFF=esmctower``): the module statements.
+FUSED_FOLD_TOWER = "esmctower" not in get_config().runtime.off
+
+
+def _norm_layout(module: nn.Module, *weights: str) -> bool:
+    """A LayerNorm + projection(s) block of the pure-torch layout: the torch fallback itself, or the tower's fp32-norm copy of it (same parameter names)."""
+    return all(hasattr(module, name) for name in ("layer_norm_weight", "layer_norm_bias", "eps", *weights)) and not isinstance(module, nn.LayerNorm)
+
 
 class TransformerStack(nn.Module):
     """Stack of :class:`UnifiedTransformerBlock` layers with a final LayerNorm.
@@ -973,14 +993,14 @@ class TransformerStack(nn.Module):
         )
         self.norm = nn.LayerNorm(d_model, bias=False)
 
-    def _fused_serves(self, x: torch.Tensor) -> bool:
-        """Whether the block glue serves this call: a bf16 CUDA stream that requires a gradient, every block of the pure-torch layout (no Transformer Engine,
-        no flash-attention rotary / variant), and no parameter that needs a gradient (the glue computes the input gradient only)."""
+    def _fused_serves(self, x: torch.Tensor, *, forward_only: bool = False) -> bool:
+        """Whether the block glue serves this call: a bf16 CUDA stream that requires a gradient (or, with ``forward_only``, one that does not and is not
+        differentiated: the folding tower), every block of the pure-torch layout (no Transformer Engine, no flash-attention rotary / variant; the
+        LayerNorm values may be fp32, as the tower keeps them), and no parameter that needs a gradient (the glue computes the input gradient only)."""
         if (
             x.dim() != 3
             or x.dtype != torch.bfloat16
-            or not x.requires_grad
-            or not torch.is_grad_enabled()
+            or (x.requires_grad and torch.is_grad_enabled()) == forward_only
             or _te_available
             or _flash_attn_rotary_available
         ):
@@ -995,8 +1015,8 @@ class TransformerStack(nn.Module):
             attn = block.attn
             if (
                 type(attn) is not MultiHeadAttention
-                or not isinstance(attn.layernorm_qkv, _PyTorchLayerNormLinear)
-                or not isinstance(block.ffn, _PyTorchLayerNormMLP)
+                or not _norm_layout(attn.layernorm_qkv, "weight")
+                or not _norm_layout(block.ffn, "fc1_weight", "fc2_weight")
                 or not isinstance(attn.q_ln, nn.LayerNorm)
                 or not isinstance(attn.k_ln, nn.LayerNorm)
                 or attn.rotary.interleaved
@@ -1004,15 +1024,25 @@ class TransformerStack(nn.Module):
                 or attn.d_head % 2
                 or any(p.requires_grad for p in block.parameters())
                 or attn.layernorm_qkv.weight.dtype != torch.bfloat16
+                or block.ffn.fc1_weight.dtype != torch.bfloat16
+                or attn.q_ln.bias is not None
                 or attn.q_ln.weight.dtype != attn.k_ln.weight.dtype
                 or attn.q_ln.eps != attn.k_ln.eps
             ):
                 return False
         return not any(p.requires_grad for p in self.norm.parameters())
 
-    def _forward_fused(self, x: torch.Tensor) -> torch.Tensor:
-        """The blocks of :meth:`forward` for an input gradient: the same statements, with the casts / LayerNorms / residual adds / QK norm + rotary / SwiGLU
-        around each GEMM and the attention one engine launch each (and their backwards)."""
+    def _forward_fused(
+        self, x: torch.Tensor, sequence_id: torch.Tensor | None = None, collect: tuple[int, ...] = ()
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """The blocks of :meth:`forward` for an input gradient (or, with ``collect`` / ``sequence_id``, for the folding tower's forward): the same statements,
+        with the casts / LayerNorms / residual adds / QK norm + rotary / SwiGLU around each GEMM and the attention one engine launch each (and their
+        backwards). Returns ``(x, collected)``: the stream entering each block listed in ``collect``; the chain mask of ``sequence_id`` is built once, not per block."""
+        mask = None
+        if sequence_id is not None:  # additive (0 / -inf, the stream's dtype): the bool mask would be converted by a `where` launch in every block
+            same = (sequence_id.unsqueeze(-1) == sequence_id.unsqueeze(-2)).unsqueeze(1)
+            mask = torch.zeros(same.shape, dtype=x.dtype, device=x.device).masked_fill_(~same, float("-inf"))
+        collected: list[torch.Tensor] = []
         from foldjet_engine.kernels import design_glue
 
         batch, length, width = x.shape
@@ -1020,6 +1050,8 @@ class TransformerStack(nn.Module):
         first = blocks[0].attn.layernorm_qkv
         xn = design_glue.esmc_ln(x, first.layer_norm_weight, first.layer_norm_bias, first.eps)
         for index, block in enumerate(blocks):
+            if index in collect:
+                collected.append(x)
             attn, ffn = block.attn, block.ffn
             qkv = F.linear(xn, attn.layernorm_qkv.weight)
             rotary = attn.rotary
@@ -1035,7 +1067,10 @@ class TransformerStack(nn.Module):
                 attn.d_head,
                 attn.q_ln.eps,
             )
-            context = _scaled_dot_product_attention(q, k, v, n_heads=attn.n_heads, d_head=attn.d_head, seq_id=None)
+            if mask is not None:
+                context = _masked_attention(q, k, v, attn.n_heads, mask)
+            else:
+                context = _scaled_dot_product_attention(q, k, v, n_heads=attn.n_heads, d_head=attn.d_head, seq_id=None)
             x, xn = design_glue.esmc_add_ln(x, F.linear(context, attn.out_proj.weight), ffn.layer_norm_weight, ffn.layer_norm_bias, block.scaling_factor, ffn.eps)
             hidden = design_glue.esmc_swiglu(F.linear(xn, ffn.fc1_weight))
             update = F.linear(hidden, ffn.fc2_weight)
@@ -1044,7 +1079,7 @@ class TransformerStack(nn.Module):
                 x, xn = design_glue.esmc_add_ln(x, update, following.layer_norm_weight, following.layer_norm_bias, block.scaling_factor, following.eps)
             else:
                 x = x + update / block.scaling_factor
-        return x
+        return x, collected
 
     def forward(
         self,
@@ -1080,13 +1115,24 @@ class TransformerStack(nn.Module):
 
         if (
             FUSED_BLOCK
+            and not output_attentions
             and not layers_to_collect
             and sequence_id is None
-            and not output_attentions
             and self._fused_serves(x)
         ):
-            x = self._forward_fused(x)
+            x, _ = self._forward_fused(x)
             return self.norm(x), x, (), None
+        if (
+            FUSED_FOLD_TOWER
+            and not output_attentions
+            and (not layers_to_collect or max(layers_to_collect) <= len(self.blocks))
+            and self._fused_serves(x, forward_only=True)
+        ):
+            x, collected = self._forward_fused(x, sequence_id, tuple(layers_to_collect))
+            norm_x = self.norm(x)
+            if len(self.blocks) in layers_to_collect:
+                collected.append(norm_x)
+            return norm_x, x, tuple(collected), None
 
         collected: list[torch.Tensor] = []
         all_attentions: list[torch.Tensor] = []

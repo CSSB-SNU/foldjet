@@ -113,7 +113,10 @@ def test_lm_pair_equals_the_host_route(parts):
         cache=cache,
     )
     assert got.shape == want.shape
-    assert torch.equal(got, want)
+    # not bit-equal since the tower runs on the block glue and over the binder chain alone (the target chain's states are held): the accuracy of a bf16 tower
+    # (80 blocks; each route is within ~1 % of an fp64 evaluation, tests/design/test_esmc_block_glue.py), so the two agree to a few per cent of the pair's rms
+    diff = (got.float() - want.float()).pow(2).mean().sqrt() / want.float().pow(2).mean().sqrt()
+    assert diff < 0.03, diff.item()
 
 
 def test_ssm_state_in_graph_is_a_truncated_normal_without_a_host_read():

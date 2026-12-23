@@ -64,3 +64,36 @@ def test_block_glue_is_not_taken_when_a_weight_needs_a_gradient_or_the_stream_do
     assert not stack._fused_serves(x.float().detach().requires_grad_())  # not a bf16 stream
     stack.blocks[1].ffn.fc2_weight.requires_grad_(True)  # a parameter gradient the glue does not compute
     assert not stack._fused_serves(x)
+
+
+def test_tower_forward_glue_is_as_accurate_as_the_torch_statements(monkeypatch):
+    """The folding tower's forward (no gradient, fp32 LayerNorm values as the tower keeps them, two chains under a chain mask, hidden states collected) on the
+    block glue, against the module's torch statements, each measured against an fp64 evaluation of the same weights."""
+    from foldjet.modules import language_model
+    from foldjet.modules.esmc import modeling
+
+    stack = _stack()
+    reference = copy.deepcopy(stack).double()
+    language_model._prepare_esmc_norms(stack)
+    language_model.inference_precision(stack, torch.device("cuda"), torch.bfloat16)
+    x = (torch.randn(1, 44, 256, device="cuda") * 2).bfloat16()
+    chain = torch.cat([torch.zeros(1, 30), torch.ones(1, 14)], dim=1).long().cuda()
+    collect = [0, 1, 3]
+
+    def run(model, tensor, fused):
+        monkeypatch.setattr(modeling, "FUSED_FOLD_TOWER", fused)
+        with torch.no_grad():
+            norm, stream, collected, _ = model(tensor, sequence_id=chain, layers_to_collect=collect)
+        return [norm, stream, *collected]
+
+    assert stack._fused_serves(x, forward_only=True)
+    assert not stack._fused_serves(x.requires_grad_(), forward_only=True)  # a stream the caller differentiates takes the gradient glue
+    x = x.detach()
+    ref = run(reference, x.double(), False)
+    glue, plain = run(stack, x, True), run(stack, x, False)
+    assert len(glue) == len(plain) == len(ref) == 2 + len(collect)
+    for g, p, r in zip(glue, plain, ref, strict=True):
+        eg, ep = _err(g, r), _err(p, r)
+        print(eg, ep)
+        assert eg[0] <= 1.1 * ep[0] + 1e-6
+        assert eg[1] <= 1.25 * ep[1] + 1e-6
