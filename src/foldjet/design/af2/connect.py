@@ -1405,7 +1405,9 @@ def connect(
 
     move = _Move(restore=[], held=[], report=report)
     try:
-        yield _move_all(af, wanted, chosen, move, residual, reference)
+        # the engine's granule-16 triangle attention is on while connected when the design runs the 16-row extent (``connector.af2_extent``), so a capture inside keeps that route
+        with connector.af2_fine_kernels(int(getattr(model, "length_bucket", 0) or 0)):
+            yield _move_all(af, wanted, chosen, move, residual, reference)
     finally:
         restore, held = move.restore, move.held
         for target, original in restore:

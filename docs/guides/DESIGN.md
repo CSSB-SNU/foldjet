@@ -3033,6 +3033,13 @@ of 8 rows). `tight_extent: false` in the spec (`--no-tight-extent` for ESM3) res
 kernels take whole 64-row tiles (the token DiT of PXDesign / RFD4 / AlphaProtein Novo, every gradient step: the training
 TriMul / TriangleAttention granule) stay on the bucket.
 
+**The AlphaFold 2 family (ColabDesign, BindCraft, BindCraft2: one trunk) runs a 16-row extent on an H100.** `--length-bucket` still defaults to 64 and
+still groups the lengths, but the captured step runs at `connector.af2_extent(64)` = the complex rounded up to 16 rows (`design.tight_extent`, default on; any other card,
+`--length-bucket` other than 64, or `design.tight_extent = false` keeps the bucket): the engine's granule-16 triangle attention (`h100_up64.fine_granule`, opt-in
+for everyone else, switched on by `af2_fine_kernels` for the length of the connection) and its copy-free row-padded AlphaFold 2 triangle multiplication
+(`FJE_TRIMUL_ROWPAD_AF2`) serve the extent, and the activation-checkpointing rule (`targets.checkpoint_blocks`) sees the extent the step really runs at, so a
+197-residue complex runs 208 rows without checkpointing instead of 256 with it. The rows past the length are masked in every operation.
+
 ## Generative sampling: one base per family (`foldjet.design.generation`)
 
 Models of one structure are bundled, never copied. Two bases, each model supplies only its network and what is its own:

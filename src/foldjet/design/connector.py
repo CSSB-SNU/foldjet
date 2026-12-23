@@ -411,6 +411,34 @@ def engine_switch(name: str, default: str = "") -> str:
     return _switches.ENV.get(name, default)
 
 
+def _hopper() -> bool:
+    """The visible card is an H100 (sm_90): the card whose triangle attention / multiplication kernels take a 16-row extent."""
+    return torch.cuda.is_available() and torch.cuda.get_device_capability() == (9, 0)
+
+
+def af2_extent(bucket: int = BUCKET) -> int:
+    """The multiple an AlphaFold 2 design (ColabDesign / BindCraft / BindCraft2: one trunk) pads its complex to: :data:`FINE_BUCKET` rows instead of the default
+    64 bucket on an H100 (``design.tight_extent``, default on), else ``bucket`` -- or :func:`fine_bucket`'s answer where the engine's own switch is set. The padding
+    is masked in every operation (the valid positions do not depend on where the extent ends); the engine's granule-16 triangle attention and its copy-free
+    row-padded triangle multiplication (:func:`af2_fine_kernels`) serve the extent, so a 197-residue complex runs 208 rows, not 256."""
+    if bucket == BUCKET and tight_extent_on() and _hopper():
+        return FINE_BUCKET
+    return fine_bucket(bucket)
+
+
+@contextlib.contextmanager
+def af2_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
+    """For the duration: the engine's granule-16 triangle attention is on when :func:`af2_extent` runs the 16-row extent (``bucket`` the design bucket), so a graph
+    captured inside runs it; nothing changes for any other bucket, card, or with ``design.tight_extent`` off."""
+    if af2_extent(bucket) != FINE_BUCKET or bucket != BUCKET:
+        yield
+        return
+    from foldjet_engine.kernels.triangle_attention.cuda import h100_up64  # noqa: PLC0415
+
+    with h100_up64.fine_granule():
+        yield
+
+
 def fine_bucket(bucket: int = BUCKET) -> int:
     """The multiple a call's tokens are padded to: :data:`FINE_BUCKET` when the engine's granule-16 triangle attention is switched on
     (``FJE_TRIATTN_FINE=1``) and the design bucket is the default 64, else ``bucket`` itself. The rows past the length are masked in every
