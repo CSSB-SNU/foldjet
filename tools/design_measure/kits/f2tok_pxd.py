@@ -21,7 +21,7 @@ import fair_pxdesign as F  # noqa: E402
 import fair_ts as T  # noqa: E402
 import pxdesign as P  # noqa: E402
 
-OUT = Path.home() / "kw-f2tok/work/pxd_real.jsonl"
+OUT = Path.home() / "kw-f2b/work/pxd_real.jsonl"
 
 
 def main() -> None:
@@ -31,8 +31,8 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=16)
     ap.add_argument("--seeds", default="101,102,103,104,105")
     ap.add_argument("--fjsrc", default=str(Path(__file__).resolve().parents[3] / "src"))
-    ap.add_argument("--engsrc", default=os.environ.get("FJ_ENGINE_SRC", str(Path.home() / "kw-f2tok/engine/src")))
-    ap.add_argument("--work", default=str(Path.home() / "kw-f2tok/work/pxd"))
+    ap.add_argument("--engsrc", default=os.environ.get("FJ_ENGINE_SRC", str(Path.home() / "kw-f2b/engine/src")))
+    ap.add_argument("--work", default=str(Path.home() / "kw-f2b/work/pxd"))
     a = ap.parse_args()
     ckpt, ccd, UP = P.W / "weights/checkpoint", P.W / "weights/ccd_cache", P.UPSTREAM
     work = Path(a.work)

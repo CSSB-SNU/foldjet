@@ -44,6 +44,7 @@ from __future__ import annotations
 import contextlib
 import math
 import os
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -339,6 +340,43 @@ def token_tile(
     return max(BUCKET, tile)
 
 
+#: The padded trunk pair and key mask of a call, kept between the calls of one design (the eager steps, the capture): the engine's hoists (the pair's bias, the
+#: weight packs) are keyed on the pair / mask tensors, so a pair padded afresh per call is never the eager steps' entry and a captured step would re-make every
+#: block's bias on each replay. The trunk pair is fixed for the life of a design's graph (the key of :class:`_GraphedStep`), so the cache is valid.
+_PAD_KEEP = 4
+_PADDED_PAIRS: dict[tuple, tuple[Any, torch.Tensor]] = {}
+_PADDED_MASKS: dict[tuple, tuple[Any, torch.Tensor]] = {}
+
+
+def _kept(store: dict, key: tuple, source: torch.Tensor | None, make) -> torch.Tensor:  # noqa: ANN001
+    if source is not None:  # the tensor the call's view comes from (a view is made afresh per call; its base lives as long as the design's trunk pair)
+        while source._base is not None:
+            source = source._base
+    hit = store.get(key)
+    if hit is not None and (source is None or hit[0]() is source):
+        return hit[1]
+    value = make()
+    if len(store) >= _PAD_KEEP:
+        store.pop(next(iter(store)))
+    store[key] = ((lambda: source) if source is None else weakref.ref(source), value)
+    return value
+
+
+def _padded_pair(pair: torch.Tensor, padded: int) -> torch.Tensor:
+    key = (pair.data_ptr(), pair._version, tuple(pair.shape), pair.dtype, padded)
+    return _kept(_PADDED_PAIRS, key, pair, lambda: torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded)))
+
+
+def _padded_mask(mask: torch.Tensor | None, length: int, padded: int, device: torch.device) -> torch.Tensor:
+    key = (None if mask is None else (mask.data_ptr(), mask._version), length, padded, device)
+
+    def make() -> torch.Tensor:
+        head = torch.ones(1, length, dtype=torch.bool, device=device) if mask is None else mask
+        return torch.cat([head, torch.zeros(1, padded, dtype=torch.bool, device=device)], dim=1)
+
+    return _kept(_PADDED_MASKS, key, mask, make)
+
+
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     """Upstream's ``forward(a, s, z, ...)`` on the engine's ``(single, cond, pair)``."""
     def forward(a, s, z, *args, **kwargs):  # noqa: ANN001, ANN202
@@ -374,11 +412,12 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
             # (:func:`token_tile`, the design bucket where the backend tiles nothing)
             # and the padding masked out of the keys, as the folding path pads buckets
             single = torch.nn.functional.pad(single, (0, 0, 0, padded))
-            cond = torch.nn.functional.pad(cond, (0, 0, 0, padded))
-            pair = torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded))
-            tail = torch.zeros(1, padded, dtype=torch.bool, device=single.device)
-            head = torch.ones(1, length, dtype=torch.bool, device=single.device) if mask is None else mask
-            mask = torch.cat([head, tail], dim=1)
+            if cond.shape[0] > 1 and cond.stride(0) == 0:  # one conditioning shared by every sample (stride 0): padded once and expanded again, so the engine's shared-cond GEMMs (L rows, not A x L) still serve it
+                cond = torch.nn.functional.pad(cond[:1], (0, 0, 0, padded)).expand(cond.shape[0], -1, -1, -1)
+            else:
+                cond = torch.nn.functional.pad(cond, (0, 0, 0, padded))
+            pair = _padded_pair(pair, padded)
+            mask = _padded_mask(mask, length, padded, single.device)
         out = stack(single, cond, pair, mask)
         return out[:, 0, :length].reshape(*lead, length, width)
 
@@ -2190,3 +2229,4 @@ def deterministic_inference() -> Iterator[None]:
     finally:
         torch.cdist = plain_cdist
         inference.seed_everything = original
+
