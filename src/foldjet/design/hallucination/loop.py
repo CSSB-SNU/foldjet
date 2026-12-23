@@ -369,6 +369,7 @@ class Hallucination:
         sample_models: bool | None = None,
         select_models: Callable[[list[int]], None] | None = None,
         swap_models: bool = False,
+        frozen_weights: bool = False,
         extra_gradients: ExtraGradients | None = None,
         protocol: Any | None = None,
         seed: int | None = None,
@@ -380,6 +381,9 @@ class Hallucination:
         #: ``select_models`` writes the chosen parameter set into the live storage in
         #: place, so a captured step may be replayed under a different draw each step.
         self.swap_models = swap_models and select_models is not None
+        #: No weight changes while the run lasts (a single frozen network): the captured step is served the engine's weight packs of its warm-up
+        #: (``static_weights``) and a replay runs none of the packing kernels. Never with ``swap_models``.
+        self.frozen_weights = frozen_weights and not self.swap_models
         self.extra_gradients = extra_gradients
         self.feats = feats
         self.spec = spec

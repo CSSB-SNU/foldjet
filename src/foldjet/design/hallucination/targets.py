@@ -1068,6 +1068,7 @@ def ef2inv_setup(
         dtype=torch.float32,
         extra_gradients=extra_grad,
         select_models=select,
+        frozen_weights=on_device and len(models) == 1 and not switched_off("ef2staticw"),
     )
     return Setup(
         loop,

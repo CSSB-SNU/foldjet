@@ -221,6 +221,12 @@ class CapturedStep:
                 from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
 
                 weights = mutable_weights()
+            elif loop.frozen_weights:
+                # the weights never change in this run: the capture is served the packs (casts, layouts, folds) of the eager warm-up, and a
+                # replay runs none of the packing kernels
+                from foldjet_engine.capture import static_weights  # noqa: PLC0415
+
+                weights = static_weights()
             pool = None
             if loop.protocol is not None:
                 # the graphs of one run (a graph per recycle count and model count) never run
