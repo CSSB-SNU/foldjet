@@ -439,6 +439,27 @@ def af2_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
         yield
 
 
+def boltz_extent(bucket: int = BUCKET) -> int:
+    """The multiple a Boltz-family distogram design (Mosaic) pads its complex to: :data:`FINE_BUCKET` rows instead of the 64 bucket on an H100 (``design.tight_extent``,
+    default on), else ``bucket``. Same rule as :func:`af2_extent`; the engine's granule-16 triangle attention and its copy-free row-padded D128 triangle
+    multiplication (:func:`boltz_fine_kernels`) serve it. The rows past the length are masked in every operation."""
+    return af2_extent(bucket)
+
+
+@contextlib.contextmanager
+def boltz_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
+    """For the duration: the engine's granule-16 triangle attention and its D128 row-padded training triangle multiplication are on when :func:`boltz_extent` runs the
+    16-row extent, so a graph captured inside runs them; nothing changes for any other bucket, card, or with ``design.tight_extent`` off."""
+    if boltz_extent(bucket) != FINE_BUCKET or bucket != BUCKET:
+        yield
+        return
+    from foldjet_engine.kernels.integrations import trimul_h100  # noqa: PLC0415
+    from foldjet_engine.kernels.triangle_attention.cuda import h100_up64  # noqa: PLC0415
+
+    with h100_up64.fine_granule(), trimul_h100.rowpad_d128_scope():
+        yield
+
+
 def fine_bucket(bucket: int = BUCKET) -> int:
     """The multiple a call's tokens are padded to: :data:`FINE_BUCKET` when the engine's granule-16 triangle attention is switched on
     (``FJE_TRIATTN_FINE=1``) and the design bucket is the default 64, else ``bucket`` itself. The rows past the length are masked in every

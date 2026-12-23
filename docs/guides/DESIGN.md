@@ -3084,6 +3084,8 @@ for everyone else, switched on by `af2_fine_kernels` for the length of the conne
 (`FJE_TRIMUL_ROWPAD_AF2`) serve the extent, and the activation-checkpointing rule (`targets.checkpoint_blocks`) sees the extent the step really runs at, so a
 197-residue complex runs 208 rows without checkpointing instead of 256 with it. The rows past the length are masked in every operation.
 
+**Mosaic (the Boltz-2 distogram design) runs the same 16-row extent on an H100.** `mosaic_setup` featurises the complex at `connector.boltz_extent(64)` (16 rows; `design.tight_extent = false`, any other card, or an eager run keeps the 64 bucket) and its captures run inside `connector.boltz_fine_kernels` (engine granule-16 TriangleAttention + the copy-free D128 row-padded training TriMul, `trimul_h100.rowpad_d128_scope`), both scoped to the capture, no engine default changes. Same-process alternating A/B of the captured step (`tools/design_measure/mosaic_extent_ab.py`, 1BRS chain D + binder): 1.22x (131 tokens), 1.17x (157), 1.11x (195), 1.17x (259), 1.18x (323); a multiple of 64 is a tie (within 0.2 %). BoltzDesign1 keeps its bucket.
+
 ## Generative sampling: one base per family (`foldjet.design.generation`)
 
 Models of one structure are bundled, never copied. Two bases, each model supplies only its network and what is its own:
