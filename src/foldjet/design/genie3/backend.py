@@ -37,6 +37,18 @@ SHORT_CHAIN = 300
 DEFAULT_PRECISION = "bf16"
 
 
+#: The engine's batched TriMul kernel takes ``n_global + n + tail`` in multiples of this many rows.
+PAIR_QUANTUM = 16
+
+
+def tight_extent(longest: int, bucket_len: int, n_global: int) -> int:
+    """The token extent the captured step runs at: the 64-token design bucket still groups the designs into batches, but the pair stack, the
+    structure module and the graph take only as many rows as the longest design of the batch needs up to the pair kernels' 16-row quantum
+    (``n_global + n`` a multiple of 16, no tail), never more than the bucket. The tokens beyond the longest chain are masked in every
+    operation, so the valid positions do not depend on where the extent ends (``test_padding_does_not_change_a_design``)."""
+    return min(bucket_len, -(-(longest + n_global) // PAIR_QUANTUM) * PAIR_QUANTUM - n_global)
+
+
 def load_model(weights: Path, device: torch.device, *, precision: str = DEFAULT_PRECISION, quaternion_sign: str = "canonical", reference: bool = False) -> tuple[Genie3Denoiser, list[str]]:
     """The release's weights in a :class:`Genie3Denoiser` (v1 or legacy, by the checkpoint's parameter names), and the tensors it has no place for."""
     ckpt, _ = checkpoint.find_checkpoint(weights)
@@ -119,16 +131,21 @@ class NativeGenie3Backend:
         if min(lengths) < 4:
             msg = f"genie3 needs chains of at least 4 residues (got {min(lengths)})"
             raise ValueError(msg)
-        b, n = len(lengths), bucket_len
+        b = len(lengths)
+        tight = bool(task.extra.get("tight_extent", True)) and model.engine.pair_bf16 and model.engine.pair_backend == "cuda"
+        n = tight_extent(max(lengths), bucket_len, model.cfg.n_global) if tight else bucket_len
         cfg = self._config(task)
         scales = [self._direction_scale(task, length) for length in lengths]
-        static = build_static(model, lengths, n, device)
-        key = (model.engine.precision, b, n, cfg)
+        # one captured run per (precision, B, bucket): a later batch whose longest chain fits the extent it holds replays it (the tokens past the chains are masked);
+        # a longer one replaces it, so a bucket holds at most one graph however the lengths of its batches vary
+        key = (model.engine.precision, b, bucket_len, cfg)
         run = self._runs.get(key)
-        if run is None:
-            run = self._runs[key] = Run(model, static, cfg, graph=device.type == "cuda")
+        if run is not None and run.static.token_mask.shape[1] >= n:
+            n = run.static.token_mask.shape[1]
+            run.load(build_static(model, lengths, n, device))
         else:
-            run.load(static)
+            self._runs.pop(key, None)
+            run = self._runs[key] = Run(model, build_static(model, lengths, n, device), cfg, graph=device.type == "cuda")
         run.set_direction_scale(scales)
         steps = cfg.steps
         draws = torch.zeros(steps + 1, b, n, 3, device=device)

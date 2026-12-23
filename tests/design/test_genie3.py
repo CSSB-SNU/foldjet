@@ -177,3 +177,31 @@ def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
     assert torch.equal(outs["lean"], outs["unfused"])
     scale = outs["fp32"].square().mean().sqrt()
     assert (outs["lean"] - outs["fp32"]).square().mean().sqrt() < 0.03 * scale
+
+
+@pytest.mark.skipif(not _h100(), reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)")
+def test_tight_extent_matches_bucket_extent_and_fp32():
+    """The tight extent (``n_global + n`` a multiple of 16, no tail; L = 100 in the 128 bucket runs at 102 tokens, 112 pair rows instead of 144) gives the valid
+    tokens of the bucket extent to bf16 rounding, and is as close to the fp32 model as the bucket extent is."""
+    from foldjet.design.genie3.backend import tight_extent
+
+    assert tight_extent(100, 128, 10) == 102
+    assert tight_extent(128, 128, 10) == 128
+    assert tight_extent(64, 64, 10) == 64
+    assert tight_extent(50, 64, 10) == 54
+    dev = torch.device("cuda")
+    length, bucket = 100, 128
+    tight = tight_extent(length, bucket, 10)
+    ref = _random_denoiser("fp32", dev)
+    fast = _random_denoiser("bf16", dev)
+    g = torch.Generator(device=dev).manual_seed(11)
+    x = torch.randn(2, bucket, 3, device=dev, generator=g) * 10
+    x[:, length:] = 0
+    t = torch.tensor(300, device=dev)
+    with torch.no_grad():
+        o_ref = ref(gm.build_static(ref, [length, length], bucket, dev), x, t)[:, :length]
+        o_bucket = fast(gm.build_static(fast, [length, length], bucket, dev), x, t)[:, :length]
+        o_tight = fast(gm.build_static(fast, [length, length], tight, dev), x[:, :tight].contiguous(), t)[:, :length]
+    scale = o_ref.square().mean().sqrt()
+    assert (o_tight - o_bucket).square().mean().sqrt() < 0.01 * scale
+    assert (o_tight - o_ref).square().mean().sqrt() < 0.03 * scale
