@@ -67,6 +67,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=37)
     ap.add_argument("--checkpoint", default=None, help="foldjet: caliby.ckpt")
     ap.add_argument("--work", default=str(Path.home() / "kit-runs/fair_caliby"))
+    ap.add_argument("--nocif", action="store_true", help="kit: replace the sample-CIF serialiser by a no-op (the loop without the file writes)")
     ap.add_argument("--label", default="")
     ap.add_argument("--results", default=str(Path.home() / "kit-results/fair_k6/caliby.jsonl"))
     a = ap.parse_args()
@@ -98,6 +99,10 @@ def main() -> int:
 
         cleaned = clean_pdbs([a.input], out_dir=str(work / "cleaned"))
         model = load_model()
+        if a.nocif:
+            import caliby.eval.eval_utils.seq_des_utils as su
+
+            su.to_cif_string = lambda *_a, **_k: ""
         n_out = 0
         for c in range(a.calls):
             L.seed_everything(a.seed + c)
@@ -121,7 +126,7 @@ def main() -> int:
     sampler.wait()
     kept = marks[a.drop :]
     row = {
-        "kit": "caliby", "arm": a.arm, "mode": a.mode if a.arm == "kit" else f"foldjet-{a.precision}", "input": Path(a.input).name, "n": a.n, "calls": a.calls, "drop": a.drop,
+        "kit": "caliby", "arm": a.arm, "mode": (a.mode + ("-nocif" if a.nocif else "")) if a.arm == "kit" else f"foldjet-{a.precision}", "input": Path(a.input).name, "n": a.n, "calls": a.calls, "drop": a.drop,
         "gpu": torch.cuda.get_device_name(0), "host": os.uname().nodename, "slurm_job": os.environ.get("SLURM_JOB_ID", "-"), "torch": torch.__version__,
         **summarize(times, a.drop, a.n), "steady_util": util_between(smi, kept[0][0], kept[-1][1]), "whole_util": util_between(smi, t_proc0, t_proc1),
         "label": a.label, **extra,
