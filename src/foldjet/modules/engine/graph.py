@@ -22,6 +22,7 @@ import contextlib
 from typing import TYPE_CHECKING, Protocol, cast, overload
 
 import torch
+from foldjet_engine.capture import shared_form
 from foldjet_engine.modules import PairformerBlock
 from torch import nn
 
@@ -211,10 +212,13 @@ def run_block(
         pair = pair[None]
         single = None if single is None else single[None]
     count = pair.shape[0]
+    # one mask object per capture for all the blocks of a trunk (the engine builds its padded token mask and pair-mask plane from it once)
     key_mask = (
-        (seq_mask > 0)[None]
+        shared_form(("run_block_key_mask", "seq"), (seq_mask,), lambda: (seq_mask > 0)[None])
         if seq_mask is not None
-        else factories.residue_mask(pair_mask)
+        else shared_form(("run_block_key_mask", "pair"), (pair_mask,), lambda: factories.residue_mask(pair_mask))
+        if pair_mask is not None
+        else None
     )
     if count > 1:
         # the kernels read a dense mask, not a stride-0 view
@@ -225,14 +229,14 @@ def run_block(
         bias = extra_pair_bias.to(pair.dtype)[None, None].expand(count, heads, -1, -1)
     if single is None:
         out = block(pair, key_mask)
-        return out if batched else out[0]
+        return out if batched else out.squeeze(0)  # (a view whose backward is a view: ``out[0]``'s select_backward zero-fills and copies a whole pair)
     pair, single = (
         block(pair, key_mask, single, bias)
         if bias is not None
         else block(pair, key_mask, single)
     )
     single = cast("torch.Tensor", single)  # the block returns its single track
-    return (pair, single) if batched else (pair[0], single[0])
+    return (pair, single) if batched else (pair.squeeze(0), single.squeeze(0))
 
 
 # ------------------------------------------------------------------------------------------------------------------ MSA stack
