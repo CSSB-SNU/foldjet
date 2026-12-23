@@ -511,6 +511,7 @@ def _native_af3_distogram_fold(
     binder_len: int,
     fresh_batches: bool = False,
     sequence_inputs: bool = False,
+    ragged_rows: int = 0,
 ) -> Callable[..., Any]:
     """Differentiable distogram predictor over FoldJet's native ``AlphaFold3``.
 
@@ -518,6 +519,10 @@ def _native_af3_distogram_fold(
     from -- the input embedder's residue type and MSA profile, and the MSA query row --
     **by value**, as Mosaic's ``set_binder_sequence`` does (Boltz-2's ``summed`` embedder
     has no target-feature slice to blend into, which is what the default branch writes).
+
+    ``ragged_rows`` (a multiple; 0 = off): the trunk's pair blocks run on the real tokens rounded up to this multiple instead of the
+    64-bucket the features are padded to (the pair is cut before the first block, zero-padded after the last; the padded tokens are
+    masked either way, so the real block is the same). The engine TriMul's row-padded plane and the transition serve those rows.
     """
     from foldjet.design.readout import Prediction  # noqa: PLC0415
     from foldjet.data.features import dense_batch as feat_batch  # noqa: PLC0415
@@ -615,11 +620,26 @@ def _native_af3_distogram_fold(
             orig_blocks = list(model.evoformer.trunk_pairformer)
             try:
                 kept, pair_only = trunk_plan(model, batch_data.num_res, len(orig_blocks), passes)
+                rows = -(-total_len // ragged_rows) * ragged_rows if ragged_rows else 0
                 for index, blk in enumerate(orig_blocks):
                     orig_fwd = blk.forward
 
-                    def _make_block(fn: Any, blk: Any = blk, checkpointed: bool = index >= kept) -> Any:
+                    def _make_block(fn: Any, blk: Any = blk, checkpointed: bool = index >= kept, last: bool = index == len(orig_blocks) - 1) -> Any:
                         def _wrapped(*a: Any, **kw: Any) -> Any:
+                            ragged = bool(ragged_rows) and len(a) >= 2 and not kw and a[0].ndim == 4
+                            if ragged and a[0].shape[1] > rows:  # the first block: the pair is cut to the real tokens
+                                a = (a[0][:, :rows, :rows], *a[1:])
+                            if ragged and a[1].shape[-1] > rows:  # every block is handed the full key mask
+                                a = (a[0], a[1][..., :rows], *a[2:])
+                            out = _run(*a, **kw)
+                            if ragged and last and out.ndim == 4 and out.shape[1] == rows:
+                                import torch.nn.functional as F  # noqa: PLC0415
+
+                                pad = batch_data.num_res - rows
+                                out = F.pad(out, (0, 0, 0, pad, 0, pad))
+                            return out
+
+                        def _run(*a: Any, **kw: Any) -> Any:
                             if pair_only and hasattr(blk, "pair_track") and len(a) >= 2 and not kw:
                                 # the distogram reads the pair, which the single track never feeds: run the pair track alone
                                 # (the single stays what it was; nothing reads it)
@@ -898,7 +918,7 @@ def ef2inv_setup(
         nets.append(net)
         folds.append(
             _native_af3_distogram_fold(
-                net, target_len=target_len, binder_len=binder_length, fresh_batches=on_device
+                net, target_len=target_len, binder_len=binder_length, fresh_batches=on_device, ragged_rows=int(os.environ.get("FJ_EF2_RAGGED", "16"))
             )
         )
         _mark(f"ef2.model{len(nets)}_loaded")
