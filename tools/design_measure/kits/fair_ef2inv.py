@@ -23,7 +23,7 @@ import common as C  # noqa: E402
 import ef2inv as E  # noqa: E402  (the existing runner: paths, TARGET_PDB, CK ...)
 
 HOME = Path.home()
-OUT = HOME / "kit-results/fair_k6/ef2inv.jsonl"
+OUT = Path(os.environ.get("FAIR_OUT", HOME / "kit-results/fair_k6/ef2inv.jsonl"))
 STEPS_DIR = HOME / "kit-results/fair_k6/ef2inv_steps"
 HERE = Path(__file__).resolve().parent
 WT = HERE.parents[2]
