@@ -26,7 +26,7 @@ HOME = Path.home()
 OUT = Path(os.environ.get("FAIR_OUT", HOME / "kit-results/fair_k6/ef2inv.jsonl"))
 STEPS_DIR = HOME / "kit-results/fair_k6/ef2inv_steps"
 HERE = Path(__file__).resolve().parent
-WT = HERE.parents[2]
+WT = Path(os.environ.get("FJ_FOLDJET", str(HERE.parents[2])))   # FoldJet tree whose src is imported (A/B of two trees from one script)
 
 
 def emit(row: dict) -> None:
