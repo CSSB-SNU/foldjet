@@ -114,7 +114,7 @@ class PXDesignConfig:
     #: The step graph is captured under the engine's static weights + static inputs (False: a replay re-makes them).
     hoist_static: bool = True
     #: One step graph serves every seed of a command: a new seed writes its inputs into the graph's static copy and rebuilds the hoists in place (False: a capture per seed).
-    graph_reuse: bool = False
+    graph_reuse: bool = True
 
 
 @dataclass(frozen=True)

@@ -120,7 +120,7 @@ compat = true
 encoder_once = true
 one_noise = true
 hoist_static = true
-graph_reuse = false
+graph_reuse = true
 
 [design.rfd4]
 main_threads = 1
