@@ -743,6 +743,7 @@ def _boltz_distogram_setup(
     sequence_inputs: bool = False,
     bucket: int | None = None,
     activation: torch.dtype = torch.bfloat16,
+    tight: bool = False,
 ) -> Setup:
     """A distogram hallucination over FoldJet's native Boltz-family ``AlphaFold3``.
 
@@ -751,6 +752,8 @@ def _boltz_distogram_setup(
     model adds is its spec row (``model_name``), the residue its placeholder binder is
     featurised as, and whether the designed sequence reaches the family's residue inputs by
     value (``sequence_inputs``: see :func:`_native_af3_distogram_fold`).
+    ``tight``: run the 16-row extent of an H100 (:func:`foldjet.design.connector.boltz_extent`) instead of the 64 bucket, the granule-16 triangle attention and the D128
+    row-padded triangle multiplication on for the capture (:func:`~foldjet.design.connector.boltz_fine_kernels`; a graph run only); Mosaic only (BoltzDesign1 keeps its bucket).
     """
     from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
     from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
@@ -762,6 +765,11 @@ def _boltz_distogram_setup(
     seq_entries = [*seq_entries, (binder_id, placeholder * binder_length)]
     _mark(f"{tag}.yaml")
 
+    from foldjet.design import connector  # noqa: PLC0415
+
+    extent = connector.boltz_extent(connector.BUCKET) if tight and graph and bucket is None else connector.BUCKET
+    if extent != connector.BUCKET:
+        bucket = extent
     feats = _native_featurise_chains(seq_entries, device=device, seed=seed, bucket=bucket)
     _mark(f"{tag}.featurised")
     aa_to_idx = {c: i for i, c in enumerate(AA_ALPHABET)}
@@ -802,7 +810,8 @@ def _boltz_distogram_setup(
         device=device,
         dtype=torch.float32,
     )
-    return Setup(loop, stages, None, None, None, graph, notes, keep=[model])
+    scope = (lambda: connector.boltz_fine_kernels(connector.BUCKET)) if extent != connector.BUCKET else None  # entered inside the capture
+    return Setup(loop, stages, scope, None, None, graph, notes, keep=[model])
 
 
 def mosaic_setup(
@@ -857,6 +866,7 @@ def mosaic_setup(
         hotspot=mask,
         sequence_inputs=True,
         activation=activation,
+        tight=True,
     )
 
 
