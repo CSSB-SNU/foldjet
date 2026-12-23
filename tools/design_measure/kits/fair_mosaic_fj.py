@@ -24,12 +24,13 @@ _n = [0]
 
 def timed(self, stages=None, **kw):  # noqa: ANN001,ANN003
     torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
     t0 = time.perf_counter()
     out = _orig_run(self, stages, **kw)
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     steps = sum(s.iters for s in (stages or self.spec.stages) if s.kind == "gradient")
-    print("K6RUN " + json.dumps({"design": _n[0], "run_s": dt, "steps": steps, "s_per_step": dt / max(steps, 1), "act": os.environ.get("K6_ACT", "bf16")}), flush=True)
+    print("K6RUN " + json.dumps({"design": _n[0], "run_s": dt, "steps": steps, "s_per_step": dt / max(steps, 1), "act": os.environ.get("K6_ACT", "bf16"), "peak_alloc_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2), "peak_reserved_gib": round(torch.cuda.max_memory_reserved() / 2**30, 2)}), flush=True)
     _n[0] += 1
     return out
 

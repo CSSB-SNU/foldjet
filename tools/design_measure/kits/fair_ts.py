@@ -47,6 +47,7 @@ def run_ts(argv, *, cwd, env=None, wrapper=(), log, timeout=1500) -> C.Run:
                 for p in parts:
                     if p:
                         lf.write(b"%.3f " % now + p + b"\n")
+                lf.flush()
             if buf:
                 lf.write(b"%.3f " % time.time() + buf + b"\n")
         proc.wait()
