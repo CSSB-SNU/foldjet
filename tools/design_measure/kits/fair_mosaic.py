@@ -78,7 +78,7 @@ def foldjet(a) -> None:
                "--weights", str(W2), "--out", str(out), "--num-designs", str(a.designs), "--seed", str(rep), "--recycles", str(a.recycles)]
         res = C.run_foldjet_command(cmd, env=env, log=work / f"fj_{a.act}_rc{a.recycles}_r{rep}.log", cwd=WT)
         runs = [json.loads(m) for m in re.findall(r"^K6RUN (\{.*\})$", res.text(), flags=re.M)]
-        emit({"arm": "foldjet", "act": a.act, "recycles": a.recycles, "rep": rep, "rc": res.rc, "per_design_s_per_step": [r["s_per_step"] for r in runs], "steps": runs[0]["steps"] if runs else None,
+        emit({"arm": "foldjet", "act": a.act, "recycles": a.recycles, "rep": rep, "rc": res.rc, "per_design_s_per_step": [r["s_per_step"] for r in runs], "steps": runs[0]["steps"] if runs else None, "peak_alloc_gib": max((r.get("peak_alloc_gib", 0) for r in runs), default=None), "peak_reserved_gib": max((r.get("peak_reserved_gib", 0) for r in runs), default=None), "ckpt": os.environ.get("FJ_DESIGN_CKPT", "auto"), "tag": os.environ.get("K6_TAG", ""),
               "wall_s": round(res.wall_s, 1), "steady_util": res.stats["steady"], "whole_util": res.stats["whole"], "job": os.environ.get("SLURM_JOB_ID"), "tail": "" if runs else res.text()[-600:]})
 
 
