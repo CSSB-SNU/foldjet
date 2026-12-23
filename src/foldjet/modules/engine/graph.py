@@ -32,7 +32,7 @@ from foldjet.modules.engine.pairformer import pairformer_block
 from foldjet.modules.engine.transformers import token_dit_stack
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from foldjet.modules.dense.spec import DenseSpec
 
@@ -238,6 +238,29 @@ def run_block(
     single = cast("torch.Tensor", single)  # the block returns its single track
     return (pair, single) if batched else (pair.squeeze(0), single.squeeze(0))
 
+
+
+def run_stack(blocks: Sequence[nn.Module], pair: torch.Tensor, pair_mask: torch.Tensor) -> torch.Tensor:
+    """The pair-only blocks of one stack (the template pair stack), one after the other, on ``pair`` ``[S, L, L, d]`` / ``[L, L, d]`` and the
+    ``[L, L]`` mask: when the engine pads every update of the block to one common length (a length off the kernels' granule: the D64 template
+    stack at an off-grid design extent), the pair and the mask are padded ONCE here (zero pair, False mask) and cut after the last block, in
+    place of one pad copy and one cut copy per update; the kernels, shapes and real-region results are the per-update padded call's."""
+    if not len(blocks):
+        return pair
+    pair = engine_activation(pair)
+    first = blocks[0] if len(blocks) else None
+    lp = first.stack_pad_length(pair if pair.ndim == 4 else pair[None]) if isinstance(first, PairformerBlock) and pair.shape[-2] == pair.shape[-3] else None
+    length = pair.shape[-2]
+    if lp is None or lp == length:
+        for block in blocks:
+            pair = run_block(block, pair, pair_mask)
+        return pair
+    pad = lp - length
+    mask = shared_form(("run_stack_mask", length, lp), (pair_mask,), lambda: torch.nn.functional.pad(pair_mask, (0, pad, 0, pad)))
+    pair = torch.nn.functional.pad(pair, (0, 0, 0, pad, 0, pad))
+    for block in blocks:
+        pair = run_block(block, pair, mask)
+    return pair[..., :length, :length, :]
 
 # ------------------------------------------------------------------------------------------------------------------ MSA stack
 class EvoformerBlock(nn.Module):
