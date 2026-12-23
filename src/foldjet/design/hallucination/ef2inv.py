@@ -42,10 +42,12 @@ plan (``recompute``).
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING
+import functools
+from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet.config import get_config
 from foldjet.design import connector
 
 if TYPE_CHECKING:
@@ -444,6 +446,9 @@ def predictor(
     return fold
 
 
+#: ``FOLDJET_OFF=ef2prefixgrad``: the joint batch's backward GEMMs run on every row again.
+PREFIX_GRAD = "ef2prefixgrad" not in get_config().runtime.off
+
 #: The cookbook's pseudo-perplexity constants (``binder_design.py`` l.101-103) and the
 #: weight it gives that gradient beside the structure one (l.1098: 0.05 for an antibody
 #: design, 0.15 otherwise).
@@ -452,10 +457,22 @@ LM_LOSS_BATCH_SIZE = 128
 LM_MASK_PASSES = 4
 PLM_WEIGHT = 0.15
 
-#: ESM-C's ``<cls>`` and ``<eos>`` ids, and where the 20 amino acids sit in its
-#: vocabulary -- the same block the folding trunk uses, which is why the cookbook
-#: writes ``input_ids[:, 1:-1, 4:24]``.
+#: ESM-C's ``<cls>`` and ``<eos>`` ids, and where the 20 amino acids sit in its vocabulary (ids 4..23, in ESM-C's own order, not AlphaFold's: the design
+#: columns are taken there by :func:`design_to_lm_matrix`).
 _LM_CLS, _LM_EOS, _LM_AA = 0, 2, slice(4, 24)
+
+
+@functools.cache
+def design_to_lm_matrix(device: torch.device) -> torch.Tensor:
+    """``[20, 20]`` 0/1 matrix taking the design's columns (:data:`foldjet.design.hallucination.spec.AA_ALPHABET`, AlphaFold's order) to ESM-C's amino-acid
+    ids 4..23 (``<cls> <pad> <eos> <unk> L A G V S E R T ...``): the cookbook's ``_folding_trunk_to_lm_aa_vocab_matrix``."""
+    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+    from foldjet.modules.language_model import ESMC_VOCAB  # noqa: PLC0415
+
+    matrix = torch.zeros(20, 20)
+    for column, letter in enumerate(AA_ALPHABET):
+        matrix[column, ESMC_VOCAB.index(letter) - 4] = 1
+    return matrix.to(device)
 
 
 def pseudo_perplexity_gradient(
@@ -492,10 +509,12 @@ def pseudo_perplexity_gradient(
     mask_id = int(esmc_model.config.mask_token_id)
     esmc = esmc_model.esmc
 
-    def term(
-        loop: object, params: torch.Tensor, values: object
-    ) -> list[tuple[float, torch.Tensor]]:
-        design = loop.sequence(params, values)["soft"].unsqueeze(0)
+    held: dict[str, Any] = {"joint": None, "loss": None, "rows": None, "index": None}
+
+    def inputs(loop: object, params: torch.Tensor, values: object) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        soft = loop.sequence(params, values)["soft"].unsqueeze(0)
+        held["index"] = soft.detach().argmax(-1)[0]
+        design = soft @ design_to_lm_matrix(soft.device)  # the 20 design columns (AlphaFold order) onto ESM-C's ids 4..23 (the cookbook's `_folding_trunk_to_lm_aa_vocab_matrix`)
         dtype = esmc.embed.weight.dtype
         device = design.device
         n_pos = design.shape[1]
@@ -519,12 +538,68 @@ def pseudo_perplexity_gradient(
         mask_token = (torch.arange(vocab, device=device) == mask_id).to(dtype)
         copies = ids.repeat(passes, 1, 1)
         copies = torch.where(F.pad(masked, (1, 1))[:, :, None], mask_token, copies)
+        return design, copies, rows, cols
 
+    def loss_of(design: torch.Tensor, logits: torch.Tensor, rows: torch.Tensor, cols: torch.Tensor) -> torch.Tensor:
+        log_probs = logits.log_softmax(dim=-1)[:, 1:-1, _LM_AA]
+        nll = -(log_probs * design[0].to(log_probs.dtype).unsqueeze(0)).sum(-1)
+        return nll[rows, cols.sort(dim=-1).values].reshape(-1).mean()
+
+    def attach(tower: torch.nn.Module, complex_: object, shim: torch.nn.Module) -> None:
+        """Run this term's masked copies and the step's unmasked binder through the folding tower in ONE batch (see :func:`prepare`)."""
+        held["joint"] = (tower, complex_, shim)
+
+    def prepare(loop: object, params: torch.Tensor, values: object) -> None:
+        """The first half of the step when :func:`attach` was called: the ``passes`` masked copies of the binder and the unmasked binder (the sequence the
+        fold's ESM-C pair is read from) go through the folding tower as one batch, so its weights are read once; the pair's binder rows are kept for
+        :func:`take_pair` and the loss for the term's gradient. Nothing is done (the term then runs on its own) inside a capture that has no held target yet.
+
+        The tower is the masked LM's stack on the same weights, with the LayerNorm values the checkpoint stores (fp32) where the masked LM holds them rounded
+        to bf16. Rows of the batch are independent; the unmasked row carries no gradient, and the backward GEMMs run on the masked copies only (``grad_batch``).
+        """
+        held["loss"] = held["rows"] = None
+        if held["joint"] is None:
+            return
+        tower, complex_, shim = held["joint"]
+        if not complex_.lm_target_ready(tower, shim):
+            return
+        design, copies, rows, cols = inputs(loop, params, values)
+        lb = design.shape[1]
+        index = held["index"]  # the binder in the design's own column order: the fold's letter table reads it
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=design.device.type == "cuda"):
+            ids = torch.cat([complex_.lm_prefix[:1], complex_.binder_ids[index], complex_.lm_suffix])[None].to(torch.long)
+            x = torch.cat([copies @ esmc.embed.weight.to(copies.dtype), tower.embed(ids)])
+            hidden, _, collected, _ = tower.transformer(
+                x, sequence_id=None, layers_to_collect=list(range(len(tower.transformer.blocks) + 1)), output_attentions=False,
+                grad_batch=passes if PREFIX_GRAD else None,
+            )
+            logits = esmc_model.lm_head(hidden[:passes])
+        held["rows"] = [h[passes, 1 : lb + 1].detach() for h in collected]
+        held["loss"] = loss_of(design, logits, rows, cols)
+
+    def take_pair(dtype: torch.dtype) -> torch.Tensor | None:
+        """The fold's ESM-C pair from the binder rows :func:`prepare` kept (``None``: none were kept, the caller runs its own pass)."""
+        rows_kept = held["rows"]
+        if rows_kept is None:
+            return None
+        held["rows"] = None
+        _, complex_, shim = held["joint"]
+        with torch.no_grad():
+            return complex_.pair_from_binder_rows(rows_kept, shim, dtype)
+
+    def term(
+        loop: object, params: torch.Tensor, values: object
+    ) -> list[tuple[float, torch.Tensor]]:
+        loss = held["loss"]
+        if loss is not None:
+            held["loss"] = None
+            return [(weight, torch.autograd.grad(loss, params)[0])]
+        design, copies, rows, cols = inputs(loop, params, values)
         chunks = []
         for start in range(0, copies.shape[0], batch_size):
             chunk = copies[start : start + batch_size]
             with torch.autocast(
-                "cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"
+                "cuda", dtype=torch.bfloat16, enabled=design.device.type == "cuda"
             ):
                 hidden, *_ = esmc.transformer(
                     chunk @ esmc.embed.weight.to(chunk.dtype),
@@ -533,12 +608,15 @@ def pseudo_perplexity_gradient(
                     output_attentions=False,
                 )
                 chunks.append(esmc_model.lm_head(hidden))
-        logits = torch.cat(chunks, dim=0)
-        log_probs = logits.log_softmax(dim=-1)[:, 1:-1, _LM_AA]
-        nll = -(log_probs * design[0].to(log_probs.dtype).unsqueeze(0)).sum(-1)
-        loss = nll[rows, cols.sort(dim=-1).values].reshape(-1).mean()
+        loss = loss_of(design, torch.cat(chunks, dim=0), rows, cols)
         return [(weight, torch.autograd.grad(loss, params)[0])]
 
+    term.inputs = inputs  # type: ignore[attr-defined]
+    term.held_index = lambda: held["index"]  # type: ignore[attr-defined]
+    term.loss_of = loss_of  # type: ignore[attr-defined]
+    term.attach = attach  # type: ignore[attr-defined]
+    term.prepare = prepare  # type: ignore[attr-defined]
+    term.take_pair = take_pair  # type: ignore[attr-defined]
     return term
 
 

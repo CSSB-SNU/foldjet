@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import os
 import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -372,6 +373,15 @@ def round_up(length: int, multiple: int = BUCKET) -> int:
 #: The finest row extent a forward whose kernels take any row count (a sequence transformer's GEMMs and attention: bf16 rows of 16 bytes)
 #: runs at INSIDE its design bucket. The bucket still groups the designs into batches; only the rows a captured step computes shrink.
 TIGHT = 8
+
+
+#: ``FOLDJET_DESIGN_TIGHT_EXTENT=0`` switches the token DiT's tight extent off (the connectors' spec-key equivalent where the command line is the release's own).
+TIGHT_EXTENT_ENV = "FOLDJET_DESIGN_TIGHT_EXTENT"
+
+
+def tight_extent_on() -> bool:
+    """Whether a connector whose kernels take a finer row extent than the bucket (:func:`tight_rows`) runs at it (default on)."""
+    return os.environ.get(TIGHT_EXTENT_ENV, "1") != "0"
 
 
 def tight_rows(length: int, *, tight: bool = True, multiple: int = BUCKET, quantum: int = TIGHT) -> int:

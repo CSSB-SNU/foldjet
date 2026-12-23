@@ -320,6 +320,7 @@ def token_tile(
     answers: the design bucket itself.
     """
     tile = _TOKEN_TILES.get(stack.backend, BUCKET)
+    tight = connector.tight_extent_on() and not torch.is_grad_enabled()  # (the training block keeps its granule)
     if (
         stack.backend == "cuda"
         and dtype is not None
@@ -328,9 +329,13 @@ def token_tile(
     ):
         from foldjet_engine.kernels.integrations.token_dit import (  # noqa: PLC0415
             length_tile,
+            tight_tile,
         )
 
-        tile = length_tile(dtype, device)
+        # the tight extent: the finest row count the fused block serves (16 on an H100 in bf16, ``tight_tile``), not the bucket; the rows past
+        # the real tokens are masked in every operation (``FOLDJET_DESIGN_TIGHT_EXTENT=0``: the whole bucket)
+        tile = tight_tile(dtype, device) if tight else length_tile(dtype, device)
+        return tile if tight else max(BUCKET, tile)
     return max(BUCKET, tile)
 
 

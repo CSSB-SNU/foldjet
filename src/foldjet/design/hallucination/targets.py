@@ -1020,7 +1020,8 @@ def ef2inv_setup(
             del feats
             index = soft_sequence[target_len:].detach().argmax(-1)
             on_device_feats = complex_.features(index)
-            on_device_feats["lm_pair"] = complex_.lm_pair(index, tower=tower, shim=shim, dtype=torch.bfloat16)
+            pair = extra_grad.take_pair(torch.bfloat16) if extra_grad is not None else None
+            on_device_feats["lm_pair"] = pair if pair is not None else complex_.lm_pair(index, tower=tower, shim=shim, dtype=torch.bfloat16)
             return folds[0](on_device_feats, soft_sequence=soft_sequence, num_recycles=num_recycles)
 
         notes.append(
@@ -1054,6 +1055,8 @@ def ef2inv_setup(
         sample_models=len(models) > 1,
     )
     extra_grad = ef2inv.pseudo_perplexity_gradient(lm) if lm is not None else None
+    if extra_grad is not None and complex_ is not None and not switched_off("ef2jointlm"):
+        extra_grad.attach(tower, complex_, shim)
     loop = Hallucination(
         fold,
         {},

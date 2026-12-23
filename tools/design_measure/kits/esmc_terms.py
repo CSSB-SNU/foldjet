@@ -57,6 +57,11 @@ def build(device: torch.device):
     letters_ids = torch.randint(4, 24, (20,)).to(device)
     stub.binder_ids = letters_ids  # [20] table: index -> ESM-C id
 
+    def pair_separate(idx):
+        return ef2inv_device.DeviceComplex.lm_pair(stub, idx, tower=tower, shim=shim, dtype=torch.bfloat16)
+
+    stub.pair_separate = pair_separate
+
     def pair():
         return ef2inv_device.DeviceComplex.lm_pair(stub, index, tower=tower, shim=shim, dtype=torch.bfloat16)
 
@@ -64,6 +69,39 @@ def build(device: torch.device):
         return term(loop, params, None)[0][1]
 
     stub.index = index
+    stub.params, stub.loop, stub.shim = params, loop, shim
+
+    def joint():
+        # PROTOTYPE: the PPL batch plus the unmasked binder row (5 sequences) through the TOWER stack (fp32 norms), full autograd on all rows
+        import math
+
+        import torch.nn.functional as F
+
+        design = torch.softmax(params, -1).unsqueeze(0)
+        vocab = lm.config.vocab_size
+        onehot = F.one_hot(design.argmax(-1), 20).to(design.dtype)
+        st = (onehot - design).detach() + design
+        ids = torch.zeros((1, BINDER + 2, vocab), dtype=torch.bfloat16, device=device)
+        ids[:, 0, 0] = 1
+        ids[:, -1, 2] = 1
+        ids[:, 1:-1, 4:24] = st.to(torch.bfloat16)
+        n_masked = max(1, math.ceil(0.15 * BINDER))
+        drawn = torch.rand((4, BINDER), device=device)
+        cols = drawn.topk(n_masked, dim=-1, largest=False).indices
+        masked = torch.zeros((4, BINDER), dtype=torch.bool, device=device).scatter_(-1, cols, torch.ones_like(cols, dtype=torch.bool))
+        mask_token = (torch.arange(vocab, device=device) == 32).to(torch.bfloat16)
+        copies = torch.where(F.pad(masked, (1, 1))[:, :, None], mask_token, ids.repeat(4, 1, 1))
+        batch = torch.cat([copies, ids.detach()], 0)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            hidden, *_ = tower.transformer(batch @ lm.esmc.embed.weight, sequence_id=None, layers_to_collect=[], output_attentions=False)
+            logits = lm.lm_head(hidden[:4])
+        lp = logits.log_softmax(-1)[:, 1:-1, 4:24]
+        nll = -(lp * design[0].to(lp.dtype).unsqueeze(0)).sum(-1)
+        rows = torch.arange(4, device=device)[:, None]
+        loss = nll[rows, cols.sort(dim=-1).values].reshape(-1).mean()
+        return torch.autograd.grad(loss, params)[0], hidden[4]
+
+    stub.joint = joint
     return pair, ppl, tower, lm, stub
 
 
@@ -142,6 +180,61 @@ def ref_hidden(tower, stub, device) -> None:
         print(f"REF layer {i:2d}: rms_err={e.pow(2).mean().sqrt().item():.4e} max_err={e.max().item():.4e} ref_rms={ref[i].pow(2).mean().sqrt().item():.4e} ref_max={ref[i].abs().max().item():.4e}", flush=True)
 
 
+def ppl_diag(tower, lm, stub, device) -> None:
+    """The PPL term on a natural sequence (ubiquitin) with the identity mapping (design columns taken as ESM-C ids 4..23: the old code) and the permutation;
+    then the gradient of the bf16 term against fp32 and fp64 evaluations of the same weights and masks."""
+    import copy
+
+    from foldjet.design.hallucination import ef2inv
+    from foldjet.design.hallucination.spec import AA_ALPHABET
+    from foldjet.utils.seed import seed_all
+
+    seq = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
+    cols = torch.tensor([AA_ALPHABET.index(c) for c in seq], device=device)
+    params = (torch.nn.functional.one_hot(cols, 20).float() * 6.0).requires_grad_()
+    loop = SimpleNamespace(sequence=lambda p, v: {"soft": torch.softmax(p, -1)})  # noqa: ARG005
+    term = ef2inv.pseudo_perplexity_gradient(lm)
+    real = ef2inv.design_to_lm_matrix
+
+    def lm_loss(model_stack, head, dtype):
+        seed_all(11)
+        design, copies, rows, cols_ = term.inputs(loop, params, None)
+        if dtype == torch.bfloat16:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                hidden = model_stack.transformer(copies @ lm.esmc.embed.weight.to(copies.dtype), sequence_id=None, layers_to_collect=[], output_attentions=False)[0]
+                logits = head(hidden)
+        else:
+            hidden = model_stack.transformer(copies.to(dtype) @ lm.esmc.embed.weight.to(dtype), sequence_id=None, layers_to_collect=[], output_attentions=False)[0]
+            logits = head(hidden)
+        return term.loss_of(design, logits, rows, cols_)
+
+    for name, fn in (("identity (old)", lambda dev: torch.eye(20, device=dev)), ("permutation (cookbook)", real)):
+        ef2inv.design_to_lm_matrix = fn
+        with torch.no_grad():
+            print(f"PPLDIAG ubiquitin masked-NLL, {name}: {lm_loss(lm.esmc, lm.lm_head, torch.bfloat16).item():.4f}", flush=True)
+    ef2inv.design_to_lm_matrix = real
+    seed_all(11)
+    g_bf = term(loop, params, None)[0][1].detach().double()
+    for label, dt in (("fp32", torch.float32), ("fp64", torch.float64)):
+        stack = copy.deepcopy(lm.esmc).to(dt)
+        head = copy.deepcopy(lm.lm_head).to(dt)
+        loss = lm_loss(stack, head, dt)
+        ref = torch.autograd.grad(loss, params)[0].detach().double()
+        d = g_bf - ref
+        print(f"PPLDIAG {label}: loss={loss.item():.4f} ref_rms={ref.pow(2).mean().sqrt().item():.3e} bf16-vs-ref rms_err={d.pow(2).mean().sqrt().item():.3e} rel={d.pow(2).mean().sqrt().item() / ref.pow(2).mean().sqrt().item():.3f} cos={torch.nn.functional.cosine_similarity(g_bf.flatten(), ref.flatten(), dim=0).item():.4f}", flush=True)
+        ref_keep = ref; del stack, head
+        torch.cuda.empty_cache()
+        if label == "fp64":
+            term2 = ef2inv.pseudo_perplexity_gradient(lm)
+            term2.attach(tower, stub, stub.shim)
+            seed_all(11)
+            term2.prepare(loop, params, None)
+            term2.take_pair(torch.bfloat16)
+            g_joint = term2(loop, params, None)[0][1].detach().double()
+            d = g_joint - ref
+            print(f"PPLDIAG joint tower-fp32-norm route vs fp64: rel={d.pow(2).mean().sqrt().item() / ref.pow(2).mean().sqrt().item():.3f} cos={torch.nn.functional.cosine_similarity(g_joint.flatten(), ref.flatten(), dim=0).item():.4f}", flush=True)
+
+
 def flag_target(spec: str):
     import importlib
 
@@ -151,7 +244,7 @@ def flag_target(spec: str):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", default="time", choices=["prof", "time", "acc", "ab", "cmp", "ref"])
+    ap.add_argument("--mode", default="time", choices=["prof", "time", "acc", "ab", "cmp", "ref", "jointcheck", "gradref", "ppldiag"])
     ap.add_argument("--terms", default="pair,ppl")
     ap.add_argument("--reps", type=int, default=7)
     ap.add_argument("--steps", type=int, default=3)
@@ -164,7 +257,17 @@ def main() -> None:
     device = torch.device("cuda")
     from foldjet.utils.seed import seed_all
     pair, ppl, tower, lm, stub = build(device)
-    fns = {"pair": pair, "ppl": ppl}
+    from foldjet.design.hallucination import ef2inv as _ef2inv
+
+    jterm = _ef2inv.pseudo_perplexity_gradient(lm)
+    jterm.attach(tower, stub, stub.shim)
+
+    def joint_real():
+        jterm.prepare(stub.loop, stub.params, None)
+        pair_ = jterm.take_pair(torch.bfloat16)
+        return jterm(stub.loop, stub.params, None)[0][1], pair_
+
+    fns = {"pair": pair, "ppl": ppl, "joint": lambda: stub.joint()[0], "jointreal": lambda: joint_real()[0]}
     if a.sdpa:
         from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -227,6 +330,53 @@ def main() -> None:
                 outs[state] = fns[t]().detach().double()
             d = (outs[True] - outs[False]).abs()
             print(f"CMP {a.flag} {t} new-vs-old: max_abs={d.max().item():.3e} rms={d.pow(2).mean().sqrt().item():.3e} ref_rms={outs[False].pow(2).mean().sqrt().item():.3e} equal={bool(torch.equal(outs[True], outs[False]))}", flush=True)
+    elif a.mode == "jointcheck":
+        from foldjet.design.hallucination import ef2inv
+
+        term = ef2inv.pseudo_perplexity_gradient(lm)
+        seed_all(7)
+        g_old = term(stub.loop, stub.params, None)[0][1].detach().double()
+        term.attach(tower, stub, stub.shim)
+        seed_all(7)
+        term.prepare(stub.loop, stub.params, None)
+        pair_new = term.take_pair(torch.bfloat16).detach().double()
+        g_new = term(stub.loop, stub.params, None)[0][1].detach().double()
+        idx = torch.softmax(stub.params, -1).argmax(-1).detach()
+        pair_old = stub.lm_pair_with(idx).detach().double() if hasattr(stub, "lm_pair_with") else None
+        def rel(x, y):
+            d = (x - y)
+            return f"rms={d.pow(2).mean().sqrt().item():.3e} max={d.abs().max().item():.3e} ref_rms={y.pow(2).mean().sqrt().item():.3e} ref_max={y.abs().max().item():.3e}"
+        print("JOINT grad new-vs-old", rel(g_new, g_old), flush=True)
+        print("JOINT pair new-vs-separate", rel(pair_new, stub.pair_separate(idx).double()), flush=True)
+    elif a.mode == "gradref":
+        import copy
+
+        from foldjet.design.hallucination import ef2inv
+
+        term = ef2inv.pseudo_perplexity_gradient(lm)
+        grads = {}
+        seed_all(7)
+        grads["old (LM bf16 norms)"] = term(stub.loop, stub.params, None)[0][1].detach().double()
+        term.attach(tower, stub, stub.shim)
+        for name, off in (("new (tower fp32 norms, prefix)", True), ("new, no prefix", False)):
+            ef2inv.PREFIX_GRAD = off
+            seed_all(7)
+            term.prepare(stub.loop, stub.params, None)
+            term.take_pair(torch.bfloat16)
+            grads[name] = term(stub.loop, stub.params, None)[0][1].detach().double()
+        seed_all(7)
+        design, copies, rows, cols = term.inputs(stub.loop, stub.params, None)
+        tower32 = copy.deepcopy(tower).float()
+        head32 = copy.deepcopy(lm.lm_head).float()
+        hidden = tower32.transformer(copies.float() @ lm.esmc.embed.weight.float(), sequence_id=None, layers_to_collect=[], output_attentions=False)[0]
+        loss = term.loss_of(design, head32(hidden), rows, cols)
+        ref = torch.autograd.grad(loss, stub.params)[0].detach().double()
+        print(f"GRADREF ref_rms={ref.pow(2).mean().sqrt().item():.3e} ref_max={ref.abs().max().item():.3e}", flush=True)
+        for name, g in grads.items():
+            d = g - ref
+            print(f"GRADREF {name}: rms_err={d.pow(2).mean().sqrt().item():.3e} rel={d.pow(2).mean().sqrt().item() / ref.pow(2).mean().sqrt().item():.3f} max_err={d.abs().max().item():.3e}", flush=True)
+    elif a.mode == "ppldiag":
+        ppl_diag(tower, lm, stub, device)
     elif a.mode == "ref":
         ref_hidden(tower, stub, device)
     else:

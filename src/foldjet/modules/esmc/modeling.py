@@ -17,6 +17,7 @@
 # src/transformers/models/esmc/.
 """PyTorch ESMC model."""
 
+import functools
 import math
 import re
 from dataclasses import dataclass
@@ -945,6 +946,31 @@ def _norm_layout(module: nn.Module, *weights: str) -> bool:
     return all(hasattr(module, name) for name in ("layer_norm_weight", "layer_norm_bias", "eps", *weights)) and not isinstance(module, nn.LayerNorm)
 
 
+class _PrefixLinear(torch.autograd.Function):
+    """``F.linear`` of a ``[B, L, K]`` stream whose input gradient is wanted for the first ``keep`` sequences only (frozen weight): the backward GEMM runs on
+    those rows and the rest of the gradient is zero, so a batch that carries a forward-only sequence beside the differentiated ones costs no extra backward GEMM."""
+
+    
+    def forward(ctx, x, weight, keep):
+        ctx.save_for_backward(weight)
+        ctx.keep = keep
+        return F.linear(x, weight)
+
+    
+    def backward(ctx, grad):
+        (weight,) = ctx.saved_tensors
+        keep = ctx.keep
+        dx = grad.new_empty(*grad.shape[:-1], weight.shape[1])
+        head = grad[:keep].reshape(-1, grad.shape[-1])
+        torch.mm(head, weight, out=dx[:keep].view(-1, weight.shape[1]))
+        dx[keep:].zero_()
+        return dx, None, None
+
+
+def _prefix_linear(x: torch.Tensor, weight: torch.Tensor, keep: int) -> torch.Tensor:
+    return _PrefixLinear.apply(x, weight, keep)
+
+
 class TransformerStack(nn.Module):
     """Stack of :class:`UnifiedTransformerBlock` layers with a final LayerNorm.
 
@@ -1033,7 +1059,7 @@ class TransformerStack(nn.Module):
         return not any(p.requires_grad for p in self.norm.parameters())
 
     def _forward_fused(
-        self, x: torch.Tensor, sequence_id: torch.Tensor | None = None, collect: tuple[int, ...] = ()
+        self, x: torch.Tensor, sequence_id: torch.Tensor | None = None, collect: tuple[int, ...] = (), grad_batch: int | None = None
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """The blocks of :meth:`forward` for an input gradient (or, with ``collect`` / ``sequence_id``, for the folding tower's forward): the same statements,
         with the casts / LayerNorms / residual adds / QK norm + rotary / SwiGLU around each GEMM and the attention one engine launch each (and their
@@ -1043,6 +1069,8 @@ class TransformerStack(nn.Module):
             same = (sequence_id.unsqueeze(-1) == sequence_id.unsqueeze(-2)).unsqueeze(1)
             mask = torch.zeros(same.shape, dtype=x.dtype, device=x.device).masked_fill_(~same, float("-inf"))
         collected: list[torch.Tensor] = []
+        # the first ``grad_batch`` sequences of the batch are the ones a gradient is taken for: the GEMMs of the backward run on those rows only
+        linear = F.linear if grad_batch is None else functools.partial(_prefix_linear, keep=grad_batch)
         from foldjet_engine.kernels import design_glue
 
         batch, length, width = x.shape
@@ -1053,7 +1081,7 @@ class TransformerStack(nn.Module):
             if index in collect:
                 collected.append(x)
             attn, ffn = block.attn, block.ffn
-            qkv = F.linear(xn, attn.layernorm_qkv.weight)
+            qkv = linear(xn, attn.layernorm_qkv.weight)
             rotary = attn.rotary
             rotary._update_cos_sin_cache(length, device=x.device, dtype=x.dtype)
             q, k, v = design_glue.esmc_qk_rope(
@@ -1071,9 +1099,9 @@ class TransformerStack(nn.Module):
                 context = _masked_attention(q, k, v, attn.n_heads, mask)
             else:
                 context = _scaled_dot_product_attention(q, k, v, n_heads=attn.n_heads, d_head=attn.d_head, seq_id=None)
-            x, xn = design_glue.esmc_add_ln(x, F.linear(context, attn.out_proj.weight), ffn.layer_norm_weight, ffn.layer_norm_bias, block.scaling_factor, ffn.eps)
-            hidden = design_glue.esmc_swiglu(F.linear(xn, ffn.fc1_weight))
-            update = F.linear(hidden, ffn.fc2_weight)
+            x, xn = design_glue.esmc_add_ln(x, linear(context, attn.out_proj.weight), ffn.layer_norm_weight, ffn.layer_norm_bias, block.scaling_factor, ffn.eps)
+            hidden = design_glue.esmc_swiglu(linear(xn, ffn.fc1_weight))
+            update = linear(hidden, ffn.fc2_weight)
             if index + 1 < len(blocks):
                 following = blocks[index + 1].attn.layernorm_qkv
                 x, xn = design_glue.esmc_add_ln(x, update, following.layer_norm_weight, following.layer_norm_bias, block.scaling_factor, following.eps)
@@ -1087,6 +1115,7 @@ class TransformerStack(nn.Module):
         sequence_id: torch.Tensor | None = None,
         layers_to_collect: list[int] | None = None,
         output_attentions: bool = False,
+        grad_batch: int | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -1116,12 +1145,15 @@ class TransformerStack(nn.Module):
         if (
             FUSED_BLOCK
             and not output_attentions
-            and not layers_to_collect
             and sequence_id is None
+            and (not layers_to_collect or max(layers_to_collect) <= len(self.blocks))
             and self._fused_serves(x)
         ):
-            x, _ = self._forward_fused(x)
-            return self.norm(x), x, (), None
+            x, collected = self._forward_fused(x, None, tuple(layers_to_collect), grad_batch)
+            norm_x = self.norm(x)
+            if len(self.blocks) in layers_to_collect:
+                collected.append(norm_x)
+            return norm_x, x, tuple(collected), None
         if (
             FUSED_FOLD_TOWER
             and not output_attentions
