@@ -60,7 +60,7 @@ def _same_side(a: object, b: object) -> bool:
 
 
 class Run:
-    """``B`` designs of ``L`` rows (a multiple of the design bucket) and ``K`` unindexed-motif rows: the buffers, the captured step and the batch's inputs.
+    """``B`` designs of ``L`` rows (a multiple of 8, or of the design bucket with the tight extent off) and ``K`` unindexed-motif rows: the buffers, the captured step and the batch's inputs.
 
     Call :meth:`sample` per batch of one ``Run``, or -- the generate command -- build the next batch's ``Run`` with ``reuse=`` the previous one while that one
     replays: when the shapes are the same the new ``Run`` is only the new batch's inputs (its uploaded tensors and the motif side the model binds); its
