@@ -157,7 +157,7 @@ def test_precision_is_validated():
 @pytest.mark.skipif(not _h100(), reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)")
 def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
     """bf16 operands + fp32 stream: close to the fp32 reference statements; the fused stream add and the lean glue (no pair-mask multiply, one contiguous
-    latent pair) change nothing on the valid tokens; a masked tail (the batched TriMul kernel needs L % 16 == 0: 10 global + 64 = 74 -> 80) neither."""
+    latent pair) change nothing on the valid tokens; a masked tail (the batched TriMul kernel needs L % 8 == 0: 10 global + 64 = 74 -> 80) neither."""
     dev = torch.device("cuda")
     length, n = 50, 64
     ref = _random_denoiser("fp32", dev)
@@ -181,11 +181,14 @@ def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
 
 @pytest.mark.skipif(not _h100(), reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)")
 def test_tight_extent_matches_bucket_extent_and_fp32():
-    """The tight extent (``n_global + n`` a multiple of 16, no tail; L = 100 in the 128 bucket runs at 102 tokens, 112 pair rows instead of 144) gives the valid
+    """The tight extent (``n_global + n`` a multiple of 8, no tail; L = 100 in the 128 bucket runs at 102 tokens, 112 pair rows instead of 144; L = 103 at 110 tokens, 120 rows, not 128) gives the valid
     tokens of the bucket extent to bf16 rounding, and is as close to the fp32 model as the bucket extent is."""
     from foldjet.design.genie3.backend import tight_extent
 
     assert tight_extent(100, 128, 10) == 102
+    assert tight_extent(103, 128, 10) == 110
+    assert tight_extent(119, 128, 10) == 126
+    assert tight_extent(103, 128, 10, 16) == 118
     assert tight_extent(128, 128, 10) == 128
     assert tight_extent(64, 64, 10) == 64
     assert tight_extent(50, 64, 10) == 54

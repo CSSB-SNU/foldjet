@@ -22,7 +22,7 @@ from foldjet.design import report, terms
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
 from foldjet.design.generation.sampler_base import announce_backends, sample_streams
 from foldjet.design.genie3 import checkpoint
-from foldjet.design.genie3.model import Genie3Config, Genie3Denoiser, build_static
+from foldjet.design.genie3.model import PAIR_QUANTUM, Genie3Config, Genie3Denoiser, build_static
 from foldjet.design.genie3.sampler import DDIMConfig, Run
 
 if TYPE_CHECKING:
@@ -37,16 +37,13 @@ SHORT_CHAIN = 300
 DEFAULT_PRECISION = "bf16"
 
 
-#: The engine's batched TriMul kernel takes ``n_global + n + tail`` in multiples of this many rows.
-PAIR_QUANTUM = 16
 
-
-def tight_extent(longest: int, bucket_len: int, n_global: int) -> int:
+def tight_extent(longest: int, bucket_len: int, n_global: int, quantum: int = PAIR_QUANTUM) -> int:
     """The token extent the captured step runs at: the 64-token design bucket still groups the designs into batches, but the pair stack, the
-    structure module and the graph take only as many rows as the longest design of the batch needs up to the pair kernels' 16-row quantum
-    (``n_global + n`` a multiple of 16, no tail), never more than the bucket. The tokens beyond the longest chain are masked in every
+    structure module and the graph take only as many rows as the longest design of the batch needs up to the pair kernels' 8-row quantum
+    (``n_global + n`` a multiple of 8, no tail), never more than the bucket. The tokens beyond the longest chain are masked in every
     operation, so the valid positions do not depend on where the extent ends (``test_padding_does_not_change_a_design``)."""
-    return min(bucket_len, -(-(longest + n_global) // PAIR_QUANTUM) * PAIR_QUANTUM - n_global)
+    return min(bucket_len, -(-(longest + n_global) // quantum) * quantum - n_global)
 
 
 def load_model(weights: Path, device: torch.device, *, precision: str = DEFAULT_PRECISION, quaternion_sign: str = "canonical", reference: bool = False) -> tuple[Genie3Denoiser, list[str]]:

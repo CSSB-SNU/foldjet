@@ -28,7 +28,7 @@ WEIGHTS = KROOT / "weights/pretrained/v1"
 FJ_WT = Path(os.environ.get("FJ_WT", HOME / "kw-k6fair/foldjet"))
 ENGINE = Path(os.environ.get("FJ_ENGINE", HOME / "foldjet-engine"))
 PIXI = HOME / "foldjet/.pixi/envs/default"
-OUT = HOME / "kit-results/fair_k6/genie3.jsonl"
+OUT = Path(os.environ["FAIR_OUT"]) if "FAIR_OUT" in os.environ else HOME / "kit-results/fair_k6/genie3.jsonl"
 BATCH = 16
 
 

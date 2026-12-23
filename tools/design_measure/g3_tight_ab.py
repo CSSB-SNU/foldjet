@@ -1,5 +1,5 @@
 # ruff: noqa: E501, T201
-"""g3_tight_ab.py L [B] [REPS]: same-process alternating A/B of the Genie 3 loop at the 64-token bucket extent (A) and the tight extent (B), and the accuracy of both against the fp32 model."""
+"""g3_tight_ab.py L [B] [REPS]: same-process alternating A/B of the Genie 3 loop at the 16-row tight extent (A, the previous quantum) and the 8-row tight extent (B), and the accuracy of both against the fp32 model."""
 import statistics
 import sys
 import time
@@ -16,6 +16,7 @@ B = int(sys.argv[2]) if len(sys.argv) > 2 else 16
 REPS = int(sys.argv[3]) if len(sys.argv) > 3 else 7
 bucket = (L + 63) // 64 * 64
 tight = tight_extent(L, bucket, 10)
+old = tight_extent(L, bucket, 10, 16)
 dev = torch.device("cuda")
 W = Path.home() / "kitenv/genie3/weights/pretrained/v1"
 model, _ = load_model(W, dev, precision="bf16")
@@ -33,10 +34,10 @@ def mk(m, n, graph=True):  # noqa: ANN001, ANN202
     return run, d
 
 
-print(f"L={L} B={B} bucket={bucket} tight={tight} (latent rows {10 + bucket + (-(10 + bucket)) % 16} vs {10 + tight + (-(10 + tight)) % 16})", flush=True)
-ra, da = mk(model, bucket)
+print(f"L={L} B={B} bucket={bucket} tight={tight} (A = 16-row extent {old})", flush=True)
+ra, da = mk(model, old)
 rb, db = mk(model, tight)
-rr, dr = mk(ref, bucket, graph=False)
+rr, dr = mk(ref, old, graph=False)
 outs = {}
 times = {"A": [], "B": []}
 for r in range(REPS + 2):

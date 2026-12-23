@@ -35,7 +35,10 @@ from torch import nn
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = ["Genie3Config", "Genie3Denoiser", "Static", "build_static"]
+__all__ = ["PAIR_QUANTUM", "Genie3Config", "Genie3Denoiser", "Static", "build_static"]
+
+#: The engine's batched TriMul kernel takes ``n_global + n + tail`` in multiples of this many rows (planes of 16-byte rows: 8 bf16).
+PAIR_QUANTUM = 8
 
 INF = 1e5  # the release's additive attention mask
 
@@ -558,7 +561,7 @@ class Genie3Denoiser(nn.Module):
         zi, zj = self.linear_zi(s0), self.linear_zj(s0)
         tail = 0
         if cfg.n_global and self.engine.pair_bf16 and self.engine.pair_backend == "cuda":
-            tail = -(cfg.n_global + s0.shape[1]) % 16  # the engine's batched TriMul kernel takes L % 16 == 0: masked tokens at the end change nothing
+            tail = -(cfg.n_global + s0.shape[1]) % PAIR_QUANTUM  # the engine's batched TriMul kernel takes L % 8 == 0: masked tokens at the end change nothing
         fused_input = bool(cfg.n_global) and not cfg.legacy and self.engine.pair_bf16 and self.engine.pair_backend == "cuda" and self.engine.fused_input
         if fused_input:
             # the template term, the broadcast sum, the pair mask and the pad of the global tokens / tail in ONE pass (the engine's TemplatePairInput)
