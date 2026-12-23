@@ -25,10 +25,17 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from foldjet.config import get_config
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 __all__ = ["DeviceComplex"]
+
+#: ``True``: the ESM-C pair of a step runs the tower over the binder chain alone and reads the target chain's hidden states from a copy made once (the chains do
+#: not attend to each other and rotary is relative, so the binder rows are the same function of the same inputs). ``False`` (or ``FOLDJET_OFF=ef2lmbinder``): the
+#: whole complex every step.
+BINDER_ONLY_PAIR = "ef2lmbinder" not in get_config().runtime.off
 
 #: Keys whose value depends on the binder; every other key of the featuriser's output is the template's.
 _TABLE_KEYS = (
@@ -245,6 +252,8 @@ class DeviceComplex:
     ) -> torch.Tensor:
         """Return the trunk's language-model pair for the binder ``index``: static positions, no ``unique`` / ``nonzero``."""
         lm = self.lm
+        if BINDER_ONLY_PAIR and self._lm_target_ready(tower, shim):
+            return self._lm_pair_binder(index, tower=tower, shim=shim, dtype=dtype)
         ids = torch.cat([self.lm_prefix, self.binder_ids[index], self.lm_suffix])[
             None
         ].to(torch.long)
@@ -256,6 +265,38 @@ class DeviceComplex:
             full = taken.new_zeros(self.tokens, *taken.shape[1:])
             full[: taken.shape[0]] = taken
             return shim(full).to(dtype)
+
+
+    def _lm_target_ready(self, tower: torch.nn.Module, shim: torch.nn.Module) -> bool:
+        """Whether the target chain's language-model features are held (made on the first call outside a capture; inside one, the whole complex runs instead)."""
+        if getattr(self, "_lm_x", None) is not None:
+            return True
+        if torch.cuda.is_current_stream_capturing():
+            return False
+        lt = self.target_len
+        ids = torch.cat([self.lm_prefix[: lt + 1], self.lm_suffix])[None].to(torch.long)  # [BOS] target [EOS]
+        with torch.no_grad():
+            hidden = torch.stack(list(tower(ids, output_hidden_states=True).hidden_states))  # [n_lm, 1, lt + 2, D]
+            target = hidden[:, 0, 1 : lt + 1].permute(1, 0, 2)
+            # the rows past the two chains (the pair's padding) read an all-zero hidden state, as in the complex route
+            rows = self.tokens - lt - self.binder_len
+            pad = shim.tokens(hidden.new_zeros(rows, *target.shape[1:])) if rows else None
+            self._lm_x = (shim.tokens(target), pad)
+        return True
+
+    def _lm_pair_binder(
+        self, index: torch.Tensor, *, tower: torch.nn.Module, shim: torch.nn.Module, dtype: torch.dtype
+    ) -> torch.Tensor:
+        """:meth:`lm_pair` with the tower over ``[BOS] binder [EOS]`` only and the shim's per-token features of the binder rows only: the target and padding rows
+        are the held ones."""
+        lb = self.binder_len
+        ids = torch.cat([self.lm_prefix[:1], self.binder_ids[index], self.lm_suffix])[None].to(torch.long)
+        with torch.no_grad():
+            # the stack itself: `tower(...)` reads `mask.all()` on the host (a sync a capture refuses) to learn that one chain needs no mask
+            states = tower.transformer(tower.embed(ids), sequence_id=None, layers_to_collect=list(range(len(tower.transformer.blocks) + 1)))[2]
+            binder = torch.stack([h[0, 1 : lb + 1] for h in states], dim=1)  # [lb, n_lm, D]
+            target, pad = self._lm_x
+            return shim.pair(torch.cat([target, shim.tokens(binder)] if pad is None else [target, shim.tokens(binder), pad])).to(dtype)
 
 
 def device_features_equal(left: dict[str, Any], right: dict[str, Any]) -> list[str]:
