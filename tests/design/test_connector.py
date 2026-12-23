@@ -634,3 +634,14 @@ def test_a_model_built_ahead_is_connected_by_ensure():
         assert model("a") == "ran:a"
         assert entered == [model]  # the first call finds it connected
     assert not connector.ENSURE
+
+
+def test_fine_bucket_follows_the_engine_switch_and_the_tight_extent_env(monkeypatch):
+    monkeypatch.delenv(connector.FINE_ENV, raising=False)
+    monkeypatch.delenv(connector.TIGHT_EXTENT_ENV, raising=False)
+    assert connector.fine_bucket() == connector.BUCKET
+    monkeypatch.setenv(connector.FINE_ENV, "1")
+    assert connector.fine_bucket() == connector.FINE_BUCKET
+    assert connector.fine_bucket(128) == 128  # only the default design bucket is refined
+    monkeypatch.setenv(connector.TIGHT_EXTENT_ENV, "0")
+    assert connector.fine_bucket() == connector.BUCKET

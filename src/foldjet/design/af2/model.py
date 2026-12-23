@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, Any
 import torch
 from torch import nn
 
+from foldjet.design.connector import fine_bucket as _fine_bucket
+
 from . import features as _features
 from ._openfold.model import primitives as _primitives
 from ._openfold.model.model import AlphaFold
@@ -272,7 +274,7 @@ class AF2Multimer(nn.Module):
 
         feats = dict(feats)
         length = int(feats["seq_mask"].shape[-1])
-        padded = _features.padded_length(length, self.length_bucket)
+        padded = _features.padded_length(length, _fine_bucket(self.length_bucket))
         if padded > length:
             feats = _features.pad_features(feats, padded)
             if soft_sequence is not None:
