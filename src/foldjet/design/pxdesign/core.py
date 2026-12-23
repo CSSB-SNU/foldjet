@@ -794,12 +794,12 @@ _EMPTY_CACHE_TOKENS = 2000
 
 #: Steps of a shape to run eagerly before the step is captured. A capture costs
 #: :data:`_STEP_WARMUPS` + 1 steps and a loop is ``N_step`` of them (200 by default),
-#: so it pays for itself almost at once; two is enough to be sure the shape is the
-#: loop's and not a one-off.
-STEP_CAPTURE_AFTER = 2
+#: so it pays for itself at once. Zero: every sampler call captures at its first step (each
+#: seed is a new call -- its reference conformer, so its atom pair, differs -- and an eager
+#: step is ~15 ms of host with the card idle, three of them were 45 ms of every seed's start).
+STEP_CAPTURE_AFTER = 0
 
-#: Warm-up passes on the capture stream before capturing a step. One: by the time a
-#: step is captured the module has already run eagerly twice on these very shapes.
+#: Warm-up passes on the capture stream before capturing a step. One: the warm-up pass makes the engine's hoists (weight packs, the pair's bias) that the capture then reads.
 _STEP_WARMUPS = 1
 
 
@@ -1539,13 +1539,104 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
 #: The state of the dump being streamed: set by :func:`streamed_dump` for the batch in hand.
 _STREAM: dict[str, Any] = {}
 
+#: The next seed's batch iterator (``iterator``) and the persistent loader (``loader``: original, replacement) behind it.
+_PREFETCH: dict[str, Any] = {}
+
+class _SeededItems(torch.utils.data.Dataset):
+    """A dataset whose items are drawn as if upstream had just called ``seed_everything(seed)``.
+
+    Upstream seeds ``random``, NumPy and torch **before** it featurizes a seed's batch; a
+    loader worker that featurizes the next seed while the card samples this one has to start
+    from that same state, or the features (and the designs) would differ.
+    """
+
+    def __init__(self, dataset: Any) -> None:
+        import multiprocessing  # noqa: PLC0415
+
+        self.dataset = dataset
+        self.seed = multiprocessing.get_context("fork").Value("q", 0)
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, index: int) -> Any:
+        import random  # noqa: PLC0415
+
+        import numpy as np  # noqa: PLC0415
+
+        seed = self.seed.value
+        random.seed(seed)
+        np.random.seed(seed)  # noqa: NPY002
+        torch.random.manual_seed(seed)
+        return self.dataset[index]
+
+
+
+def _writer_loop(jobs: Any, results: Any) -> None:
+    """One persistent writer: a ``target`` message sets the atom array and the directory, a ``design`` message writes one file."""
+    import copy  # noqa: PLC0415
+
+    from pxdesign.runner import dumper  # noqa: PLC0415
+
+    target: tuple = ()
+    while (job := jobs.get()) is not None:
+        try:
+            if job[0] == "target":
+                target = job[1:]
+                continue
+            atom_array, entity_poly_type, sample_name, directory = target
+            pred = copy.deepcopy(atom_array)
+            pred.coord = job[2]
+            dumper.save_atoms_to_cif(
+                os.path.join(directory, f"{sample_name}_sample_{job[1]}.cif"),
+                pred,
+                entity_poly_type,
+                sample_name,
+            )
+            results.put(None)
+        except Exception as error:  # noqa: BLE001
+            results.put(f"{type(error).__name__}: {error}")
+
+
+class _WriterPool:
+    """Writer processes forked once per command (in the first, cold seed), then reused by every target and seed.
+
+    A fork of the full process takes ~0.1 s of the host with the card idle; doing it per seed was
+    that much idle card per seed (steady util). The processes touch nothing of CUDA; a target's
+    atom array, directory and each design's coordinates reach them by queue.
+    """
+
+    def __init__(self, workers: int) -> None:
+        import multiprocessing  # noqa: PLC0415
+
+        context = multiprocessing.get_context("fork")
+        self.workers = workers
+        self.jobs = [context.Queue() for _ in range(workers)]
+        self.results = context.Queue()
+        self.children = [
+            context.Process(target=_writer_loop, args=(queue, self.results), daemon=True)
+            for queue in self.jobs
+        ]
+        for child in self.children:
+            child.start()
+        self.turn = 0
+
+
+_POOL: dict[int, _WriterPool] = {}
+
+
+def _writer_pool(workers: int) -> _WriterPool:
+    pool = _POOL.get(workers)
+    if pool is None or not all(child.is_alive() for child in pool.children):
+        pool = _POOL[workers] = _WriterPool(workers)
+    return pool
+
 
 class _Writers:
-    """Persistent forked writers, fed one chunk of designs at a time while the card samples.
+    """The writers for one target, fed one chunk of designs at a time while the card samples.
 
-    Forked once per target before the first chunk is launched (the card is idle then),
-    they share one anonymous ``mmap`` of host coordinates with the main process, so a
-    chunk costs a copy into it and a message, and they touch nothing of CUDA. A worker
+    The processes (:class:`_WriterPool`) are forked once, before the first chunk of the
+    command is launched (the card is idle then); a target costs a message. A worker
     runs upstream's own ``save_atoms_to_cif`` on a deep copy of the atom array with that
     design's coordinates -- the file :meth:`DataDumper._save_structure` would write.
     """
@@ -1559,11 +1650,7 @@ class _Writers:
         directory: str,
         workers: int,
     ) -> None:
-        import mmap  # noqa: PLC0415
-        import multiprocessing  # noqa: PLC0415
-
         import numpy as np  # noqa: PLC0415
-        from pxdesign.runner import dumper  # noqa: PLC0415
 
         atom_array.set_annotation(
             "b_factor", np.round(np.zeros(len(atom_array)).astype(float), 2)
@@ -1572,40 +1659,10 @@ class _Writers:
             atom_array.set_annotation(
                 "occupancy", np.round(np.ones(len(atom_array)), 2)
             )
-        self.memory = mmap.mmap(-1, count * len(atom_array) * 3 * 4)
-        self.coordinates = np.frombuffer(self.memory, dtype=np.float32).reshape(
-            count, len(atom_array), 3
-        )
-        self.workers = workers
-        context = multiprocessing.get_context("fork")
-        self.jobs, self.results = context.Queue(), context.Queue()
-        coordinates, jobs, results = self.coordinates, self.jobs, self.results
-
-        def work() -> None:
-            import copy  # noqa: PLC0415
-
-            while (job := jobs.get()) is not None:
-                try:
-                    for index in range(*job):
-                        pred = copy.deepcopy(atom_array)
-                        pred.coord = coordinates[index]
-                        dumper.save_atoms_to_cif(
-                            os.path.join(
-                                directory, f"{sample_name}_sample_{index}.cif"
-                            ),
-                            pred,
-                            entity_poly_type,
-                            sample_name,
-                        )
-                    results.put(None)
-                except Exception as error:  # noqa: BLE001
-                    results.put(f"{type(error).__name__}: {error}")
-
-        self.children = [
-            context.Process(target=work, daemon=True) for _ in range(workers)
-        ]
-        for child in self.children:
-            child.start()
+        self.count = count
+        self.pool = _writer_pool(workers)
+        for queue in self.pool.jobs:
+            queue.put(("target", atom_array, entity_poly_type, sample_name, directory))
         self.sent = 0
         self.pending: list[tuple[int, Any, Any]] = []
 
@@ -1620,30 +1677,29 @@ class _Writers:
     def flush(self, *, wait: bool = False) -> None:
         """Hand every staged chunk whose copy is complete to the writers."""
         keep = []
+        pool = self.pool
         for offset, host, done in self.pending:
             if not (wait or done.query()):
                 keep.append((offset, host, done))
                 continue
             done.synchronize()
-            count = host.shape[0]
-            self.coordinates[offset : offset + count] = host.numpy()
-            share = -(-count // self.workers)
-            for low in range(0, count, share):
-                self.jobs.put((offset + low, offset + min(low + share, count)))
+            coordinates = host.numpy()
+            for row in range(coordinates.shape[0]):
+                pool.jobs[pool.turn % pool.workers].put(
+                    ("design", offset + row, coordinates[row])
+                )
+                pool.turn += 1
                 self.sent += 1
         self.pending = keep
 
     def finish(self) -> None:
         """Wait for every file; raise if a writer failed."""
         self.flush(wait=True)
-        for _ in self.children:
-            self.jobs.put(None)
-        failures = [r for r in (self.results.get() for _ in range(self.sent)) if r]
-        for child in self.children:
-            child.join()
+        failures = [r for r in (self.pool.results.get() for _ in range(self.sent)) if r]
         if failures:
             msg = f"a structure writer failed: {failures[0]}"
             raise RuntimeError(msg)
+
 
 
 @contextlib.contextmanager
@@ -1669,11 +1725,20 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
     save = dumper.DataDumper._save_structure  # noqa: SLF001
 
     class Stash:
-        def __init__(self, loader: Any) -> None:
+        def __init__(self, loader: Any, *, ahead: Any = None, now: int = 0, after: int = 0) -> None:
             self.loader = loader
+            #: The seeded dataset of the persistent loader, or ``None`` (no prefetch of the next seed).
+            self.ahead = ahead
+            self.now = now
+            self.after = after
 
         def __iter__(self):  # noqa: ANN204
-            for batch in self.loader:
+            batches = _PREFETCH.pop("iterator", None)
+            if batches is None:
+                if self.ahead is not None:
+                    self.ahead.seed.value = self.now
+                batches = iter(self.loader)
+            for batch in batches:
                 seed, held = _STREAM.get("seed"), _STREAM.get("dumper")
                 _STREAM.clear()
                 _STREAM.update(seed=seed, dumper=held, workers=workers)
@@ -1684,17 +1749,56 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
                         entity_poly_type=data["entity_poly_type"],
                         sample=data["sample_name"],
                     )
+                if self.ahead is not None:
+                    # the next seed's batch is featurized by the loader's own worker while the card samples this
+                    # one (``iter`` resets the persistent iterator, so this one ends here)
+                    self.ahead.seed.value = self.after
+                    _PREFETCH["iterator"] = iter(self.loader)
+                    yield batch
+                    return
                 yield batch
 
     def inference_with_stash(self: Any, seed: int) -> Any:
         _STREAM.update(seed=seed, dumper=self.dumper, workers=workers)
         loader = self.design_test_dl
-        self.design_test_dl = Stash(loader)
+        seeds = list(getattr(self.configs, "seeds", None) or [])
+        ahead = (
+            bool(seeds)
+            and seed != seeds[-1]
+            and len(loader) == 1
+            and len(set(seeds)) == len(seeds)
+            and not switched_off("prefetch")
+        )
+        if ahead:
+            persistent = _PREFETCH.get("loader")
+            if persistent is None or persistent[0] is not loader:
+                # the same workers serve every seed: no fork of them in the gap between two seeds
+                persistent = _PREFETCH["loader"] = (
+                    loader,
+                    torch.utils.data.DataLoader(
+                        dataset=_SeededItems(loader.dataset),
+                        batch_size=loader.batch_size,
+                        sampler=loader.sampler,
+                        collate_fn=loader.collate_fn,
+                        num_workers=1,
+                        persistent_workers=True,
+                    ),
+                )
+            self.design_test_dl = Stash(
+                persistent[1],
+                ahead=persistent[1].dataset,
+                now=seed,
+                after=seeds[seeds.index(seed) + 1],
+            )
+        else:
+            self.design_test_dl = Stash(loader)
         try:
             return run(self, seed)
         finally:
             self.design_test_dl = loader
             _STREAM.clear()
+            if not ahead:
+                _PREFETCH.clear()
 
     def save_structure(  # noqa: PLR0913, PLR0917
         self: Any,

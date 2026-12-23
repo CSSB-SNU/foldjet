@@ -1633,6 +1633,32 @@ capture itself is paid once a *call*, because a call's trunk tensors are new obj
 and the key holds the tensors rather than their addresses -- and it costs
 `_STEP_WARMUPS + 1` steps and an instantiate, which is why the repeats are flat anyway.
 
+### The gaps between two seeds (2026-12-23)
+
+The steady window of a multi-seed command (PDL1 quick start, N=16, 200 steps, `--seeds 101..105`; `tools/design_measure/window.py` over the warm seeds) was 84-86 %: inside a seed the card
+is busy, and every seed boundary left it idle ~0.4 s of ~2.6 s. Per-phase wall stamps (a trace in the sampler, a `nvidia-smi` 100 ms log) put it as:
+
+| idle at a seed boundary | before | now |
+|---|---|---|
+| featurizing the next seed (the loader has 0 workers for one target; `Featurizing` -> `N_asym` line) | 135 ms | 10-30 ms |
+| forking 8 writer processes before the first chunk | 110 ms | 2 ms |
+| two eager steps (3 x 15 ms host) before the capture | 45 ms | 0 |
+| the capture itself (warm-up pass 21 ms, graph entry 8, capture 48) | 80 ms | 80 ms |
+| the last chunk's files after the card is done | 25-45 ms | 15-35 ms |
+
+* **The next seed is featurized while the card samples this one.** With several seeds and one target `streamed_dump` builds one persistent single-worker loader (forked once, in the cold seed)
+  and, the moment the batch of seed *s* has arrived, resets it onto seed *s+1* (`_SeededItems` sets `random`, NumPy and torch to what upstream's `seed_everything(seed)` would have set just
+  before featurizing, so the features are bit for bit upstream's). `FOLDJET_OFF=prefetch` goes back to featurizing in the main process.
+* **The writers are forked once per command** (`_WriterPool`): a target is a message (atom array, directory), a design is a message (its coordinates). The files are the same
+  `save_atoms_to_cif` calls.
+* **`STEP_CAPTURE_AFTER = 0`**: every sampler call is a new trunk (the reference conformer, so the atom pair `c_l`/`p_lm` and the engine's hoisted pair biases the graph reads, differ per seed),
+  so a seed always captures; the two eager steps in front of it only added host time.
+
+Same seeds, same designs: `--deterministic` (kit runner `h2pxutil_pxd.py --det`), 3 seeds x 16 designs, old tree against new: all 48 CIFs byte-identical.
+
+What is left per seed is the capture (80 ms of host with the card idle). Reusing the graph from seed to seed was tried (equal-values check on the held trunk): `ref_pos` differs per seed, so the
+hoisted atom pair and its pair bias would have to be refreshed in place in the engine, which no hoist API does today.
+
 ### Sixteen workers for one JSON entry (2026-12-15)
 
 What is left of a connected command is host-side, and the utilisation audit named it:
