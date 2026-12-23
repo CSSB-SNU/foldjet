@@ -1634,6 +1634,30 @@ capture itself is paid once a *call*, because a call's trunk tensors are new obj
 and the key holds the tensors rather than their addresses -- and it costs
 `_STEP_WARMUPS + 1` steps and an instantiate, which is why the repeats are flat anyway.
 
+### Steady window 97 -> 98+ % (2026-12-24)
+
+What was left after the graph reuse (97.1-97.4 % steady over the warm seeds, N = 16, binder 80, PDL1, five seeds) was two things, both found with nsys (graph-level trace) and torch's sync debug mode:
+
+* **Three host waits at every seed's start.** `noise_schedule.cpu()` (a card-to-host copy of the cached schedule), and the three `torch.tensor(list, device=cuda)` of the per-step constants, are copies from/of pageable memory: each returns only when every kernel queued before it has finished, which at a seed's start is the last chunk of the seed before. nsys read a 114-124 ms `cudaStreamSynchronize` there; the card then sat idle through the sampler's set-up (the eager refill pass, ~25 ms of host). The schedule's host copy and the step constants are now made once per command (`_HOST_SCHEDULE`, `_STEP_TABLES`, keyed on the cached schedule tensor).
+* **~15 small kernels around every replay.** Centring + rotation, the step's noise, the Euler update, the copies in and out of the graph's statics: 100 us of a 4.8 ms step, in which the card ran no replay. `design.pxdesign.fused_step` (default on) captures them in the step graph with the module call (`_StepProgram`): the state (coordinates, step counter, the block of draws and rotations, a `[steps, 3]` table of `t_hat`, `noise_scale_lambda * delta_noise_level`, `eta * (c_tau - t_hat)`) lives in static buffers, the step reads its row with a device index, and one step is one graph launch (graph to graph gap 8 us). The draws stay one `normal_` per sample per `NOISE_BLOCK`, enqueued between replays on the same stream, so a sample's stream is untouched. The constants are the host loop's expressions on the same host values, kept as float32 on the card: float32 only (`dtype`, schedule), else the old loop runs.
+* The CIF writers and the loader worker run at `nice 10`: eight writers and the loader share the job's CPUs with the thread that launches the replays, and a launch thread that lost the CPU for ~10 ms (two replays ahead) left the card idle.
+
+Steady window = `tools/design_measure/window.py` over the warm seeds (seeds 2-5), PDL1 quick start, binder 80, N = 16, five seeds, H100, alternating, three repetitions (kit `h2pxutil_pxd.py`):
+
+| | steady, warm seeds | steady, whole command's window | whole command | warm seed's loop |
+|---|---|---|---|---|
+| before graph reuse (seed-to-seed pipelining only) | 92.9 / 93.8 / 92.9 | 93.1 / 93.2 / 93.2 | 58.8-62.1 | 2.04-2.06 s |
+| graph reuse (the tree before this change) | 96.8 / 97.6 / 96.5 | 96.6 / 97.0 / 96.6 | 62.2-63.4 | 1.96-1.99 s |
+| **this change** | **97.95 / 98.54 / 97.97** | 97.96 / 98.56 / 97.98 | 61.9-63.5 | 1.92-1.93 s |
+
+N = 32 (3.8 s a seed): 97.0 / 97.7 / 97.6 before, **98.3 / 98.1 / 98.0** after. One seed (N = 16): the command's window 98.0 / 98.0 / 98.0 before, 98.3 / 98.2 / 97.8 after; whole command 23-27 % (7.2-8.1 s of wall, most of it start-up). The whole command of five seeds is 62-65 % for the same reason (15 s of wall, ~5 s before the first step). The tail of the last seed (its last chunk's files) is outside the steady window by definition.
+
+Same seeds, same designs: `--deterministic`, 3 seeds x 16 designs: all 48 CIFs byte-identical to the tree before this change (graph reuse on, `fused_step` off) and to the reuse-off reference. `tools/design_measure/px_fused_check.py` (the real PXDesign environment, a toy graphed denoiser): fused = eager bit for bit over 40/24/200 steps, N = 14/25/10, including a second call that refills the graph.
+
+The atom pair-bias tables the engine hoists (`(4, 40, 32, 128)` fp32) have no NaN: a measurement of the 8 tables after the capture and after each refill gave 0 NaN and 25,856 `-inf` -- the masked keys (outside `[0, N)` or masked; `h_pair_bias` writes `-inf` there by design) -- so the "NaN rows" of the earlier note were `-inf`, a counting by `isfinite`.
+
+What is left of the 2 % below 100 is inside the graph: ~335 kernel nodes a step, and the card idles ~0.2-0.3 us between dependent nodes. That is the engine's kernel count, not the sampler's.
+
 ### The gaps between two seeds (2026-12-23)
 
 The steady window of a multi-seed command (PDL1 quick start, N=16, 200 steps, `--seeds 101..105`; `tools/design_measure/window.py` over the warm seeds) was 84-86 %: inside a seed the card

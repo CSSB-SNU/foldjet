@@ -121,6 +121,7 @@ encoder_once = true
 one_noise = true
 hoist_static = true
 graph_reuse = true
+fused_step = true
 
 [design.rfd4]
 main_threads = 1

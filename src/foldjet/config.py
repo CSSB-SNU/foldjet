@@ -115,6 +115,8 @@ class PXDesignConfig:
     hoist_static: bool = True
     #: One step graph serves every seed of a command: a new seed writes its inputs into the graph's static copy and rebuilds the hoists in place (False: a capture per seed).
     graph_reuse: bool = True
+    #: The sampler's own arithmetic of a step (augmentation, noise, the Euler update) is captured in the step graph, so a step is one graph launch (False: ~15 small kernels per step outside the graph, ~2 % of the card's time).
+    fused_step: bool = True
 
 
 @dataclass(frozen=True)
