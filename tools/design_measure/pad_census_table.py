@@ -37,7 +37,7 @@ def parse(path: Path) -> dict:
             d["fam"][fam] += r["ms_per_step"]
         elif line.startswith("CENSUS"):
             r = json.loads(line.split(" ", 1)[1])
-            ext = max((int(k) for k in r["extents"] if re.search("Triangle|Pairformer|IPA|InvariantPoint|AttentionPairBias|TokenDiT", r["module"]) and int(k) > 1), default=0)
+            ext = max(((int(k), n) for k, n in r["extents"].items() if re.search("Triangle|Pairformer|IPA|InvariantPoint|AttentionPairBias|TokenDiT", r["module"]) and int(k) > 1), default=(0, 0), key=lambda kn: kn[1])[0]  # the extent most calls ran at (a warm-up call at the bucket is not the step)
             if ext:
                 d["ext"][r["module"]] = ext
                 d["real"][r["module"]] = r["real"]
@@ -91,6 +91,16 @@ def main() -> None:
         r["tight_step_ms"] = o["step_ms"] if o and r["arm"] == 0 else ""
         r["tight_arm_share"] = round(1 - o["step_ms"] / r["step_ms"], 3) if o and r["arm"] == 0 else ""
     rows = [r for r in rows if r["arm"] == 0]
+    for r in rows:
+        r["method"] = "step-time A/B: tight arm" if r["model"] == "apnovo" else "exact-multiple interpolation"
+        if r["model"] == "apnovo":
+            r["padding_share"] = r.get("tight_arm_share", "")
+        elif r["run_rows"] and r["real_tokens"] % 64 == 0 and r["real_tokens"] == r["run_rows"]:
+            r["padding_share"] = 0.0
+            r["method"] = "exact multiple (reference point)"
+        elif r["model"] == "ef2inv":  # no exact points: the pair-stack share of the step (~0.6, from the kernel list) x the pair rows that are padding
+            r["padding_share"] = round(0.6 * (1 - (r["real_tokens"] / r["run_rows"]) ** 2), 3)
+            r["method"] = "estimate: 0.6 pair-stack share x (1-(real/run)^2)"
     keys = sorted({k for r in rows for k in r}, key=lambda k: (k.startswith("kshare"), k))
     with out.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys)
