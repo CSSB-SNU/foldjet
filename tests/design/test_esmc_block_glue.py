@@ -97,3 +97,28 @@ def test_tower_forward_glue_is_as_accurate_as_the_torch_statements(monkeypatch):
         print(eg, ep)
         assert eg[0] <= 1.1 * ep[0] + 1e-6
         assert eg[1] <= 1.25 * ep[1] + 1e-6
+
+
+def test_prefix_gradient_batch_and_collection_in_the_gradient_glue():
+    """A batch that carries a forward-only sequence beside the differentiated ones (the ef2inv joint pass): ``grad_batch`` runs the backward GEMMs on the
+    first rows only, with their input gradient equal to the plain batch's, zero for the rest; the hidden states collected equal the plain call's."""
+    stack = _stack()
+    x = (torch.randn(3, 40, 256, device="cuda") * 2).bfloat16()
+    gradient = torch.randn(3, 40, 256, device="cuda").bfloat16()
+    gradient[2] = 0  # nothing downstream reads the forward-only row
+    collect = list(range(len(stack.blocks) + 1))
+
+    def run(grad_batch):
+        xi = x.clone().requires_grad_()
+        norm, _, collected, _ = stack(xi, layers_to_collect=collect, grad_batch=grad_batch)
+        (dx,) = torch.autograd.grad(norm, xi, gradient)
+        return dx, collected
+
+    dx_plain, hidden_plain = run(None)
+    dx_prefix, hidden_prefix = run(2)
+    assert len(hidden_plain) == len(hidden_prefix) == len(collect)
+    assert all(torch.equal(a, b) for a, b in zip(hidden_plain, hidden_prefix, strict=True))
+    assert torch.equal(dx_prefix[2:], torch.zeros_like(dx_prefix[2:]))
+    # the rows are independent: the same gradient for the differentiated ones (the GEMM tile may change, so equal to bf16 rounding)
+    err, worst = _err(dx_prefix[:2], dx_plain[:2])
+    assert err < 2e-2 and worst < 1e-1, (err, worst)

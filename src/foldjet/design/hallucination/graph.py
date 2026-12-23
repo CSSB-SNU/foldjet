@@ -277,6 +277,9 @@ class CapturedStep:
             # before each replay: the copy must not be captured, or every replay would load
             # the capture's
             with loop.grad_scope():
+                prepare = getattr(loop.extra_gradients, "prepare", None)
+                if prepare is not None:  # a term that shares a batch with the fold's inputs (ef2inv: the masked language-model copies and the fold's ESM-C pair)
+                    prepare(loop, params, self._step_values())
                 output = loop.forward(
                     seq["pseudo"],
                     models=models,
