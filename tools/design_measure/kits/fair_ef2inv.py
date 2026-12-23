@@ -75,7 +75,7 @@ def foldjet(a) -> None:
     for rep in range(1, a.reps + 1):
         out = Path(a.work) / f"fj_{rep}"
         shutil.rmtree(out, ignore_errors=True)
-        env = {"PATH": f"{E.FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": E.FJ_BASE / "lib", "CUDA_HOME": E.FJ_BASE, "PYTHONPATH": f"{WT}/src:{HOME}/foldjet-engine/src",
+        env = {"PATH": f"{E.FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": E.FJ_BASE / "lib", "CUDA_HOME": E.FJ_BASE, "PYTHONPATH": f"{WT}/src:{os.environ.get('FJ_ENGINE', str(HOME / 'foldjet-engine'))}/src",
                "PYTHONNOUSERSITE": "1", "HF_HUB_OFFLINE": "1", "FOLDJET_CHECKPOINT_DIR": E.CK, "PYTHONHASHSEED": "0", "FOLDJET_DESIGN_TIMINGS": "1"}
         argv = ["python", "-u", str(HERE / "fair_ef2inv_fj.py"), "design", "hallucinate", "ef2inv", "--target", str(E.TARGET_PDB), "--chain", "A", "--binder-length", "80",
                 "--weights", str(E.CK / "esmfold2-fast/esmfold2_fast.miniworld.pt"), "--esmc", str(HOME / "esmc-6b"), "--ccd", str(HOME / "ef2-release/ccd.pkl"), "--out", str(out),
