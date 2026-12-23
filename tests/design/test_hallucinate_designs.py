@@ -217,3 +217,22 @@ def test_the_runner_checks_each_models_required_options(tmp_path):
             runner.Options(model="bindcraft2", weights=(tmp_path / "w.npz",),
                            mpnn_weights=tmp_path / "m.npz", **base)
         )
+
+
+@pytest.mark.parametrize("model", ["bindcraft", "bindcraft2"])
+def test_both_bindcraft_versions_take_the_length_bucket_and_the_lane_checkpointing(model, tmp_path, monkeypatch):
+    """One bucket path for BindCraft v1 and v2: the design bucket (64) reaches ``bindcraft_setup`` for both, as the AF2 trunk's padded
+    shape, and a second lane keeps activation checkpointing on."""
+    from foldjet.design.hallucination import runner, targets
+
+    seen = {}
+    monkeypatch.setattr(targets, "bindcraft_setup", lambda **kw: seen.update(kw) or "setup")
+    for lane, lanes, bucket in ((0, 1, 64), (1, 2, 64), (0, 1, 0)):
+        options = runner.Options(
+            model=model, target=tmp_path / "t.pdb", weights=(tmp_path / "w.npz",), out=tmp_path / "o", lanes=lanes, length_bucket=bucket,
+            **({"hotspots": "5"} if model == "bindcraft2" else {}),
+        )
+        assert runner.SETUPS[model].build(options, "cpu", lane) == "setup"
+        assert seen["length_bucket"] == bucket
+        assert seen["force_checkpointing"] == (lane > 0 or lanes > 1)
+        assert seen.get("version", 1) == (2 if model == "bindcraft2" else 1)

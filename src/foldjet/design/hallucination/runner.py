@@ -97,14 +97,12 @@ def _build_bindcraft(options: Options, device: Any, lane: int) -> Setup:
         "device": device,
         "graph": options.graph,
     }
+    # One bucket path for BindCraft v1 and v2 (design rule: pad the complex to a multiple of 64).
+    shared["length_bucket"] = options.length_bucket
+    shared["force_checkpointing"] = lane > 0 or options.lanes > 1
     if options.model == "bindcraft":
         return targets.bindcraft_setup(**shared)
-    return targets.bindcraft2_setup(
-        **shared,
-        hotspots=options.hotspots,
-        length_bucket=options.length_bucket,
-        force_checkpointing=lane > 0 or options.lanes > 1,
-    )
+    return targets.bindcraft2_setup(**shared, hotspots=options.hotspots)
 
 
 def _boltz_requires(options: Options) -> str | None:
