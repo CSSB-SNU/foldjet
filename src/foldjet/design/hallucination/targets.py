@@ -431,9 +431,12 @@ def _native_featurise_chains(
     )
     query = FoldInput(name="hallucination", chains=chains, rng_seeds=(seed,))
     ccd = _load_native_ccd()
+    from foldjet.design.connector import BUCKET, fine_bucket  # noqa: PLC0415
     from foldjet.models.bucketing import design_token_bucket  # noqa: PLC0415
 
     total_toks = sum(len(s) for _, s in sequences)
+    if bucket is None and fine_bucket() != BUCKET:  # FJE_TRIATTN_FINE=1: the engine's granule-16 triangle attention takes the extent
+        bucket = fine_bucket()
     padded = design_token_bucket(total_toks) if bucket is None else -(-total_toks // bucket) * bucket
     example = featurise(query, ccd, buckets=(padded,))[0].example
     if spec is not None:

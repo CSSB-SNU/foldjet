@@ -366,7 +366,7 @@ def _install(stack: torch.nn.Module, upstream: torch.nn.Module):  # noqa: ANN202
     trains a ragged length through a differentiable pad to its 128 tile (engine ``backend_versions`` cuda:h100_sm90 8), and every
     other kernel here takes the length itself or pads it.
     """
-    return _engine_forward(stack, _DTYPES.get(stack.backend), BUCKET)
+    return _engine_forward(stack, _DTYPES.get(stack.backend), connector.fine_bucket(BUCKET))
 
 
 #: The stacks :func:`connect` moves, each on :func:`engine_pairformer`.

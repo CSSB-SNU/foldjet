@@ -391,6 +391,23 @@ def tight_rows(length: int, *, tight: bool = True, multiple: int = BUCKET, quant
     return round_up(length, quantum) if tight else round_up(length, multiple)
 
 
+#: The row granule of the H100 triangle attention's granule-16 kernels (engine ``FJE_TRIATTN_FINE=1``): a length that is a multiple of 16
+#: and not of 64 runs at its own extent instead of the next 64.
+FINE_BUCKET = 16
+
+#: The engine switch of those kernels; the design layer follows it (``FOLDJET_DESIGN_TIGHT_EXTENT=0`` keeps the 64 bucket).
+FINE_ENV = "FJE_TRIATTN_FINE"
+
+
+def fine_bucket(bucket: int = BUCKET) -> int:
+    """The multiple a call's tokens are padded to: :data:`FINE_BUCKET` when the engine's granule-16 triangle attention is switched on
+    (``FJE_TRIATTN_FINE=1``) and the design bucket is the default 64, else ``bucket`` itself. The rows past the length are masked in every
+    operation, so the valid positions do not depend on where the extent ends."""
+    if bucket == BUCKET and os.environ.get(FINE_ENV, "0") == "1" and tight_extent_on():
+        return FINE_BUCKET
+    return bucket
+
+
 class Padded(NamedTuple):
     """What :func:`cast_and_pad` gives back: the call, and the rows it grew by."""
 
