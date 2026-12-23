@@ -71,7 +71,7 @@ from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
 from foldjet.design.hallucination.optimiser import apgm_next
 
-#: Wall-clock marks (epoch s) for ``FOLDJET_DESIGN_TIMINGS``; filled only when it is set.
+#: Wall-clock marks (epoch s) for ``design.hallucination.timings``; filled only when it is set.
 MARKS: dict[str, float] = {}
 _TIMED = get_config().design.hallucination.timings
 

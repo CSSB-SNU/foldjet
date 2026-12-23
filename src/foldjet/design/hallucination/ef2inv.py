@@ -446,7 +446,7 @@ def predictor(
     return fold
 
 
-#: ``FOLDJET_OFF=ef2prefixgrad``: the joint batch's backward GEMMs run on every row again.
+#: ``runtime.off=ef2prefixgrad``: the joint batch's backward GEMMs run on every row again.
 PREFIX_GRAD = "ef2prefixgrad" not in get_config().runtime.off
 
 #: The cookbook's pseudo-perplexity constants (``binder_design.py`` l.101-103) and the

@@ -55,7 +55,7 @@ msa_transition     *upstream*  *upstream*  --
 ``upstream`` means the module is not moved at all: at a design run's two rows no MSA
 kernel is reachable, and the engine's reference measures slower than OpenFold's own
 (:func:`_move_msa`). An explicit ``backend="pytorch"`` connect moves them anyway -- that
-is the verification mode. (``msa_att_col`` and ``msa_transition`` of a shallow MSA have opt-in engine routes, off by default: :data:`SHALLOW_MSA_ROUTES`.)
+is the verification mode. (``msa_att_col`` and ``msa_transition`` of a shallow MSA have opt-in engine routes, off by default: :func:`shallow_msa_route`.)
 
 The template stack's triangle multiplication used to be the one hole: the engine's H100
 bias kernels already serve ``d_pair = d_hidden = 64`` as well as 128
@@ -74,7 +74,6 @@ dtype unchanged.
 from __future__ import annotations
 
 import contextlib
-import os
 import dataclasses
 import functools
 import inspect
@@ -850,7 +849,7 @@ def _msa_op_backend(block: nn.Module, name: str, backend: str) -> str:
     if name == "msa_att_col" and not hasattr(upstream, "_msa_att"):
         return "pytorch"
     rows = _msa_rows(block)
-    if name == "msa_att_col" and SHALLOW_MSA_ROUTES["col"] and rows <= SHALLOW_ROW_MAX:
+    if name == "msa_att_col" and shallow_msa_route("col") and rows <= SHALLOW_ROW_MAX:
         return msa_backend_for(rows)  # the shallow column core: the row attention's rule (an H100)
     return msa_backend_for(rows, column=name == "msa_att_col")
 
@@ -952,11 +951,13 @@ def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
 #: The shallow-MSA routes (``col``: the column attention on the engine's fused core, ``transition``: the MSA transition on the
 #: engine's ``TransitionAF2``) that :func:`connect` moves. **Both are OFF by default**: together they are 1.053x faster per step
 #: (same-process A/B, BindCraft2 binder 60, bucket 64) but the design gradient is further from float64 than with upstream's float32
-#: statements (``docs/design_benchmark_results.md``, "AlphaFold 2 shallow-MSA routes"). ``FJ_AF2_SHALLOW_MSA=col,transition`` (or
-#: ``all``) turns them on, read when this module is imported.
-SHALLOW_MSA_ROUTES: dict[str, bool] = {
-    k: bool({"all", k} & set(os.environ.get("FJ_AF2_SHALLOW_MSA", "").split(","))) for k in ("col", "transition")
-}
+#: statements (``docs/design_benchmark_results.md``, "AlphaFold 2 shallow-MSA routes"). config ``design.hallucination.af2_shallow_msa = ["col", "transition"]`` (or
+#: ``["all"]``) turns them on, read at every call (:func:`shallow_msa_route`).
+def shallow_msa_route(key: str) -> bool:
+    """Whether the shallow-MSA route ``key`` (``col`` / ``transition``) is moved (config ``design.hallucination.af2_shallow_msa``)."""
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    return bool({"all", key} & set(get_config().design.hallucination.af2_shallow_msa))
 
 #: Per-call switches of a route that was moved (``False``: upstream's own module runs for that call), read at every call, so a
 #: same-process A/B captures one graph per setting.
@@ -1296,7 +1297,7 @@ def _move_msa_transition(af: nn.Module, backend: str, move: _Move) -> dict[str, 
     in their epilogues, asked for the update (``residual=False``) as the pair operations are.
     """
     count = 0
-    if backend == "pytorch" or not SHALLOW_MSA_ROUTES["transition"]:
+    if backend == "pytorch" or not shallow_msa_route("transition"):
         return {}
     dtype = connector.activation_dtype(backend)
     for kind, index, block in list(iter_msa_transitions(af)):

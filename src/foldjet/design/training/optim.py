@@ -200,7 +200,7 @@ class OptimizerGraph:
         """The fused passes (engine ``rfd4_optim``): per (optimizer, group) the Muon same-shape buckets or the Adam step buckets, with
         their address tables. ``self._fused_adam`` is the Adam half.
 
-        Empty when the kernels do not serve the parameters or ``design.rfd4.fused_opt = false`` (``FOLDJET_FUSED_OPT=0``); the step then runs the torch ops below.
+        Empty when the kernels do not serve the parameters or ``design.rfd4.fused_opt = false`` (``design.rfd4.fused_opt=0``); the step then runs the torch ops below.
         """
         fused: dict = {}
         self._fused_adam: dict = {}

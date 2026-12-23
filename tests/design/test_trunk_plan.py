@@ -11,10 +11,13 @@ def test_small_fold_keeps_every_block() -> None:
 
 def test_large_fold_keeps_only_what_fits() -> None:
     kept = targets.trunk_kept_blocks(448, 64, 70 * GIB)
-    per_block = targets.SAVED_BYTES_PER_PAIR_ENTRY * 448 * 448
+    from foldjet.config import get_config
+
+    hallucination = get_config().design.hallucination
+    per_block = hallucination.saved_bytes_per_pair_entry * 448 * 448
     assert 0 < kept < 64
     assert (
-        kept * per_block <= targets.ACTIVATION_SHARE * 70 * GIB < (kept + 1) * per_block
+        kept * per_block <= hallucination.activation_share * 70 * GIB < (kept + 1) * per_block
     )
 
 

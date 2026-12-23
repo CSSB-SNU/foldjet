@@ -20,7 +20,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
+from foldjet.config import get_config
 from foldjet.design.hallucination import bindcraft as bc
 from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import Hallucination, spec_for
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from foldjet.design.hallucination.loop import Trajectory
     from foldjet.design.hallucination.spec import Stage
 
-#: Wall-clock marks (epoch s) the setups leave for ``FOLDJET_DESIGN_TIMINGS``.
+#: Wall-clock marks (epoch s) the setups leave for ``design.hallucination.timings``.
 MARKS: dict[str, float] = {}
 
 
@@ -479,31 +479,29 @@ def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.devi
     return out.erfinv_().mul_(std * 2**0.5).clamp_(-3 * std, 3 * std)
 
 
-#: The distogram folds' trunk plan (one for every Boltz-family design model).  ``FJ_DESIGN_CKPT``: ``always`` checkpoints every
+#: The distogram folds' trunk plan (one for every Boltz-family design model).  config ``design.hallucination.trunk_ckpt``: ``always`` checkpoints every
 #: Pairformer block (the step runs each block's forward twice), ``never`` keeps every block's activations, ``auto`` (default) keeps
-#: as many blocks' as fit ``ACTIVATION_SHARE`` of the free device memory (``trunk_kept_blocks``) and checkpoints the rest.
-#: ``FJ_DESIGN_PAIR_ONLY=0`` runs the single track too (a distogram reads the pair, which the single track never feeds).
-TRUNK_CKPT = os.environ.get("FJ_DESIGN_CKPT", "auto")
-PAIR_ONLY = os.environ.get("FJ_DESIGN_PAIR_ONLY", "1") != "0"
-#: saved activation bytes of one un-checkpointed pair-track block per pair entry (L * L), measured on the Boltz-2 trunk (d_pair 128:
-#: 12.9 GiB for 64 blocks at L 192)
-SAVED_BYTES_PER_PAIR_ENTRY = int(os.environ.get("FJ_DESIGN_SAVED_BPE", "6000"))
-#: share of the free device memory the kept activations may take
-ACTIVATION_SHARE = float(os.environ.get("FJ_DESIGN_ACT_SHARE", "0.5"))
+#: as many blocks' as fit ``activation_share`` of the free device memory (``trunk_kept_blocks``) and checkpoints the rest.
+#: ``pair_only = false`` runs the single track too (a distogram reads the pair, which the single track never feeds).
+#: ``saved_bytes_per_pair_entry`` (default 6000) is the saved activation bytes of one un-checkpointed pair-track block per pair entry
+#: (L * L), measured on the Boltz-2 trunk (d_pair 128: 12.9 GiB for 64 blocks at L 192); ``activation_share`` (default 0.5) is the
+#: share of the free device memory the kept activations may take.
 
 
 def trunk_kept_blocks(num_res: int, blocks: int, free_bytes: int, passes: int = 1) -> int:
     """How many of ``blocks`` pair-track blocks of a ``num_res``-token fold keep their activations for the backward (the others are
-    checkpointed: their forward runs again in the backward) within ``ACTIVATION_SHARE`` of ``free_bytes``."""
-    per_block = SAVED_BYTES_PER_PAIR_ENTRY * num_res * num_res * passes  # a recycle pass keeps its own copy
-    return int(max(0, min(blocks, ACTIVATION_SHARE * free_bytes // per_block)))
+    checkpointed: their forward runs again in the backward) within ``activation_share`` of ``free_bytes``."""
+    hallucination = get_config().design.hallucination
+    per_block = hallucination.saved_bytes_per_pair_entry * num_res * num_res * passes  # a recycle pass keeps its own copy
+    return int(max(0, min(blocks, hallucination.activation_share * free_bytes // per_block)))
 
 
 def trunk_plan(model: torch.nn.Module, num_res: int, blocks: int, passes: int = 1) -> tuple[int, bool]:
     """(the first this-many blocks keep their activations, the rest are checkpointed; run the pair track alone) of a distogram fold."""
-    pair_only = PAIR_ONLY and not model.evoformer.spec.msa_single_from_recycle
-    if TRUNK_CKPT in ("always", "never"):
-        return (0 if TRUNK_CKPT == "always" else blocks), pair_only
+    hallucination = get_config().design.hallucination
+    pair_only = hallucination.pair_only and not model.evoformer.spec.msa_single_from_recycle
+    if hallucination.trunk_ckpt in ("always", "never"):
+        return (0 if hallucination.trunk_ckpt == "always" else blocks), pair_only
     return trunk_kept_blocks(num_res, blocks, torch.cuda.mem_get_info()[0], passes), pair_only
 
 
@@ -921,7 +919,7 @@ def ef2inv_setup(
         nets.append(net)
         folds.append(
             _native_af3_distogram_fold(
-                net, target_len=target_len, binder_len=binder_length, fresh_batches=on_device, ragged_rows=int(os.environ.get("FJ_EF2_RAGGED", "16"))
+                net, target_len=target_len, binder_len=binder_length, fresh_batches=on_device, ragged_rows=int(get_config().design.hallucination.ragged_rows)
             )
         )
         _mark(f"ef2.model{len(nets)}_loaded")

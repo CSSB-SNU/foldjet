@@ -1209,7 +1209,7 @@ Upstream's `rfd4-train-ae`, starting from `ae_checkpoints/rfd4_proteina_ae-ema.c
 (KL, structure, sequence, atom presence) is upstream's own functions; the optimizer step (clip, `GroupedMuon`, Adam, NaN skip) is one
 graph; the logged metrics are computed on the GPU and read back once. On an H100 the 12 + 12 blocks run on the engine's LayerNorm
 kernels (always on), and the Muon update runs through two fused engine passes
-(`design.rfd4.fused_opt = false` or `FOLDJET_FUSED_OPT=0` switches them off; the Newton-Schulz iterations are upstream's code). The released recipe's
+(`design.rfd4.fused_opt = false` or `design.rfd4.fused_opt=0` switches them off; the Newton-Schulz iterations are upstream's code). The released recipe's
 `loss.struct.atom_permutation: true` searches permutations on the host, so with it the forward and backward run without a graph.
 
 Batch 4 x 256 tokens, one H100, the same 16 batches replayed to take the data loader out, steps 31 to 80: a step took
@@ -1229,14 +1229,14 @@ Two runs of the same 320-step command (`opt.steps_per_epoch=320`, batch 4, 7 wor
 loss of one row differs by up to 6-9x on a step, from step 155 (in other pairs 268) on, and 594 of 698 weights differ at step 320.
 `tools/design_measure/ae_trace.py` (fingerprints per step, nothing waits for the card) and `ae_trace_diff.py` found the first
 difference: not the data (a 0-worker run, in the loader's own order, parts at the same step: `charge_embedding` again) and not the
-fused optimizer passes (`FOLDJET_FUSED_OPT=0`: the same first difference), but one table, `encoder.init_repr_factory.feat_creators.5.
+fused optimizer passes (`design.rfd4.fused_opt=0`: the same first difference), but one table, `encoder.init_repr_factory.feat_creators.5.
 charge_embedding.weight` (an `nn.Embedding(11, 16)`), whose weights differ in the last bit after the first updates. Its backward
 adds the rows in an order that changes between runs (CUDA atomics in PyTorch's `embedding_dense_backward`); `element_embedding` (step 43)
 and `init_repr_factory.linear_out` (step 83) follow, and at the step where one of those changes flips a bf16 rounding of the forward
 (the 156th in one pair) every weight differs. The module is upstream's (`rfproteina.nn.feature_factory`), the kernel PyTorch's: nothing
 of FoldJet's or the engine's is in the chain. Run in `torch.use_deterministic_algorithms(True, warn_only=True)` with
 `CUBLAS_WORKSPACE_CONFIG=:4096:8`, two runs are bit-identical over 320 steps (loss, weights, gradients; no op warned that it has no
-deterministic version). That is `FOLDJET_DETERMINISTIC=1` (`runtime.deterministic`) for the RFD4 training commands
+deterministic version). That is `runtime.deterministic=1` (`runtime.deterministic`) for the RFD4 training commands
 (`rfd4.train.deterministic_training`); upstream's own `torch_deterministic` is heavier (it also turns the fused attention backends off).
 It costs +4.2 % wall on the 320-step command (23.9 s -> 24.9 s, median of 5 interleaved processes), so by the rule of
 `DESIGN_SEED.md` section 7 (at most 3 %) it is **off by default**; the flow command is wired the same way (not measured).
@@ -1420,7 +1420,7 @@ over the sample axis, so the noise embedding, the two single transitions and the
 plus the `PAD_WIDTH` stand-ins). Inside the sampler's denoiser call (`_same_noise_level()`) the part now runs them on one
 sample row and the consumers broadcast it: same precision, same ops, 1.14 / 1.16 / 1.17x of the CUDA-graph step at L 192 / 320 /
 448 (alternating A/B, `tools/design_measure/px_cond_ab.py`), accuracy vs fp64 as before (1.7-1.9e-7 relative), the step output at the
-noise floor of a 1-ulp input change. `FOLDJET_PX_ONE_NOISE=0` turns it off. TF32 for those GEMMs was measured and not applied
+noise floor of a 1-ulp input change. `design.pxdesign.one_noise=0` turns it off. TF32 for those GEMMs was measured and not applied
 (1.011-1.014x on top, 2.4e-4 error); numbers in the engine's `docs/h100/token_dit_len64_followups.md` section 9.
 
 The token blocks' own conditioning side was checked for the same redundancy and has none left: the engine's blocks take the
@@ -1431,12 +1431,12 @@ was found with a replay-level kernel profile (`tools/design_measure/px_replay_ke
 - the engine's weight packs and the trunk pair's bias (`token_pack_vector`, `pair_bias_tc_k`, the atom packs: 17 % of the replay at L 192):
   the capture runs under the engine's `static_weights()` + `static_inputs()` (`_GraphedStep._capture`; the weights and the trunk pair are fixed for
   the life of the graph, a new call re-captures; a tensor made inside the step is never served from an eager entry). 1.19 / 1.16 / 1.16x.
-  `FOLDJET_PX_STATIC=0` turns it off.
+  `design.pxdesign.hoist_static=0` turns it off.
 - the atom encoder's atom conditioning `c_l` and trunked atom pair `p_lm` (the reference features, the trunk single and the trunk pair only, no
   noisy coordinate, no noise level; ~17 small kernels, the pair LayerNorm / MLP and, because `p_lm` was a new tensor every step, the atom blocks'
   pair LayerNorm and bias too): built once a call, by upstream's own encoder at the first step; later steps run what is left of it (noisy positions,
   atom transformer, aggregation) on the kept tensors (`_one_sample_encoder`; `c_l` / `p_lm` bit-equal to a whole run,
-  `tests/design/test_pxdesign.py`). 1.15 / 1.16x on top. `FOLDJET_PX_ENCODER_ONCE=0` turns it off.
+  `tests/design/test_pxdesign.py`). 1.15 / 1.16x on top. `design.pxdesign.encoder_once=0` turns it off.
 
 Together 1.37 / 1.34 / 1.34x of the CUDA-graph step at L 192 / 320 / 448 (`tools/design_measure/px_hoist_ab.py`, alternating A/B, numbers in the
 engine's `docs/h100/token_dit_len64_followups.md` section 10).
@@ -1648,7 +1648,7 @@ is busy, and every seed boundary left it idle ~0.4 s of ~2.6 s. Per-phase wall s
 
 * **The next seed is featurized while the card samples this one.** With several seeds and one target `streamed_dump` builds one persistent single-worker loader (forked once, in the cold seed)
   and, the moment the batch of seed *s* has arrived, resets it onto seed *s+1* (`_SeededItems` sets `random`, NumPy and torch to what upstream's `seed_everything(seed)` would have set just
-  before featurizing, so the features are bit for bit upstream's). `FOLDJET_OFF=prefetch` goes back to featurizing in the main process.
+  before featurizing, so the features are bit for bit upstream's). `runtime.off=prefetch` goes back to featurizing in the main process.
 * **The writers are forked once per command** (`_WriterPool`): a target is a message (atom array, directory), a design is a message (its coordinates). The files are the same
   `save_atoms_to_cif` calls.
 * **`STEP_CAPTURE_AFTER = 0`**: every sampler call is a new trunk (the reference conformer, so the atom pair `c_l`/`p_lm` and the engine's hoisted pair biases the graph reads, differ per seed),
@@ -2862,7 +2862,7 @@ function `(Request) -> int` with `@trainer("name")`; `design train` only builds 
 | log row `step=.. loss=.. ms_per_step=.. data_wait_fraction=..` (stdout + `log.jsonl`), steady-window meter, finite check, summary JSON | `logs.py` | AP-novo, MPNN, PXDesign / BoltzGen summaries |
 | `last.pt` write / load / resume | `checkpoint.py` | AP-novo, MPNN |
 | EMA (`Ema`) and the optimizer step as one CUDA graph (`OptimizerGraph`) | `optim.py` | PXDesign, AP-novo (EMA); RFD4, PXDesign (graph) |
-| run-wide deterministic mode (`FOLDJET_DETERMINISTIC=1`), entered once by `design train` | `runtime.py` | every trainer |
+| run-wide deterministic mode (`runtime.deterministic=1`), entered once by `design train` | `runtime.py` | every trainer |
 | launching an upstream `main()` (`DATA_PATH`, W&B off, `sys.argv`) | `upstream.py` | RFD4 flow, autoencoder |
 | the loop itself (`Trainer`): process seed, `config.json`, resume, loader, precapture, window, rows, periodic hook, final checkpoint; `make_loader`; the backend line | `loop.py` | AP-novo, MPNN; every trainer's backend line (`<model>: backends: ...`, via `design/report.py`) |
 
@@ -3020,7 +3020,7 @@ settles at pLDDT 0.80 / i-pTM 0.32. The validation stage with the two held-out s
 the same as the rows above (99.2 % / 75.5 %).
 
 Per part, of the 4.60 s: `validate.refold` 4.38 s, `validate.redesign` 0.19 s, `validate.filters` 0.021 s,
-`validate.write` 0.002 s (`FOLDJET_DESIGN_TIMINGS=1` reports all of them, and `validate.fold.capture` beside them). The
+`validate.write` 0.002 s (`design.hallucination.timings=1` reports all of them, and `validate.fold.capture` beside them). The
 ProteinMPNN redesign was never worth touching at 0.19 s, and on an H100 it runs on the **pytorch reference backend**
 anyway (the MPNN family's kernels are Triton-only and are measured on 5090 / A5000).
 
@@ -3950,7 +3950,7 @@ hook). The prediction side uses the same core: `foldjet.data.featurise.cif.parse
 `structure.cifdict.parse` / `write`, with no opt-in flag; the Python implementations stay as `parse_python` /
 `write_python` for tests.
 
-* **There is no silent fall-back.** `FOLDJET_NATIVE_IO=0` is the one switch that leaves the stand-ins and runs upstream's
+* **There is no silent fall-back.** `io.native=0` is the one switch that leaves the stand-ins and runs upstream's
   own packages (a debugging aid, they must be installed); the token-wise coordinate copy (`aw_copy`) has no whole-run fall-back switch. One input the native copy does not support (`CopyNotSupported`, e.g. a SAM pocket
   whose annotations are partly constant) runs upstream's token loop for that call only and warns once; it is slower
   (about 140 ms per design) and gives the same coordinates.
@@ -3967,7 +3967,7 @@ hook). The prediction side uses the same core: `foldjet.data.featurise.cif.parse
   the CCD / template featurisation of the prediction side still uses BioMol containers (`data/ccd/{mol,fragmented_mol,fragment}.py`,
   `data/inputs/template_mol.py`; no native replacement yet), the AF3-format template export of the input builder
   (`Input.af3()`, biotite `CIFFile`), the CCD database build tool, PXDesign's training-shard builder, and the
-  `FOLDJET_NATIVE_IO=0` debugging path. The lmdb blob reader (`data/inputs/blob.py`) and BoltzGen's component list no longer
+  `io.native=0` debugging path. The lmdb blob reader (`data/inputs/blob.py`) and BoltzGen's component list no longer
   need BioMol or gemmi.
 
 ### A deterministic CIF header
@@ -4007,8 +4007,8 @@ run it:
 | training or a grad-enabled call | bf16 | fp32 | the engine's fp32 pair stream has no backward (`BackendUnsupported` otherwise) |
 | `pytorch` backend, other cards | the call's own dtype | fp32 | |
 
-`FOLDJET_BOLTZGEN_SINGLE=bf16` opts both tracks out (bf16 pair and single). In the config: `[design.boltzgen] single_precision = "bf16"`; every variable named here maps to a config field in `docs/guides/ENV_FLAGS.md`. The part that moves the denoiser step
-(`diffusion`) is off by default (`FOLDJET_ON=diffusion` or `parts=[..., "diffusion"]` turn it on): with a bf16 residual
+`design.boltzgen.single_precision=bf16` opts both tracks out (bf16 pair and single). In the config: `[design.boltzgen] single_precision = "bf16"`; every variable named here maps to a config field in `docs/guides/ENV_FLAGS.md`. The part that moves the denoiser step
+(`diffusion`) is off by default (`design.boltzgen.opt_in=diffusion` or `parts=[..., "diffusion"]` turn it on): with a bf16 residual
 stream its structures came out about 7x less accurate than upstream's, and the fp32-stream variant is slower than
 upstream's own step. The confidence Pairformer (`confidence`) is likewise opt-in. Mask checks: the outer-product test of a
 pair mask is a host synchronisation, so the connected stacks note the disagreement on the device and raise it once when
@@ -4066,7 +4066,7 @@ PXDesign's step gained 1.16-1.19x from them, 1.33-1.37x with its per-call encode
 * `static="weights"`: only the weights are fixed (a step whose input buffers are reloaded between replays). `static=None`: neither (weights that
   change between replays: training, BindCraft's swapped parameter sets; `around=` such as `mutable_weights()`, which the engine forbids with
   `static_weights`, switches the scopes off by itself).
-* `model="name"` names the model for the switches: `FOLDJET_STATIC=0` is off everywhere, `FOLDJET_STATIC_<MODEL>=0` off for one model,
+* `model="name"` names the model for the switches: `design.static = false` is off everywhere, a `design.static_models` entry `"<model>=0"` off for one model,
   `=weights` demotes `inputs` to `weights` (`graphs.static_mode`).
 
 Every call site names its choice. Measured (replay-level kernel profile `tools/design_measure/replay_kernels.py`, then a same-process alternating
@@ -4940,7 +4940,7 @@ where every value came from), written to `OUT/sequences/mpnn_settings.json` (nex
 | setting (settings-file key) | `design sample` | `--mpnn` | default | meaning |
 |---|---|---|---|---|
 | `model` | `--model` | `--mpnn-model` | generator's upstream (apnovo `ligandmpnn`, PXDesign / RFD4 `proteinmpnn`); `design sample`: what the checkpoint is | `proteinmpnn` or `ligandmpnn` |
-| `variant` | `--variant` | `--mpnn-variant` | generator's upstream (apnovo `v_32_030_25`, PXDesign / RFD4 `v_48_020`); else `v_48_020` / `v_32_010_25` | released variant; resolved to `<checkpoints>/<model>/<file>` (`ligandmpnn_v_32_010_25.pt`, `v_48_020.pt`, `solublempnn_v_48_020.pt`) through `foldjet.models.checkpoints.resolve`: `$FOLDJET_CHECKPOINT_DIR` or `$FOLDJET_HOME/checkpoints`, then the `registry.yaml` path; a miss lists every place searched |
+| `variant` | `--variant` | `--mpnn-variant` | generator's upstream (apnovo `v_32_030_25`, PXDesign / RFD4 `v_48_020`); else `v_48_020` / `v_32_010_25` | released variant; resolved to `<checkpoints>/<model>/<file>` (`ligandmpnn_v_32_010_25.pt`, `v_48_020.pt`, `solublempnn_v_48_020.pt`) through `foldjet.models.checkpoints.resolve`: `paths.checkpoint_dir` or `$FOLDJET_HOME/checkpoints`, then the `registry.yaml` path; a miss lists every place searched |
 | `checkpoint` | `--checkpoint` | `--mpnn-checkpoint` | none (then `model` / `variant`) | an explicit released `.pt`; its contents say which model it is, an explicit `model` must agree |
 | `num` | `--num` | `--mpnn-num` (`--mpnn-samples`) | 1 | sequences per design |
 | `temperature` | `--temperature` | `--mpnn-temperature` | 0.1 (PXDesign 0.0001) | > 0 |

@@ -20,7 +20,6 @@ and parameter buffer, and a run that swaps parameter sets captures under the eng
 from __future__ import annotations
 
 import contextlib
-import os
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -70,7 +69,7 @@ def capture_step(
       :func:`refresh_static` on the graph before the next replay. ``"weights"``: only the weights are fixed (a step
       whose input buffers are reloaded between replays). ``None``: neither (a step whose weights change: training,
       BindCraft's swapped parameter sets, and ``around`` = ``mutable_weights``, which the engine forbids with
-      ``static_weights``). ``model`` names the model for the env switches of :func:`static_mode`. A tensor made
+      ``static_weights``). ``model`` names the model for the config switches of :func:`static_mode`. A tensor made
       inside the step is never served from an eager entry (the engine keys the entries on the storage of their input).
       The handle the graph reads is kept on the graph (``graph.static_tables``).
     """
@@ -104,12 +103,20 @@ def capture_step(
 def static_mode(static: str | None, model: str = "") -> str | None:
     """Return what a capture is declared static: ``"inputs"`` (weights and conditioning / pair inputs), ``"weights"`` or ``None``.
 
-    ``FOLDJET_STATIC=0`` switches the scopes off for every model, ``FOLDJET_STATIC_<MODEL>=0`` for one (``=weights`` keeps only the weights
-    static): the A/B tools flip them.
+    Config ``design.static = false`` switches the scopes off for every model, an entry ``"<model>=0"`` of ``design.static_models`` for one
+    (``"<model>=weights"`` keeps only the weights static): the A/B tools set them with ``scoped_config``.
     """
-    if static is None or os.environ.get("FOLDJET_STATIC", "1") == "0":
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    design = get_config().design
+    if static is None or not design.static:
         return None
-    value = os.environ.get(f"FOLDJET_STATIC_{model.upper()}", "") if model else ""
+    value = ""
+    if model:
+        for entry in design.static_models:
+            name, _, setting = entry.partition("=")
+            if name.strip().lower() == model.lower():
+                value = setting.strip()
     if value == "0":
         return None
     return "weights" if value == "weights" else static

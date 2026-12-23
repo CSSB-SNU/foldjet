@@ -23,7 +23,7 @@ data loader workers and arrives as the batch tensors, which are inputs of the gr
 A shape is run eagerly :data:`WARM` times first (every lazy initialisation happens outside the capture), then captured. The graphs share one
 memory pool (their outputs are kept referenced, so no graph's output is ever handed to another's capture) with a cuBLAS workspace of their own
 each (:func:`foldjet.models.execution.own_cublas_workspace`). A capture that fails turns the graphs off for good (``off`` says why); the step then
-runs eagerly. ``FOLDJET_OFF=micrograph`` selects the earlier per-stack graphs; ``FOLDJET_OFF=micro_sharedpool`` gives every graph its own pool.
+runs eagerly. ``runtime.off=micrograph`` selects the earlier per-stack graphs; ``runtime.off=micro_sharedpool`` gives every graph its own pool.
 
 The prewarm (:meth:`MicroBatchGraph._prewarm`) captures every ``(draws, atom bucket, fake_atom_mask dtype)`` shape at the first batch, so no
 capture lands in the steady window. Before each capture a probe runs the step eagerly on one side stream (its forward draws are the CUDA

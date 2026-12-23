@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--components", type=Path, help="prepare: components.cif")
     parser.add_argument("--rdkit", type=Path, help="prepare: its RDKit pickle")
     parser.add_argument(
-        "--out", type=Path, help="database to create; default: FOLDJET_CCD_DB or cache"
+        "--out", type=Path, help="database to create; default: paths.ccd_db or cache"
     )
     parser.add_argument("--ccd-db", type=Path, help="verify: the database")
     parser.add_argument(

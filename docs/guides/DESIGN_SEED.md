@@ -95,8 +95,8 @@ row the same way in every call, which cuBLAS and the engine's tiles do not do fo
 amplifies it to 0.03 A). So every denoiser call has the same constant width (`PAD_WIDTH = 10`, whatever N and
 `--sample_diffusion_chunk_size` are): a short last call, or N below the width, runs stand-in samples (indices
 below 0) whose rows are dropped. `--sample_diffusion_chunk_size` no longer sets the call size under the
-default; sample `i` is a function of `(seed, i)`. `FOLDJET_PX_PAD=0` runs the exact count (N-dependent bits);
-`FOLDJET_OFF=sampler` is upstream's loop (one `[N, ...]` block).
+default; sample `i` is a function of `(seed, i)`. `design.pxdesign.pad_chunks=0` runs the exact count (N-dependent bits);
+`runtime.off=sampler` is upstream's loop (one `[N, ...]` block).
 
 ## 4. Construction never consumes the seeded stream
 
@@ -219,7 +219,7 @@ the difference is cuBLAS's own scheduling, not an engine kernel. The AF2 design 
 
 #### Default decision (measured 2026-12-15, H100, `seed-unify2`)
 
-`--deterministic/--no-deterministic` (and `FOLDJET_DETERMINISTIC=0|1`) is on `design generate` and
+`--deterministic/--no-deterministic` (and `runtime.deterministic=0|1`) is on `design generate` and
 `design hallucinate`; the default per model is the table `_DETERMINISTIC_BY_DEFAULT` in `design/cli.py`. The rule: on only
 if the cost is at most 3 % and it makes a same-seed rerun identical where it was not. Whole-command wall time,
 5 interleaved off/on repeats each, same seed; "identical" = the 4 reruns are byte-identical to the first (structure files,

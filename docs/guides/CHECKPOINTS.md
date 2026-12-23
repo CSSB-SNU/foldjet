@@ -26,7 +26,7 @@ hash and is installed without conversion.
 
 Blobs live under `$FOLDJET_HOME/checkpoints/<dir>/` (see `DEFAULT_FILES` in
 `src/foldjet/models/checkpoints/__init__.py`), or under
-`$FOLDJET_CHECKPOINT_DIR/<dir>/` to keep them on shared or larger storage.
+`paths.checkpoint_dir/<dir>/` to keep them on shared or larger storage.
 `foldjet checkpoints verify` checks every blob against the lock; loading
 refuses a blob whose size is not the locked one.
 

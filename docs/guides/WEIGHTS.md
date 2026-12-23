@@ -20,7 +20,7 @@ FoldJet is installed (from a source checkout: `pip install -e '.[weights]'`).
 pip install -e '.[weights]'     # in the FoldJet checkout (FoldJet is not on PyPI)
 
 # shared storage: set the same variable for the download and for inference
-export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
+export paths.checkpoint_dir=/data/foldjet/checkpoints
 
 foldjet weights download boltz2 opendde            # several models at once
 foldjet weights list                               # supported models and whether each installs automatically
@@ -33,8 +33,8 @@ foldjet weights download --all                     # every model, local-only one
 from local weights you are entitled to use. If any model fails, the command prints a per-model result at the end and exits with
 `1`; `--all` does not mean every model got installed.
 
-The default location is `$FOLDJET_CHECKPOINT_DIR`, else `$FOLDJET_HOME/checkpoints` (`FOLDJET_HOME` default: `~/.cache/foldjet`).
-`--root /data/foldjet/checkpoints` sets it for one call; inference then needs the same `FOLDJET_CHECKPOINT_DIR`.
+The default location is `paths.checkpoint_dir`, else `$FOLDJET_HOME/checkpoints` (`FOLDJET_HOME` default: `~/.cache/foldjet`).
+`--root /data/foldjet/checkpoints` sets it for one call; inference then needs the same `paths.checkpoint_dir`.
 
 ```python
 import foldjet as ff

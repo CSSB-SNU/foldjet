@@ -1658,7 +1658,7 @@ def generation_context(
 @contextlib.contextmanager
 def fused() -> Iterator[None]:
     """The sampler's step arithmetic as one graph replay and the per-step features without
-    host reads (:mod:`rfd4_sampler`). Off with ``FOLDJET_OFF=sampler`` / ``hostfree``."""
+    host reads (:mod:`rfd4_sampler`). Off with ``runtime.off=sampler`` / ``hostfree``."""
     global HOST_FREE_FEATURES  # noqa: PLW0603
     from foldjet.design.generation.driver import switched_off
 
@@ -1688,7 +1688,7 @@ def fused() -> Iterator[None]:
 def overlapped() -> contextlib.AbstractContextManager:
     """The host work after a design beside the next one's sampling (:mod:`rfd4_overlap`).
 
-    Off with ``FOLDJET_OFF=overlap``.
+    Off with ``runtime.off=overlap``.
     """
     from foldjet.design.generation.driver import switched_off
 

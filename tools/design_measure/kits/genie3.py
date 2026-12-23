@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
+import fjconf  # noqa: E402
 
 KIT = "genie3"
 HOME = Path(os.environ["HOME"])
@@ -59,7 +60,7 @@ def fj_env(pixi: Path) -> dict[str, str]:
     env = dict(os.environ)
     env.update(
         PATH=f"{pixi}/bin:{env['PATH']}", LD_LIBRARY_PATH=f"{pixi}/lib", CUDA_HOME=str(pixi), PYTHONPATH=f"{FJ_WT}/src:{ENGINE}/src",
-        PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", FOLDJET_DESIGN_TIMINGS="1",
+        PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1", **fjconf.env({"design.hallucination.timings": True}),
     )  # fmt: skip
     return env
 

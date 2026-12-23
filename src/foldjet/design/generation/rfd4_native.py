@@ -283,7 +283,7 @@ class NativeRFD4Backend:
 
     def _extent(self, task: DesignTask, real_len: int, bucket_len: int) -> int:
         """The rows a design's trunk runs at: its real length up to the next 16 (the engine's inference kernels take any multiple of 16: ragged tails,
-        the rows past the length masked), never past the bucket; the whole bucket with the spec key ``tight_extent`` / ``FOLDJET_DESIGN_TIGHT_EXTENT=0`` off
+        the rows past the length masked), never past the bucket; the whole bucket with the spec key ``tight_extent`` / ``design.tight_extent=0`` off
         and on cards whose trunk is not the H100 one."""
         if not (self._tight_capable and task.extra.get("tight_extent", True) and tight_extent_on()):
             return bucket_len

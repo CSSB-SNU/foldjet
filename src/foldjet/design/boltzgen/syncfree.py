@@ -138,7 +138,7 @@ def relative_position_forward(self: Any, feats: dict[str, torch.Tensor]) -> torc
 def syncfree_training() -> Iterator[dict[str, bool]]:
     """Swap the four host-waiting pieces of the training step for their device-side forms, for the duration.
 
-    Opt-in (``FOLDJET_ON=syncfree``): measured on H100 it lifts steady util 71 -> 87 % but the step gets slower (166 vs 128 ms/mb)
+    Opt-in (``design.boltzgen.opt_in=syncfree``): measured on H100 it lifts steady util 71 -> 87 % but the step gets slower (166 vs 128 ms/mb)
     and some runs produce non-finite gradients (also seen, rarely, without it); not understood, so it stays off."""
     import boltzgen.model.models.boltz as boltz  # noqa: PLC0415
     import boltzgen.model.modules.diffusion as diffusion  # noqa: PLC0415
@@ -153,7 +153,7 @@ def syncfree_training() -> Iterator[dict[str, bool]]:
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
     on = {
-        name: not switched_off(f"sf_{name}")  # FOLDJET_OFF=sf_rigid,sf_distogram,sf_relpos,sf_scalar bisects a difference
+        name: not switched_off(f"sf_{name}")  # runtime.off=sf_rigid,sf_distogram,sf_relpos,sf_scalar bisects a difference
         for name in ("rigid", "distogram", "relpos", "scalar")
     }
     if on["rigid"]:

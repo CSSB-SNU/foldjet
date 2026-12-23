@@ -263,7 +263,7 @@ def plan_prediction(
     if not database_path.exists():
         message = (
             f"CCD database not found: {database_path}. Build it once with "
-            "`foldjet ccd download`, or point the input's ccd_db (or FOLDJET_CCD_DB) "
+            "`foldjet ccd download`, or point the input's ccd_db (or paths.ccd_db) "
             "at an existing one."
         )
         raise FileNotFoundError(message)

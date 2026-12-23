@@ -13,7 +13,7 @@ What upstream does (``alphaprotein_novo.model.sampling``), step ``t`` of ``num_t
 Differences, all deliberate: the random numbers are not JAX's threefry stream. Design ``i`` of a run draws its noise from generators seeded by
 ``derive(seed, "sample", i, stream)`` (:mod:`foldjet.utils.seed`), so it is a function of ``(seed, i)`` and not of the batch it ran in; the
 step's noise is handed to the captured graph as tensors (a replay reads its row ``t``), as the ESM-IF1 sampler does. Padding residues are
-inert (see :mod:`foldjet_engine.modules.apnovo`), so designs are padded to the tight extent (a multiple of 8 rows; the 64-row design bucket with FOLDJET_DESIGN_TIGHT_EXTENT=0).
+inert (see :mod:`foldjet_engine.modules.apnovo`), so designs are padded to the tight extent (a multiple of 8 rows; the 64-row design bucket with design.tight_extent=0).
 """
 
 from __future__ import annotations

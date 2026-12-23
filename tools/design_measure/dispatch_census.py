@@ -1,7 +1,7 @@
 """dispatch_census.py ARGS...: foldjet CLI with a TorchDispatchMode recording every ATen
 op (name, shapes, bytes, innermost module classes) with cuda-event timing.
 Window: skip DC_SKIP ops, record DC_N ops (defaults 400000 / 150000), then print
-rankings at exit. Run the eager path (FOLDJET_OFF=sampler,hostfree,aegraph)."""
+rankings at exit. Run the eager path (config runtime.off = ["sampler", "hostfree", "aegraph"], FOLDJET_CONFIG=<toml>)."""
 
 import atexit
 import collections

@@ -291,7 +291,7 @@ def _apply_rotary_emb_torch(
     )
 
 
-#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal); ``FOLDJET_OFF=esmcrope``
+#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal); ``runtime.off=esmcrope``
 #: (``esmcswiglu`` for the SwiGLU) switches them for a process.
 FUSED_ROPE = "esmcrope" not in get_config().runtime.off
 FUSED_SWIGLU = "esmcswiglu" not in get_config().runtime.off
@@ -933,11 +933,11 @@ class UnifiedTransformerBlock(nn.Module):
 
 #: ``True``: a stack run for its INPUT gradient (frozen weights, bf16 stream: the masked-LM gradient of a design run) takes the engine's block glue --
 #: residual add + LayerNorm, QK norm + rotary, SwiGLU, each one launch forward and backward (``design_glue``) -- between the block's four GEMMs and the
-#: attention. ``False`` (or ``FOLDJET_OFF=esmcblock``): the torch statements (a same-process A/B switch).
+#: attention. ``False`` (or ``runtime.off=esmcblock``): the torch statements (a same-process A/B switch).
 FUSED_BLOCK = "esmcblock" not in get_config().runtime.off
 
 #: ``True``: the folding tower (no gradient, bf16 stream, fp32 LayerNorm values, chain mask, hidden states collected) takes the same block glue in its
-#: forward. ``False`` (or ``FOLDJET_OFF=esmctower``): the module statements.
+#: forward. ``False`` (or ``runtime.off=esmctower``): the module statements.
 FUSED_FOLD_TOWER = "esmctower" not in get_config().runtime.off
 
 

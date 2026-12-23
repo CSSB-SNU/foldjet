@@ -12,7 +12,7 @@ Here the step time is a host number (it is built from the host schedule), so eve
 branch is decided on the host, and the arithmetic -- the same upstream expressions on the
 same values -- is captured once per (shape, branch) and replayed. The Gaussian draw stays
 eager and in upstream's order, so the random stream is upstream's. The result equals the
-eager path exactly. ``FOLDJET_OFF=sampler`` switches it off. Anything this module does not
+eager path exactly. ``runtime.off=sampler`` switches it off. Anything this module does not
 cover (guidance, trajectories, the ``sc`` mode, a network that is not a graph) runs the
 upstream loop.
 """
@@ -386,7 +386,7 @@ def graphed_autoencoder() -> Iterator[None]:
     and ~25 ms after the last of ~1.3 s. Each is captured once per batch layout, as the
     sampling network is (:class:`foldjet.design.rfd4.NetworkRunner`); the encoder's random
     draw stays on the generator's stream (the capture puts the state back). A call that cannot
-    be captured runs as before. ``FOLDJET_OFF=aegraph`` switches it off.
+    be captured runs as before. ``runtime.off=aegraph`` switches it off.
     """
     from foldjet.design import rfd4
     from rfproteina.partial_autoencoder.autoencoder import AutoEncoder

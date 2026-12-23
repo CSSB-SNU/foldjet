@@ -3,7 +3,7 @@
 
     python f2tok_pxd.py --binders 30,44,60,80 --reps 3 --seeds 101,102,103,104,105
 
-Per run: the diffusion-loop span of every seed (fair_pxdesign's markers); seed 1 is cold, the median of the rest is the run's time. ``FOLDJET_DESIGN_TIGHT_EXTENT=0``
+Per run: the diffusion-loop span of every seed (fair_pxdesign's markers); seed 1 is cold, the median of the rest is the run's time. ``design.tight_extent = false``
 is the 64-token bucket arm.  Target = PDL1 quick start (crop 1-116): tokens = 116 + binder.
 """
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
+import fjconf  # noqa: E402
 import fair_pxdesign as F  # noqa: E402
 import fair_ts as T  # noqa: E402
 import pxdesign as P  # noqa: E402
@@ -51,7 +52,7 @@ def main() -> None:
                 opts[opts.index("--sample_diffusion_chunk_size") + 1] = str(a.n)
                 env = {"PATH": f"{P.UP_ENV}/bin:{fj}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": fj / "lib", "CUDA_HOME": fj, "CUTLASS_PATH": Path.home() / "cutlass",
                        "PYTHONPATH": f"{a.fjsrc}:{a.engsrc}", "PYTHONNOUSERSITE": "1", "PROTENIX_DATA_ROOT_DIR": ccd, "WANDB_MODE": "disabled", "PYTHONHASHSEED": "0",
-                       "FOLDJET_DESIGN_TIGHT_EXTENT": "1" if arm == "tight" else "0"}
+                       **fjconf.env({"design.tight_extent": arm == "tight"})}
                 argv = ["python", "-u", str(Path(P.__file__).resolve().parent / "shim" / "fj_generate.py"), "pxdesign", a.seeds.split(",")[0], "--no-deterministic", "--", "infer", *opts, "--seeds", a.seeds]
                 run = T.run_ts(argv, cwd=UP, env=env, log=log)
                 sp = F.spans(str(log))

@@ -184,7 +184,7 @@ _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
 
 def _enabled(name: str) -> bool:
-    """An optimisation that is on unless ``FOLDJET_OFF`` names it (``FOLDJET_ON`` keeps it on)."""
+    """An optimisation that is on unless ``runtime.off`` names it (``design.boltzgen.opt_in`` keeps it on)."""
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
     return name in get_config().design.boltzgen.opt_in or not switched_off(name)

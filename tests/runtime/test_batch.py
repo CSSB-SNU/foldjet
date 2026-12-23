@@ -232,7 +232,7 @@ def _missing_assets() -> str:
     try:
         checkpoints.resolve("esmfold2")
     except FileNotFoundError:
-        missing.append("the esmfold2 checkpoint (FOLDJET_CHECKPOINT_DIR)")
+        missing.append("the esmfold2 checkpoint (paths.checkpoint_dir)")
     return " and ".join(missing)
 
 

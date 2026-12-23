@@ -9,7 +9,7 @@
 #SBATCH --mem=96G
 #SBATCH --time=00:25:00
 #SBATCH -o /home/psk6950/fj-bg3-scratch/logs/%x_%j.log
-# usage: sbatch run.sbatch MODE CELL...    MODE plain|stamp|nsys ; CELL = N:ARM  (ARM = a worktree key: base|new, or FOLDJET_OFF list after "off=")
+# usage: sbatch run.sbatch MODE CELL...    MODE plain|stamp|nsys ; CELL = N:ARM  (ARM = a worktree key: base|new, or a runtime.off list after "off=")
 # env FJ_base / FJ_new = src dirs
 O=/home/psk6950/fj-bg3-scratch
 BASE=/home/psk6950/miniworld-engine/.pixi/envs/default
@@ -26,7 +26,7 @@ for c in "$@"; do
   off=""; case $arm in *+off=*) off=${arm#*+off=};; esac
   name=${MODE}_${arm//[^a-zA-Z0-9]/_}_N${n}_r$k
   out=$O/out/$name-$SLURM_JOB_ID; rm -rf $out
-  export PYTHONPATH=$FJSRC:$ENG:$FJDEPS FOLDJET_OFF=$off
+  export PYTHONPATH=$FJSRC:$ENG:$FJDEPS FOLDJET_CONFIG=$(f=$(mktemp); printf "[runtime]\noff = [%s]\n" "$(printf "\"%s\", " $(echo "${off:-}" | tr , " ") | sed "s/, \$//")" > $f; echo $f)
   cd $U
   args="run $U/example/vanilla_protein/1g13prot.yaml --output $out --cache $C --num_designs $n --diffusion_batch_size 10 --devices 1 --budget 10 --config analysis esmfold2_metrics=false --steps design inverse_folding design_folding folding analysis"
   nvidia-smi --query-gpu=timestamp,utilization.gpu --format=csv,noheader,nounits -lms 100 > $O/nsys/$name.smi & SM=$!

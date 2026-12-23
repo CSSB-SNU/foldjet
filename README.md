@@ -145,7 +145,7 @@ with ff.load_model("boltz2", device="cuda:0") as model:          # config=: a YA
 ```
 
 CLI outputs (CIF, confidences and a JSON report of the actual precision, sampling, compile and CUDA-graph settings) always go under
-the runs tree `$FOLDJET_RUNS` (default `$FOLDJET_HOME/runs`): `--out NAME` is `<runs>/NAME`, no `--out` gives
+the runs tree `paths.runs` (default `$FOLDJET_HOME/runs`): `--out NAME` is `<runs>/NAME`, no `--out` gives
 `<runs>/<model>/<timestamp-id>/`, and an absolute path outside the runs tree is refused. `result.save(dir)` in Python writes to the
 directory you give it. API details: [PYTHON-API.md](docs/guides/PYTHON-API.md).
 
@@ -187,8 +187,8 @@ scripts/            training drivers (Protenix v1 / AF3, MiniWorld fine-tune)   
 ```
 
 Nothing machine-specific lives in the checkout. `$FOLDJET_HOME` (default `~/.cache/foldjet`) holds `checkpoints/`,
-`ccd/preprocessed_CCD.lmdb`, `runs/`, `releases/` and `benchmarks/`, each overridable (`FOLDJET_CHECKPOINT_DIR`,
-`FOLDJET_CCD_DB`, `FOLDJET_RUNS`, `FOLDJET_RELEASE_ROOT`, `FOLDJET_BENCHMARKS`; `src/foldjet/paths.py`).
+`ccd/preprocessed_CCD.lmdb`, `runs/`, `releases/` and `benchmarks/`, each overridable (`paths.checkpoint_dir`,
+`paths.ccd_db`, `paths.runs`, `paths.release_root`, `paths.benchmarks`; `src/foldjet/paths.py`).
 Code ownership and where a change goes: [CODE-STRUCTURE.md](docs/guides/CODE-STRUCTURE.md).
 
 ## Developing FoldJet

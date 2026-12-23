@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from foldjet import config
 from foldjet.design import pxdesign
 
 upstream = pytest.importorskip(
@@ -413,7 +414,7 @@ def test_one_noise_row_is_upstreams_single_for_the_samples_of_a_step(monkeypatch
     Inside the sampler's denoiser call (:func:`pxdesign._same_noise_level`) the
     conditioning's single runs on one sample row, which every consumer broadcasts, and
     gives upstream's values (fp32 rounding apart: a GEMM of one row's size); outside it,
-    and with ``ONE_NOISE_ROW`` off, it is the per-sample tensor as before.
+    and with ``design.pxdesign.one_noise`` off, it is the per-sample tensor as before.
     """
     module = _conditioning()
     features, s_inputs, s_trunk, z_trunk = _conditioning_inputs(
@@ -438,8 +439,7 @@ def test_one_noise_row_is_upstreams_single_for_the_samples_of_a_step(monkeypatch
             assert torch.equal(pair, their_pair)
             full, _ = hoisted(t_hat_noise_level=level, **kwargs)
             assert torch.equal(full, theirs), "outside the sampler: every sample row"
-            with monkeypatch.context() as patch:
-                patch.setattr(pxdesign.core, "ONE_NOISE_ROW", False)
+            with config.scoped_config({"design.pxdesign.one_noise": False}):
                 with pxdesign._same_noise_level():
                     off, _ = hoisted(t_hat_noise_level=level, **kwargs)
             assert torch.equal(off, theirs), "the switch off: every sample row"
@@ -497,7 +497,7 @@ def test_the_encoders_trunk_terms_are_built_once_a_call(monkeypatch):
 
     From the second step of a call the encoder runs its tail (noisy positions, atom
     transformer, aggregation) on the kept ``c_l`` / ``p_lm``: the four outputs are
-    those of the encoder run whole at every step (``ENCODER_ONCE`` off), bit for bit,
+    those of the encoder run whole at every step (``design.pxdesign.encoder_once`` off), bit for bit,
     and the trunk terms are built once. A new trunk, a write into the old one, and the
     switch off each build them again.
     """
@@ -522,8 +522,7 @@ def test_the_encoders_trunk_terms_are_built_once_a_call(monkeypatch):
 
     def whole(trunk: tuple, r_ls: list[torch.Tensor]) -> list[tuple[torch.Tensor, ...]]:
         """The steps with the encoder run whole each time (what upstream does)."""
-        with monkeypatch.context() as patch:
-            patch.setattr(pxdesign.core, "ENCODER_ONCE", False)
+        with config.scoped_config({"design.pxdesign.encoder_once": False}):
             return [step(trunk, r_l) for r_l in r_ls]
 
     def noisy(n: int) -> list[torch.Tensor]:

@@ -28,7 +28,7 @@ window from the first to the last 1 s bin with >= 50 % (window length in bracket
 | **RFD4-Proteina** | Train (Flow) | | not measured | not measured | not measured | not measured | not measured | no harness run in this pass |
 | **BoltzGen** | Infer | `1g13prot.yaml`, N=8 (10 designs), 5 pipeline steps, `--budget 8`; the state of 2026-12-21 (`w-bgi14` base arm, same-job A/B, 5 kept repeats) | 79.9 s (72.7-88.2), n=5 (the 2026-12-18 pair; not re-run in the w-bgi14 job) | 43.5 s (42.9-44.6), n=5 | **1.84x** (derived: 79.9 / 43.5, two different jobs) | 93.7 % (91.8-93.7) | 54.5 % (52.5-55.2) | jobs 96868 / 96869 / 96870; 98 % was tried and not reached (see the BoltzGen Infer sections; no further work on it); the 2026-12-18 state of this row was 51.1 s, 58.3 % steady, 41.9 % whole (1.56x) |
 | **BoltzGen** | Infer | same, N=32 (40 designs) | not measured | 112.6 s (111.6-117.0), n=3 | not measured | 96.1 % (95.6-96.2) | 78.9 % (77.0-80.0) | job 96870 (5 runs a job, 3 kept) |
-| **BoltzGen** | Train | small config, accumulate 16; 160 micro-batches/run in the upstream pair, 480 (30 steps) in the 2026-12-21 re-measure | 426.8 / 425.0 ms/mb (plain fp32; TF32 upstream 433.1 / 423.7), `fjf2_bgt_93460` | 149.6-151.0 ms/mb (30-step run, median of 6 runs 150.5, cold + 2nd dropped); command wall 89.5 s (88.7-104.0, n=6) | **2.83x** (2.82-2.85x) | **99.85 %** (99.69-99.98) | **80.2 %** (69.4-81.2) | jobs 97329 / 97330 (branch `w-bgt2`), 30 steps = 480 micro-batches, `window.py`, same-job A/B against the same tree with `FOLDJET_OFF=micro_split,micro_dtype` (the 48-graph path: 143.2-144.9 ms/mb, wall 109.0 s (100.6-125.8, n=9), steady 99.86 % (99.45-100.0), whole 66.5 % (57.8-72.6)); three H100 jobs ran side by side on node02, which is why both arms' walls spread more than in the single-job 105.9 s of the row it replaces. The 48 recycle / bucket / mask-dtype graphs are 6 micro-batch graphs + 6 embedder graphs + 1 recycle graph (prewarm 18.7-20.8 s -> 2.7-2.9 s), the price is +4.7 % GPU time per micro-batch (the embedder runs twice when r > 0). Loss bit-equal and gradients at the eager noise floor against the whole-micro-batch graph under one seed, see "BoltzGen training: the recycling passes as graphs of their own". `nvidia-smi` 100 ms; trunk and structure gradients both flow; no NaN loss, `Grad is None` 0 |
+| **BoltzGen** | Train | small config, accumulate 16; 160 micro-batches/run in the upstream pair, 480 (30 steps) in the 2026-12-21 re-measure | 426.8 / 425.0 ms/mb (plain fp32; TF32 upstream 433.1 / 423.7), `fjf2_bgt_93460` | 149.6-151.0 ms/mb (30-step run, median of 6 runs 150.5, cold + 2nd dropped); command wall 89.5 s (88.7-104.0, n=6) | **2.83x** (2.82-2.85x) | **99.85 %** (99.69-99.98) | **80.2 %** (69.4-81.2) | jobs 97329 / 97330 (branch `w-bgt2`), 30 steps = 480 micro-batches, `window.py`, same-job A/B against the same tree with `runtime.off=micro_split,micro_dtype` (the 48-graph path: 143.2-144.9 ms/mb, wall 109.0 s (100.6-125.8, n=9), steady 99.86 % (99.45-100.0), whole 66.5 % (57.8-72.6)); three H100 jobs ran side by side on node02, which is why both arms' walls spread more than in the single-job 105.9 s of the row it replaces. The 48 recycle / bucket / mask-dtype graphs are 6 micro-batch graphs + 6 embedder graphs + 1 recycle graph (prewarm 18.7-20.8 s -> 2.7-2.9 s), the price is +4.7 % GPU time per micro-batch (the embedder runs twice when r > 0). Loss bit-equal and gradients at the eager noise floor against the whole-micro-batch graph under one seed, see "BoltzGen training: the recycling passes as graphs of their own". `nvidia-smi` 100 ms; trunk and structure gradients both flow; no NaN loss, `Grad is None` 0 |
 | **BoltzDesign1** | Infer | PDL1 (`pdl1.yaml`), binder 100, 155 steps (30/75/45/5), 3 recycles, native Boltz-2 weights (`foldjet weights` cache `boltz2.miniworld.pt`) | 642 s wall for 1 design, n=1: the run crashed in the semi-greedy step after the 155 epochs (upstream Boltz-1 `boltzdesign.py`, `--run_ligandmpnn/--run_alphafold/--run_rosetta False`) | 112.1-113.5 s per design (design loop, 2 designs), 246.6 s command wall for 2, n=1 | not measured (n=1 each, different model: Boltz-1 vs Boltz-2) | 100.0 % (225 s) (n=1) | 91.9 % (n=1) | rc 0, 2 designs written; upstream util: steady 99.6 / whole 92.5; the 7-repeat job (FoldJet) and 3 x 2-repeat jobs (upstream) sat in the queue for 60 min with a start estimate of 8 h and were cancelled |
 | **ef2inv** | Infer | 5o45 chain A, binder 60, 150 steps, native `esmfold2-fast` (converted, 64-bin head), 1 replicate, whole step as one CUDA graph (binder features and ESM-C pair built on the device) | not measured (no like-for-like baseline: upstream = ESM cookbook on ESMFold2-Experimental-Fast, a different checkpoint). Host-featurised eager step of the same code, same process: 75.4 s (75.0-78.3), n=3 | 29.77-30.86 s per design in the command's own `summary.csv` (8 designs, 4 runs; the pseudo-perplexity term now runs on the real ESM-C weights, the step costs the same) | not re-measured (the eager arm was measured before the fix: 2.53x at 29.75 s) | 100.0 % (59.3-60.5 s window; 100.00 / 99.99 / 99.99 / 100.00 over 4 runs; min 1-s bin 99.2-99.8 %) | 68.4-70.7 % (4 runs; 86-89 s wall) | 4 command runs of 2 designs, one process each, job 97897 (log `$HOME/ef2l/ef2l_m_97897.log`), `tools/design_measure/window.py`, 100 ms samples, H100 node02; A/B job 97867. Backend line printed: `ef2inv: backends: atom_blocks=cuda x9, dit_blocks=cuda x12, layernorm=cuda x180, single_attention=cuda x4, transition=cuda x42, trimul=cuda x68 (...; Triton: none)`. Accuracy: for one soft sequence and one RNG state the device-featurised graph fold and the host-featurised fold give identical distogram logits and identical gradients w.r.t. the soft sequence (max and rms difference 0.0; the device features are bit-equal to `foldjet.data.featurise`'s, the ESM-C pair bit-equal to `language.pair_representation`). Same seed, four separate processes: identical design `.npz` (sha256 836b924d... and fcd6e670...). The pseudo-perplexity term used a random-initialised ESM-C until this row (`from_pretrained(path)` matched none of the port layout's `esmc.*` keys): it now loads through `language_model.load_esmc_masked_lm` (strict, tower and head), so the design trajectory differs from the earlier row's (expected); the LM is a second ESM-C copy beside the folding tower (about 12.7 GB more in bf16, not measured), as the tower runs engine modules without a backward. Test: `tests/design/test_ef2inv_esmc_weights.py` (masked-token accuracy on ubiquitin > 0.4 and NLL < 2.2 on the real weights, random init far worse). The per-step `ptm`/`iptm`/`plddt` columns and the design structure are not produced (distogram only; as before). |
 | **BindCraft** | Infer | PDL1 5o45 chain A, binder 100, N=2, seed 0 | not measured (no JAX BindCraft baseline run) | 50.8 s (49.4-51.4), n=5 | not measured | 99.3 % (39 s) (98.9-100.0) | 78.5 % (77.6-79.4) | |
@@ -273,7 +273,7 @@ copy shifted 40 A) the greedy structure decode matches the release on chain A (C
 * **BoltzGen Infer** (N=8, `bgprof_93530`, `bgi_93601`): per step GPU util design 32 % (11.3 s), inverse_folding 5-7 % (2.9 s), folding 67 % (18.7 s),
   design_folding 49 % (10.3 s), analysis 0 % (1.1 s); about 5.7 s of imports before the first line and 2 s after the last. Each step spends 1.5-3 s on
   trainer + model build (`Module._apply` host-to-device copy 1.0-1.4 s) and 1.4-1.6 s waiting for the writer processes. Staging the later steps' checkpoints on the
-  card from a thread (opt-in `FOLDJET_ON=gpuckpt`) took folding 18.7 -> 17.2 s but the design step 11.3 -> 12-13 s: no net gain, off. Steady util stays 55-63 %.
+  card from a thread (opt-in `design.boltzgen.opt_in=gpuckpt`) took folding 18.7 -> 17.2 s but the design step 11.3 -> 12-13 s: no net gain, off. Steady util stays 55-63 %.
 * **BoltzGen Train**: `torch.cuda.set_sync_debug_mode("warn")` shows 8 host waits per micro-batch (svd/`.any()` in `weighted_rigid_align`, `torch.eye(L).to(pred)` in the
   distogram loss, `torch.any(cyclic)`, `torch.tensor(0.0, device=cuda)`, the smooth-LDDT `torch.equal`) and ~80 pageable H2D copies on the main thread.
   `design/boltzgen/syncfree.py` removes them and `SideStreamPrefetch(threaded=True)` moves the copies to a thread. That pass saw 128 -> 166 ms/mb and non-finite
@@ -288,7 +288,7 @@ Row: BoltzGen Infer, 1g13prot, `--num_designs 8 --diffusion_batch_size 10 --step
 
 * **Fix first:** the design head (`b590354`) raised `NameError: os` at every checkpoint load (`fast_load` in `core.py`, introduced with the staged-checkpoint opt-in), so no BoltzGen command ran
   (`prof_93806/r1.log`). `import os` restored.
-* **Change:** `resident_models` (`FOLDJET_OFF=residentmodels` leaves it): Lightning's `Strategy.teardown` no longer moves the module to the host and `model_to_device` skips a module that is
+* **Change:** `resident_models` (`runtime.off=residentmodels` leaves it): Lightning's `Strategy.teardown` no longer moves the module to the host and `model_to_device` skips a module that is
   already on the card. Upstream's `Boltz._apply` clears the packed weights and captured graphs on every such move, so the refold had re-packed what the fold had just built.
 * **Result, same job, 5 alternating repeats (`ab_93904`; before = design head + the `os` fix, after = + `resident_models`; no repeat dropped, cold runs included), median (min-max):**
 
@@ -349,10 +349,10 @@ Upstream, before (design `450ce3e`) and after (`w-bgi8`) in the same job, 7 repe
 * nsys cross-check (after, N=8, `--cuda-graph-trace=graph`): kernel/memcpy union 89.1 % over the same 25.1 s window rule (smi 90.5 % in that run). Idle in
   the window 2.7 s: 21 gaps >= 5 ms = 1.16 s (stage boundaries, sampler start), 0.3-5 ms gaps 0.77 s, < 0.3 ms launch gaps 0.82 s (eager parts of the refold
   and sampler start: template features, input embedding, first Triton loads).
-* What changed: at N <= 10 lane 1 inverse-folds every design while lane 0 samples (`FOLDJET_OFF=handoffif`); a lane waiting for its designs captures the
+* What changed: at N <= 10 lane 1 inverse-folds every design while lane 0 samples (`runtime.off=handoffif`); a lane waiting for its designs captures the
   inverse-folding decode graph and both refold trunk graphs meanwhile, from the moment the design sampler starts (`handoffwarm`); 10 writer and 10 feature
   processes (one design each), the featuriser's numba compile made ahead, served steps' loaders without worker processes.
-* Identity: byte-identical to `FOLDJET_OFF=stagehandoff` (PYTHONHASHSEED=0, metrics excluded, `ca_coords_sequences.pkl.gz` by content) at N = 4/8/12/20 x
+* Identity: byte-identical to `runtime.off=stagehandoff` (PYTHONHASHSEED=0, metrics excluded, `ca_coords_sequences.pkl.gz` by content) at N = 4/8/12/20 x
   lanes 1/2/3 (`bgi8_id2_95099`, `bgi8_id2_95100`). Per-design files equal across lanes and across N with the same design count (`bgi8_id2_95095/95096`).
 * Still idle at N=8 (stack-sampled profile `prof_95093`, about 3 s in a 25 s window): design files -> features -> inverse folding -> its files -> refold features,
   about 2 s between the sampler's last kernel and the refolds' first (each link is host work on the dependency chain of a one-batch run); the sampler start
@@ -375,10 +375,10 @@ Before = design `854ffd7` (the section above), after = `w-bgi9`; upstream, befor
 * What changed: the deferred inverse-folding / refold datasets also start when the configs set `num_targets` above the lane's count (it never did before);
   a deferred dataset's blobs are unpickled by a thread as the daemons make them (`handoff.preload`); a design batch handed to the writers is pickled once and each
   writer gets a hard link (was once per writer); tensors a step only read go back to the writers as their host copies, with no device-to-host copy (`core.with_host_twins`,
-  checked by the version counter; `FOLDJET_OFF=hosttwins`); the served loaders collate a one-item batch as views (`handoff.single_collate`: `torch.stack([v])` copied every
+  checked by the version counter; `runtime.off=hosttwins`); the served loaders collate a one-item batch as views (`handoff.single_collate`: `torch.stack([v])` copied every
   tensor of every item, 0.1 s an item, on the N=32 inverse-folding path 16 items before the first group moved; same values, shape, dtype and strides; `viewcollate`);
   the first refold step's memory is mapped while the lane waits (`reserve_ahead`).
-* Identity: byte-identical to design `854ffd7` with `FOLDJET_OFF=stagehandoff` at N = 4/8/12/20 x lanes 1/2/3, 12 of 12 cells, 0 differing files (`bgi9_id_95150`,
+* Identity: byte-identical to design `854ffd7` with `runtime.off=stagehandoff` at N = 4/8/12/20 x lanes 1/2/3, 12 of 12 cells, 0 differing files (`bgi9_id_95150`,
   `bgi9_id_95168`); per-design files of a 10- and a 20-design run equal for all 10 shared designs (`names_95136`, names mapped `_k` <-> `_0k`).
 * Tried, measured, not kept (N=8, same-job A/B, 4 runs each): a lane yielding its second trunk capture to its designs (92.2 vs 93.1 %), the step end not waiting for its
   writers (90.8 vs 92.1 %), the token counts published at the design item's start (92.0 vs 92.9 %, wall 44.1 vs 45.6 s), a featuriser augmentation with the same bits on
@@ -498,16 +498,16 @@ the same arm too (old r3 0.07235, old r5 0.07246; new r3 0.07276, new r5 0.07258
 | Arm | ms/mb median (run-median range) | steady util, `nvidia-smi` 100 ms | whole-command util | x upstream 425.9 |
 |---|---|---|---|---|
 | `design` head 1743466 (trunk gradient lost in 4 of 7 runs) | 130.4 (125.6-173.3) | 72.0 (65.2-84.6) | 41.4 | 3.27 (not a valid step) |
-| this branch, `FOLDJET_OFF=syncfree,h2d_thread` | 175.6 / 174.8 (174.2-176.9) | 84.0 / 84.2 | 52.1 / 53.0 | 2.43 |
-| + sync-free pieces without the Kabsch kernel (`FOLDJET_OFF=sf_rigid`) | 174.5 (172.3-174.9) | 84.5 | 53.0 | 2.44 |
+| this branch, `runtime.off=syncfree,h2d_thread` | 175.6 / 174.8 (174.2-176.9) | 84.0 / 84.2 | 52.1 / 53.0 | 2.43 |
+| + sync-free pieces without the Kabsch kernel (`runtime.off=sf_rigid`) | 174.5 (172.3-174.9) | 84.5 | 53.0 | 2.44 |
 | + sync-free + H2D thread (default now) | 166.9 / 165.9 (163.7-168.5) | 85.9 / 87.1 | 53.2 / 54.4 | 2.56 |
-| sync-free only (`FOLDJET_OFF=h2d_thread`, `tm_93957`, earlier tree state) | 169.4 (168.6-170.2) | 84.3 | 52.2 | 2.51 |
-| H2D thread only (`FOLDJET_OFF=syncfree`, `tm_93957`) | 177.8 (174.9-180.3) | 82.2 | 51.9 | 2.40 |
+| sync-free only (`runtime.off=h2d_thread`, `tm_93957`, earlier tree state) | 169.4 (168.6-170.2) | 84.3 | 52.2 | 2.51 |
+| H2D thread only (`runtime.off=syncfree`, `tm_93957`) | 177.8 (174.9-180.3) | 82.2 | 51.9 | 2.40 |
 
   The whole gain of the sync-free set is the Kabsch kernel (`weighted_rigid_align`: two `.any()` waits and a `gesvd` status read per call, replaced by upstream's own
   sync-free Triton kernel, `boltzgen/model/kernels/kabsch.py`): 174.5 -> 166.9 ms/mb. Accuracy against an fp64 SVD (`acc_94004`, 48 pairs, N = 64-2560): rms 3.9e-7 - 8.3e-6,
   max 2.1e-6 - 8.3e-5 for the kernel, rms 1.5e-6 - 1.2e-5, max 1.1e-5 - 1.2e-4 for upstream's fp32 `gesvd`. The kernel is Triton (upstream BoltzGen's, not an engine
-  backend); `FOLDJET_OFF=sf_rigid` keeps the other pieces without it.
+  backend); `runtime.off=sf_rigid` keeps the other pieces without it.
 * **What keeps steady util at 86-87 % (not 95 %).** `nsys --cuda-graph-trace=node` over micro-batches 40-71 (`ns2_93909`, the branch with the opt-ins off): kernel union busy
   75 % of the span, 11.4-12.1 k kernel launches per micro-batch. The torch profiler (`tp1_93989`, 5 micro-batches, opt-ins on) puts 58 ms/mb of the 111 ms/mb of kernel time in
   the two structure / trunk graphs (`GraphedBackward` 40.0, `Graphed` 18.0) and 53 ms/mb in eager ops (the ones listed here are about 2.4 k launches): `aten::copy_` 619 launches, `aten::mm` 322, `aten::add_` 1054
@@ -517,7 +517,7 @@ the same arm too (old r3 0.07235, old r5 0.07246; new r3 0.07276, new r5 0.07258
 
 ### BoltzGen Infer: stage pipeline (lanes), split design writers (2026-12-19, H100, `1g13prot`, `--diffusion_batch_size 10`, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi5-logs/`)
 
-`FOLDJET_LANES` (default 2) lane processes share the card; `FOLDJET_OFF=stagepipeline` is the sequential pipeline. Same-job alternating repeats (`bgi_ab4_94648`, node01, N=8, 4 repeats per arm, the 25-minute job limit allowed no more):
+`design.boltzgen.lanes` (default 2) lane processes share the card; `runtime.off=stagepipeline` is the sequential pipeline. Same-job alternating repeats (`bgi_ab4_94648`, node01, N=8, 4 repeats per arm, the 25-minute job limit allowed no more):
 
 | N=8 | upstream | sequential (this tree) | 2 lanes |
 |---|---|---|---|
@@ -543,20 +543,20 @@ Residual idle stretches at N=8, 2 lanes (stack samples, `prof_94607`, seconds af
 `(recycling_steps, sampling_steps, batch shapes)`; parameter gradients accumulate inside the graph into the `OwnedGrads` buffers (`param.grad`), the loss is divided by
 `accumulate_grad_batches` inside it, the optimiser / clipping / EMA / logging stay outside, losses are cloned only at logging steps. All shapes of the run
 (4 recycling draws x 6 atom buckets 1536..4096 x the 2 `fake_atom_mask` dtypes the loader produces = 48 graphs, 29 s once) are captured at the start (`micro_prewarm`), so no capture lands in the steady window.
-Opt-out: `FOLDJET_OFF=micrograph` (earlier per-stack graphs), `FOLDJET_OFF=micro_sharedpool` (private pool per graph), `FOLDJET_OFF=micro_prewarm`.
+Opt-out: `runtime.off=micrograph` (earlier per-stack graphs), `runtime.off=micro_sharedpool` (private pool per graph), `runtime.off=micro_prewarm`.
 
 Randomness audit of the micro-batch path: every draw is a `torch.cuda` default-generator draw (dropout `rand_like`, `randn` noise, sigma, random rotation / translation, the engine's
 Philox dropout scales), which a graph captured through `torch.cuda.graph` advances at every replay; the only host draws (`recycling_steps` / `sampling_steps`, numpy seeded by `global_step`)
 are made outside and name the graph; the masker is deterministic; the featuriser's randomness is in the loader workers and arrives as input tensors.
 `accequiv_micro.py`: two replays without reseeding give different losses; under seed 55 graph 6.371910 = graph again 6.371910 = eager 6.371910 (seed 56 eager: 6.279044).
 
-Same-job interleaved, 30 optimiser steps x 16 micro-batches (475 timed), H100, CUDA graph, TF32, `jobs 94671 / 94646 / 94647` (OLD = `FOLDJET_OFF=micrograph`, 2 warm runs each after dropping cold + 2nd;
+Same-job interleaved, 30 optimiser steps x 16 micro-batches (475 timed), H100, CUDA graph, TF32, `jobs 94671 / 94646 / 94647` (OLD = `runtime.off=micrograph`, 2 warm runs each after dropping cold + 2nd;
 upstream `94672` / `94603`, fp32, 3 runs, separate job):
 
 | Arm | ms/mb (median of run medians) | x upstream | steady util, whole run incl. start-up | post-prewarm window util (nvidia-smi 100 ms) | tail 50 % util | kernel union busy (nsys `--cuda-graph-trace=graph`, 32 mb, 2 optimiser steps) | peak mem |
 |---|---|---|---|---|---|---|---|
 | upstream fp32 | 433 (431-436) | 1.00 | 91.2 | - | 92.4 | - | 30.0 GiB |
-| per-stack graphs (`FOLDJET_OFF=micrograph`) | 164 (162-168) | 2.6 | 90.0 | - | 91.0 | - | 17.7-19.1 GiB |
+| per-stack graphs (`runtime.off=micrograph`) | 164 (162-168) | 2.6 | 90.0 | - | 91.0 | - | 17.7-19.1 GiB |
 | **whole micro-batch graph** | **144 (143.5-145.1)** | **3.0** | 79.8 (the 29 s prewarm and start-up are inside) | **99.0-99.4** | 99.5 | **99.3 %** | 22.2-22.3 GiB |
 
 Correctness (`jobs 94561 / 94575 / 94579`, `accequiv_micro.py`, 3 micro-batches, recycles 2, same seeds): graph vs eager accumulated gradients global rel_rms 4.5e-9 - 1.1e-8, worst per-parameter rel_rms
@@ -604,8 +604,8 @@ run-to-run nondeterminism of the step, not the prewarm.
 ### BoltzGen training: the recycling passes as graphs of their own (2026-12-21, H100 node02, `w-bgt2`; logs `$HOME/fj-w-bgt5-logs/`)
 
 48 captured graphs (4 recycling draws x 6 atom buckets x 2 `fake_atom_mask` dtypes) were most of the 20 s prewarm. The recycling count only repeats a no-gradient
-pass, so it is no longer part of a graph's name (`foldjet.design.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `FOLDJET_OFF=micro_split` selects the
-48-graph path, `FOLDJET_OFF=micro_dtype` keeps the two mask dtypes apart):
+pass, so it is no longer part of a graph's name (`foldjet.design.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `runtime.off=micro_split` selects the
+48-graph path, `runtime.off=micro_dtype` keeps the two mask dtypes apart):
 
 * micro-batch graph (per atom bucket): `Boltz.training_step` with `recycling_steps = 0` and its backward, whose single (differentiated) pass reads the previous
   pass's `s` / `z` from two static buffers (`s_norm` / `z_norm` read the buffers; zeros when r = 0);
@@ -619,7 +619,7 @@ whole = process start to end, `nvidia-smi` 100 ms):
 
 | Arm | n | wall | steady window | whole | ms/mb | prewarm | captured micro-batch graphs | peak |
 |---|---|---|---|---|---|---|---|---|
-| 48 graphs (`FOLDJET_OFF=micro_split,micro_dtype`) | 9 | 109.0 s (100.6-125.8) | 99.86 % (99.45-100.0) | 66.5 % (57.8-72.6) | 143.2-144.9 | 18.7-20.8 s | 48 | 22.2-22.3 GiB |
+| 48 graphs (`runtime.off=micro_split,micro_dtype`) | 9 | 109.0 s (100.6-125.8) | 99.86 % (99.45-100.0) | 66.5 % (57.8-72.6) | 143.2-144.9 | 18.7-20.8 s | 48 | 22.2-22.3 GiB |
 | split, mask dtypes apart (`micro_dtype` off) | 3 (+2 in the first job) | 92.3 s (90.3-103.2) | 99.86 % (99.59-99.93) | 78.5 % (70.7-80.5) | 149.9-150.5 | 4.8-4.9 s | 12 + 6 + 1 | 20.9-21.0 GiB |
 | **split + one mask dtype (default)** | 6 | **89.5 s** (88.7-104.0) | **99.85 %** (99.69-99.98) | **80.2 %** (69.4-81.2) | 149.6-151.0 | **2.7-2.9 s** | 6 + 6 + 1 | 20.7 GiB |
 
@@ -638,7 +638,7 @@ and the capture of the same kernels, and the one dtype change goes toward fp64. 
 
 ### BoltzGen Infer: pre-warmed stage workers, tried and not kept (2026-12-19, H100, `1g13prot`, N=8 = 10 designs, same-job alternating repeats, nvidia-smi 100 ms; logs `$HOME/fj-w-bgi6-logs/`)
 
-Aim: hide the host stretches between the design sampler and the first folding kernel behind GPU work. Two changes were built on top of the 2-lane default and measured against it in the same job (`FOLDJET_OFF=lanewarm` / default arm), 3 repeats each:
+Aim: hide the host stretches between the design sampler and the first folding kernel behind GPU work. Two changes were built on top of the 2-lane default and measured against it in the same job (`runtime.off=lanewarm` / default arm), 3 repeats each:
 
 * the waiting lane runs a first-call set-up of its prebuilt refold model on a stand-in input (the run's own design item 0, featurised by the design step's featuriser; 283 tokens, 5.4 s of host time, `predict_step` under the lane's seed context);
 * the inverse-folding model (`SolubleMPNN.__init__`, 1.5-2 s of host work) built ahead (waiting lane: in its wait loop, coordinator: in a thread while the sampler runs) and taken over by the step.
@@ -648,7 +648,7 @@ Aim: hide the host stretches between the design sampler and the first folding ke
 | default (2 lanes, `c2300a1`) | 46.9 / 46.1 / 46.4 (job `94705`) | 77.4 / 80.0 / 79.6 | 50.4 / 51.0 / 51.1 | 22613-22819 |
 | + refold warm-up + IF pre-build | 49.9 / 48.4 / 48.4 | 78.1 / 78.3 / 78.6 | 50.1 / 51.2 / 51.9 | 20563-22027 |
 | default (job `94709`) | 46.2 / 46.7 / 47.1 | 78.3 / 77.2 / 77.6 | 51.1 / 50.2 / 50.2 | 22609-22613 |
-| IF pre-build only (`FOLDJET_OFF=lanewarm`) | 47.2 / 47.3 / 47.1 | 81.3 / 78.8 / 77.6 | 50.6 / 50.1 / 49.4 | 22613-22739 |
+| IF pre-build only (`runtime.off=lanewarm`) | 47.2 / 47.3 / 47.1 | 81.3 / 78.8 / 77.6 | 50.6 / 50.1 / 49.4 | 22613-22739 |
 
 Neither moved the steady window beyond the run-to-run spread (77-81 %), and the warm-up made the wall 2 s longer: the sampler is graph-bound and saturates the card, so the warm-up's GPU work and host time stretch it one for one (design step 12.0 s against 10.6 s). Both were dropped; the patch is `$HOME/fj-w-bgi6-logs/prewarm_attempt.patch`.
 
@@ -687,7 +687,7 @@ trace code is not committed). Seconds from the sampler's last step (job 96856, r
 * **Graphing the eager glue of design_folding (item 3):** not built. The 3,959 gaps of 0.1-1 ms (0.96 s in the nsys union) are not visible to `nvidia-smi` (every 100 ms bin of the middle of the run reads 100 %),
   so they cannot move the steady-window util the rows report.
 * **Tried, measured, not kept:** lane 0 captures only the first refold token count after its sampler and the second one between its first refold item and the next (where lane 1 keeps the card busy),
-  instead of both before its first refold (`FOLDJET_OFF=deferrest`). The capture works (0.43 s, graphs equal; run outside autocast: inside the step's autocast the capture raised
+  instead of both before its first refold (`runtime.off=deferrest`). The capture works (0.43 s, graphs equal; run outside autocast: inside the step's autocast the capture raised
   `BackendUnsupported` and switched the runner off for the rest of the process, 2 of 7 runs 85 %). Same-job alternating, 7 runs each, cold and 2nd dropped (n=5): steady 92.3 % (75.9-94.3) vs 92.0 % (81.4-93.8)
   without it, wall 49.7 s (44.9-51.5) vs 44.6 s (44.4-48.5). No gain; the node showed 1-2 stalled runs per arm of ~10 s that the earlier rounds did not see (run 1 and 3 of the new arm, 6 of the old).
 * **What 98 % needs at N=8:** at most 0.45 s of idle in the 21 s window; the chain above holds 1.6 s that no step shortened by the rounds so far (and none here) closes, because each link is host work
@@ -697,14 +697,14 @@ trace code is not committed). Seconds from the sampler's last step (job 96856, r
 
 ### BoltzGen Infer: the design batch in sampler sub-batches (2026-12-21, H100 node02, `w-bgi14`; logs `$HOME/fj-w-bgi14-logs/`, jobs 96868 N=8 / 96869 N=16 / 96870 N=32 A/B, 96863 / 96872 equivalence, 96865 timeline)
 
-`FOLDJET_SUBBATCHES=S` (`design.boltzgen.subbatches`, default 1 = off; `FOLDJET_OFF=subbatch` forces it off) cuts one design item of 10 designs into S sampler calls of 10/S designs
-(S must divide `diffusion_samples`; only where lane 1 is the idle inverse-folding lane, i.e. the layout of `FOLDJET_OFF=handoffif` absent). Lane 0 samples all sub-batches; lane 1 inverse-folds a
+`design.boltzgen.subbatches=S` (`design.boltzgen.subbatches`, default 1 = off; `runtime.off=subbatch` forces it off) cuts one design item of 10 designs into S sampler calls of 10/S designs
+(S must divide `diffusion_samples`; only where lane 1 is the idle inverse-folding lane, i.e. the layout of `runtime.off=handoffif` absent). Lane 0 samples all sub-batches; lane 1 inverse-folds a
 sub-batch's designs as soon as its files exist (the inverse-folding group is one sub-batch, still padded to the 16-row decode graph) and a share that spans several sub-batches is read part by part
 (`lanes.segments`, `_Deferred`), so the first sub-batch is inverse-folded and its refold inputs made while the next one samples. Design `i` keeps its noise rows (`sample_generator(seed, i)`),
 its file number and its item seed; only the batch the kernels see changes (5 or 2 rows instead of 10), so the bf16 roundings differ.
 
 Same-job interleaved A/B (arms alternate per repeat in one job; cold and 2nd repeat dropped; median (min-max) of the kept repeats; steady = `window.py` rule, whole = whole command; the three jobs ran
-at the same time on one node, 16 CPUs each). `base` = `FOLDJET_SUBBATCHES=1` of the same tree (= the previous tree's path), `s2` = 5 + 5 designs, `s5` = 5 calls of 2 designs.
+at the same time on one node, 16 CPUs each). `base` = `design.boltzgen.subbatches=1` of the same tree (= the previous tree's path), `s2` = 5 + 5 designs, `s5` = 5 calls of 2 designs.
 
 | N | arm | repeats kept | steady | whole | wall (s) |
 |---|---|---|---|---|---|
@@ -724,7 +724,7 @@ Where the idle is with sub-batches (stack-sampled run, `prof_96865`, N=8, 100 ms
 and now holds only lane 0's step transition (dataloader reset, the analysis children's fork, `srun` validation: 0.5 s, 8.3 -> 8.8 s) followed by both lanes' first eager refold forward (8.8 -> 9.6 s at 17-35 %: `cast_weights` / Triton cache loads / first launches of the refold stacks, which
 each lane does once in its own process); the rest are the start of the design_folding step (0.3 s) and the tail (0.3-0.5 s). 98 % at 28 s needs <= 0.56 s of idle: these three ~1.2 + 0.3 + 0.4 s are what remains,
 and none of them is shortened by cutting the sampler batch further.
-Tried and not kept: forking the analysis children at the command's start instead of at lane 0's first generated step (`FOLDJET_OFF=earlywatch`, reverted): steady 96.0 % vs 95.8 % (n=5, s5, N=8), but the wall 69.8 s vs 48.6 s.
+Tried and not kept: forking the analysis children at the command's start instead of at lane 0's first generated step (`runtime.off=earlywatch`, reverted): steady 96.0 % vs 95.8 % (n=5, s5, N=8), but the wall 69.8 s vs 48.6 s.
 
 Equivalence (not bit identity; design `i` is a different draw of the same sampler distribution once the batch changes): `tools/design_measure/subbatch_equiv.py`, same command and seed, unsplit vs split output directories, PYTHONHASHSEED=0.
 * N=8, S=2 (10 designs, `smoke_96863`): the 1 design whose residue types and atom count equal in both arms (file `i` in the design step's output) differs by 0.25 Å raw rms / 0.11 Å after a rigid fit (the spread between different designs of the same run: 11-15 Å); 9 of 10 designs have a different residue
@@ -871,7 +871,7 @@ nvcc build in the run (every artifact lookup HIT except one probed `triattn_h100
 
 | Triton kernel | where | why it is there |
 |---|---|---|
-| `kernels.dit` `_gate_res_adaln`, `_flash_bias`, `_swiglu_ab`, `_ln`, `_adaln`; `kernels.atom` `_k_adaln_qkvg`, `_k_win_attn`, `_k_out_transition`, `_k_segmean`; `kernels.kabsch` `_kabsch3` | upstream's fused diffusion step (`Diffusion.forward_fast_step`, in the sampler graph) | the engine `diffusion` part is opt-in (`FOLDJET_ON=diffusion`) |
+| `kernels.dit` `_gate_res_adaln`, `_flash_bias`, `_swiglu_ab`, `_ln`, `_adaln`; `kernels.atom` `_k_adaln_qkvg`, `_k_win_attn`, `_k_out_transition`, `_k_segmean`; `kernels.kabsch` `_kabsch3` | upstream's fused diffusion step (`Diffusion.forward_fast_step`, in the sampler graph) | the engine `diffusion` part is opt-in (`design.boltzgen.opt_in=diffusion`) |
 | `kernels.pair_bias._pb_kernel`; cuEq `layer_norm_transpose` + `fused_sigmoid_gated_dual_gemm` (triangle multiplication); `kernels.triattn` `_bias_prep`, `_flash_triattn_fwd` | confidence head's 4-block Pairformer in the folding steps | the engine `confidence` part is opt-in (fp32 single track accuracy) |
 | cuEq `layer_norm_transpose`, `fused_sigmoid_gated_dual_gemm`; `triattn` `_bias_prep`, `_flash_triattn_fwd` | the 4 pair blocks of the MSA module (`connect_msa` moves only PWA and OPM) | upstream's `pairformer_layer` runs as is |
 | `kernels.atom._k_gather_keys` | atom encoders of the input embedder / diffusion conditioning | upstream |
@@ -883,7 +883,7 @@ First-launch cost (warm file cache, process-local, fork-reset): 0.18 s (lane 0) 
 costs < 0.2 s per process, 0.5-0.7 points of a 28 s window. cProfile of the first and the later `Boltz.predict_step` of lane 1 (jobs 97405): 2.72 s vs 2.62-2.64 s, so the first forward of a lane costs about 0.1 s more than a later one. The 0.4-0.8 s that
 bgi12-14 attributed to Triton cache loads is therefore not Triton.
 
-A/B, N=8, same job, alternating, 6 repeats, cold and 2nd dropped (n=4), `FOLDJET_ON=diffusion,confidence` (every remaining Triton kernel of the table's first two rows replaced by the engine's `cuda` blocks) vs base:
+A/B, N=8, same job, alternating, 6 repeats, cold and 2nd dropped (n=4), `design.boltzgen.opt_in=diffusion,confidence` (every remaining Triton kernel of the table's first two rows replaced by the engine's `cuda` blocks) vs base:
 
 | arm | steady (`window.py`) | wall (s) |
 |---|---|---|
@@ -928,7 +928,7 @@ designs (`design_00000.npz` cmp-equal, same sequences) between the start state a
 | fused TriangleAttention backward skips `tri_wgrad` when no parameter requires grad (the design models are frozen) | engine `triattn_h100_sm90.py` (`FUSED_NOWG`), `h100_sm90.py` / `h100_up64.py` `wgrad=False` | 103.5 -> 97.2 ms (1.065x) | 296.4 -> 285.5 (1.038x) / 564.4 -> 546.4 ms (1.033x), forced checkpointing |
 | final, merged with `design` | | **99.5 ms (1.396x)** | 241.0 / 511.8 ms |
 
-Memory: peak +7.9 GiB (every block checkpointed) -> +20.8 GiB at 192 (12.9 GiB of kept activations); 448 peaks at about 62 GiB. Switches for an A/B: `FJ_DESIGN_CKPT=always|never|auto`, `FJ_DESIGN_PAIR_ONLY=0`, `FJ_DESIGN_ACT_SHARE`, `FJE_TRIATTN_FUSED_NOWG=0`.
+Memory: peak +7.9 GiB (every block checkpointed) -> +20.8 GiB at 192 (12.9 GiB of kept activations); 448 peaks at about 62 GiB. Switches for an A/B: `design.hallucination.trunk_ckpt=always|never|auto`, `design.hallucination.pair_only=0`, `design.hallucination.activation_share`, `FJE_TRIATTN_FUSED_NOWG=0`.
 Real command (`design hallucinate mosaic` / `boltzdesign1`, 150 / 155 steps, `window.py`): design loop 20.9 s -> 14.9 s (Mosaic), 21.5 -> 15.1 s (BoltzDesign1); steady 99.87 / 100.00 / 99.99 % (Mosaic x2, BoltzDesign1), whole 59.5-61.0 %.
 
 ## Mosaic / BoltzDesign1 steady util, and the AlphaFold 2 step's copy census (2026-12-23, H100 node01, branches `w-o6pair` / `e-o6pair`; logs `$HOME/kw-o6pair/logs/`)
@@ -955,7 +955,7 @@ Real command (`design hallucinate mosaic` / `boltzdesign1`, 150 / 155 steps, `wi
 
 No group is 3 % alone, and the pair-stream round trip cannot be dropped by a hand-off between blocks: upstream's block adds the outer-product update to the fp32 stream between the two casts. The fp32 GEMMs (6.3 % of the step, 1100 launches) are upstream's `MSATransition` and the MSA attention projections at 384 rows x 256: the two-row MSA stack that is still upstream (`msa_att_col` 13.7 ms, `msa_transition` 7.0 ms per step in the per-op bench) is the one group above 5 %.
 
-**Shallow-MSA column attention + MSA transition on the engine** (`connect.SHALLOW_MSA_ROUTES`, `FJ_AF2_SHALLOW_MSA=col,transition|all`; engine `MSAColumnAttention` `col_small` core (cherry-picked from `e-kaf3-column`), `TransitionAF2` `cuda` at d = 256 / 64, update-only). Same-process alternating CUDA-graph A/B (`af2_profile.py`, `AF2_INPROC=msa`, 9-11 reps, first two dropped, spread < 0.2 ms):
+**Shallow-MSA column attention + MSA transition on the engine** (`connect.SHALLOW_MSA_ROUTES`, `design.hallucination.af2_shallow_msa=col,transition|all`; engine `MSAColumnAttention` `col_small` core (cherry-picked from `e-kaf3-column`), `TransitionAF2` `cuda` at d = 256 / 64, update-only). Same-process alternating CUDA-graph A/B (`af2_profile.py`, `AF2_INPROC=msa`, 9-11 reps, first two dropped, spread < 0.2 ms):
 
 | arm vs upstream statements | step | ratio | job |
 |---|---|---|---|

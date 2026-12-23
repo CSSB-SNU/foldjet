@@ -19,6 +19,16 @@ import sys
 import torch
 
 from foldjet.design.pxdesign import core
+from foldjet.config import get_config, set_config
+
+
+def pxset(**fields):  # noqa: ANN003, ANN202
+    """Set PXDesign config fields (``design.pxdesign.*``) for the rest of the process: the A/B arms flip them between captures."""
+    import dataclasses
+
+    cfg = get_config()
+    px = dataclasses.replace(cfg.design.pxdesign, **fields)
+    set_config(dataclasses.replace(cfg, design=dataclasses.replace(cfg.design, pxdesign=px)))
 
 REPS = int(os.environ.get("AB_REPS", "9"))
 REPLAYS = int(os.environ.get("AB_REPLAYS", "20"))
@@ -45,7 +55,7 @@ def err(x, ref):  # noqa: ANN001, ANN202
 
 def cond_single(module, t_hat, fixed, one, prec):  # noqa: ANN001, ANN202
     torch.set_float32_matmul_precision(prec)
-    core.ONE_NOISE_ROW = one
+    pxset(one_noise=one)
     try:
         with core._same_noise_level():  # noqa: SLF001
             single, _ = module.diffusion_conditioning(
@@ -53,7 +63,7 @@ def cond_single(module, t_hat, fixed, one, prec):  # noqa: ANN001, ANN202
             )
     finally:
         torch.set_float32_matmul_precision("highest")
-        core.ONE_NOISE_ROW = True
+        pxset(one_noise=True)
     return single
 
 
@@ -72,7 +82,7 @@ def reference64(module, t_hat, fixed):  # noqa: ANN001, ANN202
 def capture(self, run, one, prec):  # noqa: ANN001, ANN202
     from foldjet.models.execution import capture_graph
 
-    core.ONE_NOISE_ROW = one
+    pxset(one_noise=one)
     torch.set_float32_matmul_precision(prec)
     try:
         with torch.cuda.stream(self.stream):
@@ -82,7 +92,7 @@ def capture(self, run, one, prec):  # noqa: ANN001, ANN202
             out = run(self.statics)
     finally:
         torch.set_float32_matmul_precision("highest")
-        core.ONE_NOISE_ROW = True
+        pxset(one_noise=True)
     return g, out
 
 

@@ -10,7 +10,7 @@
 # at fp32, as their defaults do not.
 #
 # The released environments and their dependency trees are too large for the
-# repository. FOLDJET_RELEASE_ROOT points at the directory that holds them
+# repository. FJ_RELEASE_ROOT points at the directory that holds them
 # (default $FOLDJET_HOME/releases; see tests/release_references/README.md for how each was built); the Python environments of
 # Boltz, Protenix and Chai-lab live under /public_data/thalkak_envs.
 set -euo pipefail
@@ -22,7 +22,7 @@ fi
 export FOLDJET_HOME
 FAMILY=$1; TARGET=$2; SEED=$3; OUT=$(realpath -m "$4")
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-REL=${FOLDJET_RELEASE_ROOT:-$FOLDJET_HOME/releases}
+REL=${FJ_RELEASE_ROOT:-$FOLDJET_HOME/releases}
 ENVS=${FOLDJET_RELEASE_ENVS:-/public_data/thalkak_envs}
 IN=$ROOT/tests/release_references/inputs/$TARGET
 HERE=$ROOT/tools/references

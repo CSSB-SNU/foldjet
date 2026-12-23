@@ -26,6 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
+import fjconf  # noqa: E402
 
 KIT = "mosaic"
 HOME = Path(os.environ["HOME"])
@@ -69,7 +70,7 @@ def fj_env() -> dict[str, str]:
     env = dict(os.environ)
     env.update(
         PATH=f"{PIXI}/bin:{env['PATH']}", LD_LIBRARY_PATH=f"{PIXI}/lib", CUDA_HOME=str(PIXI), PYTHONPATH=f"{FJ_WT}/src:{ENGINE}/src",
-        PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1", FOLDJET_DESIGN_TIMINGS="1",
+        PYTHONNOUSERSITE="1", PYTHONUNBUFFERED="1", **fjconf.env({"design.hallucination.timings": True}),
     )  # fmt: skip
     return env
 

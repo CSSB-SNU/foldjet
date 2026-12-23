@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 __all__ = ["DeviceComplex"]
 
 #: ``True``: the ESM-C pair of a step runs the tower over the binder chain alone and reads the target chain's hidden states from a copy made once (the chains do
-#: not attend to each other and rotary is relative, so the binder rows are the same function of the same inputs). ``False`` (or ``FOLDJET_OFF=ef2lmbinder``): the
+#: not attend to each other and rotary is relative, so the binder rows are the same function of the same inputs). ``False`` (or ``runtime.off=ef2lmbinder``): the
 #: whole complex every step.
 BINDER_ONLY_PAIR = "ef2lmbinder" not in get_config().runtime.off
 

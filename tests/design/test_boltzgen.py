@@ -546,11 +546,12 @@ def test_the_engine_blocks_compute_the_upstream_layer():
     assert _relative(got, want) < 1e-4
 
 
-def test_the_diffusion_part_is_off_unless_asked_for(monkeypatch):
-    monkeypatch.delenv(boltzgen.ON_VARIABLE, raising=False)
+def test_the_diffusion_part_is_off_unless_asked_for():
+    from foldjet.config import scoped_config
+
     assert boltzgen.DIFFUSION not in boltzgen._default_parts()
-    monkeypatch.setenv(boltzgen.ON_VARIABLE, "diffusion")
-    assert boltzgen.DIFFUSION in boltzgen._default_parts()
+    with scoped_config({"design.boltzgen.opt_in": ("diffusion",)}):
+        assert boltzgen.DIFFUSION in boltzgen._default_parts()
 
 def test_the_fused_optimizer_tells_the_engine_its_weights_changed():
     """torch's fused AdamW writes parameters without bumping ``_version``; the engine's weight packs and the recycle

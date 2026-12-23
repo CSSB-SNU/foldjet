@@ -1,5 +1,5 @@
 # ruff: noqa: ANN202, FBT003
-"""``foldjet.design.graphs.capture_step``: the one step capture, and the engine's static scopes it applies (``static`` / ``model`` / env switches)."""
+"""``foldjet.design.graphs.capture_step``: the one step capture, and the engine's static scopes it applies (``static`` / ``model`` / config switches)."""
 
 import pytest
 
@@ -8,20 +8,19 @@ torch = pytest.importorskip("torch")
 from foldjet.design import graphs
 
 
-def test_static_mode_follows_the_argument_and_the_switches(monkeypatch):
-    monkeypatch.delenv("FOLDJET_STATIC", raising=False)
-    monkeypatch.delenv("FOLDJET_STATIC_DEMO", raising=False)
+def test_static_mode_follows_the_argument_and_the_switches():
+    from foldjet.config import scoped_config
+
     assert graphs.static_mode("inputs", "demo") == "inputs"
     assert graphs.static_mode("weights") == "weights"
     assert graphs.static_mode(None, "demo") is None
-    monkeypatch.setenv("FOLDJET_STATIC_DEMO", "weights")
-    assert graphs.static_mode("inputs", "demo") == "weights"
-    assert graphs.static_mode("inputs", "other") == "inputs"
-    monkeypatch.setenv("FOLDJET_STATIC_DEMO", "0")
-    assert graphs.static_mode("inputs", "demo") is None
-    monkeypatch.delenv("FOLDJET_STATIC_DEMO")
-    monkeypatch.setenv("FOLDJET_STATIC", "0")
-    assert graphs.static_mode("inputs", "demo") is None
+    with scoped_config({"design.static_models": ("demo=weights",)}):
+        assert graphs.static_mode("inputs", "demo") == "weights"
+        assert graphs.static_mode("inputs", "other") == "inputs"
+    with scoped_config({"design.static_models": ("demo=0",)}):
+        assert graphs.static_mode("inputs", "demo") is None
+    with scoped_config({"design.static": False}):
+        assert graphs.static_mode("inputs", "demo") is None
 
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
@@ -35,8 +34,7 @@ def _flags():
 
 @cuda
 @pytest.mark.parametrize("static", ["inputs", "weights", None])
-def test_a_capture_under_each_scope_replays_what_eager_computes_and_leaves_the_scopes(static, monkeypatch):
-    monkeypatch.delenv("FOLDJET_STATIC", raising=False)
+def test_a_capture_under_each_scope_replays_what_eager_computes_and_leaves_the_scopes(static):
     layer = torch.nn.Linear(64, 64, device="cuda").requires_grad_(False)
     x = torch.randn(8, 64, device="cuda")
     out = torch.zeros(8, 64, device="cuda")
@@ -73,8 +71,7 @@ def test_around_switches_the_static_scopes_off():
 
 
 @cuda
-def test_the_inputs_scope_is_on_during_warmup_and_capture(monkeypatch):
-    monkeypatch.delenv("FOLDJET_STATIC", raising=False)
+def test_the_inputs_scope_is_on_during_warmup_and_capture():
     seen = []
     x = torch.randn(4, 16, device="cuda")
 
@@ -89,6 +86,8 @@ def test_the_inputs_scope_is_on_during_warmup_and_capture(monkeypatch):
     graphs.capture_step(body, static="weights")
     assert all(flags == (True, False) for flags in seen)
     seen.clear()
-    monkeypatch.setenv("FOLDJET_STATIC", "0")
-    graphs.capture_step(body, static="inputs")
+    from foldjet.config import scoped_config
+
+    with scoped_config({"design.static": False}):
+        graphs.capture_step(body, static="inputs")
     assert all(flags == (False, False) for flags in seen)

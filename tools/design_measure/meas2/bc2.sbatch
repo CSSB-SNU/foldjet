@@ -15,7 +15,7 @@ TGT=/home/psk6950/ext/bc2/BindCraft2/settings/target/structures/hPDL1.pdb
 AFW=/home/psk6950/ext/bc2/weights/alphafold
 echo "node $(hostname) gpu $(nvidia-smi --query-gpu=name --format=csv,noheader) FJ=$(git -C $W log -1 --format=%h) E=$(git -C $E log -1 --format=%h) WHICH $WHICH binder $BL NUMD $NUMD"
 new() { PIXI=$BASE
-  env PATH=/home/psk6950/bc-probe/venv/bin:$PIXI/bin:$PATH LD_LIBRARY_PATH=$PIXI/lib CUDA_HOME=$PIXI PYTHONPATH=$W/src:$E/src:/home/psk6950/util-audit/idle5/extra XLA_PYTHON_CLIENT_PREALLOCATE=false FOLDJET_DESIGN_TIMINGS=1 \
+  env PATH=/home/psk6950/bc-probe/venv/bin:$PIXI/bin:$PATH LD_LIBRARY_PATH=$PIXI/lib CUDA_HOME=$PIXI PYTHONPATH=$W/src:$E/src:/home/psk6950/util-audit/idle5/extra XLA_PYTHON_CLIENT_PREALLOCATE=false FOLDJET_CONFIG=$(f=$(mktemp); printf "[design.hallucination]\ntimings = true\n" > $f; echo $f) \
   python -c 'import sys; from foldjet.cli import console; sys.exit(console())' design hallucinate bindcraft2 --target $TGT --chain A --binder-length $BL --hotspots 54,56,66,115 --settings $S/fj_settings.json \
    $(for m in 1 2 3 4 5; do echo --weights $AFW/params_model_${m}_multimer_v3.npz; done) --length-bucket 0 --lanes 1 --out $1 --num-designs $NUMD --seed 0; }
 up() { sed "s#PLACEHOLDER#$1/project#; s#\"max_trajectories\": 2#\"max_trajectories\": $NUMD#; s#\"binder_lengths\": \[100, 100\]#\"binder_lengths\": [$BL, $BL]#" $S/up_settings.json > $1.json

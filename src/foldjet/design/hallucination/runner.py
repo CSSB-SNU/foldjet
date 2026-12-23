@@ -398,7 +398,7 @@ def _echo_timings(
     rows: list[dict[str, Any]],
     validator: Any,
 ) -> None:
-    """``FOLDJET_DESIGN_TIMINGS``: where the seconds of this run went (stderr)."""
+    """``design.hallucination.timings``: where the seconds of this run went (stderr)."""
     from foldjet.design.hallucination import graph as graph_marks  # noqa: PLC0415
     from foldjet.design.hallucination import targets  # noqa: PLC0415
 

@@ -334,7 +334,7 @@ def token_tile(
         )
 
         # the tight extent: the finest row count the fused block serves (16 on an H100 in bf16, ``tight_tile``), not the bucket; the rows past
-        # the real tokens are masked in every operation (``FOLDJET_DESIGN_TIGHT_EXTENT=0``: the whole bucket)
+        # the real tokens are masked in every operation (``design.tight_extent=0``: the whole bucket)
         tile = tight_tile(dtype, device) if tight else length_tile(dtype, device)
         return tile if tight else max(BUCKET, tile)
     return max(BUCKET, tile)
@@ -540,7 +540,7 @@ def _one_sample_encoder(encoder: torch.nn.Module):
 
     def forward(input_feature_dict, r_l=None, s=None, z=None, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
         one_s, one_z = _one_sample(s, "the trunk single"), _one_sample(z, "the trunk pair")
-        if not (ENCODER_ONCE and _encoder_reusable(encoder, r_l, s, z)):
+        if not (_encoder_once() and _encoder_reusable(encoder, r_l, s, z)):
             kept.clear()
             return inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
         # The atom conditioning ``c_l`` and the trunked atom pair ``p_lm`` are built from
@@ -603,9 +603,10 @@ def _one_sample_encoder(encoder: torch.nn.Module):
 
 
 #: Whether the atom encoder builds its noise-independent atom conditioning and trunked
-#: pair once a call (``FOLDJET_PX_ENCODER_ONCE=0``: at every step, as upstream; the A/B
-#: tools flip it).
-ENCODER_ONCE = os.environ.get("FOLDJET_PX_ENCODER_ONCE", "1") != "0"
+#: pair once a call (config ``design.pxdesign.encoder_once = false``: at every step, as upstream;
+#: the A/B tools set it with ``scoped_config``).
+def _encoder_once() -> bool:
+    return bool(get_config().design.pxdesign.encoder_once)
 
 #: Upstream's own empty-cache threshold of the encoder, in atoms.
 _EMPTY_CACHE_ATOMS = 20000
@@ -739,7 +740,7 @@ def _hoisted_conditioning(
         # for all of them: its transitions and the token embedding run on one
         # sample row and the consumers broadcast it (:func:`_same_noise_level`)
         level = t_hat_noise_level
-        if _SAME_NOISE_LEVEL and ONE_NOISE_ROW:
+        if _SAME_NOISE_LEVEL and _one_noise_row():
             level = level[..., :1]
         noise = module.fourier_embedding(
             t_hat_noise_level=torch.log(input=level / module.sigma_data) / 4
@@ -764,13 +765,15 @@ def _hoisted_conditioning(
 
 #: Whether the conditioning computes its noise-dependent single once for the
 #: samples of a step when the sampler says they share one noise level
-#: (``FOLDJET_PX_ONE_NOISE=0``: per sample, as upstream; the A/B tools flip it).
-ONE_NOISE_ROW = os.environ.get("FOLDJET_PX_ONE_NOISE", "1") != "0"
+#: (config ``design.pxdesign.one_noise = false``: per sample, as upstream; the A/B tools set it).
+def _one_noise_row() -> bool:
+    return bool(get_config().design.pxdesign.one_noise)
 
 #: Whether the step graph is captured under the engine's ``static_weights`` + ``static_inputs``
-#: (the weight packs and the pair's bias come from the eager steps; ``FOLDJET_PX_STATIC=0``: a
-#: replay re-makes them, as before; the A/B tools flip it).
-HOIST_STATIC = os.environ.get("FOLDJET_PX_STATIC", "1") != "0"
+#: (the weight packs and the pair's bias come from the eager steps; config ``design.pxdesign.hoist_static = false``: a
+#: replay re-makes them, as before; the A/B tools set it).
+def _hoist_static() -> bool:
+    return bool(get_config().design.pxdesign.hoist_static)
 
 #: Set by :func:`_same_noise_level` while the sampler runs a step: every row of
 #: ``t_hat_noise_level`` is the same number.
@@ -834,7 +837,7 @@ class _GraphedStep:
         #: Why the graphs are off, once a capture has failed.
         self.off: str = ""
         self.stream: torch.cuda.Stream | None = None
-        #: The engine's handle of the hoisted tables the graph reads (:data:`HOIST_STATIC`).
+        #: The engine's handle of the hoisted tables the graph reads (:func:`_hoist_static`).
         self.tables: Any = None
 
     def __repr__(self) -> str:
@@ -861,7 +864,7 @@ class _GraphedStep:
         key = (
             *(((*t.shape,), t.dtype) for t in varying),
             *fixed[len(fixed) - 3 :],
-            _SAME_NOISE_LEVEL and ONE_NOISE_ROW,
+            _SAME_NOISE_LEVEL and _one_noise_row(),
         )
         same = key == self.key and _same_call(self.held, fixed[: len(fixed) - 3])
         if not same:
@@ -892,7 +895,7 @@ class _GraphedStep:
             # of :meth:`__call__` re-captures on a new call), and a tensor of the step
             # itself (the conditioning) is never served from an eager entry (the engine
             # checks the storage of its input)
-            with _static_inputs(HOIST_STATIC) as tables:
+            with _static_inputs(_hoist_static()) as tables:
                 self.stream.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(self.stream):
                     for _ in range(_STEP_WARMUPS):
@@ -1712,7 +1715,7 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
     loader, lets the sampler start :class:`_Writers` and hand them each chunk as it
     finishes, and makes ``_save_structure`` wait for the files instead of writing them.
     The files are those of :func:`parallel_structure_dump`, written by the same call;
-    only the time moves. ``FOLDJET_OFF=stream`` leaves it to that one.
+    only the time moves. ``runtime.off=stream`` leaves it to that one.
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
@@ -1925,7 +1928,7 @@ def unblocked_sampler() -> Iterator[None]:
     graph, and the card sits idle for all of it, every step, and the host can never
     run ahead of it. Here the schedule is read once, the branch is decided on the host
     copy, and the rotations are drawn on the card (no SciPy draw, no copy); the host
-    may run two replays ahead of the card (``FOLDJET_PX_AHEAD``, 0 = unbounded).
+    may run two replays ahead of the card (``design.pxdesign.ahead``, 0 = unbounded).
 
     The arithmetic is upstream's (the same expressions in the same order, a host copy of a
     scalar is the value the card would have read). The random draws are not upstream's:
@@ -1936,7 +1939,7 @@ def unblocked_sampler() -> Iterator[None]:
     the chunks fall (docs/guides/DESIGN_SEED.md section 3). One launch per sample per
     step, no host read, no host copy. ``seed`` is the one upstream passes to
     ``seed_everything`` for the run (a seed of the command line's ``--seeds``).
-    ``FOLDJET_OFF=sampler`` keeps upstream's loop (one ``[N, ...]`` block).
+    ``runtime.off=sampler`` keeps upstream's loop (one ``[N, ...]`` block).
     """
     from pxdesign.model import pxdesign as released  # noqa: PLC0415
 
@@ -2022,7 +2025,7 @@ def unblocked_sampler() -> Iterator[None]:
             # that produced it. Every call has the same ``PAD_WIDTH`` rows, whatever N and
             # ``--sample_diffusion_chunk_size`` are: a short chunk runs the rows of
             # ``count`` plus stand-in samples (indices below 0, their own streams) that are
-            # dropped. ``FOLDJET_PX_PAD=0``: ``count`` rows, as upstream.
+            # dropped. ``design.pxdesign.pad_chunks=0``: ``count`` rows, as upstream.
             width = PAD_WIDTH if padded else count
             rows = math.prod(batch_shape) * width
             streams = [
@@ -2261,7 +2264,7 @@ def _px_compat_installed() -> Iterator[None]:
     duration ``biotite.*`` resolves to :mod:`foldjet.structure.px_compat` (``sys.modules`` entries;
     nothing on disk changes), which implements exactly those names, each tested for equality against
     ``biotite`` 1.0.1; any other ``biotite`` name PXDesign imports is a stub that raises when called.
-    ``design.pxdesign.compat = false`` (``FOLDJET_PX_COMPAT=0``) leaves the real package (the reference build).
+    ``design.pxdesign.compat = false`` (``design.pxdesign.compat=0``) leaves the real package (the reference build).
     """
     if not get_config().design.pxdesign.compat:
         yield
@@ -2285,7 +2288,7 @@ def _px_compat_installed() -> Iterator[None]:
 @contextlib.contextmanager
 def _native_cif_serialization() -> Iterator[None]:
     """PXDesign's ``CIFWriter`` serialises with biotite's looped-category method: use the native
-    one (byte-identical output). ``io.native = false`` (``FOLDJET_NATIVE_IO=0``) leaves upstream's own."""
+    one (byte-identical output). ``io.native = false`` (``io.native=0``) leaves upstream's own."""
     if not get_config().io.native or _px_compat_active():
         yield  # io.native off: upstream's own; otherwise px_compat's CIFCategory already serialises natively
         return
@@ -2304,7 +2307,7 @@ def deterministic_inference() -> Iterator[None]:
     and ``CUBLAS_WORKSPACE_CONFIG`` stay off and the same seed gives different designs from run
     to run (up to ~9 A on the quick start). On at the quick start's N=100, chunk 64: 34.2 s
     against 33.3 s (median of three interleaved runs, +2.7 %). Off unless
-    ``FOLDJET_DETERMINISTIC=1`` or when the command runs with ``--deterministic`` (torch's deterministic algorithms on); upstream's file is not edited. It also makes the host
+    ``runtime.deterministic=1`` or when the command runs with ``--deterministic`` (torch's deterministic algorithms on); upstream's file is not edited. It also makes the host
     ``torch.cdist`` of the conditional template order-fixed (see below).
     """
     if not get_config().runtime.deterministic and not torch.are_deterministic_algorithms_enabled():

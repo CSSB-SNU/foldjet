@@ -14,7 +14,7 @@ is on the host another one is on the device; the last stage, ``analysis``, runs 
   is mapped back to the original item (the step-scale / checkpoint schedule position, the featuriser's random scope, the file
   numbers) and the sampler's noise rows keep their global sample index, so design ``i`` is a function of ``(--seed, i)``
   only. The later stages take the files whose design index falls in the lane's range.
-* ``FOLDJET_OFF=stagepipeline`` leaves upstream's sequential pipeline; ``FOLDJET_LANES`` (default 2) sets the lane count. A command the
+* ``runtime.off=stagepipeline`` leaves upstream's sequential pipeline; ``design.boltzgen.lanes`` (default 2) sets the lane count. A command the
   lanes cannot express (several inputs, a step other than the five, devices != 1, a resumed run) takes the sequential path.
 """
 
@@ -35,7 +35,10 @@ from foldjet.config import get_config
 
 #: The stages a lane runs, in upstream's order; ``analysis`` runs once at the end.
 LANE_STEPS = ("design", "inverse_folding", "folding", "design_folding")
-ENV = "FJ_LANE"
+#: This process' lane (``"index:count"``) and the coordinator's sync directory: ``""`` in the command's own process; a lane child gets
+#: them from the call it is started with (:data:`_CHILD`), not from the environment.
+LANE_ID: list[str] = [""]
+LANE_SYNC: list[str] = [""]
 
 
 @dataclasses.dataclass
@@ -78,7 +81,7 @@ WATCH: dict[str, Any] = {}
 
 def is_lane_process() -> bool:
     """Whether this process is a lane the coordinator started (not the command's own process)."""
-    return bool(os.environ.get(ENV))
+    return bool(LANE_ID[0])
 
 
 def design_index(stem: str) -> int | None:
@@ -129,7 +132,7 @@ def plan(output: Path, args: Any, count: int, chunk: int | None) -> Lane | None:
 
 
 def subbatches(samples: int) -> int:
-    """How many sampler calls one design item is split in (``FOLDJET_SUBBATCHES``, ``FOLDJET_OFF=subbatch``): 1 = never.
+    """How many sampler calls one design item is split in (``design.boltzgen.subbatches``, ``runtime.off=subbatch``): 1 = never.
 
     The first sub-batch's designs then reach inverse folding (lane 1, which takes every design) and the refolds while the next
     sub-batch samples, instead of everything waiting for the whole item. Only a count that divides ``diffusion_samples``, and
@@ -174,7 +177,7 @@ def if_group(default: int) -> int:
 
 
 def if_in_idle_lane() -> bool:
-    """Whether lane 1 inverse-folds every design when lane 0 designs them all (``FOLDJET_OFF=handoffif`` / ``stagehandoff``: no)."""
+    """Whether lane 1 inverse-folds every design when lane 0 designs them all (``runtime.off=handoffif`` / ``stagehandoff``: no)."""
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
     return not (switched_off("stagehandoff") or switched_off("handoffif"))
@@ -210,11 +213,12 @@ def item_map(dataset: Any, idx: int) -> tuple[int, int]:  # noqa: ANN401
 
 #: the lane interpreters started at the command's first line (:func:`spawn_standby`) and the directory they listen in
 STANDBY: dict[str, Any] = {}
-SYNC = "FJ_LANE_SYNC"
 _CHILD = (
     "import json, sys\n"
     "from foldjet.design import generation\n"
+    "from foldjet.design.boltzgen import lanes\n"
     "c = json.loads(sys.argv[1])\n"
+    "lanes.LANE_ID[0], lanes.LANE_SYNC[0] = c.get('lane', ''), c.get('sync', '')\n"
     "row = generation.spec_for(c['model'])\n"
     "generation.generate(row, tuple(c['argv']), arguments=c['arguments'], seed=c['seed'], "
     "deterministic=c['deterministic'], **c['options'])\n"
@@ -226,12 +230,13 @@ def _spawn(output: Any, steps: Any, count: int, sync: str | None = None) -> list
     """Start lanes ``1 .. count-1``: the same ``generate`` call, running ``execute`` on ``output`` for the lane's stages."""
     from foldjet.design.generation import driver  # noqa: PLC0415
 
-    payload = json.dumps({**driver.CALL, "argv": ["execute", str(output), "--steps", *steps]}, default=str)
+    from foldjet.config import child_environment  # noqa: PLC0415
+
+    env = {**os.environ, **child_environment()}  # the children run on this process' config
     children = []
     for index in range(1, count):
-        env = {**os.environ, ENV: f"{index}:{count}"}
-        if sync:
-            env[SYNC] = sync
+        call = {**driver.CALL, "argv": ["execute", str(output), "--steps", *steps], "lane": f"{index}:{count}", "sync": sync or ""}
+        payload = json.dumps(call, default=str)
         children.append(subprocess.Popen([sys.executable, "-c", _CHILD, payload], env=env))  # noqa: S603
     return children
 
@@ -248,7 +253,7 @@ def spawn_standby() -> None:
 
     argv = list(driver.CALL.get("argv", ()))
     count = int(get_config().design.boltzgen.lanes)
-    if os.environ.get(ENV) or count < 2 or not argv or argv[0] != "run" or driver.switched_off("stagepipeline"):
+    if LANE_ID[0] or count < 2 or not argv or argv[0] != "run" or driver.switched_off("stagepipeline"):
         return
     output = None
     for k, token in enumerate(argv):
@@ -273,7 +278,7 @@ def _await_go(output: Path, timeout: float = 600.0) -> bool:
     """A standby lane: wait for the coordinator's verdict (``go`` / ``no``) and for the run's configs; ``False``: stand down."""
     import time  # noqa: PLC0415
 
-    sync = os.environ.get(SYNC)
+    sync = LANE_SYNC[0]
     if not sync:
         return True
     parent = os.getppid()
@@ -662,7 +667,7 @@ def patches() -> contextlib.AbstractContextManager:
     def execute_command(args: Any) -> None:  # noqa: ANN401
         global STATE  # noqa: PLW0603
 
-        env = os.environ.get(ENV)
+        env = LANE_ID[0]
         output = Path(args.output)
         if env:  # a lane process: lane k of K runs the stages on its chunk and stops
             index, count = (int(x) for x in env.split(":")[:2])

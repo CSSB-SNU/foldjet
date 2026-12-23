@@ -54,7 +54,7 @@ def main() -> None:
     loaded = sorted({line.split()[-1] for line in maps.splitlines() if "libfj" in line or "/_native/lib" in line})
     assert loaded and all(str(root / "_native") in p for p in loaded), loaded
     print("foldjet.structure._lib:", L.__file__)
-    print("level:", level, "| FOLDJET_NATIVE_LEVEL honoured via _order()")
+    print("level:", level, "| io.native_level honoured via _order()")
     for p in loaded:
         print("mapped:", p)
 

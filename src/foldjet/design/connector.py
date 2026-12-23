@@ -375,13 +375,14 @@ def round_up(length: int, multiple: int = BUCKET) -> int:
 TIGHT = 8
 
 
-#: ``FOLDJET_DESIGN_TIGHT_EXTENT=0`` switches the token DiT's tight extent off (the connectors' spec-key equivalent where the command line is the release's own).
-TIGHT_EXTENT_ENV = "FOLDJET_DESIGN_TIGHT_EXTENT"
+#: Config ``design.tight_extent = false`` switches the token DiT's tight extent off (the connectors' spec-key equivalent where the command line is the release's own).
 
 
 def tight_extent_on() -> bool:
-    """Whether a connector whose kernels take a finer row extent than the bucket (:func:`tight_rows`) runs at it (default on)."""
-    return os.environ.get(TIGHT_EXTENT_ENV, "1") != "0"
+    """Whether a connector whose kernels take a finer row extent than the bucket (:func:`tight_rows`) runs at it (config ``design.tight_extent``, default on)."""
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    return bool(get_config().design.tight_extent)
 
 
 def tight_rows(length: int, *, tight: bool = True, multiple: int = BUCKET, quantum: int = TIGHT) -> int:
@@ -395,15 +396,24 @@ def tight_rows(length: int, *, tight: bool = True, multiple: int = BUCKET, quant
 #: and not of 64 runs at its own extent instead of the next 64.
 FINE_BUCKET = 16
 
-#: The engine switch of those kernels; the design layer follows it (``FOLDJET_DESIGN_TIGHT_EXTENT=0`` keeps the 64 bucket).
+#: The engine switch of those kernels; the design layer follows it (``design.tight_extent = false`` keeps the 64 bucket).
 FINE_ENV = "FJE_TRIATTN_FINE"
+
+
+def engine_switch(name: str, default: str = "") -> str:
+    """The value of an engine behaviour switch (the ONE place FoldJet reads one).
+
+    The engine owns its switches; today it reads them from the process environment, so this reads the same place. When the engine
+    ships its override API (``foldjet_engine._switches``) only this function changes.
+    """
+    return os.environ.get(name, default)
 
 
 def fine_bucket(bucket: int = BUCKET) -> int:
     """The multiple a call's tokens are padded to: :data:`FINE_BUCKET` when the engine's granule-16 triangle attention is switched on
     (``FJE_TRIATTN_FINE=1``) and the design bucket is the default 64, else ``bucket`` itself. The rows past the length are masked in every
     operation, so the valid positions do not depend on where the extent ends."""
-    if bucket == BUCKET and os.environ.get(FINE_ENV, "0") == "1" and tight_extent_on():
+    if bucket == BUCKET and engine_switch(FINE_ENV, "0") == "1" and tight_extent_on():
         return FINE_BUCKET
     return bucket
 

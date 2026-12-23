@@ -21,7 +21,7 @@ N=$(ls $SRC/intermediate_designs/*.cif | wc -l)
 k=0
 for arm in "$@"; do
   k=$((k+1)); out=$O/out/if_${arm}_${SLURM_JOB_ID}_$k; rm -rf $out; cp -r $SRC $out; rm -rf $out/intermediate_designs_inverse_folded
-  export FOLDJET_OFF=; export FOLDJET_WRITERS=3; export FOLDJET_IF_WORKERS=6; for tok in ${arm//+/ }; do case $tok in nograph) export FOLDJET_OFF=ifgraph;; w[0-9]*) export FOLDJET_WRITERS=${tok#w};; if[0-9]*) export FOLDJET_IF_WORKERS=${tok#if};; esac; done
+  OFF=; WR=3; IFW=6; for tok in ${arm//+/ }; do case $tok in nograph) OFF=ifgraph;; w[0-9]*) WR=${tok#w};; if[0-9]*) IFW=${tok#if};; esac; done; export FOLDJET_CONFIG=$(f=$(mktemp); printf "[runtime]\noff = [\"%s\"]\n[design.boltzgen]\nwriters = %s\nif_workers = %s\n" "$OFF" $WR $IFW > $f; echo $f)
   cd $U
   nvidia-smi --query-gpu=timestamp,utilization.gpu --format=csv,noheader,nounits -lms 100 > $O/out/if_${arm}_${SLURM_JOB_ID}_$k.smi & SM=$!
   a=$(date +%s.%N)

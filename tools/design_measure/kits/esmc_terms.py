@@ -5,7 +5,7 @@
 * ``ppl``: ``ef2inv.pseudo_perplexity_gradient`` (4 masked copies of the binder through the masked LM, forward + input gradient).
 
 ``--mode prof``: eager torch-profiler kernel table (a few steps) + aten-op / stack attribution; ``--mode time``: CUDA-graph replay timing (events, N reps);
-``--mode acc``: tensors of both terms saved / compared with ``--ref`` (an earlier ``--save``). ``FOLDJET_OFF=...`` switches as in the real step.
+``--mode acc``: tensors of both terms saved / compared with ``--ref`` (an earlier ``--save``). config ``runtime.off = [...]`` switches as in the real step.
 """
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def timeit(graph, reps: int, inner: int = 10) -> list[float]:
 
 
 def ref_hidden(tower, stub, device) -> None:
-    """fp64 reference of the folding tower's hidden states (same weights, the module's math) against the module (fused or not, per ``FOLDJET_OFF``): rms / max per layer."""
+    """fp64 reference of the folding tower's hidden states (same weights, the module's math) against the module (fused or not, per ``runtime.off``): rms / max per layer."""
     import torch.nn.functional as F
 
     from foldjet.modules.esmc import modeling
@@ -282,7 +282,9 @@ def main() -> None:
 
         fns = {k: restricted(v) for k, v in fns.items()}
     terms = a.terms.replace("+", ",").split(",")
-    print("OFF", os.environ.get("FOLDJET_OFF", ""), flush=True)
+    from foldjet.config import get_config
+
+    print("OFF", ",".join(get_config().runtime.off), flush=True)
     if a.mode == "time":
         for t in terms:
             g, _ = capture(fns[t])

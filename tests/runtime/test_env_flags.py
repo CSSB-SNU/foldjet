@@ -125,13 +125,16 @@ NOT_CONFIG = {
     "FOLDJET_ENGINE_TEST_SOURCE": "tests: engine source tree",
     "FOLDJET_TEST_CCD_DB": "tests: CCD database",
     "FOLDJET_IO_TIMING": "read by the native C++ core (fjstruct_fast.cpp), a profiling print",
+    "FOLDJET_ENGINE_FP8": "the engine's own FP8 switch (foldjet_engine.fp8); the batch worker only asks the engine",
+    "FOLDJET_RFD4_WEIGHTS": "tests: RFD4 weights fixture path",
+    "FOLDJET_RFD4_DATA": "tests: RFD4 data fixture path",
 }
 
 
 def _declared() -> set[str]:
     from foldjet.models.config.runtime import REMOVED_ENVIRONMENT
 
-    return set(env.FLAGS) | set(config.ENV_OVERRIDES) | set(REMOVED_ENVIRONMENT) | set(NOT_CONFIG)
+    return set(env.FLAGS) | set(config.REMOVED_ENVIRONMENT) | set(config.REMOVED_ENVIRONMENT_PREFIXES) | set(REMOVED_ENVIRONMENT) | set(NOT_CONFIG)
 
 
 def test_docs_and_docstrings_name_only_declared_env_vars():
@@ -151,63 +154,54 @@ def test_docs_and_docstrings_name_only_declared_env_vars():
                 for name in pattern.findall(line)
                 if name not in declared
             ]
-    assert not bad, "undeclared FOLDJET_* names (add to foldjet.config.ENV_OVERRIDES or fix the text):\n" + "\n".join(bad)
+    assert not bad, "undeclared FOLDJET_* names (add to foldjet.config.REMOVED_ENVIRONMENT or fix the text):\n" + "\n".join(bad)
 
 
-def test_every_env_override_targets_a_real_typed_field():
+def test_every_removed_env_var_names_a_real_config_field():
     import dataclasses
 
-    for name, dotted in config.ENV_OVERRIDES.items():
+    for name, dotted in config.REMOVED_ENVIRONMENT.items():
         node = config.FoldJetConfig()
         for part in dotted.split("."):
             assert part in {f.name for f in dataclasses.fields(node)}, (name, dotted)
             node = getattr(node, part)
+    assert "design.static_models" in config.REMOVED_ENVIRONMENT_PREFIXES.values()
 
 
-def test_env_overrides_parse_typed_values():
-    got = config.env_overrides(
-        {
-            "FOLDJET_NATIVE_IO": "0",
-            "FOLDJET_BOLTZGEN_SINGLE": "bf16",
-            "FOLDJET_OFF": "sampler, overlap",
-            "FOLDJET_ON": "diffusion",
-            "FOLDJET_EXAMPLE_CACHE": "/cache/x",
-            "FOLDJET_WRITERS": "5",
-            "FOLDJET_PX_PAD": "off",
-            "FOLDJET_RUNS": "",
-        }
-    )
-    assert got["io.native"] is False
-    assert got["design.boltzgen.single_precision"] == "bf16"
-    assert got["runtime.off"] == "sampler, overlap"
-    assert got["design.boltzgen.writers"] == 5
-    assert got["design.pxdesign.pad_chunks"] is False
-    assert "paths.runs" not in got  # empty = unset
-    with pytest.raises(ValueError, match="FOLDJET_WRITERS"):
-        config.env_overrides({"FOLDJET_WRITERS": "many"})
-    with pytest.raises(ValueError, match="FOLDJET_NATIVE_IO"):
-        config.env_overrides({"FOLDJET_NATIVE_IO": "maybe"})
-
-
-def test_load_config_applies_env_over_toml(tmp_path, monkeypatch):
+def test_a_removed_env_var_that_is_still_set_raises_naming_the_field(tmp_path, monkeypatch):
     toml_file = tmp_path / "c.toml"
     toml_file.write_text("[design.boltzgen]\nwriters = 5\n", encoding="utf-8")
-    monkeypatch.setenv("FOLDJET_WRITERS", "7")
-    monkeypatch.setenv("FOLDJET_NATIVE_IO", "0")
-    monkeypatch.setenv("FOLDJET_OFF", "sampler,overlap")
-    monkeypatch.setenv("FOLDJET_ON", "diffusion")
-    monkeypatch.setenv("FOLDJET_BOLTZGEN_SINGLE", "bf16")
-    monkeypatch.setenv("FOLDJET_EXAMPLE_CACHE", str(tmp_path / "ex"))
-    cfg = config.load_config(toml_file)
-    assert cfg.design.boltzgen.writers == 7
-    assert cfg.io.native is False
-    assert cfg.runtime.off == ("sampler", "overlap")
-    assert cfg.design.boltzgen.opt_in == ("diffusion",)
-    assert cfg.design.boltzgen.single_precision == "bf16"
-    assert cfg.design.rfd4.example_cache == tmp_path / "ex"
-    monkeypatch.setenv("FOLDJET_BOLTZGEN_SINGLE", "fp16")
-    with pytest.raises(ValueError, match="single_precision"):
-        config.load_config(toml_file)
+    assert config.load_config(toml_file).design.boltzgen.writers == 5
+    for name, field in (
+        ("FOLDJET_WRITERS", "design.boltzgen.writers"),
+        ("FOLDJET_OFF", "runtime.off"),
+        ("FJ_EF2_RAGGED", "design.hallucination.ragged_rows"),
+        ("FOLDJET_STATIC_DEMO", "design.static_models"),
+    ):
+        monkeypatch.setenv(name, "1")
+        with pytest.raises(RuntimeError, match=field):
+            config.load_config(toml_file)
+        monkeypatch.delenv(name)
+
+
+def test_dump_toml_round_trips_and_child_environment_carries_overrides(tmp_path):
+    overrides = {
+        "design.tight_extent": False,
+        "design.static_models": ("demo=weights",),
+        "design.hallucination.activation_share": 0.25,
+        "design.hallucination.af2_shallow_msa": ("col",),
+        "design.pxdesign.one_noise": False,
+        "runtime.off": ("sampler", "overlap"),
+        "design.rfd4.example_cache": tmp_path / "ex",
+    }
+    with config.scoped_config(overrides) as active:
+        text = config.dump_toml(active)
+        toml_file = tmp_path / "c.toml"
+        toml_file.write_text(text, encoding="utf-8")
+        assert config.load_config(toml_file) == active
+        child = config.child_environment()
+        assert set(child) == {"FOLDJET_CONFIG"}
+        assert config.load_config(Path(child["FOLDJET_CONFIG"])) == active
 
 
 def test_foldjet_off_is_honoured_and_defaults_are_unchanged():

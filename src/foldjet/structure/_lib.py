@@ -3,7 +3,7 @@
 The libraries are built per CPU level by ``_native/build.sh`` and shipped in the wheel together with
 ``_native/MANIFEST.json`` (names, level, sha256); there is no compile at first use.  At load time the
 best level this CPU supports is chosen once (``x86-64-v4`` AVX-512, ``x86-64-v3`` AVX2/BMI2/FMA,
-``x86-64`` baseline), unless ``FOLDJET_NATIVE_LEVEL`` names one.  A missing, corrupt or unloadable
+``x86-64`` baseline), unless ``io.native_level`` names one.  A missing, corrupt or unloadable
 library is an error that lists every path tried and the build command, never a silent fallback to a
 slow Python path.
 """
@@ -73,7 +73,7 @@ def _order() -> tuple[list[str], bool]:
     forced = get_config().io.native_level.strip()
     if forced:
         if forced not in LEVELS:
-            raise NativeLibraryMissingError(f"FOLDJET_NATIVE_LEVEL={forced!r} is not one of {sorted(LEVELS)}")
+            raise NativeLibraryMissingError(f"io.native_level={forced!r} is not one of {sorted(LEVELS)}")
         return [forced], True
     return _levels_for_cpu(), False
 
@@ -116,7 +116,7 @@ def load_native(stem: str) -> C.CDLL:
     cpu = ",".join(_levels_for_cpu()) or "none"
     raise NativeLibraryMissingError(
         f"no usable native library lib{stem}_*.so (CPU levels supported: {cpu}"
-        + (f"; FOLDJET_NATIVE_LEVEL={levels[0]}" if strict else "")
+        + (f"; io.native_level={levels[0]}" if strict else "")
         + "). Tried: " + "; ".join(tried) + ". Errors: " + "; ".join(errors or ["none"]) + ". " + _BUILD_HINT
     )
 

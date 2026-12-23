@@ -11,7 +11,7 @@ for ordinary folds. The full format (MSA / template LMDBs, species pairing, ever
 | weights of a model | `foldjet weights download <model>` then `foldjet weights convert <model>` ([WEIGHTS.md](WEIGHTS.md)) | `$FOLDJET_HOME/checkpoints/` |
 | the chemical component database (every model, once) | `foldjet ccd download` (fetches the pinned wwPDB CCD + RDKit files, ~630 MB, and builds it; a few minutes on a CPU) | `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb` |
 
-`FOLDJET_HOME` defaults to `~/.cache/foldjet`; `FOLDJET_CHECKPOINT_DIR` and `FOLDJET_CCD_DB` move the two parts separately.
+`FOLDJET_HOME` defaults to `~/.cache/foldjet`; `paths.checkpoint_dir` and `paths.ccd_db` move the two parts separately.
 
 ## The input: a YAML spec and one FASTA file per chain
 
@@ -128,7 +128,7 @@ GPU.
 
 ## Outputs
 
-`--out NAME` writes to `$FOLDJET_RUNS/NAME` (default `$FOLDJET_HOME/runs/NAME`; no `--out`: `<runs>/<model>/<timestamp-id>/`).
+`--out NAME` writes to `paths.runs/NAME` (default `$FOLDJET_HOME/runs/NAME`; no `--out`: `<runs>/<model>/<timestamp-id>/`).
 `result.save(dir)` writes the prediction files to `dir`. Files are named `<name>-seed<trunk seed>`; with `name: 3ptb`, seed 0 and five
 samples:
 

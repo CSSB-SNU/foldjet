@@ -16,7 +16,7 @@ ENV=/home/psk6950/boltzgen-env; U=/home/psk6950/boltzgen-upstream/upstream; C=/h
 FJDEPS=/home/psk6950/foldjet-design-wt/rfd4-mod-run/fjdeps
 ENG=/home/psk6950/eng-util/src
 export PATH=$ENV/bin:$BASE/bin:$PATH LD_LIBRARY_PATH=$BASE/lib CUDA_HOME=$BASE CUTLASS_PATH=/home/psk6950/cutlass PYTHONNOUSERSITE=1 PYTHONUNBUFFERED=1
-export PYTHONPATH=/home/psk6950/fj-bg4/src:$ENG:$FJDEPS FOLDJET_OFF=${3:-}
+export PYTHONPATH=/home/psk6950/fj-bg4/src:$ENG:$FJDEPS FOLDJET_CONFIG=$(f=$(mktemp); printf "[runtime]\noff = [%s]\n" "$(printf "\"%s\", " $(echo "${3:-}" | tr , " ") | sed "s/, \$//")" > $f; echo $f)
 UH="boltzgen.task.predict.predict:Predict.run=predict_run;boltzgen.task.predict.predict_solublempnn:PredictSolubleMPNN.run=mpnn_run;boltzgen.task.analyze.analyze:Analyze.run=analyze_run;boltzgen.model.models.boltz:Boltz.predict_step=compute"
 out=$O/out/iso_$2_$SLURM_JOB_ID; cp -r $1 $out
 D=$out/intermediate_designs_inverse_folded

@@ -55,7 +55,7 @@ everything: `sbatch tools/references/generate.sbatch` (each task runs one
 family x target x seed and normalises it with `tools/references/collect.py`).
 
 The released environments are too large for the repository. The runner reads
-`FOLDJET_RELEASE_ROOT` (default `$FOLDJET_HOME/releases/` at the repo root, gitignored),
+`FJ_RELEASE_ROOT` (default `$FOLDJET_HOME/releases/` at the repo root, gitignored),
 which holds `of3-deps`, `rf3-deps`, `if2-deps`, `chai-deps`, `chai-rdkit-deps`,
 `chai-msa-deps`, `protenix-root`, `boltz-cache` and
 `esmfold2-transformers-fork`, each an isolated `pip install --target` (or copy)

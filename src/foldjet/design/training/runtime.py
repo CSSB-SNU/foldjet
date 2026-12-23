@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 @contextlib.contextmanager
 def deterministic_run() -> Iterator[None]:
-    """With ``FOLDJET_DETERMINISTIC=1``: torch's deterministic algorithms, whole run.
+    """With ``runtime.deterministic=1``: torch's deterministic algorithms, whole run.
 
     One owner for every trainer (:func:`foldjet.utils.seed.seed_context`: torch's
     deterministic mode, warn only, plus the cuBLAS workspace setting, restored on

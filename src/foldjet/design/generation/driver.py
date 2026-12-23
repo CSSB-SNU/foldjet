@@ -109,7 +109,7 @@ def start_cuda() -> Any:
 
 
 def switched_off(name: str) -> bool:
-    """Return whether ``runtime.off`` (``FOLDJET_OFF``) names this optimisation."""
+    """Return whether ``runtime.off`` (``runtime.off``) names this optimisation."""
     from foldjet.config import get_config  # noqa: PLC0415
 
     return name in get_config().runtime.off

@@ -291,7 +291,7 @@ def _prepare(
     """
     dtype = connector.activation_dtype(stack.backend)
     # H100 kernel backend: the pair is an fp32 residual stream (the engine's bf16 update-only kernels + fp32 adds, upstream's layout; a bf16
-    # pair costs 5-6x upstream's error on the real trunk) and the single stays fp32; ``FOLDJET_BOLTZGEN_SINGLE=bf16`` opts both out.
+    # pair costs 5-6x upstream's error on the real trunk) and the single stays fp32; ``design.boltzgen.single_precision=bf16`` opts both out.
     single_dtype = torch.float32 if get_config().design.boltzgen.single_precision == "fp32" else dtype
     if _fp32_tracks(stack, dtype):
         dtype = torch.float32
@@ -721,17 +721,14 @@ DIFFUSION = "diffusion"
 # Opt-in, not a default. H100, 10 samples, real 1g13 fold, CUDA-graph step, fp64 reference, rms of the update (mean of 5 noise levels; median of 7 warm replays):
 # upstream 4.85 ms / 5.4e-2; engine bf16 5.08 ms (0.95x) / 1.6e-1; engine fp32 (TF32) 11.1 ms (0.44x) / 2.6e-2; engine "mixed" (bf16 token stack, atom encoder on the
 # fp32-stream bf16-operand kernels, decoder on TF32) 5.12 ms (0.95x) / 4.5e-2 (max 1.34-1.77 vs 1.20-1.35). Accurate as upstream, not >= 1.05x faster, so upstream's Triton step stays
-# the default. ``FOLDJET_BOLTZGEN_DIFFUSION`` = mixed (default of the part) / bf16 / fp32 / mixed32.
+# the default. ``design.boltzgen.diffusion_mode`` = mixed (default of the part) / bf16 / fp32 / mixed32.
 
 #: The names :func:`connect` takes.
 PARTS = (*connector.names(_PARTS), MSA, DIFFUSION)
 
-#: ``FOLDJET_ON=diffusion`` (comma list, like ``FOLDJET_OFF``) connects the diffusion part when ``parts`` is not given.
+#: Config ``design.boltzgen.opt_in = ["diffusion"]`` (like ``runtime.off``) connects the diffusion part when ``parts`` is not given.
 #: Off by default: the engine's denoiser step keeps the residual stream in bf16 and BoltzGen's structures come out about
 #: 7x less accurate than upstream's (the fp32-stream fix has not landed); ``parts=[..., DIFFUSION]`` still asks for it.
-ON_VARIABLE = "FOLDJET_ON"
-
-
 def _default_parts() -> tuple[str, ...]:
     asked = set(get_config().design.boltzgen.opt_in)
     return tuple(name for name in PARTS if name not in OPT_IN or name in asked)
@@ -754,7 +751,7 @@ def connect(
     """Run ``model``'s Pairformer stacks and its diffusion step on the engine for the duration.
 
     ``model``: BoltzGen's ``Boltz`` LightningModule. ``parts``: which of :data:`PARTS`
-    to move (the Pairformer stacks by default; ``diffusion`` too with ``FOLDJET_ON=diffusion``). ``graphs``: replay a kernel backend's stack from
+    to move (the Pairformer stacks by default; ``diffusion`` too with ``design.boltzgen.opt_in=diffusion``). ``graphs``: replay a kernel backend's stack from
     a CUDA graph once a shape repeats (:class:`_Graphed`; most of the saving is there).
     Yields ``{part: blocks moved}``. The module objects stay upstream's (their
     parameters, their place in the model): only the ``forward`` the trunk calls is the
@@ -2205,7 +2202,7 @@ def stat_first_triton_cache() -> Iterator[None]:
     kernel (``mkdir`` timed on the directory; stack samples: both lanes inside ``cache.py`` ``__init__`` for 2 s with the card
     idle, at the first forward of the first refold). A ``stat`` of the directory first is a shared lookup; a missing directory
     is still made, by Triton's own code. The files read and written, and therefore every kernel, are the same.
-    ``FOLDJET_OFF=tritonstat``, or a ``TRITON_CACHE_MANAGER`` of the user's own, leaves Triton's.
+    ``runtime.off=tritonstat``, or a ``TRITON_CACHE_MANAGER`` of the user's own, leaves Triton's.
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
@@ -2656,7 +2653,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     and hands it to a forked process (:class:`_WriterProcesses`) that runs upstream's
     method on it, unchanged; ``on_predict_epoch_end`` waits for every file first, so a
     step is still finished when its epoch is, and a writer that raised makes the command
-    fail. ``processes`` of 0, or ``FOLDJET_OFF=writers``, leaves upstream's.
+    fail. ``processes`` of 0, or ``runtime.off=writers``, leaves upstream's.
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
@@ -2889,11 +2886,9 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
 IF_GROUP = 16
 
 #: Loader workers of the inverse-folding step (the step config asks for one). Forked, like
-#: every loader here (:data:`FORK`); ``FOLDJET_IF_WORKERS`` overrides.
+#: every loader here (:data:`FORK`); ``design.boltzgen.if_workers`` overrides.
 IF_WORKERS = get_config().design.boltzgen.if_workers
 
-#: Groups the inverse-folding loader's thread keeps ready on the device (0: none, on the main thread).
-FOLDJET_IF_PREFETCH = get_config().design.boltzgen.if_prefetch
 
 #: Compare :func:`_decode` against upstream's ``sample`` on the first group (off by default).
 _CHECK = False
@@ -3285,7 +3280,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
     ``predict_step`` takes the group (the prefix of each design is upstream's own code,
     on a :class:`_Lane`), the decodes are one batched ``sample`` (:func:`_grouped_sample`)
     and the writer is called per design, as upstream does. ``group`` of 1, or
-    ``FOLDJET_OFF=ifbatch``, leaves upstream's.
+    ``runtime.off=ifbatch``, leaves upstream's.
 
     The random stream differs from upstream's: each design's positions draw from its own
     Gumbel noise (:func:`foldjet.utils.seed.sample_gumbel` of the run seed and the design's
@@ -3336,7 +3331,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
         def __iter__(self) -> Iterator[dict[str, Any]]:
             """Groups, each already on the device via shared :class:`SideStreamPrefetch`."""
-            if FOLDJET_IF_PREFETCH < 1 or not torch.cuda.is_available():
+            if get_config().design.boltzgen.if_prefetch < 1 or not torch.cuda.is_available():
                 yield from self._groups()
                 return
             from foldjet.design import dataloader as _dl  # noqa: PLC0415
@@ -3351,7 +3346,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                 return moved
 
             yield from _dl.SideStreamPrefetch(
-                self._groups(), move_group, device=device, maxsize=FOLDJET_IF_PREFETCH
+                self._groups(), move_group, device=device, maxsize=get_config().design.boltzgen.if_prefetch
             )
 
     def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
@@ -3577,7 +3572,7 @@ def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
     ``metrics_tmp``. When that step ends the children finish what is left; the analysis
     step then skips the per-design pass if every design is covered (its aggregation
     over the files is untouched) and runs upstream's own pass otherwise.
-    ``FOLDJET_OFF=earlyanalysis`` leaves upstream's.
+    ``runtime.off=earlyanalysis`` leaves upstream's.
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
@@ -3720,7 +3715,7 @@ def seeded_sampler_noise() -> Iterator[None]:
     Upstream's ``AtomDiffusion._sample_fast_graph`` draws from the global generator, three
     ``randn`` launches per step between graph replays. Its method is re-compiled from its own
     source with those three places swapped (:data:`_NOISE_SWAPS`); a release in which any of
-    them is not found is left alone. ``FOLDJET_OFF=batchednoise`` leaves upstream's.
+    them is not found is left alone. ``runtime.off=batchednoise`` leaves upstream's.
     """
     import inspect  # noqa: PLC0415
     import textwrap  # noqa: PLC0415
@@ -3785,7 +3780,7 @@ def item_scoped_rng() -> Iterator[None]:
     checkpoint split are fractions of the item count (``total_samples``), so item i of 20 and of 30 meet
     different step scales. With ``--step_scale/--noise_scale`` fixed and one checkpoint, 20 vs 30 designs
     are byte-equal.
-    ``FOLDJET_OFF=itemrng`` leaves the process-wide ordinal.
+    ``runtime.off=itemrng`` leaves the process-wide ordinal.
     """
     from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
     from boltzgen.task.predict import data_from_yaml as yaml_data  # noqa: PLC0415
@@ -3858,7 +3853,7 @@ def checkpoint_read_ahead() -> Iterator[None]:
     A step builds its model from a checkpoint it reads when it starts (3.2 s of the folding step's
     first seconds with the file cold, 100 designs), while the GPU waits. The command's later
     checkpoints are read here on a thread (plain reads: no GIL, no unpickling, nothing the model
-    sees) during the earlier steps. ``FOLDJET_OFF=readahead`` leaves it.
+    sees) during the earlier steps. ``runtime.off=readahead`` leaves it.
     """
     from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
 
@@ -4024,7 +4019,7 @@ def resident_models() -> Iterator[None]:
     ``Boltz._apply`` drops every cached packed weight and CUDA graph on each of those moves, so the refold after the fold re-packed
     and re-captured everything it had just built. Here a module whose parameters are already on the strategy's device is not
     moved at either end; the weights are the same tensors the whole command, which is what upstream's own cross-step model cache
-    assumes. ``FOLDJET_OFF=residentmodels`` leaves upstream's.
+    assumes. ``runtime.off=residentmodels`` leaves upstream's.
     """
     from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 

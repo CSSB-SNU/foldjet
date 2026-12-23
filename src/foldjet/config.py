@@ -5,9 +5,9 @@ Configuration is loaded once from ``~/.config/foldjet/config.toml`` (or the path
 :func:`get_config`; tests and CLI commands can override any nested field via
 :func:`scoped_config` without touching ``os.environ``.
 
-A documented ``FOLDJET_<NAME>`` environment variable still works:
-:data:`ENV_OVERRIDES` maps each to its config field and :func:`load_config` is the
-only place that reads them.
+No environment variable changes behaviour: a variable that used to (:data:`REMOVED_ENVIRONMENT`)
+still set raises, naming the config field. Only the bootstrap variables ``FOLDJET_CONFIG`` and
+``FOLDJET_HOME`` are read (:mod:`foldjet.env`).
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import contextlib
 import dataclasses
 import os
 import tomllib
-import typing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,7 +57,6 @@ class RuntimeConfig:
     """Execution determinism, engine routing, and low-level kernel switches."""
 
     deterministic: bool = False
-    engine_fp8: str = ""
     gather_grad: bool = True
     foreach_grad_accum: bool = True
     #: Optimisations to switch off for a measurement (names as in the code:
@@ -107,6 +105,12 @@ class PXDesignConfig:
     #: PXDesign on the native structure stand-ins (False: the real biotite, the
     #: reference build).
     compat: bool = True
+    #: The atom encoder builds its noise-independent atom conditioning and trunked pair once a call (False: at every step, as upstream; an A/B switch).
+    encoder_once: bool = True
+    #: The conditioning computes its noise-dependent single once for the samples of a step that share one noise level (False: per sample, as upstream).
+    one_noise: bool = True
+    #: The step graph is captured under the engine's static weights + static inputs (False: a replay re-makes them).
+    hoist_static: bool = True
 
 
 @dataclass(frozen=True)
@@ -130,12 +134,30 @@ class HallucinationConfig:
     warmup_steps: int = 1
     timings: bool = False
     nvtx: bool = False
+    #: The distogram folds' trunk plan: "always" checkpoints every Pairformer block, "never" keeps every block's activations, "auto" keeps as many as fit `activation_share`.
+    trunk_ckpt: str = "auto"
+    #: False runs the single track too (a distogram reads the pair only).
+    pair_only: bool = True
+    #: Saved activation bytes of one un-checkpointed pair-track block per pair entry (L * L), measured on the Boltz-2 trunk.
+    saved_bytes_per_pair_entry: int = 6000
+    #: Share of the free device memory the kept activations may take.
+    activation_share: float = 0.5
+    #: Rows of the ragged attention of the ef2inv sequence transformer.
+    ragged_rows: int = 16
+    #: AF2 shallow-MSA stack parts ("all", "col", "transition"); empty: the full stack.
+    af2_shallow_msa: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class DesignConfig:
     """Grouped design-model settings."""
 
+    #: The token DiT's tight extent inside a design bucket (False: the whole bucket).
+    tight_extent: bool = True
+    #: Capture scopes declared static (False: switched off for every model).
+    static: bool = True
+    #: Per-model static scope: entries "model=0" (off) or "model=weights" (weights only).
+    static_models: tuple[str, ...] = ()
     boltzgen: BoltzGenConfig = field(default_factory=BoltzGenConfig)
     pxdesign: PXDesignConfig = field(default_factory=PXDesignConfig)
     rfd4: RFD4Config = field(default_factory=RFD4Config)
@@ -183,7 +205,7 @@ def _coerce_value(name: str, value: Any) -> Any:
         return None
     if name in _PATH_FIELDS:
         return Path(value).expanduser() if not isinstance(value, Path) else value
-    if name in ("opt_in", "off"):
+    if name in ("opt_in", "off", "static_models", "af2_shallow_msa"):
         if isinstance(value, str):
             return tuple(x.strip() for x in value.split(",") if x.strip())
         return tuple(str(x).strip() for x in value if str(x).strip())
@@ -249,10 +271,8 @@ def load_config(path: Path | None = None) -> FoldJetConfig:
             msg = f"Config file {candidate} must contain a TOML table"
             raise ValueError(msg)
         data = parsed
+    reject_removed_environment()
     cfg = _build_dataclass(FoldJetConfig, data)
-    asked = env_overrides()
-    if asked:
-        cfg = _apply_overrides(cfg, asked)
     # Bootstrap fallback: FOLDJET_HOME (like HF_HOME) if paths.home is unset.
     if cfg.paths.home is None:
         env_home = os.environ.get("FOLDJET_HOME", "").strip()
@@ -302,12 +322,14 @@ def scoped_config(
         _CURRENT = previous
 
 
-#: Environment variables that override a config field, read here and nowhere else
-#: (precedence: ``scoped_config`` > environment > ``config.toml`` > default).
-#: One row per variable: the name it has always had, and the dotted config field
-#: it sets. An empty value counts as unset. ``FOLDJET_CONFIG`` and
-#: ``FOLDJET_HOME`` are bootstrap variables (:mod:`foldjet.env`).
-ENV_OVERRIDES: dict[str, str] = {
+
+
+#: Environment variables that used to override a config field and are no longer read.
+#: One row per variable: the name it had, and the dotted config field that replaced it.
+#: A variable that is still set raises (:func:`reject_removed_environment`): the run would
+#: otherwise differ from what its environment says. ``FOLDJET_ENGINE_FP8`` is the engine's
+#: own switch and is not listed.
+REMOVED_ENVIRONMENT: dict[str, str] = {
     "FOLDJET_CHECKPOINT_DIR": "paths.checkpoint_dir",
     "FOLDJET_CCD_DB": "paths.ccd_db",
     "FOLDJET_RUNS": "paths.runs",
@@ -319,7 +341,6 @@ ENV_OVERRIDES: dict[str, str] = {
     "FOLDJET_NATIVE_LEVEL": "io.native_level",
     "FOLDJET_NATIVE_IO": "io.native",
     "FOLDJET_DETERMINISTIC": "runtime.deterministic",
-    "FOLDJET_ENGINE_FP8": "runtime.engine_fp8",
     "FOLDJET_GATHER_GRAD": "runtime.gather_grad",
     "FOLDJET_FOREACH_GRAD_ACCUM": "runtime.foreach_grad_accum",
     "FOLDJET_OFF": "runtime.off",
@@ -338,6 +359,9 @@ ENV_OVERRIDES: dict[str, str] = {
     "FOLDJET_PX_AHEAD": "design.pxdesign.ahead",
     "FOLDJET_PX_PAD": "design.pxdesign.pad_chunks",
     "FOLDJET_PX_COMPAT": "design.pxdesign.compat",
+    "FOLDJET_PX_ENCODER_ONCE": "design.pxdesign.encoder_once",
+    "FOLDJET_PX_ONE_NOISE": "design.pxdesign.one_noise",
+    "FOLDJET_PX_STATIC": "design.pxdesign.hoist_static",
     "FOLDJET_MAIN_THREADS": "design.rfd4.main_threads",
     "FOLDJET_FAST_DATA": "design.rfd4.fast_data",
     "FOLDJET_PARSE_CACHE": "design.rfd4.parse_cache",
@@ -349,46 +373,97 @@ ENV_OVERRIDES: dict[str, str] = {
     "FOLDJET_DESIGN_WARMUP": "design.hallucination.warmup_steps",
     "FOLDJET_DESIGN_TIMINGS": "design.hallucination.timings",
     "FOLDJET_NVTX": "design.hallucination.nvtx",
+    "FOLDJET_DESIGN_TIGHT_EXTENT": "design.tight_extent",
+    "FOLDJET_STATIC": "design.static",
+    "FJ_DESIGN_CKPT": "design.hallucination.trunk_ckpt",
+    "FJ_DESIGN_PAIR_ONLY": "design.hallucination.pair_only",
+    "FJ_DESIGN_SAVED_BPE": "design.hallucination.saved_bytes_per_pair_entry",
+    "FJ_DESIGN_ACT_SHARE": "design.hallucination.activation_share",
+    "FJ_EF2_RAGGED": "design.hallucination.ragged_rows",
+    "FJ_AF2_SHALLOW_MSA": "design.hallucination.af2_shallow_msa",
 }
 
-_TRUE = frozenset({"1", "true", "yes", "on"})
-_FALSE = frozenset({"0", "false", "no", "off"})
+#: ``FOLDJET_STATIC_<MODEL>`` (one model's capture scope) became ``design.static_models``.
+REMOVED_ENVIRONMENT_PREFIXES: dict[str, str] = {
+    "FOLDJET_STATIC_": "design.static_models",
+}
 
 
-def _field_type(dotted: str) -> str:
-    """Return the annotation (as written) of the config field at ``dotted``."""
-    cls: type = FoldJetConfig
-    parts = dotted.split(".")
-    for part in parts[:-1]:
-        cls = typing.get_type_hints(cls)[part]
-    return str({f.name: f for f in dataclasses.fields(cls)}[parts[-1]].type)
-
-
-def _parse_env(name: str, dotted: str, raw: str) -> Any:
-    kind = _field_type(dotted)
-    text = raw.strip()
-    try:
-        if kind.startswith("bool"):
-            if text.lower() in _TRUE:
-                return True
-            if text.lower() in _FALSE:
-                return False
-            msg = "expected 0/1, true/false, on/off"
-            raise ValueError(msg)  # noqa: TRY301
-        if kind.startswith("int"):
-            return int(text)
-    except ValueError as error:
-        msg = f"{name}={raw!r} is not valid for config field {dotted}: {error}"
-        raise ValueError(msg) from None
-    return text  # str / Path / tuple: coerced by field name
-
-
-def env_overrides(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-    """Return the config overrides the environment asks for (dotted field -> value)."""
+def removed_environment_set(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return ``{name: config field}`` for every removed variable that is set."""
     environ = os.environ if environ is None else environ
-    found: dict[str, Any] = {}
-    for name, dotted in ENV_OVERRIDES.items():
-        raw = environ.get(name, "")
-        if raw.strip():
-            found[dotted] = _parse_env(name, dotted, raw)
+    found = {n: f for n, f in REMOVED_ENVIRONMENT.items() if n in environ}
+    for name in environ:
+        for prefix, dotted in REMOVED_ENVIRONMENT_PREFIXES.items():
+            if name.startswith(prefix) and name not in found:
+                found[name] = dotted
     return found
+
+
+def reject_removed_environment(environ: Mapping[str, str] | None = None) -> None:
+    """Raise when a variable that used to change behaviour is still set."""
+    stale = removed_environment_set(environ)
+    if stale:
+        lines = "; ".join(f"{n}: set `{f}` in the config" for n, f in sorted(stale.items()))
+        msg = f"environment variables no longer read (docs/guides/ENV_FLAGS.md) -- {lines}"
+        raise RuntimeError(msg)
+
+
+def _toml_value(value: Any) -> str:
+    import json  # noqa: PLC0415
+
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, (tuple, list)):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    return json.dumps(str(value))
+
+
+def dump_toml(cfg: FoldJetConfig | None = None) -> str:
+    """Return ``cfg`` (default: the active config) as the TOML text :func:`load_config` reads."""
+    cfg = get_config() if cfg is None else cfg
+    lines: list[str] = []
+
+    def walk(obj: Any, prefix: str) -> None:
+        scalars = []
+        subs = []
+        for f in dataclasses.fields(obj):
+            value = getattr(obj, f.name)
+            if dataclasses.is_dataclass(value):
+                subs.append((f.name, value))
+            elif value is not None:
+                scalars.append(f"{f.name} = {_toml_value(value)}")
+        if prefix and scalars:
+            lines.append(f"[{prefix}]")
+        lines.extend(scalars)
+        if prefix and scalars:
+            lines.append("")
+        for name, sub in subs:
+            walk(sub, f"{prefix}.{name}" if prefix else name)
+
+    walk(cfg, "")
+    return "\n".join(lines) + "\n"
+
+
+def child_environment() -> dict[str, str]:
+    """Return the environment a child process needs to run on the active config.
+
+    ``{}`` when the active config is what the config file gives (the child loads the
+    same file); otherwise ``FOLDJET_CONFIG`` names a TOML written from the active
+    config (programmatic ``scoped_config`` / ``set_config`` overrides reach children
+    this way; an environment variable no longer carries them).
+    """
+    import hashlib  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+
+    active = get_config()
+    if active == load_config():
+        return {}
+    text = dump_toml(active)
+    name = hashlib.sha1(text.encode()).hexdigest()[:12]  # noqa: S324 -- a file name
+    path = Path(tempfile.gettempdir()) / f"foldjet-config-{os.getuid()}-{name}.toml"
+    if not path.is_file():
+        path.write_text(text)
+    return {"FOLDJET_CONFIG": str(path)}

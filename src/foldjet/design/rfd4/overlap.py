@@ -19,7 +19,7 @@ This context moves exactly those two calls to one worker thread, in order:
 
 Nothing is computed differently -- the same functions, on the same values, in the same
 order; only the thread differs, and a failure surfaces when upstream drains its futures
-(at the end of the run) instead of in the design that caused it. ``FOLDJET_OFF=overlap``
+(at the end of the run) instead of in the design that caused it. ``runtime.off=overlap``
 switches it off. At most :data:`BACKLOG` designs wait at once, so a slow disk slows the
 run instead of filling the memory.
 """

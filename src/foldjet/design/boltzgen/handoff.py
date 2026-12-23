@@ -20,7 +20,7 @@ Anything else is computed exactly as upstream does (and logged as a miss), so th
 hand-off by construction: the function, its inputs and its random stream are the same, and ``tests/design/test_boltzgen_handoff.py`` checks the
 tensors bit for bit on real designs. A blob is taken as a fresh unpickled copy, so the stage's later in-place edits never reach the next reader.
 
-``FOLDJET_OFF=stagehandoff`` leaves upstream's loaders alone. Not served (the stage computes as before): ``skip_existing`` runs,
+``runtime.off=stagehandoff`` leaves upstream's loaders alone. Not served (the stage computes as before): ``skip_existing`` runs,
 ``reference_metadata_dir``, a run that ``--subprocess`` splits, ``--devices`` other than 1.
 """
 

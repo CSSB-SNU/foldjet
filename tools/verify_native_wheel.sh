@@ -17,8 +17,9 @@ cd "$work"
 net=""; if unshare -rn true 2>/dev/null; then net="unshare -rn"; echo "--- no network (unshare -rn)"; else echo "--- network not disabled (unshare unavailable)"; fi
 $net $clean "$venv/bin/python" -I native_wheel_smoke.py "$root"
 for level in $(python3 -c "import json,sys;print(*sorted({e[\"level\"] for e in json.load(open(sys.argv[1]))[\"libraries\"]}))" "$venv"/lib/python3.12/site-packages/foldjet/structure/_native/MANIFEST.json); do
-  echo "--- FOLDJET_NATIVE_LEVEL=$level"
-  $net $clean FOLDJET_NATIVE_LEVEL=$level "$venv/bin/python" -I -c "import foldjet.structure._lib as L, foldjet.structure.geom as g; print(L.native_level(), g._lib()._name.rsplit('/',1)[1])"
+  echo "--- io.native_level=$level"
+  cfg=$(mktemp); printf "[io]\nnative_level = \"%s\"\n" "$level" > "$cfg"  # io.native_level (config), not an environment variable
+  $net $clean FOLDJET_CONFIG="$cfg" "$venv/bin/python" -I -c "import foldjet.structure._lib as L, foldjet.structure.geom as g; print(L.native_level(), g._lib()._name.rsplit('/',1)[1])"
 done
 echo "--- missing library error"
 mv "$venv"/lib/python3.12/site-packages/foldjet/structure/_native "$venv"/native_hidden

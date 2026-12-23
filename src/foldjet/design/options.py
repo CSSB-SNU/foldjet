@@ -79,7 +79,7 @@ def seed(help: str | None = None) -> Callable[..., Any]:  # noqa: A002 - click's
 def deterministic(help: str) -> Callable[..., Any]:  # noqa: A002
     """``--deterministic/--no-deterministic`` (default: the model's row in :mod:`foldjet.design.registry`)."""
     return click.option(
-        "--deterministic/--no-deterministic", default=None, show_default=True, envvar="FOLDJET_DETERMINISTIC", help=help
+        "--deterministic/--no-deterministic", default=None, show_default=True, help=help
     )
 
 

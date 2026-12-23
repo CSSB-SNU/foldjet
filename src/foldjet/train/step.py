@@ -61,7 +61,7 @@ def foreach_accumulation(params: list[torch.nn.Parameter]) -> Iterator[None]:
     element with the same operands (``a + 1 * b``), so the result is bitwise the
     same. A parameter without an old gradient keeps the new one, as before. The
     ``.grad`` tensor objects are the old ones afterwards (a step graph accumulates
-    into them). ``FOLDJET_FOREACH_GRAD_ACCUM=0``: plain autograd accumulation.
+    into them). ``runtime.foreach_grad_accum=0``: plain autograd accumulation.
     """
     if not get_config().runtime.foreach_grad_accum:
         yield

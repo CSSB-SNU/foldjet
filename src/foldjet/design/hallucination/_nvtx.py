@@ -1,4 +1,4 @@
-"""NVTX ranges around the host's own phases, off unless ``FOLDJET_NVTX`` is set.
+"""NVTX ranges around the host's own phases, off unless ``design.hallucination.nvtx`` is set.
 
 A profile of a whole command says *that* the card was idle between two kernels; what
 it cannot say is which statement of the host held the next launch back. The ranges

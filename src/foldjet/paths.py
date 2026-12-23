@@ -8,11 +8,11 @@ its own variable:
 =================  ==========================  ================================
 part               default                     override
 =================  ==========================  ================================
-converted weights  ``<home>/checkpoints/``     ``FOLDJET_CHECKPOINT_DIR``
-CCD database       ``<home>/ccd/...lmdb``      ``FOLDJET_CCD_DB``
-prediction runs    ``<home>/runs/``            ``FOLDJET_RUNS``
-release envs       ``<home>/releases/``        ``FOLDJET_RELEASE_ROOT``
-benchmark inputs   ``<home>/benchmarks/``      ``FOLDJET_BENCHMARKS``
+converted weights  ``<home>/checkpoints/``     ``paths.checkpoint_dir``
+CCD database       ``<home>/ccd/...lmdb``      ``paths.ccd_db``
+prediction runs    ``<home>/runs/``            ``paths.runs``
+release envs       ``<home>/releases/``        ``paths.release_root``
+benchmark inputs   ``<home>/benchmarks/``      ``paths.benchmarks``
 =================  ==========================  ================================
 """
 

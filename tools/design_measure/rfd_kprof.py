@@ -5,7 +5,7 @@ capture.  Exports the chrome trace,
 attributes every GPU kernel to the innermost python frame of foldjet / foldjet_engine /
 rfproteina that launched it (with_stack)
 and prints rankings, then exits.  Eager mode = run with --no-graph and
-FOLDJET_OFF=hostfree,aegraph (graph replays leave no stacks)."""
+config runtime.off = ["hostfree", "aegraph"] (FOLDJET_CONFIG=<toml>) (graph replays leave no stacks)."""
 
 import collections
 import json

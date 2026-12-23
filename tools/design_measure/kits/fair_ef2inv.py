@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
+import fjconf  # noqa: E402
 import ef2inv as E  # noqa: E402  (the existing runner: paths, TARGET_PDB, CK ...)
 
 HOME = Path.home()
@@ -76,7 +77,8 @@ def foldjet(a) -> None:
         out = Path(a.work) / f"fj_{rep}"
         shutil.rmtree(out, ignore_errors=True)
         env = {"PATH": f"{E.FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": E.FJ_BASE / "lib", "CUDA_HOME": E.FJ_BASE, "PYTHONPATH": f"{WT}/src:{os.environ.get('FJ_ENGINE', str(HOME / 'foldjet-engine'))}/src",
-               "PYTHONNOUSERSITE": "1", "HF_HUB_OFFLINE": "1", "FOLDJET_CHECKPOINT_DIR": E.CK, "PYTHONHASHSEED": "0", "FOLDJET_DESIGN_TIMINGS": "1"}
+               "PYTHONNOUSERSITE": "1", "HF_HUB_OFFLINE": "1", "PYTHONHASHSEED": "0",
+               **fjconf.env({"paths.checkpoint_dir": E.CK, "design.hallucination.timings": True})}
         argv = ["python", "-u", str(HERE / "fair_ef2inv_fj.py"), "design", "hallucinate", "ef2inv", "--target", str(E.TARGET_PDB), "--chain", "A", "--binder-length", "80",
                 "--weights", str(E.CK / "esmfold2-fast/esmfold2_fast.miniworld.pt"), "--esmc", str(HOME / "esmc-6b"), "--ccd", str(HOME / "ef2-release/ccd.pkl"), "--out", str(out),
                 "--num-designs", str(a.designs), "--seed", "0"]

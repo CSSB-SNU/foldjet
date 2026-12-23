@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
+import fjconf  # noqa: E402
 
 HOME = Path.home()
 W = HOME / "kitenv/ef2inv"
@@ -108,7 +109,7 @@ def main() -> None:
                 else:
                     env = {"PATH": f"{FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": FJ_BASE / "lib", "CUDA_HOME": FJ_BASE,
                            "PYTHONPATH": f"{a.fjsrc}:{a.engsrc}", "PYTHONNOUSERSITE": "1", "HF_HUB_OFFLINE": "1",
-                           "FOLDJET_CHECKPOINT_DIR": CK, "PYTHONHASHSEED": "0"}  # fmt: skip
+                           "PYTHONHASHSEED": "0", **fjconf.env({"paths.checkpoint_dir": CK})}  # fmt: skip
                     cli = "import sys; from foldjet.cli import console; sys.exit(console())"
                     argv = ["python", "-u", "-c", cli, "design", "hallucinate", "ef2inv", "--target", str(TARGET_PDB), "--chain", "A",
                             "--binder-length", str(a.binder_len), "--weights", str(CK / "esmfold2-fast/esmfold2_fast.miniworld.pt"),

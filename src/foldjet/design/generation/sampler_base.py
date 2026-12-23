@@ -81,7 +81,7 @@ class StepGraph:
     no arguments, so a replay is the step. The state changes at every replay, so a step loop is declared static for the WEIGHTS at most (``static="weights"``:
     the engine's weight packs are the eager ones); measured on AlphaProtein Novo and Genie 3 it changes nothing (no pack is re-run in a replay:
     1.0007x / 1.0001x), so the default is ``None`` (the scopes off). A model whose step reads nothing but conditioning that is fixed for the life
-    of the graph passes ``static="inputs"`` (and calls :meth:`refresh` after refilling it); ``model`` names it for the ``FOLDJET_STATIC_<MODEL>`` switches. :meth:`prepare` warms it up on a side stream and captures it
+    of the graph passes ``static="inputs"`` (and calls :meth:`refresh` after refilling it); ``model`` names it for the ``design.static_models`` switches. :meth:`prepare` warms it up on a side stream and captures it
     (:func:`foldjet.design.graphs.capture_step`); :meth:`run` replays it ``steps`` times.
     """
 

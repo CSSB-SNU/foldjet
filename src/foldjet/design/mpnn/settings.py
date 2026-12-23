@@ -10,7 +10,7 @@ commands (:func:`click_options`). :func:`resolve` layers
 
 validates the result (every error is collected: :class:`SettingsError` carries the list) and records where each value came from.
 :func:`locate` turns ``model`` / ``variant`` / ``checkpoint`` into one released checkpoint file through FoldJet's checkpoint machinery
-(:func:`foldjet.models.checkpoints.resolve`: ``<checkpoints>/<model>/<file>``, its registry, ``$FOLDJET_CHECKPOINT_DIR``).
+(:func:`foldjet.models.checkpoints.resolve`: ``<checkpoints>/<model>/<file>``, its registry, ``$paths.checkpoint_dir``).
 
 **Seed rule.** ``seed`` is the MPNN run seed. ``design sample``: 0 unless given. ``--mpnn``: the generator's own ``--seed`` unless ``--mpnn-seed`` /
 ``seed:`` says otherwise; either way every backbone draws from ``foldjet.design.inputs.backbone_seed(seed, name)`` through

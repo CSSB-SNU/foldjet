@@ -695,7 +695,7 @@ def _drop_missing(sampled: str, struct: Structure) -> str:
 # ------------------------------------------------------------------------------------------------------------------ batching
 def batch(designs: list[Prepared], device: torch.device, *, pinned: bool = False, tight: bool | None = None) -> tuple[Static, torch.Tensor, torch.Tensor, int]:
     """Pad ``B`` designs to the tight extent (a multiple of 8 rows; the design bucket of 64 when ``tight`` is off) and their motif rows to a multiple of 8, and stack them: ``(Static, initial positions, initial aatype, padded length)``; ``pinned``: the uploads go through pinned memory and do not wait (the host thread that builds the next batch must not wait for the card to finish the previous one); the initial state is what ``preprocess_diffusion_input`` hands to the sampler (the motif for a de novo run, the aligned input structure for partial diffusion)."""
-    padded = tight_rows(max(d.length for d in designs), tight=connector.tight_extent_on() if tight is None else tight)  # the rows past a design's length are inert (the engine's ``apnovo`` module): rows to a multiple of 8, not the 64 bucket (``FOLDJET_DESIGN_TIGHT_EXTENT=0`` or ``tight=False``: the bucket)
+    padded = tight_rows(max(d.length for d in designs), tight=connector.tight_extent_on() if tight is None else tight)  # the rows past a design's length are inert (the engine's ``apnovo`` module): rows to a multiple of 8, not the 64 bucket (``design.tight_extent=0`` or ``tight=False``: the bucket)
     k = max(ROW_BUCKET, round_up(max(len(d.raw.u_aatype) for d in designs), ROW_BUCKET))
     b = len(designs)
 

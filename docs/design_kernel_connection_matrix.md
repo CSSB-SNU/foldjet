@@ -196,7 +196,7 @@ kernel first (a row no backend serves is RED), and the connection cells are in f
 - **ESM-C masked-LM block glue (kept).** New engine extension `design_glue_esmc_v1` (`design_glue/esmc_block.cu`):
   add+LN, LN backward (+residual), QK-LN + rotary (+v copy), vectorised SwiGLU, forward and backward, one CTA per row
   (`D % 256 == 0`, `D <= 4096`). `esmc/modeling.py` uses it when the input is bf16 with grad, no parameter needs grad
-  and no TE / flash rotary (`FOLDJET_OFF=esmcblock` switches it off). Accuracy vs fp64 on the first 6 real blocks:
+  and no TE / flash rotary (`runtime.off=esmcblock` switches it off). Accuracy vs fp64 on the first 6 real blocks:
   out rms 5.91e-3 (torch 5.95e-3), dx rms 1.232e-2 (torch 1.224e-2). LM term in a graph 30.31 -> 20.24 ms (1.497x);
   step 191.5 -> 179.97 ms, per-rep 1.063x (1.056-1.075, 6 reps) before the vectorised SwiGLU.
 - **GEMM lever closed.** With the glue, the LM term is 21.0 ms device: GEMMs 14.4 ms, SDPA 3 ms, glue 3.7 ms.
@@ -215,7 +215,7 @@ kernel first (a row no backend serves is RED), and the connection cells are in f
 
 #### Round 4: ESM-C real weights vs random-masked-LM, four targets x 8 designs (seed 0, binder 60, 150 steps)
 
-mean ± sd over 8 designs (`~/r4ef2/score.py`; `FOLDJET_OFF=esmcshare` and N(0, 0.02) LM matrices for the random arm).
+mean ± sd over 8 designs (`~/r4ef2/score.py`; `runtime.off=esmcshare` and N(0, 0.02) LM matrices for the random arm).
 The fifth target (5o45 A) was measured earlier (real 3.22 / ppl 8.5 / binder PAE 9.8 vs random 4.30 / 22.3 / 15.6).
 
 | target | arm | loss | ESM-C ppl | binder PAE | interface PAE | TM-adj PAE global | TM-adj PAE interface |

@@ -18,7 +18,7 @@ Rule of the refactor: training results unchanged (checked below), steady util un
 | autocast state re-entered inside a capture (`cache_enabled=False`) | BoltzGen `GraphedNoGrad` and `GraphedGradModule`, two copies | **`graphs.ambient_autocast()`** |
 | EMA of the parameters | PXDesign `Ema` class (`lerp`), AP-novo inline foreach (sub / mul / add with a tensor weight), RFD4 / BoltzGen upstream callbacks | **`training/optim.py` `Ema`** (`update()` = lerp path, `update(weight_tensor)` = ramp path; both keep their exact ops). Upstream's own EMA callbacks (RFD4 `SimpleEMA`, BoltzGen `EMA`) stay upstream's, only fast-pathed |
 | optimizer step as one CUDA graph (`OptimizerGraph`, `unsupported`) | `rfd4/optim.py`, imported *by PXDesign from the RFD4 package* | moved to **`training/optim.py`** (legacy alias `foldjet.design.rfd4_optim` kept) |
-| deterministic mode | RFD4 only, own context manager that copied `foldjet.utils.seed._deterministic_mode` | **`training/runtime.py` `deterministic_run()`** (on `foldjet.utils.seed.seed_context`), entered once by `training/cli.run` for every trainer; `FOLDJET_DETERMINISTIC=1` now also makes AP-novo / PXDesign / BoltzGen / MPNN deterministic where torch can |
+| deterministic mode | RFD4 only, own context manager that copied `foldjet.utils.seed._deterministic_mode` | **`training/runtime.py` `deterministic_run()`** (on `foldjet.utils.seed.seed_context`), entered once by `training/cli.run` for every trainer; `runtime.deterministic=1` now also makes AP-novo / PXDesign / BoltzGen / MPNN deterministic where torch can |
 | process seed (`seed_all(derive(seed, "process"))`) | `loop.seed_process` (AP-novo, RFD4 cli) and a hand-written copy in MPNN | **`loop.seed_process`** |
 | `last.pt` write / read of `"model"` | `checkpoint.save/resume`, AP-novo `load_init` and MPNN-style `torch.load` + `load_state_dict` | **`checkpoint.load`** (resume uses it; AP-novo `load_init` uses it) |
 | summary JSON (`dump`) | `training/logs.dump_summary` plus two one-line wrappers `pxdesign.train.dump`, `boltzgen.train.dump` | **`logs.dump_summary`** called by the dispatch; wrappers deleted |
@@ -37,7 +37,7 @@ Rule of the refactor: training results unchanged (checked below), steady util un
 * **MPNN `load_weights`** also reads the released `model_state_dict` layout, PXDesign `load_released` reads the release's `module.` prefix: format converters, not the trainer checkpoint.
 * **Loss terms**: smooth LDDT is the engine's `SmoothLddtLoss` module (PXDesign; upstream's for BoltzGen / RFD4), not a trainer feature.
 
-### Equivalence evidence (H100, `FOLDJET_DETERMINISTIC=1`, fixed seed)
+### Equivalence evidence (H100, `runtime.deterministic=1`, fixed seed)
 
 Harness `~/kw-u3train/equiv/equiv.py`: loss trace (all columns except timing), sha256 of final model weights and EMA; the unchanged `design` tree (`~/kw-u3train/base`) against the refactored tree, each reproducible against itself (two runs equal).
 

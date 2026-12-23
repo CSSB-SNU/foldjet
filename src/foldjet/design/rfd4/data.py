@@ -7,7 +7,7 @@ take most of it, and these are replaced here by ones with the same results:
 * the structure parse: upstream's file loaders carry a parse ``cache_dir`` but leave
   ``save_to_cache`` / ``load_from_cache`` off, so every example parses its mmCIF again
   (about half the time). With a cache directory configured, both are switched on
-  (``FOLDJET_PARSE_CACHE=0``: upstream's setting). The cache holds the parse result
+  (``design.rfd4.parse_cache=0``: upstream's setting). The cache holds the parse result
   only; cropping, noise and every later transform still run per example.
 * hydra's target policy walks every loaded module for each transform result (a sixth of
   the time with the full environment imported); the namespaces are collected once.
@@ -16,7 +16,7 @@ take most of it, and these are replaced here by ones with the same results:
   segment equal to its first, is one comparison over the whole array.
 
 The patches are made before the workers start: forked workers inherit them. The
-training process itself runs torch's CPU ops on one thread (``FOLDJET_MAIN_THREADS``):
+training process itself runs torch's CPU ops on one thread (``design.rfd4.main_threads``):
 its idle intra-op pool otherwise spins on the cores the workers need.
 """
 # ruff: noqa: PLC0415 - the upstream package is optional
@@ -115,7 +115,7 @@ def _cached_namespaces(upstream: Callable) -> Callable:
 def _cached_examples(directory: str, variants: int) -> Callable:
     """The fallback wrapper of atomworks datasets, drawing from an on-disk pool of examples.
 
-    Opt-in (``FOLDJET_EXAMPLE_CACHE=<directory>``, ``FOLDJET_EXAMPLE_VARIANTS=K``, default 4).
+    Opt-in (``design.rfd4.example_cache=<directory>``, ``design.rfd4.example_variants=K``, default 4).
     A draw is the sampler's tuple of indices (the primary one, then its fallbacks). Its
     variant ``v`` is a function of the tuple only, and the example for ``(index, v)`` is
     built once, under a seed that is a function of ``(index, v)`` only, and stored. A later
@@ -132,7 +132,7 @@ def _cached_examples(directory: str, variants: int) -> Callable:
 
     The directory is keyed by what the pool depends on: this module's version, the
     preprocessing sources' sizes and times, the dataset sizes and ends, and ``K``.
-    ``FOLDJET_EXAMPLE_VERIFY=N``: the first ``N`` hits of each worker are also rebuilt and
+    ``design.rfd4.example_verify=N``: the first ``N`` hits of each worker are also rebuilt and
     compared byte for byte (``CACHE VERIFY`` lines).
     """
     import hashlib
@@ -269,7 +269,7 @@ def _sampled_validation(upstream: Callable, every: int, first: int = 16) -> Call
     """Upstream's batch invariant check on every ``every``-th example of a worker (after its first ``first``).
 
     The check only raises or warns; it never changes an example (a fifth of a worker's time).
-    Opt-in: ``FOLDJET_VALIDATE_EVERY=N``; the default checks every example.
+    Opt-in: ``design.rfd4.validate_every=N``; the default checks every example.
     """
     count = [0]
 
@@ -776,7 +776,7 @@ def _cached_prefix_getitem(orig_getitem: Callable, *, max_entries: int = 512) ->
 def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
     """Upstream's training data with the two replacements of the module docstring.
 
-    ``FOLDJET_FAST_DATA=0``: upstream's pipeline unchanged.
+    ``design.rfd4.fast_data=0``: upstream's pipeline unchanged.
     """
     rfd4_cfg = get_config().design.rfd4
     if not rfd4_cfg.fast_data:

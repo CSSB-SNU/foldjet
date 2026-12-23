@@ -354,6 +354,6 @@ designs (more seeds, s/step) - open item. The kit's `off` row has `per_design_s:
 
 ## Engine / FoldJet gaps found
 
-* `foldjet design generate ...` prints no per-design seconds or timing marks (`design hallucinate` has `FOLDJET_DESIGN_TIMINGS`), so a generate row can only be timed by command wall.
+* `foldjet design generate ...` prints no per-design seconds or timing marks (`design hallucinate` has `design.hallucination.timings`), so a generate row can only be timed by command wall.
 * FoldJet BindCraft can only be run with the `bc-probe` environment (`ml_collections` is missing from `~/foldjet/.pixi/envs/default`); the runner uses the one `meas2/bc2.sbatch` used.
 * No FoldJet BindCraft option makes both arms do equal work (no `--no-gate` / fixed step count).

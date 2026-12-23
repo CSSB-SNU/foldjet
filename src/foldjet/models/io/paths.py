@@ -1,6 +1,6 @@
 """Resolve every structure-prediction destination inside the runs tree.
 
-The tree is ``foldjet.paths.runs()`` (``$FOLDJET_RUNS``, else
+The tree is ``foldjet.paths.runs()`` (``$paths.runs``, else
 ``$FOLDJET_HOME/runs``), outside the repository.
 """
 

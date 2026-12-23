@@ -895,9 +895,11 @@ def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
     with connect(model, backend="cuda", parts=["msa"], report=report):
         assert {v for k, v in report.items() if k.endswith("msa_att_col")} == {"upstream"}
         assert not [k for k in report if k.endswith("msa_transition")]
-    saved = dict(C.SHALLOW_MSA_ROUTES)
+    from foldjet.config import scoped_config
+
     try:
-        C.SHALLOW_MSA_ROUTES.update(col=True, transition=True)
+        scope = scoped_config({"design.hallucination.af2_shallow_msa": ("all",)})
+        scope.__enter__()
         with connect(model, backend="cuda", parts=["msa"], report=report) as moves:
             assert moves["msa_transition"] == EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS
             for name, key in (("msa_transition", "transition"), ("msa_att_col", "col")):
@@ -911,4 +913,4 @@ def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
                 assert max(errs[False]) < 1e-4, (name, errs)  # upstream's float32
                 assert max(errs[True]) < 8e-2, (name, errs)  # the bf16 route
     finally:
-        C.SHALLOW_MSA_ROUTES.update(saved)
+        scope.__exit__(None, None, None)

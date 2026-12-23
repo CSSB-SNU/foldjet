@@ -51,7 +51,7 @@ def test_shared_options_have_one_spelling():
 
     by_name = {p.name: p for p in command.params}
     assert by_name["seed"].default == 0 and by_name["seed"].show_default
-    assert by_name["deterministic"].envvar == "FOLDJET_DETERMINISTIC" and by_name["deterministic"].default is None
+    assert by_name["deterministic"].envvar is None and by_name["deterministic"].default is None
     assert by_name["ack"].opts == ["--accept-terms", "--old"] and by_name["ack"].is_flag
     assert by_name["graph"].secondary_opts == ["--no-graph"] and by_name["graph"].default is True
     assert by_name["device"].default == "cuda"

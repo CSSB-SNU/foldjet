@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as C  # noqa: E402
+import fjconf  # noqa: E402
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
@@ -70,7 +71,7 @@ def foldjet(a) -> None:
     work = Path(a.work)
     env = dict(os.environ)
     env.update(PATH=f"{PIXI}/bin:{env['PATH']}", LD_LIBRARY_PATH=f"{PIXI}/lib", CUDA_HOME=str(PIXI), PYTHONPATH=f"{WT}/src:{HOME}/foldjet-engine/src", PYTHONNOUSERSITE="1",
-               PYTHONUNBUFFERED="1", FOLDJET_DESIGN_TIMINGS="1", K6_ACT=a.act)
+               PYTHONUNBUFFERED="1", K6_ACT=a.act, **fjconf.env({"design.hallucination.timings": True}))
     for rep in range(a.reps):
         out = work / f"fj_{a.act}_rc{a.recycles}_r{rep}"
         shutil.rmtree(out, ignore_errors=True)
