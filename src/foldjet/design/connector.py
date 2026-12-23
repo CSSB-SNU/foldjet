@@ -403,10 +403,12 @@ FINE_ENV = "FJE_TRIATTN_FINE"
 def engine_switch(name: str, default: str = "") -> str:
     """The value of an engine behaviour switch (the ONE place FoldJet reads one).
 
-    The engine owns its switches; today it reads them from the process environment, so this reads the same place. When the engine
-    ships its override API (``foldjet_engine._switches``) only this function changes.
+    The engine owns its switches and keeps them in its process-local table (``foldjet_engine._switches``); set one with
+    ``foldjet_engine._switches.override(NAME=value)`` (not the process environment).
     """
-    return os.environ.get(name, default)
+    from foldjet_engine import _switches
+
+    return _switches.ENV.get(name, default)
 
 
 def fine_bucket(bucket: int = BUCKET) -> int:

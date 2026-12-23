@@ -1563,15 +1563,10 @@ class _SeededItems(torch.utils.data.Dataset):
         return len(self.dataset)
 
     def __getitem__(self, index: int) -> Any:
-        import random  # noqa: PLC0415
+        from foldjet.utils.seed import cpu_seed_context  # noqa: PLC0415
 
-        import numpy as np  # noqa: PLC0415
-
-        seed = self.seed.value
-        random.seed(seed)
-        np.random.seed(seed)  # noqa: NPY002
-        torch.random.manual_seed(seed)
-        return self.dataset[index]
+        with cpu_seed_context(self.seed.value):
+            return self.dataset[index]
 
 
 

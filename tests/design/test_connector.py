@@ -636,13 +636,14 @@ def test_a_model_built_ahead_is_connected_by_ensure():
     assert not connector.ENSURE
 
 
-def test_fine_bucket_follows_the_engine_switch_and_the_tight_extent_config(monkeypatch):
+def test_fine_bucket_follows_the_engine_switch_and_the_tight_extent_config():
     from foldjet.config import scoped_config
 
-    monkeypatch.delenv(connector.FINE_ENV, raising=False)
+    from foldjet_engine import _switches
+
     assert connector.fine_bucket() == connector.BUCKET
-    monkeypatch.setenv(connector.FINE_ENV, "1")
-    assert connector.fine_bucket() == connector.FINE_BUCKET
-    assert connector.fine_bucket(128) == 128  # only the default design bucket is refined
-    with scoped_config({"design.tight_extent": False}):
-        assert connector.fine_bucket() == connector.BUCKET
+    with _switches.override(**{connector.FINE_ENV: "1"}):
+        assert connector.fine_bucket() == connector.FINE_BUCKET
+        assert connector.fine_bucket(128) == 128  # only the default design bucket is refined
+        with scoped_config({"design.tight_extent": False}):
+            assert connector.fine_bucket() == connector.BUCKET
