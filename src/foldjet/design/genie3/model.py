@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn.functional as F
 from torch import nn
+from foldjet_engine.kernels.ipa.cuda.fused import linear_splitk
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -39,6 +40,7 @@ __all__ = ["PAIR_QUANTUM", "Genie3Config", "Genie3Denoiser", "Static", "build_st
 
 #: The engine's batched TriMul kernel takes ``n_global + n + tail`` in multiples of this many rows (planes of 16-byte rows: 8 bf16).
 PAIR_QUANTUM = 8
+FUSED_RPA_MAX_N = 288  # the engine ReducedPairAttention is used up to this many tokens (global + residues + tail); beyond it the torch statements are faster (measured 0.981x at 522)
 
 INF = 1e5  # the release's additive attention mask
 
@@ -255,19 +257,43 @@ class ReducedIPA(nn.Module):
 
     ``a = softmax(q k / sqrt(2 c) + b(z) / sqrt(2) + mask)``; out = ``Linear([a v, sum_j a_ij z_ij])``."""
 
-    def __init__(self, c_s: int, c_z: int, c_hidden: int, n_head: int) -> None:
+    def __init__(self, c_s: int, c_z: int, c_hidden: int, n_head: int, attention: nn.Module | None = None, engine: _Engine | None = None) -> None:
         super().__init__()
         self.c_hidden, self.n_head = c_hidden, n_head
+        self.attention = [attention] if attention is not None else None  # the engine's fused attention (a list: not a submodule, it has no parameters)
+        self.engine = [engine]  # for the A/B switch ``fused_rpa`` read at call time
         hc = c_hidden * n_head
         self.linear_q = nn.Linear(c_s, hc)
         self.linear_kv = nn.Linear(c_s, 2 * hc)
         self.linear_b = nn.Linear(c_z, n_head)
         self.linear_out = nn.Linear(n_head * (c_z + c_hidden), c_s)
 
+    def _qkv(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """The query and key / value Linears as one ``[3 H C, c_s]`` weight and bias (built once per parameter version)."""
+        params = (self.linear_q.weight, self.linear_kv.weight, self.linear_q.bias, self.linear_kv.bias)
+        key = tuple((p.data_ptr(), p._version) for p in params)  # noqa: SLF001
+        if getattr(self, "_qkv_key", None) != key:
+            self._qkv_cache = (torch.cat([params[0], params[1]], 0).detach(), torch.cat([params[2], params[3]], 0).detach())
+            self._qkv_key = key
+        return self._qkv_cache
+
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         b, n = s.shape[:2]
+        if self.attention is not None and self.engine[0].fused_rpa and n <= FUSED_RPA_MAX_N:  # slower than the torch ops at N = 522 (0.981x), faster at 112 and 272
+            # the bias Linear, the softmax and both read-outs in ONE pass over the pair stream (the engine's ReducedPairAttention); the output Linear reads its concatenation
+            hc = self.n_head * self.c_hidden
+            if self.engine[0].fused_glue:
+                # q and kv in ONE GEMM (cuBLAS fills the SMs better with 576 columns than with 192 + 384), the attention reads the two slices in place; the output Linear (K = 1728) as batched
+                # GEMMs over K (one GEMM fills 84 of the 132 SMs)
+                qkv = F.linear(s, *self._qkv())
+                q, kv = qkv[..., :hc].view(b, n, self.n_head, -1), qkv[..., hc:]
+                out = self.attention[0](q, kv, z, self.linear_b.weight, self.linear_b.bias, mask.to(z.dtype))
+                return linear_splitk(out.view(b * n, -1), self.linear_out.weight, self.linear_out.bias, 3).view(b, n, -1)
+            q = self.linear_q(s).view(b, n, self.n_head, -1)
+            kv = self.linear_kv(s)  # [k (H, C) | v (H, C)]: the weight rows are laid out so at load
+            return self.linear_out(self.attention[0](q, kv, z, self.linear_b.weight, self.linear_b.bias, mask.to(z.dtype)))
         q = self.linear_q(s).view(b, n, self.n_head, -1)
-        k, v = torch.split(self.linear_kv(s).view(b, n, self.n_head, -1), self.c_hidden, dim=-1)
+        k, v = (t.reshape(b, n, self.n_head, -1) for t in torch.split(self.linear_kv(s), self.n_head * self.c_hidden, dim=-1))
         bias = self.linear_b(z).permute(0, 3, 1, 2)  # [B, H, N, N]
         a = torch.einsum("bihc,bjhc->bhij", q, k) * math.sqrt(1.0 / (2 * self.c_hidden)) + math.sqrt(1.0 / 2) * bias
         m = mask.to(a.dtype)
@@ -302,12 +328,21 @@ class LatentBlock(nn.Module):
         self.pair_transition = engine.transition(c_z, cfg.pair_transition_n)
         self.has_single = not cfg.legacy
         if self.has_single:
-            self.ipa = ReducedIPA(c_s, c_z, cfg.c_hidden_latent, cfg.n_head_latent)
+            self.ipa = ReducedIPA(c_s, c_z, cfg.c_hidden_latent, cfg.n_head_latent, engine.reduced_attention(), engine)
             self.ipa_layer_norm = nn.LayerNorm(c_s)
             self.ipa_transition = _Transition(c_s)
             self.linear_pi = nn.Linear(c_s, c_z, bias=False)
             self.linear_pj = nn.Linear(c_s, c_z, bias=False)
             self.linear_p = nn.Linear(c_z, c_z, bias=False)
+
+    def _pair_projections(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """``linear_p . linear_pi`` and ``linear_p . linear_pj`` (constants of the weights: built once per parameter version)."""
+        params = (self.linear_p.weight, self.linear_pi.weight, self.linear_pj.weight)
+        key = tuple((p.data_ptr(), p._version) for p in params)  # noqa: SLF001
+        if getattr(self, "_pp_key", None) != key:
+            self._pp_cache = (params[0] @ params[1], params[0] @ params[2])
+            self._pp_key = key
+        return self._pp_cache
 
     def forward(self, s: torch.Tensor | None, p: torch.Tensor, mask: torch.Tensor, pair_mask: torch.Tensor) -> tuple[torch.Tensor | None, torch.Tensor]:
         pair_op = self.engine.pair_op
@@ -317,8 +352,11 @@ class LatentBlock(nn.Module):
             s = self.ipa_layer_norm(s + self.ipa(s, p, mask))
             s = self.ipa_transition(s) * mask[..., None]
             # linear_p(linear_pi(s)_i + linear_pj(s)_j) is linear in the sum: two per-token projections and a broadcast add, not an N x N GEMM
-            w = self.linear_p.weight
-            left, right = F.linear(s, w @ self.linear_pi.weight), F.linear(s, w @ self.linear_pj.weight)
+            if self.engine.fused_glue:
+                wl, wr = self._pair_projections()
+            else:
+                wl, wr = self.linear_p.weight @ self.linear_pi.weight, self.linear_p.weight @ self.linear_pj.weight
+            left, right = F.linear(s, wl), F.linear(s, wr)
             fused = self.engine.pair_bf16 and self.engine.pair_backend == "cuda" and self.engine.fused_stream and self.engine.fused_prologue
             if fused:
                 # ONE pass: the stream plus the broadcast sum of the two projections, and its bf16 copy for the first TriMul (the engine's PairPrologueCast)
@@ -349,14 +387,21 @@ class StructureLayer(nn.Module):
     def __init__(self, cfg: Genie3Config, engine: _Engine) -> None:
         super().__init__()
         self.ipa = engine.ipa(cfg)
+        self.engine = [engine]  # for the A/B switch ``fused_frame`` read at call time
+        self.frame_update = engine.frame_update()
         self.ipa_layer_norm = engine.layer_norm(cfg.c_s)
         self.transition = _Transition(cfg.c_s)
         self.transition.layer_norm = engine.layer_norm(cfg.c_s)
         self.bb_update = nn.Linear(cfg.c_s, 6)
 
     def forward(self, s: torch.Tensor, z: torch.Tensor, mask: torch.Tensor, rots: torch.Tensor, trans: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        self.ipa.inference_glue = 3 if self.engine[0].fused_glue else None  # the engine's constant-parameter path: cached projection weights, the output projection as 3 GEMMs over K
         s = self.ipa_layer_norm(s + self.ipa(s, z, mask, rots, trans))
         s = self.transition(s)
+        if self.frame_update is not None and self.engine[0].fused_frame:
+            # the bb_update Linear, the unit quaternion and the frame composition in ONE kernel (the engine's BackboneFrameUpdate)
+            new_rots, new_trans = self.frame_update(s, self.bb_update.weight, self.bb_update.bias, rots, trans)
+            return s, new_rots, new_trans
         params = self.bb_update(s)
         quats, shift = params[..., :3], params[..., 3:]
         denom = torch.sqrt(quats.square().sum(-1) + 1)
@@ -388,6 +433,10 @@ class _Engine:
         self.fused_stream = True  # False: the update, the add and the cast as separate torch ops (the A/B reference of the fused stream)
         self.fused_prologue = True  # False: the pair prologue (stream + projections, then the bf16 cast) as separate torch ops (the A/B reference of the fused prologue)
         self.fused_input = True  # False: the pair input (template term, broadcast sum, pair mask, pad) as separate torch ops (the A/B reference of the fused input)
+        self.fused_rpa = True  # False: the reduced IPA's bias Linear, softmax and read-outs as separate torch ops (the A/B reference of the fused attention)
+        self.fused_frame = True  # False: a structure layer's frame update as separate torch ops (the A/B reference of the fused frame update)
+        self.fused_glue = True  # False: the latent attention's Linears and the structure IPA's output projection as the plain per-call GEMMs (the A/B reference of the GEMM glue)
+        self.fused_geom = False  # OFF: the kernel quaternion matches the reference to 4e-7 on every pair, yet the model output moves 4e-3 rms (bf16 level) with it and 3e-5 with the reference quaternion - unexplained, so not enabled; False: the frames, quaternions and distance bins as separate torch ops (the A/B reference of the fused geometry)
         from foldjet_engine.modules.pair_input import TemplatePairInput  # noqa: PLC0415
         from foldjet_engine.modules.pair_prologue import PairPrologueCast  # noqa: PLC0415
         from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
@@ -395,6 +444,11 @@ class _Engine:
         self.stream_add = StreamAddCast(128, backend="cuda" if h100 and precision == "bf16" else "pytorch")
         self.prologue = PairPrologueCast(128, backend="cuda" if h100 and precision == "bf16" else "pytorch")
         self.pair_input = TemplatePairInput(128, n_bins=65, n_global=10, backend="cuda" if h100 and precision == "bf16" else "pytorch")
+        self.pair_geometry = None
+        if h100 and precision == "bf16":
+            from foldjet_engine.modules.pair_geometry import PairGeometry  # noqa: PLC0415
+
+            self.pair_geometry = PairGeometry(0.0, 32.0, 65, backend="cuda")
         self.pair_tf32 = precision == "tf32"
 
     def pair_op(self, module: nn.Module, p: torch.Tensor, *args: object) -> torch.Tensor:
@@ -409,6 +463,22 @@ class _Engine:
             finally:
                 torch.backends.cuda.matmul.allow_tf32 = saved
         return module(p, *args)
+
+    def frame_update(self) -> nn.Module | None:
+        """The engine's fused frame update where the IPA runs its CUDA kernels (``fused_frame`` switches it off at call time), else None."""
+        if not (self.h100 and self.ipa_backend == "cuda"):
+            return None
+        from foldjet_engine.modules.backbone_update import BackboneFrameUpdate  # noqa: PLC0415
+
+        return BackboneFrameUpdate(384, backend="cuda")
+
+    def reduced_attention(self) -> nn.Module | None:
+        """The engine's fused reduced-IPA attention where the pair stack runs its CUDA kernels (``fused_rpa`` switches it off at call time), else None (the statements in :class:`ReducedIPA`)."""
+        if not (self.pair_bf16 and self.pair_backend == "cuda"):
+            return None
+        from foldjet_engine.modules.reduced_pair_attention import ReducedPairAttention  # noqa: PLC0415
+
+        return ReducedPairAttention(12, 16, 128, backend="cuda")
 
     def trimul(self, c_z: int, c_hidden: int, *, outgoing: bool) -> nn.Module:
         from foldjet_engine.modules.triangle import TriangleMultiplicationAF2  # noqa: PLC0415
@@ -556,7 +626,12 @@ class Genie3Denoiser(nn.Module):
         cfg = self.cfg
         mask = static.token_mask
         mf = mask.to(xl.dtype)
-        rots, trans = self.frames(xl, static)
+        fused_geom = self.engine.pair_geometry is not None and self.engine.fused_geom and self.quaternion_sign == "canonical" and bool(cfg.n_global) and not cfg.legacy and self.engine.fused_input
+        if fused_geom:
+            # the frames, their quaternions, the pair quaternion and the distance bins in two kernels (the engine's PairGeometry)
+            rots, trans, bins, quat = self.engine.pair_geometry(xl, static.frame_c, static.frame_l, static.frame_r, mf)
+        else:
+            rots, trans = self.frames(xl, static)
         s0 = (static.single + self.ts_table.index_select(0, timestep_index.reshape(1))[0]) * mf[..., None]
         zi, zj = self.linear_zi(s0), self.linear_zj(s0)
         tail = 0
@@ -567,8 +642,9 @@ class Genie3Denoiser(nn.Module):
             # the template term, the broadcast sum, the pair mask and the pad of the global tokens / tail in ONE pass (the engine's TemplatePairInput)
             lo, hi, n_bins = cfg.bins
             table, w4 = self._template_tables()
-            bins = distance_bins(trans, lo, hi, n_bins)
-            quat = pair_quaternion(rots, legacy=cfg.legacy, sign=self.quaternion_sign)
+            if not fused_geom:
+                bins = distance_bins(trans, lo, hi, n_bins)
+                quat = pair_quaternion(rots, legacy=cfg.legacy, sign=self.quaternion_sign)
             z = self.engine.pair_input(zi, zj, static.pair, static.pair_mask, bins, quat, table, w4, cfg.n_global, tail)
         else:
             z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + self._template(trans, rots, static)
@@ -639,6 +715,9 @@ class Genie3Denoiser(nn.Module):
                 if block.has_single:
                     put(block.ipa.linear_q, p + "ipa.linear_q")
                     put(block.ipa.linear_kv, p + "ipa.linear_kv")
+                    kvl = block.ipa.linear_kv  # the release's rows are (head, k | v, channel); the module reads [k (head, channel) | v (head, channel)]
+                    kvl.weight.data = kvl.weight.data.view(cfg.n_head_latent, 2, cfg.c_hidden_latent, -1).transpose(0, 1).reshape(kvl.weight.shape).contiguous()
+                    kvl.bias.data = kvl.bias.data.view(cfg.n_head_latent, 2, cfg.c_hidden_latent).transpose(0, 1).reshape(-1).contiguous()
                     put(block.ipa.linear_b, p + "ipa.linear_b")
                     put(block.ipa.linear_out, p + "ipa.linear_out")
                     put(block.ipa_layer_norm, p + "ipa_layer_norm")
