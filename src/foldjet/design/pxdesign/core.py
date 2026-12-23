@@ -958,6 +958,8 @@ class _GraphedStep:
         #: tensors, so a new call captures again).
         self.fixed: tuple | None = None
         self.refills = 0
+        #: The sampler's step program (state, tables) whose arithmetic the graph holds around the module call (:func:`_StepProgram`), or ``None``.
+        self.program: Any = None
 
     def __repr__(self) -> str:
         state = f"off ({self.off})" if self.off else f"{self.captured} captures"
@@ -990,6 +992,7 @@ class _GraphedStep:
             same = True
         if not same:
             self.graph, self.out, self.statics, self.tables, self.fixed = None, None, (), None, None
+            self.program = None
             self.key, self.held, self.hits = key, _held(fixed[: len(fixed) - 3]), 0
         if self.graph is None:
             self.hits += 1
@@ -999,6 +1002,33 @@ class _GraphedStep:
             static.copy_(live)
         self.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
         return self.out.clone()  # pyright: ignore[reportOptionalMemberAccess]
+
+    def step_program(self, varying: tuple, fixed: tuple, run, factory, signature: tuple):  # noqa: ANN001, ANN201
+        """The step program whose graph holds the sampler's own arithmetic as well (:class:`_StepProgram`), or ``None``.
+
+        Same settling as :meth:`__call__` (a new call of the same shape is refilled in place, a new shape captures); the
+        graph reads and writes the program's static state, so one replay is a whole step and the sampler launches nothing
+        else. ``None``: the graph is off or the call is not capturable and the caller steps as before.
+        """
+        if not self._usable(varying):
+            return None
+        key = (
+            *(((*t.shape,), t.dtype) for t in varying),
+            *fixed[len(fixed) - 3 :],
+            _SAME_NOISE_LEVEL and _one_noise_row(),
+            signature,
+        )
+        live = fixed[: len(fixed) - 3]
+        same = key == self.key and _same_call(self.held, live)
+        if not same and key == self.key and self._refill(live, run):
+            same = True
+        if not same:
+            self.graph, self.out, self.statics, self.tables, self.fixed = None, None, (), None, None
+            self.program = None
+            self.key, self.held, self.hits = key, _held(live), 0
+        if self.graph is None and not self._capture(varying, run, live, factory):
+            return None
+        return self.program
 
     def _refill(self, live: tuple, run) -> bool:  # noqa: ANN001
         """A new call of the same shape: write its inputs into the ones the graph reads and remake what is derived from them.
@@ -1027,7 +1057,7 @@ class _GraphedStep:
         self.refills += 1
         return True
 
-    def _capture(self, varying: tuple, run, live: tuple = ()) -> bool:  # noqa: ANN001
+    def _capture(self, varying: tuple, run, live: tuple = (), factory=None) -> bool:  # noqa: ANN001
         statics = tuple(t.clone() for t in varying)
         fixed4 = None
         if config_reuse():
@@ -1035,6 +1065,7 @@ class _GraphedStep:
                 fixed4 = tuple(_static_copy(t) for t in live[:4])
             except NotImplementedError:
                 fixed4 = None
+        program = factory(statics) if factory is not None else None
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
         try:
@@ -1059,13 +1090,20 @@ class _GraphedStep:
                 # thread_local for the same reason the BoltzGen connector needs it: a
                 # global capture mode fails any other thread's CUDA call for the duration
                 with capture_graph(stream=self.stream) as graph:
+                    if program is not None:
+                        program.pre()
                     out = run(statics, fixed4)
+                    if program is not None:
+                        program.post(out)
             self.tables = tables  # the graph reads what the handle holds
         except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
             # eager from here: a replay is an optimisation, never the arithmetic
             self.off = f"{type(exc).__name__}: {exc}"
             return False
         self.graph, self.statics, self.out, self.fixed = graph, statics, out, fixed4
+        if program is not None:
+            program.graph = graph
+        self.program = program
         self.captured += 1
         return True
 
@@ -1075,16 +1113,16 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
     inner = module.forward
     cache = _GraphedStep(module)
 
-    def forward(  # noqa: ANN202, PLR0917 -- upstream's own signature, in its order
+    def runner(  # noqa: ANN202, PLR0913, PLR0917
         x_noisy,  # noqa: ANN001
         t_hat_noise_level,  # noqa: ANN001
         input_feature_dict,  # noqa: ANN001
         s_inputs,  # noqa: ANN001
         s_trunk,  # noqa: ANN001
         z_trunk,  # noqa: ANN001
-        inplace_safe=False,  # noqa: ANN001, FBT002
-        chunk_size=None,  # noqa: ANN001
-        use_conditioning=True,  # noqa: ANN001, FBT002
+        inplace_safe,  # noqa: ANN001
+        chunk_size,  # noqa: ANN001
+        use_conditioning,  # noqa: ANN001
     ):
         def run(statics: tuple | None = None, fixed4: tuple | None = None):  # noqa: ANN202
             live = (x_noisy, t_hat_noise_level)
@@ -1104,6 +1142,22 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
                 use_conditioning=use_conditioning,
             )
 
+        return run
+
+    def forward(  # noqa: ANN202, PLR0917 -- upstream's own signature, in its order
+        x_noisy,  # noqa: ANN001
+        t_hat_noise_level,  # noqa: ANN001
+        input_feature_dict,  # noqa: ANN001
+        s_inputs,  # noqa: ANN001
+        s_trunk,  # noqa: ANN001
+        z_trunk,  # noqa: ANN001
+        inplace_safe=False,  # noqa: ANN001, FBT002
+        chunk_size=None,  # noqa: ANN001
+        use_conditioning=True,  # noqa: ANN001, FBT002
+    ):
+        run = runner(
+            x_noisy, t_hat_noise_level, input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe, chunk_size, use_conditioning
+        )
         return cache(
             (x_noisy, t_hat_noise_level),
             (
@@ -1118,6 +1172,32 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
             run,
         )
 
+    def step_program(  # noqa: ANN202, PLR0913, PLR0917
+        x_noisy,  # noqa: ANN001
+        t_hat_noise_level,  # noqa: ANN001
+        input_feature_dict,  # noqa: ANN001
+        s_inputs,  # noqa: ANN001
+        s_trunk,  # noqa: ANN001
+        z_trunk,  # noqa: ANN001
+        factory,  # noqa: ANN001
+        signature,  # noqa: ANN001
+        inplace_safe=False,  # noqa: ANN001, FBT002
+        chunk_size=None,  # noqa: ANN001
+        use_conditioning=True,  # noqa: ANN001, FBT002
+    ):
+        """The sampler's step program of this module (:meth:`_GraphedStep.step_program`); ``x_noisy`` and ``t_hat_noise_level`` give the statics' shapes."""
+        run = runner(
+            x_noisy, t_hat_noise_level, input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe, chunk_size, use_conditioning
+        )
+        return cache.step_program(
+            (x_noisy, t_hat_noise_level),
+            (input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe, chunk_size, use_conditioning),
+            run,
+            factory,
+            signature,
+        )
+
+    forward.engine_step_program = step_program
     forward.engine_runner = cache
     return forward
 
@@ -1784,6 +1864,8 @@ class _SeededItems(torch.utils.data.Dataset):
 
 def _writer_loop(jobs: Any, results: Any) -> None:
     """One persistent writer: a ``target`` message sets the atom array and the directory, a ``design`` message writes one file."""
+    with contextlib.suppress(OSError):
+        os.nice(10)  # the files wait for the card's main thread, never the other way round: eight writers and the loader share the job's CPUs with the thread that launches the replays
     import copy  # noqa: PLC0415
 
     from pxdesign.runner import dumper  # noqa: PLC0415
@@ -2213,6 +2295,15 @@ NOISE_BLOCK = 16
 #: depend on N or on ``--sample_diffusion_chunk_size``.
 PAD_WIDTH = 10
 
+#: ``id`` of a schedule tensor -> (the tensor, its host copy): :func:`unblocked_sampler` reads a schedule from the card once.
+_HOST_SCHEDULE: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+
+#: Schedules whose host copy / step table are kept (a command has one).
+_KEPT_SCHEDULES = 8
+
+#: The per-step constants of a schedule (:func:`unblocked_sampler`): (the schedule, gamma + 1, noise_scale_lambda * delta_noise_level, eta) on the card.
+_STEP_TABLES: dict[tuple, tuple] = {}
+
 #: The seed of the run being sampled, as upstream's ``seed_everything`` last received it
 #: (set by :func:`unblocked_sampler` for the length of the block).
 _RUN: dict[str, int] = {}
@@ -2248,6 +2339,82 @@ def _augmented(x: torch.Tensor, rotation: torch.Tensor, translation: torch.Tenso
     flat = flat - flat.mean(dim=-2, keepdim=True)
     moved = torch.bmm(flat, rotation.transpose(-1, -2)) + translation[:, None, :]
     return moved.reshape(x.shape)
+
+
+class _StepProgram:
+    """The sampler's arithmetic of one diffusion step, held in the step graph together with the module call.
+
+    The loop of :func:`unblocked_sampler` used to launch ~15 small kernels around every replay (the centring and rotation, the noise,
+    the Euler update, the copies in and out of the graph's statics): ~100 us of a ~4.8 ms step, in which the card ran no replay and
+    nvidia-smi read 98 %. Here they are captured with the module call, so a step is one graph launch and the card goes from one
+    replay to the next.
+
+    The state lives in static buffers (the coordinates, a step counter, the block of draws and rotations, the per-step constants of the
+    noise schedule); the step reads its own row with a device index (``index_select``, no host read) and advances the counter. The
+    arithmetic is the eager loop's expression by expression: the constants are the values the host loop computed (``gamma``,
+    ``noise_scale_lambda * delta_noise_level``, ``eta``, as float32), gathered instead of passed as scalars, so the results are bit
+    for bit the eager steps'.
+    """
+
+    def __init__(self, statics: tuple, *, rows: int, width: int, n_atom: int, batch_shape: tuple, total: int, dtype: torch.dtype, device: torch.device) -> None:
+        self.statics = statics
+        self.batch_shape, self.width, self.total, self.dtype = tuple(batch_shape), width, total, dtype
+        self.x_l = torch.zeros(*batch_shape, width, n_atom, 3, device=device, dtype=dtype)
+        self.idx = torch.zeros(1, dtype=torch.int64, device=device)
+        self.draws = torch.zeros(rows, NOISE_BLOCK, 7 + 3 * n_atom, device=device)
+        self.rotation = torch.zeros(rows, NOISE_BLOCK, 3, 3, device=device)
+        #: ``[steps, 3]``: a step's ``t_hat``, ``noise_scale_lambda * delta_noise_level`` and ``eta * (c_tau - t_hat)`` (:func:`step_table`).
+        self.table = torch.zeros(total - 1, 3, device=device)
+        self.graph: torch.cuda.CUDAGraph | None = None
+        self._row: torch.Tensor | None = None
+
+    def load(self, x_l: torch.Tensor, table: torch.Tensor) -> None:
+        """A chunk starts: its first coordinates and the (shared) per-step constants; the step counter to 0."""
+        self.x_l.copy_(x_l)
+        self.table.copy_(table)
+        self.idx.zero_()
+
+    def seed_statics(self) -> None:
+        """Step 0's inputs into the graph's statics (the warm-up pass of the capture runs the module on them)."""
+        self.statics[0].copy_(self.x_l)
+        level = self.table[0, 0].reshape((1,) * (len(self.batch_shape) + 1))
+        self.statics[1].copy_(level.expand(*self.batch_shape, self.width).to(self.dtype))
+
+    def refill_block(self, streams: list[torch.Generator], step_t: int) -> None:
+        """The draws of steps ``step_t ...`` (one launch per sample, as the eager loop), into the static block."""
+        count = min(NOISE_BLOCK, self.total - 1 - step_t)
+        for row, stream in enumerate(streams):
+            self.draws[row, :count].normal_(generator=stream)
+        self.rotation[:, :count].copy_(rotation_from_quaternion(self.draws[:, :count, :4]))
+
+    def pre(self) -> None:
+        """Augment, add the step's noise, write the module's inputs (into the graph's statics)."""
+        slot = self.idx % NOISE_BLOCK
+        rotation = self.rotation.index_select(1, slot).squeeze(1)
+        draws = self.draws.index_select(1, slot).squeeze(1)
+        self._row = self.table.index_select(0, self.idx)[0]
+        x_l = _augmented(self.x_l, rotation, draws[:, 4:7]).to(self.dtype)
+        noise = self._row[1] * (draws[:, 7:].reshape(x_l.shape).to(self.dtype))
+        torch.add(x_l, noise, out=self.statics[0])
+        level = self._row[0].reshape((1,) * (len(self.batch_shape) + 1)).expand(*self.batch_shape, self.width).to(self.dtype)
+        self.statics[1].copy_(level)
+
+    def post(self, x_denoised: torch.Tensor) -> None:
+        """The Euler update from the module's output; the next step's coordinates and counter."""
+        x_noisy, t_hat = self.statics
+        delta = (x_noisy - x_denoised) / t_hat[..., None, None]
+        torch.add(x_noisy, self._row[2] * delta, out=self.x_l)
+        self.idx += 1
+
+
+def step_table(sched: torch.Tensor, g1: torch.Tensor, k1: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
+    """``[steps, 3]`` float32 on the card: ``t_hat = c_tau_last * (gamma + 1)``, ``noise_scale_lambda * delta_noise_level`` and ``eta * (c_tau - t_hat)``.
+
+    The same float32 products and differences, in the same order, as the eager loop's (the factor ``gamma + 1`` is one float32 value a step, as the
+    loop's host scalar is when it meets the card's tensor), made once per command.
+    """
+    t_hat = sched[:-1] * g1
+    return torch.stack((t_hat, k1, eta * (sched[1:] - t_hat)), dim=1).contiguous()
 
 
 @contextlib.contextmanager
@@ -2337,8 +2504,16 @@ def unblocked_sampler() -> Iterator[None]:
         batch_shape = s_inputs.shape[:-2]
         device, dtype = s_inputs.device, s_inputs.dtype
         print("sampling eta schedule: ", eta_spec)
-        # one read of the schedule, for the branch of every step
-        host = noise_schedule.cpu()
+        # one read of the schedule, for the branch of every step. The schedule is the cached one (``cached_schedule``: a function of its
+        # arguments, written by nobody), so its host copy is read once per command: a card-to-host copy waits for every kernel queued before
+        # it, and at a seed's start those are the last chunk of the seed before and the next seed's upload and trunk (a ~100 ms stall of the host
+        # with the card then idle for the sampler's whole set-up)
+        held = _HOST_SCHEDULE.get(id(noise_schedule))
+        if held is None or held[0] is not noise_schedule:
+            if len(_HOST_SCHEDULE) >= _KEPT_SCHEDULES:
+                _HOST_SCHEDULE.clear()
+            held = _HOST_SCHEDULE[id(noise_schedule)] = (noise_schedule, noise_schedule.cpu())
+        host = held[1]
 
         def eta_of(step_t: int, count: int) -> float:
             if isinstance(eta_spec, float):
@@ -2360,6 +2535,41 @@ def unblocked_sampler() -> Iterator[None]:
             msg = "Unsupported eta schedule!"
             raise ValueError(msg)
 
+        def step_constants() -> tuple:
+            # the host loop's per-step scalars, as the same expressions on the same host values, kept as float32 on the card. A function of the schedule
+            # and the call's scalars, so one set per command: a host-to-card copy of a pageable list waits for every kernel queued before it, which at
+            # a seed's start is the last chunk of the seed before (a ~100 ms stall of the host, the card idle through the next seed's set-up)
+            key = (id(noise_schedule), float(gamma0), float(gamma_min), float(noise_scale_lambda), repr(eta_spec), str(device))
+            held_tables = _STEP_TABLES.get(key)
+            if held_tables is None or held_tables[0] is not noise_schedule:
+                g1, k1, eta = [], [], []
+                for step_t in range(len(noise_schedule) - 1):
+                    gamma = float(gamma0) if host[step_t + 1] > gamma_min else 0
+                    delta_noise_level = torch.sqrt((host[step_t] * (gamma + 1)) ** 2 - host[step_t] ** 2)
+                    g1.append(gamma + 1)
+                    k1.append(noise_scale_lambda * delta_noise_level)
+                    eta.append(eta_of(step_t, len(noise_schedule)))
+                if len(_STEP_TABLES) >= _KEPT_SCHEDULES:
+                    _STEP_TABLES.clear()
+                held_tables = _STEP_TABLES[key] = (
+                    noise_schedule,
+                    step_table(
+                        noise_schedule,
+                        torch.tensor(g1, dtype=torch.float32, device=device),
+                        torch.stack(k1).to(device=device, dtype=torch.float32),
+                        torch.tensor(eta, dtype=torch.float32, device=device),
+                    ),
+                )
+            return held_tables[1]
+
+        step_program = getattr(getattr(denoise_net, "forward", None), "engine_step_program", None)
+        fused = (
+            step_program is not None
+            and get_config().design.pxdesign.fused_step
+            and dtype == torch.float32
+            and noise_schedule.dtype == torch.float32
+        )
+
         def one_chunk(count: int, first: int, *, final: bool = False) -> torch.Tensor:
             # The denoiser's kernels (cuBLAS, the engine's tiles) round differently for a
             # different number of rows, so a design would depend on the size of the call
@@ -2380,6 +2590,27 @@ def unblocked_sampler() -> Iterator[None]:
             ).to(dtype)
             draws = rotation = None
             total = len(noise_schedule)
+            program = None
+            if fused:
+                table = step_constants()
+                x_like = torch.empty_like(x_l)
+                level_like = torch.empty(*batch_shape, width, device=device, dtype=dtype)
+
+                def make(statics: tuple) -> _StepProgram:
+                    made = _StepProgram(
+                        statics, rows=rows, width=width, n_atom=n_atom, batch_shape=batch_shape, total=total, dtype=dtype, device=device
+                    )
+                    made.load(x_l, table)
+                    made.seed_statics()
+                    return made
+
+                with _same_noise_level():
+                    program = step_program(
+                        x_like, level_like, input_feature_dict, s_inputs, s_trunk, z_trunk, make, (rows, width, n_atom, total),
+                        inplace_safe=inplace_safe, chunk_size=attn_chunk_size,
+                    )
+                if program is not None:
+                    program.load(x_l, table)
             # The host runs at most `ahead` replays in front of the card (an event wait,
             # not a stream sync): the launch of the next step overlaps the replay of
             # this one, and nsys (node trace) dies on a deeper queue of graph launches.
@@ -2395,6 +2626,20 @@ def unblocked_sampler() -> Iterator[None]:
                     upload_next_batch()
                 if ahead and len(marks) >= ahead:
                     marks[-ahead].synchronize()
+                if program is not None:
+                    # the whole step is one replay: the block of draws (every NOISE_BLOCK steps) is the only launch beside it
+                    if step_t % NOISE_BLOCK == 0:
+                        program.refill_block(streams, step_t)
+                    program.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
+                    if ahead:
+                        mark = torch.cuda.Event()
+                        mark.record()
+                        marks.append(mark)
+                    if writers is not None and step_t % 16 == 3:
+                        settle_writers(wait=False)
+                        if not _DEFERRED:
+                            writers.flush()
+                    continue
                 c_tau_last, c_tau = noise_schedule[step_t], noise_schedule[step_t + 1]
                 slot = step_t % NOISE_BLOCK
                 if slot == 0:
@@ -2442,6 +2687,8 @@ def unblocked_sampler() -> Iterator[None]:
                     settle_writers(wait=False)
                     if not _DEFERRED:
                         writers.flush()
+            if program is not None:
+                x_l = program.x_l.clone()
             return x_l[..., :count, :, :]
 
         writers = _start_writers(N_sample)

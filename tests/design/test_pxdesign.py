@@ -568,13 +568,14 @@ def test_the_encoders_trunk_terms_are_built_once_a_call(monkeypatch):
         assert same(ours, whole(other, r_ls))
 
 
-def test_a_replayed_step_is_the_eager_step():
+def test_a_replayed_step_is_the_eager_step(monkeypatch):
     """``_graphed_step`` replays the module call and nothing else.
 
     The sampler's random draws are outside it, so a replay has to be the eager call's
     arithmetic on the eager call's data -- and a new trunk has to re-capture rather
     than replay a graph that points at the old one.
     """
+    monkeypatch.setattr(pxdesign.core, "config_reuse", lambda: False)  # with the reuse on a new trunk is refilled (tests/design/test_pxdesign_graph_reuse.py)
 
     class Step(torch.nn.Module):
         """A stand-in with the diffusion module's signature and no randomness."""
@@ -931,3 +932,45 @@ def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkey
 
         with scoped_config({"design.pxdesign.pad_chunks": False}):
             assert not torch.equal(sampled(2), sampled(4)[:2])
+
+
+class _GraphedToy:
+    """A denoiser object as ``connect`` leaves one: a module whose ``forward`` is the graphed step (``engine_runner`` / ``engine_step_program``)."""
+
+    def __init__(self) -> None:
+        class Toy(torch.nn.Module):
+            def forward(self, x_noisy, t_hat_noise_level, input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe=False, chunk_size=None, use_conditioning=True):  # noqa: ANN001, ANN202, ARG002, PLR0913, PLR0917
+                return _toy_denoiser(x_noisy, t_hat_noise_level) + 1e-3 * s_trunk.sum()
+
+        self.module = Toy().cuda().eval()
+        self.forward = pxdesign._graphed_step(self.module)  # noqa: SLF001
+
+    def __call__(self, **kwargs):  # noqa: ANN003, ANN204
+        return self.forward(**kwargs)
+
+
+def test_the_fused_step_is_the_eager_loops_step_bit_for_bit():
+    """Augmentation, noise and the Euler update held in the step graph give the loop's own sample, across the draw blocks, chunks and a second call."""
+    released = pytest.importorskip("pxdesign.model.pxdesign")
+    def run(fused: bool, den, n_sample: int = 14):  # noqa: ANN001, ANN202
+        pxdesign._RUN["seed"] = 7  # noqa: SLF001
+        # 39 steps (two full draw blocks and a partial one) from 160 down through the noise-adding branch (above 1.0) to 0
+        schedule = torch.cat((torch.logspace(2.2, -0.5, 39, device="cuda"), torch.zeros(1, device="cuda")))
+        single = torch.linspace(-1, 1, 4, device="cuda")[None]
+        features = {"atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")}
+        with config.scoped_config({"design.pxdesign.fused_step": fused}), torch.no_grad():
+            return released.sample_diffusion(
+                denoise_net=den, input_feature_dict=features, s_inputs=single, s_trunk=single, z_trunk=single, noise_schedule=schedule,
+                N_sample=n_sample, diffusion_chunk_size=10, step_scale_eta={"type": "linear", "min": 1.0, "max": 2.5},
+            )
+
+    with pxdesign.unblocked_sampler():
+        eager = run(False, _GraphedToy())
+        den = _GraphedToy()
+        fused = run(True, den)
+        assert den.forward.engine_runner.program is not None, den.forward.engine_runner.off
+        again = run(True, den)  # the same graph, written with a new call's inputs
+        assert den.forward.engine_runner.captured == 1
+        assert torch.equal(eager, fused)
+        assert torch.equal(eager, again)
+        assert torch.isfinite(fused).all()
