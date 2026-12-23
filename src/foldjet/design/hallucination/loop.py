@@ -457,6 +457,9 @@ class Hallucination:
         #: One captured step per parameter shape, empty unless :meth:`capture` ran;
         #: see :mod:`foldjet.design.hallucination.graph`.
         self.graphs: dict[tuple[Any, ...], Any] = {}
+        #: What each graph made ahead of time by :meth:`capture_ahead` would have drawn from the random streams had it been captured
+        #: where the step first needed it; paid (:meth:`_pay_capture_debt`) at that step, so the streams run as they always did.
+        self._capture_debt: dict[tuple[Any, ...], tuple[int, int]] = {}
         self.log: list[StepRecord] = []
         self.best: dict[str, Any] = {}
         self._pending: list[Any] = []
@@ -949,6 +952,7 @@ class Hallucination:
             # one more graph, sharing the first capture's buffers and stream
             captured = self.capture(stage, values, warmup=1)
         if captured is not None and not self._needs_eager(stage):
+            self._pay_capture_debt(key)
             return captured.step(stage, values, defer=defer)
         params = self.params.detach().requires_grad_(requires_grad=True)
         seq = self.sequence(params, values)
@@ -989,6 +993,83 @@ class Hallucination:
             self.params = new
         self.step_index += 1
         return row
+
+    def capture_ahead(self, stages: Sequence[Stage]) -> int:
+        """Capture, before the first step, every further graph the gradient stages will ask :meth:`gradient_step` for.
+
+        A stage that changes the recycle count, the models folded or the dropout is another graph key, and captured where the step
+        first needs it the capture's host work (an eager warm-up step and the capture, seconds at L=512) leaves the card idle in
+        the middle of a run. Made here it is paid before the first step. The capture is not a step of the trajectory, so every
+        random stream is put back: the CUDA generator (seed and Philox offset), NumPy's global state, torch's CPU generator and the
+        loop's own stream. What the capture drew *would have* moved them at its old place, so the amounts (Philox increment, loop
+        stream draws) are kept as a debt and drawn at that step (:meth:`_pay_capture_debt`): the streams, and so the trajectory
+        for a seed, are those of the lazy capture. Returns the number of graphs captured.
+        """
+        if self.protocol is None or not self.graphs:
+            return 0
+        run_dropout, run_models, run_recycles = self.dropout, self.num_models, self.num_recycles
+        made = 0
+        try:
+            for stage in stages:
+                if stage.kind != "gradient":
+                    continue
+                self.dropout = bool(self.spec.stage_dropout and stage.dropout)
+                self.num_models = run_models if stage.num_models is None else stage.num_models
+                for i in range(stage.iters):
+                    self.num_recycles = round(run_recycles * (i + 1) / stage.iters) if stage.ramp_recycles else run_recycles
+                    key = self._graph_key()
+                    if key in self.graphs or self._needs_eager(stage):
+                        continue
+                    self._capture_keeping_streams(stage, stage.values(i), key)
+                    made += 1
+        finally:
+            self.dropout, self.num_models, self.num_recycles = run_dropout, run_models, run_recycles
+        return made
+
+    def _capture_keeping_streams(self, stage: Stage, values: StepValues, key: tuple[Any, ...]) -> None:
+        """One lazy-style capture (one eager warm-up step) that leaves every random stream where it was; the debt is recorded."""
+        device = self.params.device
+        cuda_state = seed_module.cuda_rng_state(device)
+        offset = seed_module.cuda_rng_offset(device)
+        numpy_state = seed_module.numpy_global_state()
+        torch_cpu = torch.get_rng_state()
+        own = self.rng.get_state()
+        draws = 0
+        original = self.model_numbers
+
+        def counted() -> list[int]:
+            nonlocal draws
+            draws += 1
+            return original()
+
+        self.model_numbers = counted  # type: ignore[method-assign]
+        try:
+            self.capture(stage, values, warmup=1)
+            torch.cuda.synchronize(device)
+        finally:
+            del self.model_numbers  # the class method again
+        moved = seed_module.cuda_rng_offset(device) - offset
+        if not _same_numpy_state(numpy_state, seed_module.numpy_global_state()) and self.rng is not np.random.mtrand._rand:  # noqa: SLF001
+            msg = "a graph capture drew from NumPy's global stream: not reproducible ahead of time"
+            raise RuntimeError(msg)
+        if not torch.equal(torch_cpu, torch.get_rng_state()):
+            msg = "a graph capture drew from torch's CPU stream: not reproducible ahead of time"
+            raise RuntimeError(msg)
+        seed_module.restore_cuda_rng_state(cuda_state, device)
+        seed_module.restore_numpy_global_state(numpy_state)
+        self.rng.set_state(own)
+        self._capture_debt[key] = (moved, draws)
+
+    def _pay_capture_debt(self, key: tuple[Any, ...]) -> None:
+        """At the step that first uses a graph made by :meth:`capture_ahead`: draw what its lazy capture would have drawn."""
+        owed = self._capture_debt.pop(key, None)
+        if owed is None:
+            return
+        moved, draws = owed
+        if moved:
+            seed_module.advance_cuda_offset(moved, self.params.device)
+        for _ in range(draws):
+            self.model_numbers()
 
     def capture(self, stage: Stage, values: StepValues, **kwargs: Any) -> Any:
         """Capture this shape's gradient step as one CUDA graph, and keep it.
@@ -1464,3 +1545,8 @@ def _average_outputs(outputs: Sequence[Predicted]) -> Predicted:
             continue
         changes[field.name] = torch.stack([getattr(o, field.name) for o in outputs]).mean(0)
     return dataclasses.replace(first, **changes)
+
+
+def _same_numpy_state(a: Any, b: Any) -> bool:  # noqa: ANN401
+    """Whether two ``np.random.get_state()`` tuples are the same state."""
+    return bool(a[0] == b[0] and np.array_equal(a[1], b[1]) and a[2:] == b[2:])

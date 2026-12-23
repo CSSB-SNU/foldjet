@@ -138,6 +138,8 @@ class HallucinationConfig:
     warmup_steps: int = 1
     timings: bool = False
     nvtx: bool = False
+    #: Capture every graph the stages will need before the first step (random streams kept as the lazy capture left them); False captures a stage's graph where its first step is.
+    capture_ahead: bool = True
     #: The distogram folds' trunk plan: "always" checkpoints every Pairformer block, "never" keeps every block's activations, "auto" keeps as many as fit `activation_share`.
     trunk_ckpt: str = "auto"
     #: False runs the single track too (a distogram reads the pair only).

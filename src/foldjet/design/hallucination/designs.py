@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from foldjet.config import get_config
 from foldjet.utils import seed as seeding
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.residues import ONE_TO_THREE, atom37_columns
@@ -336,6 +337,9 @@ def run_designs(
                     s.kind == "semigreedy" for s in stages
                 ):
                     each.capture_predict()
+                # the graphs later stages ask for (another recycle count, models, dropout), captured now with every random stream put back
+                if get_config().design.hallucination.capture_ahead:
+                    each.capture_ahead(stages)
     rows: list[dict[str, Any]] = []
     width = len(every)
     for first_index in range(0, count, width):
