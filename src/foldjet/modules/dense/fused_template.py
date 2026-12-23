@@ -291,9 +291,7 @@ class FusedTemplateEmbedding(nn.Module):
             # one-sample call); the slots are then summed one by one, in slot order,
             # exactly as the per-slot loop below does.
             values = torch.stack([prepare(index) for index in range(count)])
-            stacked = values
-            for block in self.tmpl_pairformer:
-                stacked = engine_graph.run_block(block, stacked, padding_mask_2d)
+            stacked = engine_graph.run_stack(self.tmpl_pairformer, values, padding_mask_2d)
             batched = finish(values, stacked)
 
             def embed(index: int) -> torch.Tensor:
@@ -303,9 +301,7 @@ class FusedTemplateEmbedding(nn.Module):
 
             def embed(index: int) -> torch.Tensor:
                 value = prepare(index)
-                stacked = value
-                for block in self.tmpl_pairformer:
-                    stacked = engine_graph.run_block(block, stacked, padding_mask_2d)
+                stacked = engine_graph.run_stack(self.tmpl_pairformer, value, padding_mask_2d)
                 return finish(value, stacked)
 
         return template_embedding_mean(
