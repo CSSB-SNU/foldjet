@@ -30,11 +30,12 @@ def app() -> None:
 
     \b
     Start here:
-      foldjet gpu                              check this machine
-      foldjet models                           list the models
-      foldjet fold boltz2 input.fasta          predict (weights download on first use)
-      foldjet weights list                     weights: automatic or register yourself
-      foldjet fold boltz2 SEQUENCE --msa-server
+      foldjet gpu                       check this machine
+      foldjet models                    list the models
+      foldjet fold boltz2 in.fasta      predict (downloads weights once)
+      foldjet weights list              weights: installed or not, size
+      foldjet fold boltz2 SEQ --msa-server
+                                        add an MSA from ColabFold
     """  # noqa: D301 - "\b" is click's keep-line-breaks marker
 
 
@@ -102,14 +103,16 @@ def models(*, as_json: bool, plain: bool) -> int:
 
         table = Table(title="FoldJet models", header_style="bold cyan")
         table.add_column("Model", style="bold")
-        table.add_column("Status")
+        # "implemented" in every row says nothing: show the column only if one differs
+        show_status = not all(row["implemented"] for row in rows)
+        if show_status:
+            table.add_column("Status")
         table.add_column("Description")
         for row in rows:
-            table.add_row(
-                row["model"],
-                "implemented" if row["implemented"] else "not ported",
-                row["description"],
-            )
+            cells = [row["model"]]
+            if show_status:
+                cells.append("implemented" if row["implemented"] else "not ported")
+            table.add_row(*cells, row["description"])
         Console().print(table)
     return 0
 

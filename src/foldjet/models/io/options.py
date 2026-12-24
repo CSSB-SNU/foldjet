@@ -39,6 +39,7 @@ class FoldArguments:
 
     model: str
     query: str | None = None
+    name: str | None = None
     msa_server: bool = False
     download: bool = True
     spec: Path | None = None
@@ -114,8 +115,9 @@ class FoldCommand(click.RichCommand):
                     "name": "Input and output",
                     "options": [
                         "model",
-                        "query",
+                        "input",
                         "--out",
+                        "--name",
                         "--msa-server",
                         "--download",
                         "--samples",
@@ -159,7 +161,7 @@ class FoldCommand(click.RichCommand):
     }
 )
 @click.argument("model", type=ModelChoice(), metavar="MODEL")
-@click.argument("query", required=False, metavar="INPUT")
+@click.argument("input", required=False, metavar="INPUT")
 @click.option(
     "--msa-server",
     is_flag=True,
@@ -170,7 +172,12 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--download/--no-download",
     default=True,
-    help="Download missing weights and the CCD database on first use (default: on).",
+    help="Fetch missing weights on first use (default: on).",
+)
+@click.option(
+    "--name",
+    help="Name of the outputs and of the default output directory "
+    "(default: the file name; a bare sequence: query).",
 )
 @click.option(
     "--spec",
@@ -180,6 +187,7 @@ class FoldCommand(click.RichCommand):
 )
 @click.option(
     "--input",
+    "input_json",
     type=click.Path(path_type=Path, dir_okay=False),
     hidden=True,
     help="AlphaFold 3 JSON input (same as giving it as INPUT).",
@@ -320,9 +328,11 @@ def fold_command(model: str, **options: Any) -> FoldArguments:
       foldjet fold protenix1 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQ
 
     \b
-    FASTA headers (optional): >ID|TYPE or >ID|TYPE|MSA.a3m, TYPE one of
+    FASTA headers (optional): >ID|TYPE or >ID|TYPE|MSA (an .a3m path), TYPE:
     protein, dna, rna, ccd (a CCD code such as ATP), smiles.
     """  # noqa: D301 - "\b" is click's keep-line-breaks marker
+    options["query"] = options.pop("input")
+    options["input"] = options.pop("input_json")
     arguments = FoldArguments(model=model, **options)
     given = [
         a for a in (arguments.query, arguments.spec, arguments.input) if a is not None

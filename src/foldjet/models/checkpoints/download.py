@@ -87,6 +87,66 @@ def manual_instructions(model: str) -> str:
     return "\n".join(lines)
 
 
+class NetworkUnavailableError(RuntimeError):
+    """The download host cannot be reached; the message says what to do."""
+
+
+_NETWORK_NAMES = {
+    "ConnectionError",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "Timeout",
+    "MaxRetryError",
+    "NameResolutionError",
+    "NewConnectionError",
+    "ProxyError",
+    "SSLError",
+    "LocalEntryNotFoundError",
+    "OfflineModeIsEnabled",
+    "gaierror",
+}
+OFFLINE_HELP = (
+    "https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md#offline"
+)
+
+
+def is_network_error(error: BaseException | None) -> bool:
+    """Whether ``error`` (or what it was raised from) is a connection failure.
+
+    An HTTP error answer (404, 403, ...) is no connection failure.
+    """
+    import socket
+    import urllib.error
+
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if isinstance(error, urllib.error.HTTPError):
+            return False
+        if (
+            isinstance(
+                error,
+                (urllib.error.URLError, socket.gaierror, ConnectionError, TimeoutError),
+            )
+            or type(error).__name__ in _NETWORK_NAMES
+        ):
+            return True
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def network_error(url: str) -> NetworkUnavailableError:
+    """Build the one message for an unreachable host, with the offline route."""
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url).hostname or "huggingface.co"
+    message = (
+        f"cannot reach {host}: check your network/proxy, or install offline: "
+        f"see {OFFLINE_HELP}"
+    )
+    return NetworkUnavailableError(message)
+
+
 class ManualWeightsError(RuntimeError):
     """Weights the user has to fetch and register; the message says how."""
 
@@ -112,6 +172,39 @@ def hosted_files(model: str) -> list[Artifact]:
         )
         for item in data["models"][model].get("hosted", [])
     ]
+
+
+def source_artifacts(
+    model: str, *, official: bool = False
+) -> dict[str, dict[str, Any]]:
+    """Every pinned source file installing ``model`` fetches, by SHA-256.
+
+    Its own weights (the hosted copy, else the release files), its extra files and
+    the shared language models it needs. A model you register yourself has no
+    download of its own: ``official=True`` counts the official file you fetch too.
+    """
+    data = catalog()
+    spec = data["models"][model]
+    artifacts: dict[str, dict[str, Any]] = {}
+    if not spec.get("manual") or official:
+        files = [vars(item) for item in hosted_files(model)] or spec["files"]
+        artifacts.update((item["sha256"], item) for item in files)
+    artifacts.update(
+        (item["sha256"], item)
+        for item in spec.get("extras", [])
+        if item.get("url") or item.get("repo")
+    )
+    for dependency in spec["aux"]:
+        artifacts.update((item["sha256"], item) for item in data["aux"][dependency])
+    return artifacts
+
+
+def download_size(models: Sequence[str], *, official: bool = False) -> int:
+    """Bytes of the pinned source files of ``models``; a shared file counts once."""
+    artifacts: dict[str, dict[str, Any]] = {}
+    for model in models:
+        artifacts.update(source_artifacts(model, official=official))
+    return sum(item["size"] for item in artifacts.values())
 
 
 def model_pin(model: str) -> Pin:
@@ -188,7 +281,19 @@ def _cache_copy(source: Path, destination: Path, artifact: Artifact) -> None:
         _copy(source, destination, artifact)
 
 
-_HEARTBEAT_SECONDS = 30.0
+_HEARTBEAT_SECONDS = 10.0
+
+
+@contextlib.contextmanager
+def _reachable(artifact: Artifact) -> Iterator[None]:
+    """Turn a connection failure while fetching ``artifact`` into one clear message."""
+    try:
+        yield
+    except Exception as error:
+        if is_network_error(error):
+            url = artifact.url or f"https://huggingface.co/{artifact.repo}"
+            raise network_error(url) from None
+        raise
 
 
 @contextlib.contextmanager
@@ -197,7 +302,7 @@ def _heartbeat(
     received: Callable[[], int],
     report: Callable[[str], None],
 ) -> Iterator[None]:
-    """Report bytes received every so often where no live bar is drawn (a log file)."""
+    """Report bytes and rate at a steady interval where no live bar is drawn (a log)."""
     if sys.stderr.isatty():
         yield
         return
@@ -206,13 +311,17 @@ def _heartbeat(
     done = threading.Event()
 
     def run() -> None:
-        start = time.monotonic()
+        start = last_time = time.monotonic()
+        last = 0
         while not done.wait(_HEARTBEAT_SECONDS):
             have = min(received(), total)
-            minutes = (time.monotonic() - start) / 60
+            now = time.monotonic()
+            rate = max(have - last, 0) / 1e6 / max(now - last_time, 1e-6)
+            last, last_time = have, now
             report(
                 f"  {name}: {have / 1e9:.2f} of {total / 1e9:.2f} GB "
-                f"({100 * have / max(total, 1):.0f}%), {minutes:.1f} min"
+                f"({100 * have / max(total, 1):.0f}%), {rate:.1f} MB/s, "
+                f"{(now - start) / 60:.1f} min"
             )
 
     thread = threading.Thread(target=run, daemon=True)
@@ -258,7 +367,10 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
             )
             raise RuntimeError(message) from error
         hub = cache / "huggingface"
-        with _heartbeat(artifact, lambda: _hub_received(artifact, hub), report):
+        with (
+            _reachable(artifact),
+            _heartbeat(artifact, lambda: _hub_received(artifact, hub), report),
+        ):
             source = Path(
                 hf_hub_download(
                     artifact.repo,
@@ -276,7 +388,10 @@ def _fetch(artifact: Artifact, cache: Path, report: Callable[[str], None]) -> Pa
         partial = destination.with_suffix(destination.suffix + ".partial")
         # Public HTTPS sources receive no Hugging Face credentials. A failed or
         # interrupted transfer stays uninstalled; the next run resumes it.
-        with _heartbeat(artifact, lambda: _size(partial), report):
+        with (
+            _reachable(artifact),
+            _heartbeat(artifact, lambda: _size(partial), report),
+        ):
             _download(artifact, partial)
         received = partial.stat().st_size
         if received < artifact.size:
@@ -304,7 +419,7 @@ def _download(artifact: Artifact, partial: Path) -> None:
     if have > artifact.size:
         partial.unlink()
         have = 0
-    headers = {"User-Agent": "foldjet/0.2.1"}
+    headers = {"User-Agent": "foldjet/0.2.2"}
     if have:
         headers["Range"] = f"bytes={have}-"
     request = urllib.request.Request(  # noqa: S310 - HTTPS checked by the caller
@@ -772,6 +887,8 @@ class DownloadResult:
     message: str
     #: not installed because the user has to register it; ``message`` says how
     manual: bool = False
+    #: not installed because the download host cannot be reached
+    network: bool = False
 
 
 def _keep_originals() -> bool:
@@ -821,6 +938,12 @@ def download_weights(
                 if not keep:
                     for path in originals(model, root):
                         _remove(path)
+            except NetworkUnavailableError as error:
+                results.append(
+                    DownloadResult(
+                        model, installed=False, message=str(error), network=True
+                    )
+                )
             except ManualWeightsError as error:
                 results.append(
                     DownloadResult(

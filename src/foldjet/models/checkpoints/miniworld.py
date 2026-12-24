@@ -630,10 +630,7 @@ def resolve_native(model: str) -> Path:
 
             if model in manual_models():
                 raise FileNotFoundError(manual_instructions(model)) from error
-            step = (
-                f"install it: foldjet weights download {model} (from a "
-                f"{DEFAULT_FILES[model]} of your own: foldjet weights convert {model})"
-            )
+            step = f"install it: foldjet weights download {model}"
         else:
             step = (
                 "the released blob is present; convert it once: foldjet weights "
@@ -641,7 +638,7 @@ def resolve_native(model: str) -> Path:
             )
         message = (
             f"no miniworld-format checkpoint ({NATIVE_FILES[model]}) for {model!r}: "
-            f"{step}\n{error}"
+            f"{step} (FOLDJET_HOME / FOLDJET_CHECKPOINT_DIR set where to look)"
         )
         raise FileNotFoundError(message) from error
 

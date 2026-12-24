@@ -85,10 +85,21 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
 DEFAULT_SAMPLES = 5
 
 
+def _named(query: Query, name: str | None) -> Query:
+    """Apply ``--name``: output directory and file names (bare sequence: query)."""
+    if name is None:
+        return query
+    name = target_name(name)
+    source = query.source
+    if isinstance(source, dict):
+        source = {**source, "name": name}
+    return Query(source, name, query.kind)
+
+
 def _query(arguments: FoldArguments) -> Query:
     """Resolve the one input given: INPUT, or the hidden --spec / --input forms."""
     if arguments.query is not None:
-        return read_query(arguments.query)
+        return _named(read_query(arguments.query), arguments.name)
     if arguments.spec is not None:
         target = load(arguments.spec)
         name = target_name(target.spec.name or Path(arguments.spec).stem)
@@ -120,7 +131,7 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
             if first_use:
                 _say(f"First use of {model}: {first_use}")
             (result,) = download_weights([model], report=_say)
-            if result.manual:
+            if result.manual or result.network:
                 raise click.ClickException(result.message) from None
             if not result.installed:
                 message = (
@@ -131,10 +142,14 @@ def provision(model: str, *, weights: bool, ccd: bool) -> None:
     if ccd:
         from foldjet.data.ccd import default_path
         from foldjet.data.ccd.prepare import main as ccd_main
+        from foldjet.models.checkpoints.download import NetworkUnavailableError
 
         if not default_path().exists():
             _say("First use: setting up the chemical component database")
-            ccd_main(["download"])
+            try:
+                ccd_main(["download"])
+            except NetworkUnavailableError as error:
+                raise click.ClickException(str(error)) from None
 
 
 def _first_use(model: str) -> str:
@@ -240,19 +255,115 @@ def _needs_default_ccd(arguments: FoldArguments, query: Query) -> bool:
     )
 
 
+def _check_option_files(arguments: FoldArguments) -> None:
+    """Name the option when a file it points to is missing (one actionable line)."""
+    for option, path in (
+        ("--config", arguments.config),
+        ("--checkpoint", arguments.checkpoint),
+        ("--ccd-db", arguments.ccd_db),
+    ):
+        if path is not None and not Path(path).expanduser().exists():
+            message = f"{option}: file not found: {path}"
+            raise click.ClickException(message)
+
+
+def _payload(query: Query) -> dict | None:
+    """Return the AF3 payload of a FASTA / sequence / JSON input, else None (YAML)."""
+    source = query.source
+    if isinstance(source, dict):
+        return source
+    if isinstance(source, Path) and source.suffix.lower() == ".json":
+        try:
+            data = json.loads(source.read_text())
+        except (OSError, ValueError):
+            return None  # the loader reports a bad file
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def validate_chemistry(query: Query) -> dict | None:
+    """Check residue letters and SMILES strings: no database, no GPU, no download.
+
+    Returns the payload to check the CCD codes of, or None for a YAML input.
+    """
+    from copy import deepcopy
+
+    from foldjet.inputs import normalize_payload
+
+    payload = _payload(query)
+    if payload is None:
+        return None
+    if not isinstance(payload.get("sequences"), list):
+        return None  # another dialect: the loader reports it
+    return normalize_payload(deepcopy(payload))
+
+
+def validate_ccd_codes(arguments: FoldArguments, payload: dict) -> None:
+    """Check CCD codes against the database, when it is present (it is small)."""
+    from foldjet.data.ccd import CCDDatabase, default_path
+    from foldjet.inputs import check_ccd_codes
+
+    path = (
+        Path(arguments.ccd_db).expanduser()
+        if arguments.ccd_db is not None
+        else default_path()
+    )
+    if path.exists():  # else the prediction reports the missing database
+        check_ccd_codes(CCDDatabase(path).lookup, payload)
+
+
+def require_weights(model: str) -> None:
+    """With ``--no-download``: stop with one message when the weights are missing."""
+    from foldjet.models.checkpoints.download import manual_instructions, manual_models
+    from foldjet.models.checkpoints.miniworld import resolve_native
+
+    try:
+        resolve_native(model)
+    except FileNotFoundError:
+        if model in manual_models():
+            raise click.ClickException(manual_instructions(model)) from None
+        message = (
+            f"weights for {model} are not installed and --no-download is set; "
+            f"run: foldjet weights download {model}"
+        )
+        raise click.ClickException(message) from None
+
+
+def _warn_reused(out: Path | None) -> None:
+    """Warn that an explicit ``--out`` holding files is reused."""
+    if out is not None and out.is_dir() and any(out.iterdir()):
+        click.secho(
+            f"Warning: output directory {out} is not empty: files with the same name "
+            "are overwritten, older samples stay",
+            fg="yellow",
+            err=True,
+        )
+
+
 def execute(arguments: FoldArguments) -> int:
-    """Call the public API used by external Python applications."""
+    """Call the public API used by external Python applications.
+
+    Order: the input is read and its residues and SMILES checked, the GPU is
+    checked, then (with downloads on) only the small CCD database is fetched to
+    check the CCD codes, and only then the multi-GB weights.
+    """
+    _check_option_files(arguments)
     query = _query(arguments)
+    payload = validate_chemistry(query)
     output = run_directory(arguments.out, model=arguments.model, name=query.name)
+    _warn_reused(output if arguments.out is not None else None)
     if not arguments.msa_server:
         warn_without_msa(arguments.model, query.source)
     device = check_gpu(arguments.device)
-    if arguments.download:
-        provision(
-            arguments.model,
-            weights=arguments.checkpoint is None,
-            ccd=_needs_default_ccd(arguments, query),
-        )
+    if arguments.download and _needs_default_ccd(arguments, query):
+        provision(arguments.model, weights=False, ccd=True)
+    if payload is not None:
+        validate_ccd_codes(arguments, payload)
+    if arguments.checkpoint is None:
+        if arguments.download:
+            provision(arguments.model, weights=True, ccd=False)
+        else:
+            require_weights(arguments.model)
     config = resolve_cli_config(arguments)
     inputs = query.source
     if arguments.msa_server:
@@ -279,12 +390,20 @@ def execute(arguments: FoldArguments) -> int:
     return 0
 
 
+def _shown(path: Path) -> Path:
+    """``path`` relative to the current directory when it lies below it."""
+    try:
+        return path.relative_to(Path.cwd())
+    except ValueError:
+        return path
+
+
 def summary(report: dict, output: Path) -> str:
     """Say where the structures are and which sample is best, in a few lines."""
     cifs = [Path(p) for p in report.get("prediction_cifs") or []]
     ranking = report.get("af3_ranking") or {}
     best = ranking.get("best_sample")
-    lines = [f"Wrote {len(cifs)} structure(s) to {output}"]
+    lines = [f"Wrote {len(cifs)} structure(s) to {_shown(output)}"]
     if best is not None and best < len(cifs):
         terms = (ranking.get("samples") or [{}])[best]
         scores = ", ".join(
@@ -299,7 +418,7 @@ def summary(report: dict, output: Path) -> str:
     if cifs:
         stem = cifs[0].stem if len(cifs) == 1 else cifs[0].stem.rsplit("-", 1)[0]
         report_file = output / f"{stem}.json"
-        lines.append(f"Full report (confidences, settings): {report_file}")
+        lines.append(f"Full report (confidences, settings): {_shown(report_file)}")
     return "\n".join(lines)
 
 

@@ -154,6 +154,52 @@ def _validate_chain(chain: Any, used: set[str]) -> None:
     if not valid:
         message = f"Invalid {kind} sequence; ligands require either ccdCodes or smiles"
         raise InputError(message)
+    if kind == "ligand":
+        check_smiles(ids[0], body.get("smiles"))
+    else:
+        check_residues(ids[0], kind, body["sequence"])
+
+
+#: Residue letters FoldJet folds: the 20 amino acids and X (unknown); N for DNA / RNA.
+RESIDUES = {
+    "protein": "ACDEFGHIKLMNPQRSTVWYX",
+    "dna": "ACGTN",
+    "rna": "ACGUN",
+}
+
+
+def check_residues(chain: str, kind: str, sequence: str) -> None:
+    """Refuse a polymer letter that is no residue of its type (chain, place)."""
+    allowed = RESIDUES[kind]
+    bad = [(i, c) for i, c in enumerate(sequence.upper(), 1) if c not in allowed]
+    if not bad:
+        return
+    position, letter = bad[0]
+    more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
+    message = (
+        f"Chain {chain}: invalid {kind} residue {letter!r} at position "
+        f"{position}{more}. Allowed: {', '.join(allowed)}"
+        + (" (X = unknown)" if kind == "protein" else " (N = unknown)")
+        + ". Write a modified residue inline as its CCD code, e.g. (SEP)."
+    )
+    raise InputError(message)
+
+
+def check_smiles(chain: str, smiles: str | None) -> None:
+    """Refuse a SMILES string RDKit cannot read: one line, without RDKit's log."""
+    if not smiles:
+        return
+    from rdkit import Chem, rdBase
+
+    with rdBase.BlockLogs():
+        molecule = Chem.MolFromSmiles(smiles)
+    if molecule is None:
+        message = (
+            f"Chain {chain}: invalid SMILES {smiles!r}. Give one complete SMILES "
+            "string, e.g. NC(=N)c1ccccc1 (check brackets and ring closures), "
+            "or a CCD code with '>ID|ccd'."
+        )
+        raise InputError(message)
 
 
 def read_inputs(

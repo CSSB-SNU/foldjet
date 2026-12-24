@@ -27,6 +27,7 @@ FASTA and bare sequences become AlphaFold 3 JSON payloads (``dict``), the form
 from __future__ import annotations
 
 import difflib
+import itertools
 import json
 import re
 import warnings
@@ -390,12 +391,40 @@ def _exists(path: Path) -> bool:
         return False
 
 
+def _announce_nucleic(text: str) -> None:
+    """Say once that a bare sequence of nucleotide letters is typed as DNA / RNA."""
+    names = {"dna": "ACGT", "rna": "ACGU"}
+    for kind, letters in names.items():
+        chains = [
+            _chain_name(i)
+            for i, chain in enumerate(text.split(":"))
+            if _infer_type(chain) == kind
+        ]
+        if chains:
+            subject = (
+                "this"
+                if len(chains) == 1 and ":" not in text
+                else "chain " + ", ".join(chains)
+            )
+            warnings.warn(
+                f"Treating {subject} as {kind.upper()} (letters {letters} only); "
+                "write >A|protein in a FASTA to override",
+                InputWarning,
+                stacklevel=3,
+            )
+
+
+def _chain_name(index: int) -> str:
+    return list(itertools.islice(_chain_ids(), index + 1))[-1]
+
+
 def read_query(argument: str | Path) -> Query:
     """Resolve a path (FASTA / AF3 JSON / YAML) or a bare sequence."""
     path = Path(argument).expanduser()
     if not _exists(path):
         text = str(argument).strip()
         if _SEQUENCE_ARGUMENT.fullmatch(text) and len(text) > 1:
+            _announce_nucleic(text)
             return Query(from_sequence(text), "query", "sequence")
         message = (
             f"Input not found: {argument} (give a FASTA, JSON or YAML file, "

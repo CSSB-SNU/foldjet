@@ -18,6 +18,7 @@ from pathlib import Path
 
 from foldjet.data.ccd import prebuilt
 from foldjet.data.ccd.build import prepare
+from foldjet.models.checkpoints.download import NetworkUnavailableError
 from foldjet.progress import spinner
 
 #: The wwPDB chemical component dictionary every released FoldJet database was built
@@ -64,7 +65,12 @@ def _fetch_prebuilt(cache: Path) -> Path:
             return prebuilt.fetch(cache, _say)
         except urllib.error.HTTPError:
             raise
-        except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+        except (
+            urllib.error.URLError,
+            ConnectionError,
+            TimeoutError,
+            NetworkUnavailableError,
+        ) as error:
             _say(f"Download interrupted ({error}); trying again")
             time.sleep(2 * attempt)
     return prebuilt.fetch(cache, _say)
@@ -80,6 +86,8 @@ def _install_prebuilt(cache: Path, out: Path) -> bool:
         archive = _fetch_prebuilt(cache)
         with spinner("Installing the CCD database"):
             prebuilt.install(archive, out)
+    except NetworkUnavailableError:
+        raise  # no point in downloading the large file from the same host
     except (OSError, RuntimeError, ValueError, zstandard.ZstdError) as error:
         _say(f"The prebuilt CCD database could not be installed ({error})")
         return False

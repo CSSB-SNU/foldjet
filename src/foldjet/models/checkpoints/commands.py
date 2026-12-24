@@ -12,14 +12,31 @@ import rich_click as click
 
 @click.group()
 def weights() -> None:
-    """Get, convert and verify model weights.
+    """Get, convert and verify model weights."""
 
-    \b
-    Downloaded automatically (also on first `foldjet fold`):
-      boltz2 chai1 esmfold2 esmfold2-fast intellifold2 protenix1 rosettafold3
-    Downloaded by you, then registered once with `foldjet weights register`:
-      af3 opendde openfold3 openfold3-preview2 protenix2
-    """  # noqa: D301 - "\b" is click's keep-line-breaks marker
+
+def model_lists() -> tuple[list[str], list[str]]:
+    """(automatic models, models you register yourself), from the source catalog."""
+    from foldjet.models.checkpoints.download import catalog
+
+    models = catalog()["models"]
+    automatic = sorted(name for name, spec in models.items() if not spec.get("manual"))
+    manual = sorted(name for name, spec in models.items() if spec.get("manual"))
+    return automatic, manual
+
+
+def _group_help() -> str:
+    automatic, manual = model_lists()
+    return (
+        "Get, convert and verify model weights.\n\n\b\n"
+        "Downloaded automatically (also on first `foldjet fold`):\n"
+        f"  {' '.join(automatic)}\n"
+        "Downloaded by you, then registered once with `foldjet weights register`:\n"
+        f"  {' '.join(manual)}"
+    )
+
+
+weights.help = _group_help()  # the lists come from the catalog `weights list` shows
 
 
 @weights.command("list")
@@ -27,7 +44,12 @@ def weights() -> None:
 def list_weights(*, as_json: bool) -> None:
     """List the models, how each gets its weights and whether they are installed."""
     from foldjet import paths
-    from foldjet.models.checkpoints.download import catalog, model_pin, native_path
+    from foldjet.models.checkpoints.download import (
+        catalog,
+        download_size,
+        model_pin,
+        native_path,
+    )
 
     data = catalog()
     if as_json:
@@ -38,7 +60,14 @@ def list_weights(*, as_json: bool) -> None:
 
     root = paths.checkpoints().expanduser()
     table = Table(title="FoldJet weights")
-    for name in ("Model", "Weights", "Installed", "GB", "Additional weights"):
+    for name in (
+        "Model",
+        "Weights",
+        "Installed",
+        "File GB",
+        "Download GB",
+        "Additional weights",
+    ):
         table.add_column(name)
     for model, spec in data["models"].items():
         extra = [*spec["aux"], *(item["name"] for item in spec.get("extras", []))]
@@ -47,9 +76,16 @@ def list_weights(*, as_json: bool) -> None:
             "register yourself" if spec.get("manual") else "automatic",
             "yes" if native_path(model, root).exists() else "no",
             f"{model_pin(model).size / 1e9:.2f}",
+            f"{download_size([model], official=True) / 1e9:.2f}",
             ", ".join(extra) or "—",
         )
     Console().print(table)
+    click.echo(
+        "File GB: the weights file the model loads. Download GB: everything its "
+        "install fetches, shared language models included (several models that "
+        "share one fetch it once; foldjet weights download MODEL... --dry-run "
+        "adds them up)."
+    )
     click.echo("automatic: foldjet weights download MODEL (or just foldjet fold MODEL)")
     click.echo(
         "register yourself: foldjet weights register MODEL FILE "
@@ -68,8 +104,8 @@ def list_weights(*, as_json: bool) -> None:
 def register(model: str, path: Path | None, root: Path | None) -> None:
     """Install MODEL from the official weight file PATH that you downloaded.
 
-    For the models FoldJet does not download: af3, opendde, openfold3,
-    openfold3-preview2, protenix2. Without PATH, prints where to get the file and
+    For the models FoldJet does not download (`foldjet weights list` shows them).
+    Without PATH, prints where to get the file and
     which terms to read.
 
     PATH is checked by SHA-256 (its name does not matter) and converted once, on the
@@ -156,7 +192,7 @@ def download(
 
     foldjet weights download --all --dry-run
 
-    af3, opendde, openfold3, openfold3-preview2 and protenix2 are not downloaded:
+    Models you register yourself (`foldjet weights list`) are not downloaded:
     see foldjet weights register.
     """
     from foldjet import paths
@@ -240,27 +276,21 @@ def _select_models(
 def _print_plan(
     selected: list[str], data: dict[str, Any], *, source_dir: Path | None
 ) -> None:
-    from foldjet.models.checkpoints.download import hosted_files, model_pin
+    from foldjet.models.checkpoints.download import (
+        download_size,
+        hosted_files,
+        model_pin,
+    )
 
-    artifacts = {}
     for model in selected:
         spec = data["models"][model]
         hosted = hosted_files(model)
         action = _plan_action(model, spec, hosted=bool(hosted), source_dir=source_dir)
         click.echo(f"{model}: {action} -> {model_pin(model).path}")
-        if not spec.get("manual"):
-            files = [vars(item) for item in hosted] or spec["files"]
-            for artifact in files:
-                artifacts[artifact["sha256"]] = artifact
-        for artifact in spec.get("extras", []):
-            if artifact.get("url") or artifact.get("repo"):
-                artifacts[artifact["sha256"]] = artifact
         for dependency in spec["aux"]:
             click.echo(f"  requires shared {dependency}")
-            for artifact in data["aux"][dependency]:
-                artifacts[artifact["sha256"]] = artifact
-    size = sum(item["size"] for item in artifacts.values()) / 1e9
     if source_dir is None:
+        size = download_size(selected) / 1e9
         click.echo(f"Pinned source files: {size:.2f} GB (before cache reuse).")
         click.echo("Allow extra space for caches, conversion and installed weights.")
 

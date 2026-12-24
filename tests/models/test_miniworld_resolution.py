@@ -29,12 +29,13 @@ def test_resolve_native_finds_the_miniworld_file(empty_root):
     assert miniworld.resolve_native("af3") == target
 
 
-def test_missing_file_without_blob_says_download_then_convert(empty_root):
+def test_missing_file_without_blob_says_download_only(empty_root):
     with pytest.raises(FileNotFoundError) as error:
         miniworld.resolve_native("boltz2")
     text = str(error.value)
     assert "foldjet weights download boltz2" in text
-    assert "foldjet weights convert boltz2" in text
+    assert "weights convert" not in text  # no blob: convert is no way out
+    assert "Searched" not in text  # one message, not two blocks
 
 
 def test_missing_manual_model_says_where_to_get_it_and_how_to_register(empty_root):
