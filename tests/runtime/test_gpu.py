@@ -23,7 +23,12 @@ def test_kernels_per_card_and_torch_build(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(gpu, "_kernel_wheel", lambda _arch: True)
     ready = Report("12.9", "575.51", "12.9", (H100, A5000), None)
     assert ready.kernels(H100) == "prebuilt CUDA kernels"
+    monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: True)
     assert ready.kernels(A5000).startswith("sm80 CUDA kernels where they fit")
+    monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: False)
+    assert ready.kernels(A5000).startswith(
+        "Triton kernels (this foldjet-engine release has no CUDA kernels for sm86"
+    )
     assert ready.kernels(L40S).startswith("Triton kernels")
     cu13 = Report("13.0", "580.95", "13.0", (H100,), None)
     assert "compiled on first use" in cu13.kernels(H100)
@@ -103,3 +108,20 @@ def test_untested_card_warns_loudly(capsys: pytest.CaptureFixture[str]) -> None:
     assert "NOT a GPU FoldJet was developed on" in err
     assert "L40S" in err
     assert "[UNTESTED CARD]" in gpu.describe(report)[3]
+
+
+@pytest.mark.parametrize(
+    ("version", "served"),
+    [
+        ("1.0.5", False),
+        ("1.0.4", False),
+        ("1.0.6", True),
+        ("1.1.0", True),
+        ("2.0.0", True),
+    ],
+)
+def test_engine_serves_sm86_after_1_0_5(
+    monkeypatch: pytest.MonkeyPatch, version: str, *, served: bool
+) -> None:
+    monkeypatch.setattr(gpu.importlib.metadata, "version", lambda _name: version)
+    assert gpu._engine_serves_sm86() is served

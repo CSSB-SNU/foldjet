@@ -33,8 +33,10 @@ cuda:0  NVIDIA H100 80GB HBM3 (sm90), 84 of 85 GB free: prebuilt CUDA kernels
 Ready.
 ```
 
-FoldJet is developed and tested on H100, A100, B200 and RTX 5090; on any other GPU it prints a warning and runs untested (the
-engine's Triton kernels where it has no CUDA kernels). When something is wrong, `foldjet gpu` (and `foldjet fold`, before downloading anything) says what and
+FoldJet is developed and tested on H100, A100, B200 and RTX 5090. RTX A5000 and A6000 (sm86) are supported but only partly tuned: with
+the current engine (1.0.5) every kernel runs on Triton, with later engine releases the CUDA kernels that fit the card's 99 KB of shared
+memory are used and Triton serves the rest. On any other GPU FoldJet prints a warning and runs untested (the engine's Triton kernels
+where it has no CUDA kernels). When something is wrong, `foldjet gpu` (and `foldjet fold`, before downloading anything) says what and
 how to fix it.
 
 From source, with [pixi](https://pixi.sh): `git clone https://github.com/CSSB-SNU/foldjet.git && cd foldjet && pixi install`

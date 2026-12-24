@@ -15,7 +15,9 @@ from dataclasses import dataclass
 #: Architectures foldjet-engine ships prebuilt CUDA kernels for (its kernel wheels).
 PREBUILT = {
     (8, 0): "sm80",
-    (8, 6): "sm80",  # RTX A5000 / A6000: the sm_80 cubins run there; kernels whose tiles need more than its 99 KB of shared memory fall to Triton
+    # RTX A5000 / A6000: the sm_80 cubins run there; kernels whose tiles need more
+    # than its 99 KB of shared memory fall to Triton.
+    (8, 6): "sm80",
     (9, 0): "sm90",
     (10, 0): "sm100",
     (12, 0): "sm120",
@@ -34,8 +36,10 @@ DEVELOPED = (
     ("B200", re.compile(r"\bB200\b"), (10, 0)),
     ("RTX 5090", re.compile(r"\bRTX 5090\b"), (12, 0)),
 )
-#: Cards that run FoldJet but are only partly tuned and validated: (label, pattern in the device name, compute capability).
-#: The sm_80 CUDA kernels serve the modules that fit their 99 KB of shared memory, Triton the rest.
+#: Cards that run FoldJet but are only partly tuned and validated:
+#: (label, pattern in the device name, compute capability).
+#: The sm_80 CUDA kernels serve the modules that fit their 99 KB of shared
+#: memory, Triton the rest.
 PARTIAL = (
     ("RTX A5000", re.compile(r"\bA5000\b"), (8, 6)),
     ("RTX A6000", re.compile(r"\bA6000\b"), (8, 6)),
@@ -52,7 +56,7 @@ def developed(gpu: Gpu) -> bool:
 
 
 def partial(gpu: Gpu) -> bool:
-    """Tell whether ``gpu`` is a card FoldJet runs on with partial tuning (RTX A5000 / A6000)."""
+    """Tell whether ``gpu`` runs FoldJet with partial tuning (RTX A5000 / A6000)."""
     return any(
         pattern.search(gpu.name) and gpu.capability == capability
         for _, pattern, capability in PARTIAL
@@ -65,8 +69,8 @@ def untested_warning(gpu: Gpu, kernels: str) -> str:
         return (
             f"NOTE: {gpu.name} ({gpu.arch}) is supported but only partly tuned.\n"
             f"Kernels: {kernels}.\n"
-            "  - modules whose CUDA kernels need more than this card's 99 KB of shared\n"
-            "    memory run on Triton, which is slower than on the developed cards;\n"
+            "  - modules whose CUDA kernels need more than this card's 99 KB of\n"
+            "    shared memory run on Triton, slower than on the developed cards;\n"
             "  - launch tables for this card are still being completed;\n"
             "  - memory is 24 GB (A5000) / 48 GB (A6000): large inputs may not fit.\n"
             f"Report problems at {ISSUES}."
@@ -116,6 +120,11 @@ class Report:
         arch = PREBUILT.get(gpu.capability)
         if arch is None:
             return "Triton kernels (no prebuilt CUDA kernels for this GPU)"
+        if gpu.capability == (8, 6) and not _engine_serves_sm86():
+            return (
+                "Triton kernels (this foldjet-engine release has no CUDA "
+                "kernels for sm86; a later release does)"
+            )
         if not _kernel_wheel(arch):
             return f"CUDA kernels compiled on first use (no kernel wheel for {arch})"
         if gpu.capability == (8, 6):
@@ -133,6 +142,20 @@ class Report:
     def best(self) -> Gpu | None:
         """Return the GPU with the most free memory."""
         return max(self.gpus, key=lambda g: g.free_gb, default=None)
+
+
+#: Newest foldjet-engine release without sm86 (RTX A5000 / A6000) CUDA kernels.
+LAST_ENGINE_WITHOUT_SM86 = (1, 0, 5)
+
+
+def _engine_serves_sm86() -> bool:
+    """Tell whether the installed foldjet-engine has sm86 CUDA kernels (after 1.0.5)."""
+    try:
+        text = importlib.metadata.version("foldjet-engine")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    parts = tuple(int(p) for p in re.findall(r"\d+", text)[:3])
+    return parts > LAST_ENGINE_WITHOUT_SM86
 
 
 def _kernel_wheel(arch: str) -> bool:
@@ -239,7 +262,13 @@ def describe(report: Report) -> list[str]:
     lines.extend(
         f"cuda:{gpu.index}  {gpu.name} ({gpu.arch}), "
         f"{gpu.free_gb:.0f} of {gpu.total_gb:.0f} GB free: {report.kernels(gpu)}"
-        + ("" if developed(gpu) else "  [PARTLY TUNED]" if partial(gpu) else "  [UNTESTED CARD]")
+        + (
+            ""
+            if developed(gpu)
+            else "  [PARTLY TUNED]"
+            if partial(gpu)
+            else "  [UNTESTED CARD]"
+        )
         for gpu in report.gpus
     )
     if report.problem:
