@@ -124,7 +124,7 @@ All counts must be positive integers. Unknown config fields are rejected.
 
 | Operation | Options |
 | --- | --- |
-| `ff.load_model(name, config=None)` | `checkpoint` (default: `<name>.miniworld.pt` in the checkpoint directory; a missing file raises with the exact `foldjet weights convert <name>`, see [CHECKPOINT-FORMAT.md](CHECKPOINT-FORMAT.md)), `device`, `engine_cache_dir` (deprecated, ignored: the engine has no autotune cache) |
+| `ff.load_model(name, config=None)` | `checkpoint` (default: `<name>.miniworld.pt` in the checkpoint directory; a missing file is downloaded first (`download=False` raises with `foldjet weights download <name>` instead), see [CHECKPOINT-FORMAT.md](CHECKPOINT-FORMAT.md)), `device`, `engine_cache_dir` (deprecated, ignored: the engine has no autotune cache) |
 | `model(inputs)` | `samples`, `out`, `ccd_db`, `base_dir`, `verbose` |
 | `model.run_trunk(inputs)` | `recycles`, `seed`, `ccd_db`, `base_dir`, `verbose` |
 | `model.sample_diffusion(trunk)` | `samples`, `steps`, `seed`, `out` |
@@ -179,6 +179,7 @@ foldjet fold boltz2 input.yaml --config config.yaml --device cuda:1 --out my-run
 foldjet fold boltz2 input.yaml --config config.yaml --no-compile --recycles 10
 ```
 
-`models --json` and `models --plain` are available for scripts. Legacy
-`--input input.json --checkpoint weights.pt` is retained, with five samples by
-default. Both input forms use the public inference lifecycle.
+`models --json` and `models --plain` are available for scripts. An AlphaFold 3 JSON file
+is given the same way as a YAML file (`foldjet fold boltz2 input.json --checkpoint weights.pt`,
+five samples by default); `--checkpoint` is only needed for a weights file of your own.
+The hidden `--spec` and `--input` options are the old spelling of the positional INPUT.

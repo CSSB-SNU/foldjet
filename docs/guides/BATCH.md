@@ -46,7 +46,7 @@ bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their
 ```
 <out>/
   <target>/
-    seed-<s>/            the files of `foldjet fold MODEL --spec INPUT --seed s --out ...` (CIFs, tensors, confidences, report, inputs)
+    seed-<s>/            the files of `foldjet fold MODEL INPUT --seed s --out ...` (CIFs, tensors, confidences, report, inputs)
     ranking.csv          every sample of every seed, best first (AF3 ranking score, pTM, ipTM, disorder, clash, mean pLDDT, CIF)
     batch.json           seeds, best sample, timings, the worker and its GPU
     done
@@ -58,7 +58,7 @@ bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their
 `--out` (CLI) and `out` (Python) are any directory.
 
 **Same predictions as `foldjet fold`.** With the same configuration, seed and sample count, every structure and tensor file of
-`<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL --spec INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,
+`<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,
 `.npz`, the prepared inputs; checked for AF3 and Boltz-2 on protein, multi-chain, ligand by CCD and SMILES, DNA / RNA with modified
 residues, MSA + templates). The JSON run records differ only in run metadata: the report records the staged run (`stage`,
 `trunk_execution`, the engine modules observed during the diffusion stage), the absolute CIF paths and memory peaks, and

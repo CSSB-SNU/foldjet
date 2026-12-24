@@ -55,9 +55,9 @@ from pickle transport. Caches belong to the selected lookup/database instance.
 ## Inputs and settings
 
 ```bash
-foldjet fold af3 --spec docs/examples/inference/1ubq.yaml \
+foldjet fold af3 docs/examples/inference/1ubq.yaml \
   --config docs/examples/inference/native-bf16.yaml --out $FOLDJET_HOME/runs/af3
-foldjet fold protenix2 --spec docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/protenix2
+foldjet fold protenix2 docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/protenix2
 ```
 
 The same `--spec` works with every model `foldjet models` lists. Paths in
@@ -114,7 +114,7 @@ come only from a template LMDB (below).
 
 ## MiniWorld MSA-LMDB and template-LMDB
 
-`foldjet fold MODEL --spec input.yaml --out results/target` reads the existing
+`foldjet fold MODEL input.yaml --out results/target` reads the existing
 StructCooker/MiniWorld serialized records directly. Fragment tokenization is not
 required. Add the following fields to the normal FASTA/CCD spec:
 
@@ -321,7 +321,7 @@ seed leaves the trunk's RNG stream untouched. Changing a trunk seed changes the
 conditioning; the same diffusion seed reproduces the noise only when shapes,
 sample count and sampling settings match, not the final predicted coordinates.
 
-Override either value with `foldjet fold <model> --spec input.yaml --config
+Override either value with `foldjet fold <model> input.yaml --config
 config.yaml --trunk-seed 7 --diffusion-seed 19`. The request's trunk seed overrides
 `modelSeeds` in legacy AF3 JSON. Notebook seed lists use the Cartesian product of
 `trunk_seeds` and `diffusion_seeds`.

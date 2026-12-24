@@ -10,7 +10,7 @@ Nothing: `foldjet fold MODEL INPUT` (and `foldjet fold-batch`, `foldjet.load_mod
 
 | what | when it happens | where it goes |
 |---|---|---|
-| weights of a model | automatic models download on the first fold of that model (hosted, converted, no `foldjet weights convert`); `af3`, `openfold3`, `opendde`, `protenix2` need a one-time `foldjet weights register <model> <file>` ([WEIGHTS.md](WEIGHTS.md)) | `$FOLDJET_HOME/checkpoints/` |
+| weights of a model | automatic models download on the first fold of that model (hosted, converted, no `foldjet weights convert`); `af3`, `mol1`, `opendde`, `openfold3`, `openfold3-preview2`, `protenix2` need a one-time `foldjet weights register <model> <file>` ([WEIGHTS.md](WEIGHTS.md)) | `$FOLDJET_HOME/checkpoints/` |
 | the chemical component database (every model) | the first fold downloads the prebuilt database (~90 MB; without one it fetches the pinned wwPDB `components.cif`, ~490 MB, and builds it in a minute or two on a CPU) | `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb` |
 
 `foldjet weights download <model>` and `foldjet ccd download` do the same ahead of time (for an offline node, or to separate the download from
@@ -211,8 +211,16 @@ samples:
 | `3ptb-seed0.json` | the run report: confidence units, the CIF paths, `af3_ranking` (AF3's sample ranking: pTM / ipTM + 0.5 fraction disordered - 100 has_clash; `best_sample`, `best_cif`) where the model has a pTM head, seeds, recycles, steps, token / atom / MSA buckets, the checkpoint and its resolved spec, the CCD hashes, precision, compile and CUDA-graph settings as actually run |
 | `3ptb-seed0.prediction.pt` | the raw outputs as a dict of tensors (`torch.load`; no FoldJet class needed): `coords` `[samples, atoms, 3]`, `plddt` `[samples, tokens]` 0..1, `pae` / `pde` `[samples, tokens, tokens]` in angstrom, `ptm` / `iptm` `[samples]`, `distogram_logits`; a head the model lacks is `None` |
 | `3ptb-seed0.npz` (and `.pt`) | model-specific extra arrays, where the model emits them |
-| `chain-map.json` | chain index -> output chain ID -> FASTA letter (output chain IDs are unique even for homomers) |
-| `input.spec.json`, `input.resources.json`, `input.adapter.json`, `model.config.json` | the resolved input, its files and hashes, the per-model input as fed to the network, the config used (CLI runs) |
-| `prepared-msa/`, `msa-species-aliases.json` | the MSA as cropped / paired for the run (CLI runs) |
+| `input.adapter.json` | the per-model input as fed to the network (every CLI run: for a FASTA, JSON or sequence it is the AF3 JSON FoldJet built, with the MSAs inline and the seed) |
+| `model.config.json` | the config used (every CLI run) |
+| `msa/` | the alignments `--msa-server` fetched (FASTA / sequence / JSON inputs with `--msa-server` only) |
+
+Only a **YAML** input also writes `chain-map.json` (chain index -> output chain ID -> FASTA letter; output chain IDs are unique even for
+homomers), `input.spec.json` and `input.resources.json` (the resolved input, its files and hashes), `msa-species-aliases.json` and
+`prepared-msa/` (the MSA as cropped / paired for the run). A FASTA, bare-sequence or AF3 JSON run does not write them.
+
+An explicit `--out DIR` that already holds files is reused: files with the same name are overwritten and older samples stay, so a
+second run with other seeds or `--samples` leaves a mix. The CLI warns about it; use a fresh directory (or none: the default
+`foldjet_out/<name>` takes `_2`, `_3`, ...).
 
 To pick one structure, take `best.cif` (or `af3_ranking.best_cif` in the report); where a model has no pTM head there is no ranking, so take the sample with the highest mean pLDDT.

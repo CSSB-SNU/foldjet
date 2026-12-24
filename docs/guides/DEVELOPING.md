@@ -5,7 +5,7 @@ Notes for working on FoldJet itself. Using it: the [README](../../README.md).
 ## Environment from source
 
 Linux x86-64, an NVIDIA driver for CUDA 12.9 (or 13), [pixi](https://pixi.sh) and `git`; nothing is compiled during the install.
-One environment, Python 3.12: torch 2.13.0+cu129, foldjet-engine 1.0.2 with its prebuilt kernels, cuEquivariance 0.12,
+One environment, Python 3.12: torch 2.13.0+cu129, foldjet-engine 1.0.5 with its prebuilt kernels, cuEquivariance 0.12,
 FlashAttention-4. About 11 GB.
 
 ```bash
@@ -34,7 +34,7 @@ The same holds for a plain `pip install foldjet` without the CUDA 12.9 index: Py
 
 ### Engine pin
 
-`pyproject.toml` pins `foldjet-engine==1.0.2` (Python package `foldjet_engine`); the committed `pixi.lock` records it and its kernel
+`pyproject.toml` pins `foldjet-engine==1.0.5` (Python package `foldjet_engine`); the committed `pixi.lock` records it and its kernel
 wheels from PyPI. The engine changes contracts between releases: after changing the pin, refresh the lock and re-run the tests.
 
 ## Where things live

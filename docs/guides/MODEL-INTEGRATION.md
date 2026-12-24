@@ -186,8 +186,8 @@ CLI, not one per predictor. On an allocated GPU node:
 ```bash
 source tools/activate_env.sh
 foldjet models
-foldjet fold af3      --spec docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/af3
-foldjet fold esmfold2 --spec docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/esmfold2
+foldjet fold af3 docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/af3
+foldjet fold esmfold2 docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/esmfold2
 ```
 
 `--checkpoint` is optional when the release's default blob sits in
@@ -811,16 +811,16 @@ foldjet ccd prepare \
   --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 foldjet ccd verify --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 
-foldjet fold af3 --input $FOLDJET_HOME/benchmarks/data/1ubq/af3-full.json \
+foldjet fold af3 $FOLDJET_HOME/benchmarks/data/1ubq/af3-full.json \
   --checkpoint $FOLDJET_HOME/checkpoints/af3/af3.bin.zst \
   --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb --samples 1 --out $FOLDJET_HOME/runs/af3
-foldjet fold protenix1 --input $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
+foldjet fold protenix1 $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
   --checkpoint $FOLDJET_HOME/checkpoints/protenix/protenix1.bin.zst \
   --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb --samples 1 --out $FOLDJET_HOME/runs/protenix1
-foldjet fold protenix2 --input $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
+foldjet fold protenix2 $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
   --checkpoint $FOLDJET_HOME/checkpoints/protenix/protenix2.bin.zst \
   --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb --samples 1 --out $FOLDJET_HOME/runs/protenix2
-foldjet fold opendde --input $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
+foldjet fold opendde $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
   --checkpoint $FOLDJET_HOME/checkpoints/opendde/opendde.pt \
   --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb --samples 1 --out $FOLDJET_HOME/runs/opendde
 ```
@@ -959,9 +959,9 @@ Every model uses the same image writer. PNG export is disabled by
 default. Both CLI forms (`--spec` and legacy `--input`/`--input-spec`) accept:
 
 ```bash
-foldjet fold af3 --spec input.yaml --config runtime.yaml --save-images all
+foldjet fold af3 input.yaml --config runtime.yaml --save-images all
 # Or select a subset:
-foldjet fold af3 --spec input.yaml --save-images pae pde plddt msa
+foldjet fold af3 input.yaml --save-images pae pde plddt msa
 ```
 
 The equivalent runtime YAML (also supported as `output` in notebook requests) is:

@@ -23,8 +23,11 @@ registered models after `register`. Its licence is the OpenDDE-v2 Community Lice
 
 ## Quick start
 
-Downloading needs nothing beyond FoldJet itself: the [README's install](../../README.md#install) is enough, and so
-is a pixi checkout's default environment (after `source tools/activate_env.sh`).
+Weights come with use: the first `foldjet fold <model> ...` downloads what it needs, and `foldjet weights download <model>` does it ahead
+of time. Neither needs anything beyond the [README's install](../../README.md#install); a pixi checkout is for developers
+([DEVELOPING.md](DEVELOPING.md)), not for getting weights. A fold checks its input (residue letters, SMILES, CCD codes) after fetching the
+small CCD database (about 90 MB) and before the multi-GB weights, so a typo costs no weight download. If the host cannot be reached the
+command stops with one message pointing to the [offline install](#offline).
 
 ```bash
 pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
@@ -122,6 +125,8 @@ Importing Chai-1 from a local directory also needs this file in the source direc
 ```text
 chai1/esm/traced_sdpa_esm2_t36_3B_UR50D_fp16.pt
 ```
+
+<a id="offline"></a>
 
 ## Importing validated weights / offline install
 

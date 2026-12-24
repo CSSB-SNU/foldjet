@@ -1,7 +1,7 @@
 # Configuration
 
 Every option that changes what a fold computes or how it runs is a key of the nested Pydantic `Config`
-(`src/foldjet/models/config/runtime.py`), given with `foldjet fold <model> --spec input.yaml --config runtime.yaml`.
+(`src/foldjet/models/config/runtime.py`), given with `foldjet fold <model> input.yaml --config runtime.yaml`.
 A key left out has its default, and the defaults are the behaviour without any override. The config written next to a
 run (`model.config.json`) records every key.
 

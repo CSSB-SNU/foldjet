@@ -13,15 +13,19 @@ comes from Sergey Ovchinnikov's [af3-any-model](https://github.com/sokrypton/alp
 
 ## Install
 
-Linux, Python 3.12, an NVIDIA GPU with a driver for CUDA 12.9.
+Linux, Python 3.12 and an NVIDIA GPU with a driver for CUDA 12.9 (there is no CPU mode).
 
 ```bash
-pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 ```
 
-The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt kernels. Without it you get PyPI's CUDA 13
-torch, which a CUDA 12 driver cannot run. Plan for about 11 GB of disk for the install itself (CUDA torch and the prebuilt kernels),
-plus the weights of each model you use ([sizes](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md#where-each-model-is-installed)).
+Without uv: `conda create -n foldjet python=3.12 && conda activate foldjet`, then `pip install foldjet --extra-index-url
+https://download.pytorch.org/whl/cu129`. The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt
+kernels; without it you get PyPI's CUDA 13 torch, which a CUDA 12 driver cannot run. Plan for about 11 GB of disk for the install
+itself (CUDA torch and the prebuilt kernels), plus the weights of each model you use: the download column of the [models table](#models)
+is the total for one model, shared language models included (Chai-1 fetches ESM2, ESMFold2 the ESM-C 6B); `foldjet weights list` shows the
+same figures ([layout](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md#where-each-model-is-installed)).
 
 Check the machine:
 
@@ -49,16 +53,20 @@ foldjet fold boltz2 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYN
 ```
 
 The first run downloads the model's weights (Boltz-2: about 2 GB) and the chemical component database (about 90 MB), once, into
-`~/.cache/foldjet`; no `foldjet weights convert` or `foldjet ccd download` is needed first. Output:
+`~/.cache/foldjet`; no `foldjet weights convert` or `foldjet ccd download` is needed first (the input is checked after the small database
+and before the weights). A bare sequence is named `query`; `--name NAME` changes the output names. Output (a first run prints its download progress after the `GPU:` line):
 
 ```
+Warning: no MSA for at least one protein chain, so it is folded from its sequence alone, which is often much less accurate.
+  Add --msa-server to fetch one (sends the sequences to api.colabfold.com), or give an .a3m file: >A|protein|chain_A.a3m
+GPU: cuda:0 NVIDIA H100 80GB HBM3 (sm90, 84 GB free), prebuilt CUDA kernels
 Wrote 5 structure(s) to foldjet_out/query
 Best: query-seed0-3.cif (ranking_score 0.913, ptm 0.913)
 Mean pLDDT: 93.5
 Full report (confidences, settings): foldjet_out/query/query-seed0.json
 ```
 
-The `Best:` line names the top-ranked sample; the same structure is also written as `best.cif` in the output directory.
+The warning is the default: without an MSA a protein is folded from its sequence alone (Boltz-2 and most others are much less accurate then; ESMFold2 needs none). `--msa-server` is opt-in because it sends the sequence to the public ColabFold server; with it the search runs first and the warning goes away. The `Best:` line names the top-ranked sample; the same structure is also written as `best.cif` in the output directory. `--out DIR` reuses an existing directory (files with the same name are overwritten, older samples stay; the CLI warns).
 
 With an MSA from the public ColabFold server (sends your sequences to api.colabfold.com):
 
@@ -113,20 +121,20 @@ Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/t
 
 `foldjet models` prints this list; `foldjet weights list` shows which weights are installed.
 
-| model | release | weights |
-|---|---|---|
-| `boltz2` | Boltz-2 | automatic |
-| `openfold3` | OpenFold3 v0.5.0 (`openfold3-preview2`: the superseded preview-2) | register ([below](#weights-you-download-and-register-yourself)) |
-| `protenix1` | Protenix v1 (ByteDance) | automatic |
-| `protenix2` | Protenix v2 | register |
-| `chai1` | Chai-1 | automatic |
-| `rosettafold3` | RoseTTAFold3 | automatic |
-| `intellifold2` | IntelliFold-v2 | automatic |
-| `opendde` | OpenDDE | register |
-| `opendde-v2` | OpenDDE-v2 (OpenDDE 2.0.0, 512 channels; weights under the [OpenDDE-v2 Community License](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md#model-weights): running it as a service for third parties needs notice to Aureka) | automatic (downloaded from the publisher, converted on your machine) |
-| `mol1` | Mol-1 (Molence Bio; the Protenix v2 graph with a PairMixer trunk; the authors state no separate weights terms) | register |
-| `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed; `-fast` has no MSA stack) | automatic |
-| `af3` | AlphaFold 3 | register |
+| model | release | weights | download |
+|---|---|---|---|
+| `boltz2` | Boltz-2 | automatic | 2.0 GB |
+| `openfold3` | OpenFold3 v0.5.0 (`openfold3-preview2`: the superseded preview-2) | register ([below](#weights-you-download-and-register-yourself)) | 2.3 GB |
+| `protenix1` | Protenix v1 (ByteDance) | automatic | 1.5 GB |
+| `protenix2` | Protenix v2 | register | 1.9 GB |
+| `chai1` | Chai-1 | automatic | 7.0 GB (with ESM2) |
+| `rosettafold3` | RoseTTAFold3 | automatic | 1.5 GB |
+| `intellifold2` | IntelliFold-v2 | automatic | 3.4 GB |
+| `opendde` | OpenDDE | register | 2.6 GB |
+| `opendde-v2` | OpenDDE-v2 (OpenDDE 2.0.0, 512 channels; weights under the [OpenDDE-v2 Community License](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md#model-weights): running it as a service for third parties needs notice to Aureka) | automatic (downloaded from the publisher, converted on your machine) | 2.0 GB |
+| `mol1` | Mol-1 (Molence Bio; the Protenix v2 graph with a PairMixer trunk; the authors state no separate weights terms) | register | 2.4 GB |
+| `esmfold2`, `esmfold2-fast` | ESMFold2 + ESM-C 6B (no MSA needed; `-fast` has no MSA stack) | automatic | 26.4 GB (with ESM-C 6B) |
+| `af3` | AlphaFold 3 | register | 1.0 GB |
 
 Every model reproduces its release ([validation](https://github.com/CSSB-SNU/foldjet/blob/main/docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest
 input each model fits: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory).
@@ -178,7 +186,8 @@ Details, shared storage and offline installs: [WEIGHTS.md](https://github.com/CS
 
 | option | meaning |
 |---|---|
-| `--out DIR` | output directory (default `./foldjet_out/<input name>`) |
+| `--out DIR` | output directory (default `./foldjet_out/<input name>`; an existing non-empty one is reused with a warning) |
+| `--name NAME` | name of the output files and default directory (a bare sequence is `query`) |
 | `--msa-server` | fetch MSAs from the ColabFold MMseqs2 server for chains without one |
 | `--samples N` | structures to sample (default 5) |
 | `--seed N` | random seed (default 0) |
@@ -212,6 +221,8 @@ A directory or list of inputs (FASTA, JSON, YAML) on one or more GPUs, the model
 ```bash
 foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
 ```
+
+`foldjet design` scores sequences with ProteinMPNN / LigandMPNN and generates backbones with RFD4-Proteina; it needs a foldjet-engine build that carries the design modules ([DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md)).
 
 ## Python
 
