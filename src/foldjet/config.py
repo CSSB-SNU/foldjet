@@ -133,6 +133,8 @@ class RFD4Config:
     example_cache: Path | None = None
     example_variants: int = 4
     example_verify: int = 0
+    #: The sampler step's statements outside the trunk graph (time embedding, packed features, pair distances; the Euler update) are two engine kernels (rfd4_step_glue step_pre / step_post); False runs the PyTorch statements.  Default off: same-process A/B on H100 (CUDA graph, 60 steps): 1.020x at bucket 128, 1.006x at 256 (<1.05x), coords differ by bf16 rounding (max 0.2 A).
+    step_fuse: bool = False
 
 
 @dataclass(frozen=True)

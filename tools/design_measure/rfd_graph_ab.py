@@ -7,9 +7,10 @@ weight forms as before), arm "new" = the tree as is.  Each rep: ``sample_one`` o
 design (60 steps, 180 trunk passes) per
 bucket length, timed with CUDA events + host wall; arms alternate (old, new, old, new,
 ...) with fresh graphs per arm.
-usage: rfd_graph_ab.py WEIGHTS SPEC [REPS] [BUCKETS]; env RFD_AB_ARMS=old,new
+usage: rfd_graph_ab.py WEIGHTS SPEC [REPS] [BUCKETS] [ARMS]; ARMS (default old,new; also nostep, x:NAME=value)
 """
 
+import dataclasses
 import statistics
 import sys
 import time
@@ -113,15 +114,49 @@ MSK = importlib.import_module(
 _new_bf16_flat = TOK.bf16_flat
 import types
 
+from foldjet.config import get_config
+
+_cfg = get_config()
 _new_glue = R.step_glue
-_no_glue = types.SimpleNamespace(serves=lambda *a, **k: False)
+_no_glue = types.SimpleNamespace(
+    serves=lambda *a, **k: False, serves_step=lambda *a, **k: False
+)
 
 
 def arm(name):
     """letters: w = pair write (row kernel + GEMM + one pass over z), p = one skip plan
     + one live-block list per trunk pass, &
     weight forms, c = the token block's bf16 weights a cached form under capture; "old"
-    = none, "new" = all"""
+    = none, "new" = all
+
+    Arms "nostep" = "new" with design.rfd4.step_fuse False (the PyTorch statements for the
+    sampler step); "x:<NAME>=<value>[,...]" = "new" with those engine switches set
+    (foldjet_engine._switches, not the process environment) while that arm runs; every
+    other arm clears the switches named by any x: arm."""
+    from foldjet import config as C
+    from foldjet_engine import _switches
+
+    for kv in XENV:
+        _switches.set(kv, None)
+    if name.startswith("x:"):
+        for kv in name[2:].split(","):
+            if kv:
+                k, _, v = kv.partition("=")
+                _switches.set(k, v)
+        name = "new"
+    C.set_config(
+        dataclasses.replace(
+            _cfg,
+            design=dataclasses.replace(
+                _cfg.design,
+                rfd4=dataclasses.replace(
+                    _cfg.design.rfd4, step_fuse=name != "nostep"
+                ),
+            ),
+        )
+    )
+    if name == "nostep":
+        name = "new"
     on = set("wcptn") if name == "new" else (set() if name == "old" else set(name))
     if "w" in on:
         M.RFD4PairUpdate._forward_cuda = _new_forward_cuda
@@ -139,8 +174,6 @@ def arm(name):
     )
 
 
-import os
-
 dev = torch.device("cuda")
 backend = R.NativeRFD4Backend()
 task = parse_design_spec(
@@ -155,7 +188,15 @@ backend.load(weights, dev)
 tlen = backend.target_length(task)
 print(f"AB target_len={tlen} buckets={buckets} reps={reps}", flush=True)
 
-arms = os.environ.get("RFD_AB_ARMS", "old,new").split(",")
+arms = (sys.argv[5] if len(sys.argv) > 5 else "old,new").split(",")
+XENV = {
+    kv.partition("=")[0]
+    for a in arms
+    if a.startswith("x:")
+    for kv in a[2:].split(",")
+    if kv
+}
+XENV = {kv.partition("=")[0] for a in arms if a.startswith("x:") for kv in a[2:].split(",") if kv}
 graphs = {a: {} for a in arms}
 times = {(a, b): [] for a in arms for b in buckets}
 outs = {}
@@ -204,14 +245,14 @@ for b in buckets:
             f"{min(g):.2f} max {max(g):.2f}, n={len(g)}), wall median "
             f"{statistics.median(w):.2f} ms"
         )
-    if "old" in row:
+    if len(arms) > 1:
         import numpy as np
 
         for a in arms:
-            if a != "old":
-                diff = np.abs(outs[("old", b)] - outs[(a, b)])
+            if a != arms[0]:
+                diff = np.abs(outs[(arms[0], b)] - outs[(a, b)])
                 print(
-                    f"AB bucket {b} speedup old/{a} = {row['old'] / row[a]:.3f}x; "
-                    f"coords vs old: max {diff.max():.3f} A, mean {diff.mean():.4f} "
+                    f"AB bucket {b} speedup {arms[0]}/{a} = {row[arms[0]] / row[a]:.3f}x; "
+                    f"coords vs {arms[0]}: max {diff.max():.3f} A, mean {diff.mean():.4f} "
                     f"A, finite={bool(np.isfinite(outs[(a, b)]).all())}"
                 )

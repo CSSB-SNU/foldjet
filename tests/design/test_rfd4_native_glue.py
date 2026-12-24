@@ -88,6 +88,7 @@ def test_step_with_glue_kernels_matches_pytorch_statements():
 
     class _Off:
         serves = staticmethod(lambda *a, **k: False)
+        serves_step = staticmethod(lambda *a, **k: False)
 
     R.step_glue = _Off
     try:
@@ -165,3 +166,42 @@ def test_tight_extent_runs_a_ragged_trunk_and_matches_the_bucket():
     assert b._get_trunk_graph(128, 48).extent == 64
     b._trunk_graphs[128] = R._TrunkGraph(b.trunk, 64, token_dim=768, pair_dim=384, cond_dim=256, device=torch.device("cuda"), pool=b._pool)
     assert b._get_trunk_graph(128, 112).extent == 112
+
+
+def test_step_fuse_config_switches_the_step_kernels():
+    """``design.rfd4.step_fuse`` (a config field, not the environment) selects the engine's step_pre / step_post kernels
+    (``rfd4_step_glue``) or PyTorch's statements; the two designs agree up to the bf16 rounding of the features."""
+    from foldjet.config import get_config, scoped_config
+    from foldjet.design.generation import rfd4_native as R
+
+    b = _backend()
+    calls = {"pre": 0, "post": 0}
+    real_pre, real_post = R.step_glue.step_pre, R.step_glue.step_post
+
+    def pre(*a, **k):  # noqa: ANN002, ANN003, ANN202
+        calls["pre"] += 1
+        return real_pre(*a, **k)
+
+    def post(*a, **k):  # noqa: ANN002, ANN003, ANN202
+        calls["post"] += 1
+        return real_post(*a, **k)
+
+    R.step_glue.step_pre, R.step_glue.step_post = pre, post
+    try:
+        with scoped_config({"design.rfd4.step_fuse": True}):
+            fused = _design(b)
+        assert calls == {"pre": 3, "post": 3}  # one of each per step
+        calls.update(pre=0, post=0)
+        b._trunk_graphs = {}
+        b._pool = torch.cuda.graph_pool_handle()
+        with scoped_config({"design.rfd4.step_fuse": False}):
+            plain = _design(b)
+        assert calls == {"pre": 0, "post": 0}
+    finally:
+        R.step_glue.step_pre, R.step_glue.step_post = real_pre, real_post
+    assert get_config().design.rfd4.step_fuse in (True, False)
+    assert np.isfinite(fused.coords_ca).all()
+    diff = float(np.abs(fused.coords_ca - plain.coords_ca).max())
+    print(f"step_fuse on vs off: max |dcoords| = {diff:.3e} A")
+    scale = float(np.abs(plain.coords_ca).max())
+    assert diff <= 2e-2 * max(scale, 1.0)
