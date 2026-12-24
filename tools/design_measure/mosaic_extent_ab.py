@@ -1,5 +1,5 @@
 # ruff: noqa: E501, T201, BLE001
-"""mosaic_extent_ab.py: same-process alternating A/B of the Mosaic design step, the 64 bucket (``design.tight_extent`` off) against the 16-row extent (default on, H100).
+"""mosaic_extent_ab.py: same-process alternating A/B of the Mosaic (AB_MODEL=boltzdesign1: BoltzDesign1) design step, the 64 bucket (``design.tight_extent`` off) against the 16-row extent (default on, H100).
 
 env: AB_TARGET (pdb), AB_CHAIN, AB_WEIGHTS, AB_TOTALS="131,157" (complex tokens: binder length = total - target length),
      AB_REPS (default 7: the first two dropped; per arm median + spread), AB_N (replays per rep, default 20),
@@ -10,6 +10,7 @@ Prints ``ABSTEP``, ``ABRATIO old/new`` and (AB_TRAJ) ``TRAJ`` lines.
 
 import os
 import sys
+from pathlib import Path
 
 import torch
 
@@ -30,9 +31,10 @@ def _pooled(*, pool=None, **kw):  # noqa: ANN001, ANN003, ANN202
 if os.environ.get("AB_SHARE_POOL", "0") == "1":
     _graphs.capture_graph = _pooled
 
-TARGET = os.environ.get("AB_TARGET", "/home/psk6950/kitenv/mosaic/inputs/1BRS.pdb")
+MODEL = os.environ.get("AB_MODEL", "mosaic")  # mosaic | boltzdesign1 (AB_TARGET: a Boltz yaml; AB_CCD unused)
+TARGET = os.environ.get("AB_TARGET", "/home/psk6950/kitenv/mosaic/inputs/1BRS.pdb" if MODEL == "mosaic" else "/home/psk6950/util-audit/idle5/pdl1.yaml")
 CHAIN = os.environ.get("AB_CHAIN", "D")
-WEIGHTS = os.environ.get("AB_WEIGHTS", "/home/psk6950/mosaic-weights/boltz2/boltz2.miniworld.pt")
+WEIGHTS = os.environ.get("AB_WEIGHTS", "/home/psk6950/mosaic-weights/boltz2/boltz2.miniworld.pt" if MODEL == "mosaic" else "/home/psk6950/.cache/foldforge/checkpoints/boltz2/boltz2.miniworld.pt")
 _ALL = {"old": {"design.tight_extent": False}, "new": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
 ARMS = {k: _ALL[k] for k in os.environ.get("AB_ARMS", "old+new").split("+")}
 
@@ -46,9 +48,14 @@ def build(total: int, tight_cfg: dict, target_len: int, name: str = ""):
     if name == "ref128":
         _bk.design_token_bucket = lambda size: -(-size // 128) * 128
     with scoped_config(tight_cfg):
-        setup = targets.mosaic_setup(
-            target=Path(TARGET), chain=CHAIN, binder_length=total - target_len, checkpoint=Path(WEIGHTS), seed=0, device=torch.device("cuda"), graph=True, recycles=0
-        )
+        if MODEL == "mosaic":
+            setup = targets.mosaic_setup(
+                target=Path(TARGET), chain=CHAIN, binder_length=total - target_len, checkpoint=Path(WEIGHTS), seed=0, device=torch.device("cuda"), graph=True, recycles=0
+            )
+        else:
+            setup = targets.boltzdesign1_setup(
+                target=Path(TARGET), binder_length=total - target_len, checkpoint=Path(WEIGHTS), ccd=Path("/unused"), seed=0, device=torch.device("cuda"), graph=True, recycles=0
+            )
         stage = next(s for s in setup.stages if s.kind == "gradient")
         setup.loop.capture(stage, stage.values(0), connect=setup.connect)
         torch.cuda.synchronize()
@@ -127,7 +134,7 @@ def trajectories(built, total) -> None:
 
 
 def main() -> None:
-    target_len = len(str(read_chain(TARGET, CHAIN)["sequence"]))
+    target_len = len(str(read_chain(TARGET, CHAIN)["sequence"])) if MODEL == "mosaic" else sum(len(s) for _, s in targets._boltz_yaml_chains(Path(TARGET))[0])
     reps, n = int(os.environ.get("AB_REPS", "7")), int(os.environ.get("AB_N", "20"))
     if os.environ.get("AB_ARM"):  # one arm per process (a long complex does not fit two captured steps on one card): the caller alternates processes
         one(os.environ["AB_ARM"], int(os.environ["AB_TOTALS"]), target_len, reps, n)

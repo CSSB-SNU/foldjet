@@ -448,15 +448,17 @@ def boltz_extent(bucket: int = BUCKET) -> int:
 
 @contextlib.contextmanager
 def boltz_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
-    """For the duration: the engine's granule-16 triangle attention and its D128 row-padded training triangle multiplication are on when :func:`boltz_extent` runs the
+    """For the duration: the engine's granule-16 triangle attention (its LSE / delta padding rows pre-filled once per capture) and its D128 row-padded training triangle multiplication are on when :func:`boltz_extent` runs the
     16-row extent, so a graph captured inside runs them; nothing changes for any other bucket, card, or with ``design.tight_extent`` off."""
     if boltz_extent(bucket) != FINE_BUCKET or bucket != BUCKET:
         yield
         return
+    from foldjet_engine import _switches  # noqa: PLC0415
     from foldjet_engine.kernels.integrations import trimul_h100  # noqa: PLC0415
     from foldjet_engine.kernels.triangle_attention.cuda import h100_up64  # noqa: PLC0415
 
-    with h100_up64.fine_granule(), trimul_h100.rowpad_d128_scope():
+    # NOFILL: the granule-16 attention takes its LSE / delta padding rows from chunks filled once per capture (no fill launch per call; bit-identical)
+    with h100_up64.fine_granule(), trimul_h100.rowpad_d128_scope(), _switches.override(FJE_TRIATTN_NOFILL="1"):
         yield
 
 
