@@ -35,7 +35,7 @@ MODEL = os.environ.get("AB_MODEL", "mosaic")  # mosaic | boltzdesign1 (AB_TARGET
 TARGET = os.environ.get("AB_TARGET", "/home/psk6950/kitenv/mosaic/inputs/1BRS.pdb" if MODEL == "mosaic" else "/home/psk6950/util-audit/idle5/pdl1.yaml")
 CHAIN = os.environ.get("AB_CHAIN", "D")
 WEIGHTS = os.environ.get("AB_WEIGHTS", "/home/psk6950/mosaic-weights/boltz2/boltz2.miniworld.pt" if MODEL == "mosaic" else "/home/psk6950/.cache/foldforge/checkpoints/boltz2/boltz2.miniworld.pt")
-_ALL = {"old": {"design.tight_extent": False}, "new": {}, "ks1": {}, "ks2": {}, "rowpad": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
+_ALL = {"old": {"design.tight_extent": False}, "old2": {"design.tight_extent": False}, "new": {}, "ks1": {}, "ks2": {}, "rowpad": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
 ARMS = {k: _ALL[k] for k in os.environ.get("AB_ARMS", "old+new").split("+")}
 
 

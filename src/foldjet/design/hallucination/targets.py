@@ -698,7 +698,7 @@ def boltzdesign1_setup(
     device: torch.device,
     graph: bool,
     recycles: int = 0,
-    tight: bool = False,
+    tight: bool = True,
 ) -> Setup:
     """BoltzDesign1 on FoldJet's native ``AlphaFold3`` + ``foldjet-engine`` (no boltz pkg)."""
     del ccd
@@ -763,7 +763,7 @@ def _boltz_distogram_setup(
     featurised as, and whether the designed sequence reaches the family's residue inputs by
     value (``sequence_inputs``: see :func:`_native_af3_distogram_fold`).
     ``tight``: run the 16-row extent of an H100 (:func:`foldjet.design.connector.boltz_extent`) instead of the 64 bucket, the granule-16 triangle attention and the D128
-    row-padded triangle multiplication on for the capture (:func:`~foldjet.design.connector.boltz_fine_kernels`; a graph run only); Mosaic only (BoltzDesign1 keeps its bucket).
+    row-padded triangle multiplication on for the capture (:func:`~foldjet.design.connector.boltz_fine_kernels`; a graph run only); Mosaic and BoltzDesign1 (a multiple of 64 keeps the bucket: no rows to save).
     """
     from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
     from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
@@ -778,6 +778,9 @@ def _boltz_distogram_setup(
     from foldjet.design import connector  # noqa: PLC0415
 
     extent = connector.boltz_extent(connector.BUCKET) if tight and graph and bucket is None else connector.BUCKET
+    n_tokens = len(target_seq) + binder_length
+    if extent != connector.BUCKET and -(-n_tokens // extent) * extent >= -(-n_tokens // connector.BUCKET) * connector.BUCKET:
+        extent = connector.BUCKET  # no rows saved (a multiple of 64): the 64-bucket kernels are the faster route there (the same extent: nothing to gain, and no second kernel set to capture)
     if extent != connector.BUCKET:
         bucket = extent
     feats = _native_featurise_chains(seq_entries, device=device, seed=seed, bucket=bucket)

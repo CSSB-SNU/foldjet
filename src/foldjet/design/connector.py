@@ -457,8 +457,9 @@ def boltz_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
     from foldjet_engine.kernels.integrations import trimul_h100  # noqa: PLC0415
     from foldjet_engine.kernels.triangle_attention.cuda import h100_up64  # noqa: PLC0415
 
+    # KVSPLIT: the key-side backward runs the last key tile as a masked 128-key task and cuts the last partial wave into one-row tasks (bit-identical dK / dV; the engine default stays off)
     # NOFILL: the granule-16 attention takes its LSE / delta padding rows from chunks filled once per capture (no fill launch per call; bit-identical)
-    with h100_up64.fine_granule(), trimul_h100.rowpad_d128_scope(), _switches.override(FJE_TRIATTN_NOFILL="1"):
+    with h100_up64.fine_granule(), trimul_h100.rowpad_d128_scope(), _switches.override(FJE_TRIATTN_NOFILL="1", FJE_TRIATTN_KVSPLIT="1"):
         yield
 
 

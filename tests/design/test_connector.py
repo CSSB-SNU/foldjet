@@ -703,7 +703,8 @@ def test_boltz_fine_kernels_scope_turns_the_granule_16_attention_and_the_d128_ro
     before = (h100_up64.FINE, trimul_h100.ROWPAD_D128)
     with connector.boltz_fine_kernels(connector.BUCKET):
         assert h100_up64.FINE == 1 and trimul_h100.ROWPAD_D128 is True and h100_up64.nofill()  # + the pre-filled LSE / delta padding rows
-    assert (h100_up64.FINE, trimul_h100.ROWPAD_D128) == before and not h100_up64.nofill()
+        assert h100_up64.kvsplit() == 1  # + the split-tail key-side backward (bit-identical; the engine default stays 0)
+    assert (h100_up64.FINE, trimul_h100.ROWPAD_D128) == before and not h100_up64.nofill() and h100_up64.kvsplit() == 0
     with connector.boltz_fine_kernels(128):  # another bucket: nothing changes
         assert (h100_up64.FINE, trimul_h100.ROWPAD_D128) == before
     with scoped_config({"design.tight_extent": False}), connector.boltz_fine_kernels(connector.BUCKET):
