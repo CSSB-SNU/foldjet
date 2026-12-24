@@ -35,7 +35,7 @@ MODEL = os.environ.get("AB_MODEL", "mosaic")  # mosaic | boltzdesign1 (AB_TARGET
 TARGET = os.environ.get("AB_TARGET", "/home/psk6950/kitenv/mosaic/inputs/1BRS.pdb" if MODEL == "mosaic" else "/home/psk6950/util-audit/idle5/pdl1.yaml")
 CHAIN = os.environ.get("AB_CHAIN", "D")
 WEIGHTS = os.environ.get("AB_WEIGHTS", "/home/psk6950/mosaic-weights/boltz2/boltz2.miniworld.pt" if MODEL == "mosaic" else "/home/psk6950/.cache/foldforge/checkpoints/boltz2/boltz2.miniworld.pt")
-_ALL = {"old": {"design.tight_extent": False}, "new": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
+_ALL = {"old": {"design.tight_extent": False}, "new": {}, "rowpad": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
 ARMS = {k: _ALL[k] for k in os.environ.get("AB_ARMS", "old+new").split("+")}
 
 
@@ -47,7 +47,11 @@ def build(total: int, tight_cfg: dict, target_len: int, name: str = ""):
     saved = _bk.design_token_bucket
     if name == "ref128":
         _bk.design_token_bucket = lambda size: -(-size // 128) * 128
-    with scoped_config(tight_cfg):
+    import contextlib
+
+    from foldjet_engine import _switches as _sw
+
+    with scoped_config(tight_cfg), (_sw.override(FJE_TRIMUL_FLAT_D128="0") if name == "rowpad" else contextlib.nullcontext()):  # rowpad: the tight extent on the row-padded plane (flat tight-extent TriMul off)
         if MODEL == "mosaic":
             setup = targets.mosaic_setup(
                 target=Path(TARGET), chain=CHAIN, binder_length=total - target_len, checkpoint=Path(WEIGHTS), seed=0, device=torch.device("cuda"), graph=True, recycles=0
@@ -107,7 +111,10 @@ def timing(built, names, total, reps, n) -> None:
         t = sorted(runs[2:])
         med[name] = t[len(t) // 2]
         print(f"ABSTEP {name} total {total} median {med[name]:.3f} ms spread {t[0]:.3f}-{t[-1]:.3f} ({100 * (t[-1] - t[0]) / t[0]:.1f} %) reps {len(t)}", flush=True)
-    if "old" in med and "new" in med:
+    for other in [k for k in med if k not in ("old",)]:
+        if "old" in med:
+            print(f"ABRATIO total {total} old/{other} {med['old'] / med[other]:.4f}", flush=True)
+    if False:
         print(f"ABRATIO total {total} old/new {med['old'] / med['new']:.4f}", flush=True)
 
 
