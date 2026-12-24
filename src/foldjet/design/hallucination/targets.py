@@ -244,7 +244,9 @@ def load_af2(
     whichever was drawn. Built here, before ``connect`` takes its row views of the fused
     projections. ``select`` is ``None`` with a single set.
     """
-    from foldjet.design.af2 import AF2FlatBank, AF2Multimer  # noqa: PLC0415
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+    from foldjet.design.af2 import AF2FlatBank, AF2Multimer, read_released_arrays  # noqa: PLC0415
 
     # BindCraft2 hands the template embedder intra-chain pairs only (its features carry
     # ``mask_template_interchain = True``); BindCraft runs ColabDesign's unrestricted one
@@ -254,15 +256,21 @@ def load_af2(
         ),
         "stop_rot_gradient": bool(spec.predictor_gradient.get("stop_rot_gradient", False)),
     }
-    model = AF2Multimer.from_released_params(
-        params[0], _model_name(params[0]), **options
-    ).to(device)
-    sets = [model.af.state_dict()]
-    sets = [{k: v.detach().clone() for k, v in sets[0].items()}]
-    for extra in params[1:]:
-        other = AF2Multimer.from_released_params(extra, _model_name(extra))
-        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
-        del other
+    # the files are read side by side on threads (zip read and CRC release the GIL) while
+    # this thread builds the network
+    with ThreadPoolExecutor(max_workers=len(params)) as pool:
+        reads = [pool.submit(read_released_arrays, p) for p in params]
+        model = AF2Multimer.from_released_params(
+            params[0], _model_name(params[0]), arrays=reads[0], **options
+        ).to(device)
+        sets = [{k: v.detach().clone() for k, v in model.af.state_dict().items()}]
+        # the other released sets are read into the one network (all five share its
+        # architecture) and copied out, not built as four more networks to have their state read
+        for extra, read in zip(params[1:], reads[1:], strict=True):
+            model.load_params(extra, _model_name(extra), arrays=read)
+            sets.append({k: v.detach().clone() for k, v in model.af.state_dict().items()})
+    if len(params) > 1:
+        model.load_params(sets[0], _model_name(params[0]))
     # One contiguous buffer per set, the module's parameters views into one more: the
     # draw of a parameter set is then a single copy rather than a thousand of them.
     many = len(params) > 1

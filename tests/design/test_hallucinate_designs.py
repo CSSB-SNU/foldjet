@@ -181,6 +181,43 @@ def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
     assert not torch.equal(weights, torch.full((4, 4), 7.0))  # and the draw still works
 
 
+@needs_af2
+def test_released_weights_build_also_skips_the_linear_default_draw_and_restores_it():
+    from foldjet.design.af2 import model as af2
+
+    with af2._released_weights_follow():
+        layer = torch.nn.Linear(3, 3)
+        layer.weight.data.fill_(7.0)
+        torch.nn.init.kaiming_uniform_(layer.weight)
+        torch.nn.init.uniform_(layer.bias)
+        assert torch.equal(layer.weight, torch.full((3, 3), 7.0))  # nothing was drawn
+    torch.nn.init.kaiming_uniform_(layer.weight)
+    assert not torch.equal(layer.weight, torch.full((3, 3), 7.0))  # draws again
+    with pytest.raises(RuntimeError), af2._released_weights_follow():
+        raise RuntimeError
+    before = layer.weight.clone()
+    torch.nn.init.kaiming_uniform_(layer.weight)
+    assert not torch.equal(layer.weight, before)
+
+
+@needs_af2
+def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
+    import numpy as np
+
+    from foldjet.design.af2 import read_released_arrays
+
+    rng = np.random.default_rng(0)
+    saved = {
+        f"layer{i}//w": rng.standard_normal((3, 4 + i)).astype(np.float32) for i in range(5)
+    }
+    path = tmp_path / "params_model_1_multimer_v3.npz"
+    np.savez(path, **saved)
+    read = read_released_arrays(path)
+    assert read.keys() == saved.keys()
+    assert all(np.array_equal(read[k], saved[k]) for k in saved)
+    assert not any(isinstance(v, np.lib.npyio.NpzFile) for v in read.values())
+
+
 def test_boltzdesign1_recycles_default_to_upstreams_zero():
     pytest.importorskip("rich_click")
     from foldjet.design.cli import hallucinate_command

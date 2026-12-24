@@ -14,6 +14,7 @@ import dataclasses
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import torch
 from torch import nn
 
@@ -28,10 +29,11 @@ from .config import MODEL_NAMES, design_config
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from concurrent.futures import Future
 
     import ml_collections
 
-__all__ = ["AF2FlatBank", "AF2Multimer", "AF2Output", "AF2ParamBank"]
+__all__ = ["AF2FlatBank", "AF2Multimer", "AF2Output", "AF2ParamBank", "read_released_arrays"]
 
 
 @dataclasses.dataclass
@@ -136,6 +138,8 @@ class AF2Multimer(nn.Module):
         cls,
         npz_path: str | Path,
         model_name: str = "model_1_multimer_v3",
+        *,
+        arrays: Mapping[str, Any] | Future[Mapping[str, Any]] | None = None,
         **kwargs: Any,
     ) -> AF2Multimer:
         """Build the model and load one released ``params_model_*_multimer_v3.npz``.
@@ -146,6 +150,7 @@ class AF2Multimer(nn.Module):
         Args:
             npz_path: the released parameter file.
             model_name: which released model it is.
+            arrays: the file already read (:func:`read_released_arrays`).
             **kwargs: passed to the constructor.
 
         Returns:
@@ -154,7 +159,7 @@ class AF2Multimer(nn.Module):
         """
         with _released_weights_follow():
             model = cls(model_name, **kwargs)
-        model.load_params(npz_path, model_name)
+        model.load_params(npz_path, model_name, arrays=arrays)
         model.eval()
         return model
 
@@ -162,6 +167,8 @@ class AF2Multimer(nn.Module):
         self,
         source: str | Path | Mapping[str, torch.Tensor],
         model_name: str | None = None,
+        *,
+        arrays: Mapping[str, Any] | Future[Mapping[str, Any]] | None = None,
     ) -> None:
         """Swap which released parameter set is live, without rebuilding anything.
 
@@ -177,6 +184,8 @@ class AF2Multimer(nn.Module):
                 as :meth:`torch.nn.Module.state_dict` returns it for ``self.af``.
             model_name: which released model an ``.npz`` is; defaults to the name this
                 module was built with.
+            arrays: the ``.npz`` already read (:func:`read_released_arrays`) or a future of it, so the file
+                can be read on a thread while the network is being built.
 
         """
         if isinstance(source, (str, Path)):
@@ -186,7 +195,9 @@ class AF2Multimer(nn.Module):
             from foldjet.design import terms  # noqa: PLC0415
 
             terms.require("af2", accepted=True, weights=Path(source).parent, once=True)
-            import_jax_weights_(self.af, str(source), version=name)
+            if hasattr(arrays, "result"):  # a Future of the read: waited for here, after the build
+                arrays = arrays.result()
+            import_jax_weights_(self.af, arrays if arrays is not None else str(source), version=name)
             self.model_name = name
         else:
             self.af.load_state_dict(dict(source))
@@ -495,10 +506,21 @@ def _released_weights_follow() -> Iterator[None]:
     """
     saved = _primitives.trunc_normal_init_
     _primitives.trunc_normal_init_ = lambda weights, scale=1.0, fan="fan_in": None
+    # ``nn.Linear.reset_parameters`` draws its own uniform default (12 215 layers: 2.6 s of
+    # a 13.9 s start-up), which the released parameters overwrite just the same
+    initialisers = {name: getattr(nn.init, name) for name in _DEFAULT_DRAWS}
+    for name in initialisers:
+        setattr(nn.init, name, lambda tensor, *args, **kwargs: tensor)  # noqa: ARG005
     try:
         yield
     finally:
         _primitives.trunc_normal_init_ = saved
+        for name, function in initialisers.items():
+            setattr(nn.init, name, function)
+
+
+#: The ``torch.nn.init`` draws of ``nn.Linear``'s default initialisation.
+_DEFAULT_DRAWS = ("kaiming_uniform_", "uniform_")
 
 
 @contextlib.contextmanager
@@ -545,3 +567,14 @@ def _collect(
         single=outputs["single"][0],
         pair=outputs["pair"][0],
     )
+
+
+def read_released_arrays(path: str | Path) -> dict[str, np.ndarray]:
+    """Every array of a released ``params_model_*_multimer_v3.npz``, read into memory.
+
+    The zip read and its CRC check release the GIL, so five of these run side by side on
+    threads while the main thread builds the network (``AF2Multimer.load_params(...,
+    arrays=...)`` takes the result).
+    """
+    with np.load(path) as data:
+        return {key: data[key] for key in data.files}
