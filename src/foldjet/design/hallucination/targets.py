@@ -690,6 +690,7 @@ def boltzdesign1_setup(
     device: torch.device,
     graph: bool,
     recycles: int = 0,
+    tight: bool = False,
 ) -> Setup:
     """BoltzDesign1 on FoldJet's native ``AlphaFold3`` + ``foldjet-engine`` (no boltz pkg)."""
     del ccd
@@ -704,6 +705,7 @@ def boltzdesign1_setup(
         device=device,
         graph=graph,
         recycles=recycles,
+        tight=tight,
     )
 
 

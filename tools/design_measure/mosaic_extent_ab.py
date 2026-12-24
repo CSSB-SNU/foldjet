@@ -54,7 +54,7 @@ def build(total: int, tight_cfg: dict, target_len: int, name: str = ""):
             )
         else:
             setup = targets.boltzdesign1_setup(
-                target=Path(TARGET), binder_length=total - target_len, checkpoint=Path(WEIGHTS), ccd=Path("/unused"), seed=0, device=torch.device("cuda"), graph=True, recycles=0
+                target=Path(TARGET), binder_length=total - target_len, checkpoint=Path(WEIGHTS), ccd=Path("/unused"), seed=0, device=torch.device("cuda"), graph=True, recycles=0, tight=True
             )
         stage = next(s for s in setup.stages if s.kind == "gradient")
         setup.loop.capture(stage, stage.values(0), connect=setup.connect)
