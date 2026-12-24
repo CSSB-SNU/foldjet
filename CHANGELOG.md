@@ -2,7 +2,36 @@
 
 Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features, MAJOR for breaking changes.
 
-## [Unreleased]
+## [0.2.2] - 2026-12-24
+
+0.2.1 on PyPI (foldjet-engine 1.0.4) lacks `mol1` and `distance_constraint`; this version carries everything below, on foldjet-engine 1.0.5.
+
+- Usability fixes from a clean-environment audit:
+  - Input is checked before any weights are downloaded: `foldjet fold` reads the input, checks residue letters and SMILES, fetches only the
+    small CCD database (about 90 MB) if it is missing, checks the CCD codes, and only then downloads the multi-GB weights.
+  - A bad SMILES is one line, `Chain B: invalid SMILES 'C1CC(CC'`, without RDKit's log lines. A protein letter that is no amino acid
+    (J, O, U, B, Z; X stays allowed and warns) and a DNA / RNA letter outside ACGT(N) / ACGU(N) are refused with chain, position and
+    letter; before, they were folded silently.
+  - A bare command-line sequence of only A/C/G/T (or A/C/G/U) is still typed as DNA (RNA) but says so, with how to override.
+  - No network: one line (`cannot reach huggingface.co: check your network/proxy, or install offline: see ...WEIGHTS.md#offline`) instead
+    of a `MaxRetryError` dump.
+  - `--no-download` with missing weights: one message, `weights for <model> are not installed and --no-download is set; run: foldjet
+    weights download <model>` (a model you register yourself still prints the register steps). The library error for a missing
+    converted file no longer offers `weights convert` where no blob exists.
+  - `--checkpoint` / `--config` / `--ccd-db` naming a missing file: `--checkpoint: file not found: PATH`.
+  - An explicit `--out DIR` that is not empty prints a warning (files with the same name are overwritten, older samples stay).
+  - `--name NAME` names the outputs and the default output directory (a bare sequence was always `query`). The final lines print
+    paths relative to the current directory, as the README shows.
+  - Download progress without a terminal: a line every 10 s with bytes, percent and MB/s.
+  - `foldjet weights --help` lists the automatic and register-yourself models from the same catalog as `weights list` (it missed
+    `opendde-v2`, `mol1`, `openfold3-preview2`); `weights list` has a `Download GB` column with the total including shared language
+    models (ESMFold2 26.4 GB, Chai-1 7.0 GB), the README model table has it too.
+  - Help text: `INPUT` everywhere in `foldjet fold --help`, `--download` and the "Start here" block wrap cleanly, `foldjet models` drops its
+    constant Status column, the FASTA header is `>ID|TYPE|MSA` in the help and the README; `foldjet design` is in the README.
+  - Docs: README install says how to get Python 3.12, that an NVIDIA GPU is required, and shows the "no MSA" warning a first run prints;
+    DEVELOPING.md names the real engine pin; INPUTS-AND-OUTPUTS.md lists the files each kind of run writes; WEIGHTS.md leads with
+    `foldjet fold` / `foldjet weights download`, has an `#offline` anchor; the hidden `--spec` / `--input` in the guides became the
+    positional `foldjet fold MODEL INPUT`.
 
 - Weights, two ways. `boltz2`, `chai1`, `esmfold2`, `esmfold2-fast`, `intellifold2`, `protenix1` and `rosettafold3` download
   automatically as before, but FoldJet now fetches its converted copy of the release from Hugging Face

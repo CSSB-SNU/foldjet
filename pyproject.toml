@@ -7,7 +7,7 @@ license = "MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause"
 license-files = ["LICENSE", "licenses/THIRD_PARTY_NOTICES.md", "src/foldjet/models/checkpoints/provenance/*/UPSTREAM-LICENSE",
                  "src/foldjet/models/checkpoints/provenance/esmfold2/input/UPSTREAM-LICENSE"]
 requires-python = ">=3.12,<3.13"
-version = "0.2.1"
+version = "0.2.2"
 keywords = ["protein structure prediction", "boltz", "openfold3", "protenix", "chai-1", "cuda"]
 classifiers = [
   "Development Status :: 4 - Beta",
