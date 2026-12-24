@@ -35,7 +35,7 @@ MODEL = os.environ.get("AB_MODEL", "mosaic")  # mosaic | boltzdesign1 (AB_TARGET
 TARGET = os.environ.get("AB_TARGET", "/home/psk6950/kitenv/mosaic/inputs/1BRS.pdb" if MODEL == "mosaic" else "/home/psk6950/util-audit/idle5/pdl1.yaml")
 CHAIN = os.environ.get("AB_CHAIN", "D")
 WEIGHTS = os.environ.get("AB_WEIGHTS", "/home/psk6950/mosaic-weights/boltz2/boltz2.miniworld.pt" if MODEL == "mosaic" else "/home/psk6950/.cache/foldforge/checkpoints/boltz2/boltz2.miniworld.pt")
-_ALL = {"old": {"design.tight_extent": False}, "new": {}, "rowpad": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
+_ALL = {"old": {"design.tight_extent": False}, "new": {}, "ks1": {}, "ks2": {}, "rowpad": {}, "ref128": {"design.tight_extent": False}}  # ref128: the old route at the 128 bucket (another valid extent: the noise floor of "a different extent")
 ARMS = {k: _ALL[k] for k in os.environ.get("AB_ARMS", "old+new").split("+")}
 
 
@@ -51,7 +51,8 @@ def build(total: int, tight_cfg: dict, target_len: int, name: str = ""):
 
     from foldjet_engine import _switches as _sw
 
-    with scoped_config(tight_cfg), (_sw.override(FJE_TRIMUL_FLAT_D128="0") if name == "rowpad" else contextlib.nullcontext()):  # rowpad: the tight extent on the row-padded plane (flat tight-extent TriMul off)
+    ksw = {"ks1": "1", "ks2": "2"}.get(name)  # ks1 / ks2: the tight extent with the split-tail key-side backward (FJE_TRIATTN_KVSPLIT=1 / 2)
+    with scoped_config(tight_cfg), (_sw.override(FJE_TRIMUL_FLAT_D128="0") if name == "rowpad" else _sw.override(FJE_TRIATTN_KVSPLIT=ksw) if ksw else contextlib.nullcontext()):  # rowpad: the tight extent on the row-padded plane (flat tight-extent TriMul off)
         if MODEL == "mosaic":
             setup = targets.mosaic_setup(
                 target=Path(TARGET), chain=CHAIN, binder_length=total - target_len, checkpoint=Path(WEIGHTS), seed=0, device=torch.device("cuda"), graph=True, recycles=0
