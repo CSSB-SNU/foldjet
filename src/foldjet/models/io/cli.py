@@ -15,6 +15,7 @@ def parse(model: str, argv: list[str] | None = None) -> Request:
 
     import rich_click as click
 
+    from foldjet.api import DEFAULT_SAMPLES
     from foldjet.data.ccd import default_path
     from foldjet.models.inference import resolve_cli_config
     from foldjet.models.io.options import parse as parse_options
@@ -36,7 +37,9 @@ def parse(model: str, argv: list[str] | None = None) -> Request:
             checkpoint=arguments.checkpoint,
             device=arguments.device,
             out=arguments.out,
-            samples=arguments.samples if arguments.samples is not None else 5,
+            samples=(
+                arguments.samples if arguments.samples is not None else DEFAULT_SAMPLES
+            ),
         )
     except ValueError as error:
         failure = click.UsageError(str(error))

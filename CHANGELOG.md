@@ -2,6 +2,31 @@
 
 Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features, MAJOR for breaking changes.
 
+## [Unreleased]
+
+- Usability, second round (one sample count, seeds, and mistakes reported before downloads):
+  - **Breaking for Python callers:** five structures are sampled wherever no count is given -- `foldjet fold`, `foldjet fold-batch`,
+    `foldjet.predict`, `Predictor.__call__` and `sample_diffusion` alike (`foldjet.api.DEFAULT_SAMPLES`), where the Python API and
+    `fold-batch` sampled one. A YAML spec keeps its own `n_diffusion_samples`. Pass `samples=1` for the old count; a run without one
+    now costs five samples of diffusion time, memory and files.
+  - An AF3 JSON input's `modelSeeds` is honoured by `foldjet fold`: the seed the file names is folded and recorded in
+    `model.config.json`, and `--seed` / `--trunk-seed` / `--diffusion-seed` or a configuration's own seed overrides it, saying so;
+    against an explicit 0, which cannot be told from the default, the command asks which was meant. A lone `[0]`, which the format
+    requires of a file that cares nothing for seeds, asks for nothing. Several seeds stop the run and name the `fold-batch --seeds`
+    command that folds them all. The values are checked as `--seed` is, before any download, instead of raising a bare `ValueError`.
+  - `fold-batch` folds every input at the seeds of `--seeds` (it names each `seed-<s>/` directory) and now warns about the inputs
+    whose own `modelSeeds` it therefore does not fold, instead of dropping them without a word. It also checks what it was given
+    before it downloads anything: `--config` / `--checkpoint` / `--ccd-db` as `foldjet fold` does, an empty batch, two inputs of one
+    name, an input FoldJet cannot read, an unknown CCD code; and it names the inputs with no MSA in one warning, as `fold` did.
+  - `foldjet fold` validates the configuration file, the residues, the SMILES strings and the seeds before any download.
+  - An AlphaFold Server job file (`"dialect": "alphafoldserver"`, one job or a list) is refused at once, naming the formats FoldJet
+    reads and how to write a server job as a FASTA, instead of failing after the weights were fetched.
+  - `foldjet gpu` describes the kernels as foldjet-engine now ships them: extras (`pip install "foldjet-engine[h100]"` and friends),
+    else unpacked into the engine's kernel cache on first use, or compiled where that download is off (read as the engine reads it,
+    so `FOLDJET_ENGINE_NO_DOWNLOAD=0` is not "off").
+  - README, INPUTS-AND-OUTPUTS.md, BATCH.md and PYTHON-API.md follow, including the correction that contact / pocket constraints are
+    available in no released model and that `opendde-v2`'s `distance_constraint` is a separate input, not an exception to them.
+
 ## [0.2.2] - 2026-12-24
 
 0.2.1 on PyPI (foldjet-engine 1.0.4) lacks `mol1` and `distance_constraint`; this version carries everything below, on foldjet-engine 1.0.5.

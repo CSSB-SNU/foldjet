@@ -109,6 +109,17 @@ with ff.load_model("boltz2", device="cuda:0") as model:
 
 A YAML spec names ligands by CCD code only (`non-polymer` FASTA, `(BEN)`); for a SMILES ligand use the FASTA or JSON form.
 
+`modelSeeds` is the seed the fold runs: `foldjet fold` folds the seed the file names, and `--seed` / `--trunk-seed` /
+`--diffusion-seed` or a configuration's own seed overrides it (a lone `[0]`, which the format requires of a file that cares nothing
+for seeds, asks for nothing). A file naming several seeds stops the run and names `foldjet fold-batch --seeds`, which folds one input
+at many seeds; `fold-batch` folds the seeds of `--seeds` and warns about the `modelSeeds` it does not fold ([BATCH.md](BATCH.md)).
+A JSON input carries no sample count, so a fold samples five structures unless `--samples` says otherwise.
+
+This is AlphaFold 3's own input format, `"dialect": "alphafold3"`. An **AlphaFold Server** job file (`"dialect":
+"alphafoldserver"`: a list of jobs whose chains are `proteinChain` / `dnaSequence` / `rnaSequence` / `ion` entries with a `count`)
+is a different format, which FoldJet refuses at once, naming the formats it reads. The quickest route from a server job is a FASTA,
+one `>A|protein` record per chain, with each ligand or ion written again as its own `>B|ccd` record.
+
 ## MSAs and templates
 
 FoldJet itself does not search sequence databases. Three ways to give a chain an alignment:

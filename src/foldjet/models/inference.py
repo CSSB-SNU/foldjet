@@ -82,22 +82,33 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
     return resolve_config(data)
 
 
-def _seed_given(arguments: FoldArguments) -> int | None:
-    """Return the trunk seed the command line gave (``--seed`` or ``--trunk-seed``)."""
-    if arguments.seed is not None:
-        return arguments.seed
-    return arguments.trunk_seed
+def _seed_given(arguments: FoldArguments) -> tuple[int, str] | None:
+    """Return the seed the command line gave and the option that gave it.
+
+    ``--seed`` sets both seeds; ``--trunk-seed`` / ``--diffusion-seed`` set one each
+    and cannot be combined with it (:func:`normalize_seed_arguments`). The option's
+    own name is returned so a message names what was actually typed.
+    """
+    for value, option in (
+        (arguments.seed, "--seed"),
+        (arguments.trunk_seed, "--trunk-seed"),
+        (arguments.diffusion_seed, "--diffusion-seed"),
+    ):
+        if value is not None:
+            return value, option
+    return None
 
 
 def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
-    """Settle ``--seed`` against the input's own ``modelSeeds``, before any download.
+    """Settle the seed options against the input's ``modelSeeds``, before downloads.
 
-    An AF3 JSON input states the seeds it is to be folded at. One fold runs one seed:
-    several of them stop the run and name `foldjet fold-batch --seeds` (before this,
-    the extra seeds were dropped without a word). A single seed is used as the fold's
-    seed (:func:`foldjet.api.plan_prediction` applies it); an explicit ``--seed``
-    wins over it and says so, except against the default seed 0, where the two
-    cannot be told apart and the command asks which one was meant.
+    An AF3 JSON input states the seeds it is to be folded at (a lone 0, which the
+    format requires of a file that cares nothing for seeds, asks for nothing). One
+    fold runs one seed: several of them stop the run and name `foldjet fold-batch
+    --seeds` (before this, the extra seeds were dropped without a word). A single
+    seed becomes the fold's seed (:func:`foldjet.api.plan_prediction` applies it); a
+    seed option wins over it and says so, except against an explicit 0, which cannot
+    be told from the default, where the command asks which one was meant.
     """
     from foldjet.api import input_seeds, many_seeds_error
 
@@ -105,20 +116,21 @@ def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
     if len(seeds) > 1:
         raise click.ClickException(str(many_seeds_error(seeds)))
     given = _seed_given(arguments)
-    if not seeds or given is None or seeds[0] == given:
+    if not seeds or given is None or seeds[0] == given[0]:
         return
-    if given == 0:
-        # a seed of 0 is also the default, so "--seed 0 wins" cannot be distinguished
-        # from "nothing was given and the input's seed wins": ask instead of guessing
+    value, option = given
+    if value == 0:
+        # a seed of 0 is also the default, so "0 wins" cannot be distinguished from
+        # "nothing was given and the input's seed wins": ask instead of guessing
         message = (
-            f"the input's modelSeeds asks for seed {seeds[0]} and --seed 0 was given. "
-            f"Pass --seed {seeds[0]} to fold the seed the input names, or remove "
-            "modelSeeds from the input to fold seed 0."
+            f"The input's modelSeeds asks for seed {seeds[0]} and {option} 0 was "
+            f"given. Pass {option} {seeds[0]} to fold the seed the input names, or "
+            "remove modelSeeds from the input to fold seed 0."
         )
         raise click.UsageError(message)
     click.secho(
         f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding seed "
-        f"{given} as --seed says.",
+        f"{value} as {option} says.",
         fg="yellow",
         err=True,
     )
@@ -294,7 +306,7 @@ def _needs_default_ccd(arguments: FoldArguments, query: Query) -> bool:
     )
 
 
-def _check_option_files(arguments: FoldArguments) -> None:
+def check_option_files(arguments: FoldArguments) -> None:
     """Name the option when a file it points to is missing (one actionable line)."""
     for option, path in (
         ("--config", arguments.config),
@@ -330,13 +342,13 @@ def validate_chemistry(query: Query) -> dict | None:
     """
     from copy import deepcopy
 
-    from foldjet.inputs import is_server_json, normalize_payload
+    from foldjet.inputs import is_server_json, normalize_payload, server_json_error
 
     payload = _payload(query)
     if payload is None:
         return None
     if is_server_json(payload):
-        normalize_payload(payload)  # raises, naming the format FoldJet reads
+        raise server_json_error()  # before the weights, naming the formats read
     if not isinstance(payload, dict) or not isinstance(payload.get("sequences"), list):
         return None  # another dialect: the loader reports it
     return normalize_payload(deepcopy(payload))
@@ -393,7 +405,7 @@ def execute(arguments: FoldArguments) -> int:
     weights. Everything that can be wrong about the request is therefore reported
     before anything large is downloaded.
     """
-    _check_option_files(arguments)
+    check_option_files(arguments)
     config = resolve_cli_config(arguments)
     query = _query(arguments)
     payload = validate_chemistry(query)

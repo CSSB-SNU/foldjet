@@ -81,7 +81,7 @@ def parser() -> argparse.ArgumentParser:
         "--samples",
         type=int,
         default=None,
-        help="diffusion samples per seed (the input's own count when omitted)",
+        help="diffusion samples per seed (omitted: a YAML input's own count, else 5)",
     )
     p.add_argument(
         "--seeds",

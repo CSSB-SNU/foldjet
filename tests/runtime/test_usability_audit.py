@@ -80,6 +80,17 @@ def test_a_bad_ccd_code_stops_before_the_weights(
     assert no_download == [("boltz2", False, True)]
 
 
+def test_a_bad_configuration_file_stops_before_any_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_download: list
+) -> None:
+    """A file that exists but is wrong: caught by resolve_cli_config, downloads idle."""
+    config = tmp_path / "cfg.yaml"
+    config.write_text("trunk:\n  recycle: 3\n")  # recycles, misspelt
+    with pytest.raises((click.ClickException, click.UsageError, ValueError)):
+        inference.execute(_arguments(SEQUENCE, out=tmp_path / "out", config=config))
+    assert no_download == []
+
+
 def test_a_good_input_provisions_the_database_before_the_weights(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_download: list
 ) -> None:

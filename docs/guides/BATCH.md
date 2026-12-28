@@ -57,7 +57,14 @@ bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their
 
 `--out` (CLI) and `out` (Python) are any directory.
 
-**Same predictions as `foldjet fold`.** With the same configuration, seed and sample count, every structure and tensor file of
+**Seeds.** A batch folds every input at the seeds of `--seeds` (else the configuration's
+one), and names each run's directory `seed-<s>` after them. An AF3 JSON input's own
+`modelSeeds` is therefore not read here, where `foldjet fold` would fold it: the CLI
+names the inputs whose seeds it drops in one warning, and `predict_batch` in Python
+folds the `seeds=` it is given without a word. Pass the seeds you mean to `--seeds`.
+
+**Same predictions as `foldjet fold`.** With the same configuration, seed (`--seed s`, which an AF3 JSON input's `modelSeeds` does
+not override in a batch) and sample count, every structure and tensor file of
 `<target>/seed-<s>/` is byte-identical to `foldjet fold MODEL INPUT --seed s --samples N --out ...` (CIFs, `.prediction.pt`, `.pt`,
 `.npz`, the prepared inputs; checked for AF3 and Boltz-2 on protein, multi-chain, ligand by CCD and SMILES, DNA / RNA with modified
 residues, MSA + templates). The JSON run records differ only in run metadata: the report records the staged run (`stage`,

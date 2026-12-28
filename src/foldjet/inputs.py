@@ -70,9 +70,11 @@ def protein(
     return normalize_payload(payload)
 
 
-#: The AlphaFold Server's own JSON dialect (a list of jobs, ``proteinChain`` /
-#: ``dnaSequence`` / ``ligand`` entries with ``count``), which FoldJet does not read:
-#: it takes AlphaFold 3's input format, the ``alphafold3`` dialect.
+#: The AlphaFold Server's own JSON dialect (a list of jobs, whose chains are
+#: ``proteinChain`` / ``dnaSequence`` / ``rnaSequence`` / ``ion`` entries with a
+#: ``count``), which FoldJet does not read: it takes AlphaFold 3's input format, the
+#: ``alphafold3`` dialect. ``ligand`` is left out of the keys on purpose -- AF3's own
+#: format uses that name too.
 _SERVER_DIALECT = "alphafoldserver"
 _SERVER_KEYS = ("proteinChain", "dnaSequence", "rnaSequence", "ion")
 
@@ -93,18 +95,25 @@ def is_server_json(data: Any) -> bool:
     return False
 
 
+def server_json_error() -> InputError:
+    """Return the refusal for a server job file, with what to write instead."""
+    message = (
+        "This is an AlphaFold Server job file (dialect 'alphafoldserver'), which "
+        "FoldJet does not read. It takes AlphaFold 3's own input format (dialect "
+        "'alphafold3': one object with `sequences` of `protein` / `dna` / `rna` / "
+        "`ligand` entries, each with an `id`), a FASTA file, a FoldJet YAML file "
+        "or a bare sequence. The quickest route from a server job is a FASTA: one "
+        "`>A|protein` record per chain, with every ligand or ion written again as "
+        "its own `>B|ccd` record (a server job's counts, glycans and modifications "
+        "have no FASTA form and must be written out as chains)."
+    )
+    return InputError(message)
+
+
 def normalize_payload(data: Any) -> dict[str, Any]:
     """Validate raw AF3 inputs, then supply explicit empty conditioning defaults."""
     if is_server_json(data):
-        message = (
-            "this is an AlphaFold Server job file (dialect 'alphafoldserver'), which "
-            "FoldJet does not read. It takes AlphaFold 3's own input format (dialect "
-            "'alphafold3': one object with `sequences` of `protein` / `dna` / `rna` / "
-            "`ligand` entries, each with an `id`), a FASTA file, a FoldJet YAML file "
-            "or a bare sequence. The quickest route from a server job is a FASTA: "
-            "one `>A|protein` record per chain."
-        )
-        raise InputError(message)
+        raise server_json_error()
     if not isinstance(data, dict) or not isinstance(data.get("sequences"), list):
         message = "Inputs must contain an AlphaFold3 sequences list"
         raise InputError(message)

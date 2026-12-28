@@ -7,6 +7,7 @@ why, and what to do, before gigabytes of weights are downloaded.
 from __future__ import annotations
 
 import importlib.metadata
+import os
 import re
 import shutil
 import subprocess
@@ -126,7 +127,9 @@ class Report:
                 "kernels for sm86; a later release does)"
             )
         if not _kernel_wheel(arch):
-            return _without_wheel(arch, self.torch_cuda)
+            return _without_wheel(
+                arch, self.torch_cuda, limited=gpu.capability == (8, 6)
+            )
         if gpu.capability == (8, 6):
             return (
                 f"{arch} CUDA kernels where they fit the card's 99 KB of "
@@ -145,43 +148,55 @@ class Report:
         return max(self.gpus, key=lambda g: g.free_gb, default=None)
 
 
-#: The `foldjet-engine` extra that installs each architecture's prebuilt kernels.
+#: The `foldjet-engine` extra that installs each architecture's prebuilt kernels; the
+#: engine keeps the same table (``kernels._kernel_wheels.BUNDLES[arch].extra``), and
+#: only the architectures `PREBUILT` maps to are reachable here.
 KERNEL_EXTRA = {
     "sm80": "a100",
-    "sm86": "a100",
     "sm90": "h100",
     "sm100": "b200",
     "sm120": "rtx5090",
 }
-#: Engine variables that forbid fetching the prebuilt kernels on first use.
+#: Engine variables that forbid fetching the prebuilt kernels on first use. The engine
+#: reads them as set unless they are empty or "0"; `_download_off` follows it.
 NO_KERNEL_DOWNLOAD = ("FOLDJET_ENGINE_NO_KERNEL_DOWNLOAD", "FOLDJET_ENGINE_NO_DOWNLOAD")
 
 
-def _without_wheel(arch: str, torch_cuda: str | None) -> str:
+def _download_off() -> bool:
+    """Tell whether the engine is forbidden to fetch a kernels wheel, as it reads it."""
+    return any(os.environ.get(name, "") not in ("", "0") for name in NO_KERNEL_DOWNLOAD)
+
+
+def _without_wheel(arch: str, torch_cuda: str | None, *, limited: bool = False) -> str:
     """Say how the engine gets this architecture's kernels without their wheel.
 
-    Since the kernels wheels became extras of `foldjet-engine`, a plain install
-    carries none and the engine downloads the wheel of the GPU at hand on first use
-    (once per machine), unless that is turned off or the interpreter / torch is not
-    the one the wheels are built for -- and then the kernels are compiled instead.
+    The kernels wheels are extras of `foldjet-engine`, so a plain install carries
+    none and the engine unpacks the wheels of the GPU at hand into its kernel cache
+    ($FOLDJET_ENGINE_KERNEL_CACHE, else ~/.cache) the first time they are needed --
+    once per cache, not per machine, and this command cannot see whether that has
+    already happened. A CUDA version other than the wheels' rules the download out
+    here; the engine also requires the interpreter and torch the wheels were built
+    for (CPython 3.12, torch 2.13 on linux x86_64), which this project pins.
+    ``limited`` marks a card whose shared memory the larger tiles do not fit.
     """
-    import os  # noqa: PLC0415 - read when the report is written, not at import
-
     extra = KERNEL_EXTRA.get(arch, arch)
+    rest = ", Triton where a tile needs more shared memory than the card has"
+    rest = rest if limited else ""
     if torch_cuda != PREBUILT_CUDA:
         return (
             f"CUDA kernels compiled on first use (torch is CUDA {torch_cuda}, the "
             f"prebuilt {arch} kernels are CUDA {PREBUILT_CUDA}; needs nvcc)"
         )
-    if any(os.environ.get(name) for name in NO_KERNEL_DOWNLOAD):
+    if _download_off():
         return (
-            f"CUDA kernels compiled on first use (the {arch} kernels wheel is not "
-            "installed and its download is turned off; needs nvcc, or install "
-            f'"foldjet-engine[{extra}]")'
+            f"CUDA kernels compiled on first use (no {arch} kernels wheel installed "
+            f"and its download is off; needs nvcc, or pip install "
+            f'"foldjet-engine[{extra}]"){rest}'
         )
     return (
-        f"prebuilt CUDA kernels, fetched on first use (the {arch} wheel, once per "
-        f'machine; `pip install "foldjet-engine[{extra}]"` installs it ahead of time)'
+        f"prebuilt {arch} CUDA kernels from the engine kernel cache, fetched there "
+        f'once if not cached (pip install "foldjet-engine[{extra}]" installs them '
+        f"ahead of time){rest}"
     )
 
 

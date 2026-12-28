@@ -23,7 +23,8 @@ uv pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 Without uv: `conda create -n foldjet python=3.12 && conda activate foldjet`, then `pip install foldjet --extra-index-url
 https://download.pytorch.org/whl/cu129`. The extra index gives the CUDA 12.9 build of torch, which matches the engine's prebuilt
 kernels; without it you get PyPI's CUDA 13 torch, which a CUDA 12 driver cannot run. Plan for about 11 GB of disk for the install
-itself (CUDA torch and the prebuilt kernels), plus the weights of each model you use: the download column of the [models table](#models)
+itself (CUDA torch), plus the engine's CUDA kernels, which it unpacks into `~/.cache` on first use (about 110 MB for one GPU
+architecture, or `pip install "foldjet-engine[h100]"` to install them with the package), plus the weights of each model you use: the download column of the [models table](#models)
 is the total for one model, shared language models included (Chai-1 fetches ESM2, ESMFold2 the ESM-C 6B); `foldjet weights list` shows the
 same figures ([layout](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/WEIGHTS.md#where-each-model-is-installed)).
 
@@ -33,7 +34,7 @@ Check the machine:
 $ foldjet gpu
 torch CUDA build: 12.9
 NVIDIA driver:    575.51.03 (runs CUDA up to 12.9)
-cuda:0  NVIDIA H100 80GB HBM3 (sm90), 84 of 85 GB free: prebuilt CUDA kernels
+cuda:0  NVIDIA H100 80GB HBM3 (sm90), 84 of 85 GB free: prebuilt sm90 CUDA kernels
 Ready.
 ```
 
@@ -52,14 +53,14 @@ From source, with [pixi](https://pixi.sh): `git clone https://github.com/CSSB-SN
 foldjet fold boltz2 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG
 ```
 
-The first run downloads the model's weights (Boltz-2: about 2 GB) and the chemical component database (about 90 MB), once, into
-`~/.cache/foldjet`; no `foldjet weights convert` or `foldjet ccd download` is needed first (the input is checked after the small database
+The first run downloads the model's weights (Boltz-2: about 2 GB), the chemical component database (about 90 MB) and, unless they
+were installed with the package, the engine's CUDA kernels for this GPU (about 110 MB), once, into `~/.cache`; no `foldjet weights convert` or `foldjet ccd download` is needed first (the input is checked after the small database
 and before the weights). A bare sequence is named `query`; `--name NAME` changes the output names. Output (a first run prints its download progress after the `GPU:` line):
 
 ```
 Warning: no MSA for at least one protein chain, so it is folded from its sequence alone, which is often much less accurate.
   Add --msa-server to fetch one (sends the sequences to api.colabfold.com), or give an .a3m file: >A|protein|chain_A.a3m
-GPU: cuda:0 NVIDIA H100 80GB HBM3 (sm90, 84 GB free), prebuilt CUDA kernels
+GPU: cuda:0 NVIDIA H100 80GB HBM3 (sm90, 84 GB free), prebuilt sm90 CUDA kernels
 Wrote 5 structure(s) to foldjet_out/query
 Best: query-seed0-3.cif (ranking_score 0.913, ptm 0.913)
 Mean pLDDT: 93.5
@@ -82,7 +83,7 @@ foldjet fold openfold3 complex.fasta --msa-server
 |---|---|
 | a sequence | `MQIFVKTL...`; several chains: `SEQ1:SEQ2` |
 | a FASTA file | below |
-| an AlphaFold 3 JSON file | `input.json` (AlphaFold 3's own input format, `"dialect": "alphafold3"`; **not** an AlphaFold Server job file, which FoldJet refuses with the formats it reads) |
+| an AlphaFold 3 JSON file | `input.json` (AlphaFold 3's own input format, `"dialect": "alphafold3"`; an AlphaFold Server job file is a different dialect, which FoldJet refuses, naming the formats it reads) |
 | a FoldJet YAML file | one FASTA file per chain, optional A3M files, covalent bonds (`bonded_atom_pairs`), MSA / template LMDBs: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md) |
 
 FASTA headers are `>ID|TYPE` or `>ID|TYPE|MSA`:
@@ -113,11 +114,14 @@ ACGTTGCA
   JSON input, or `bonded_atom_pairs` in the YAML spec.
 - Templates: FoldJet reads templates only from a template LMDB in the MiniWorld format (YAML `template_db`); there is no option to
   pass a template structure file, so with FASTA, JSON or sequence input a fold runs without templates.
-- Contact / pocket constraints are not available for the models whose releases define no such input, and the options raise. The
-  exception is `opendde-v2`, which was trained with a distance-constraint embedder and takes a `distance_constraint` block in a YAML
-  input ([INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only)); every other model refuses that block.
-- An AF3 JSON input may name the seed to fold in `modelSeeds`: FoldJet folds that seed (`--seed` overrides it). A file naming several
-  seeds stops the run and names `foldjet fold-batch --seeds` / `foldjet scaling`, which fold one input at many seeds.
+- Contact / pocket constraints are not available: no released model defines such an input, and the options raise. The one
+  constraint input FoldJet has is `opendde-v2`'s `distance_constraint` block in a YAML input, which that model was trained with
+  ([INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only)); every other model refuses the block.
+- An AF3 JSON input may name the seed to fold in `modelSeeds`: `foldjet fold` folds that seed, and `--seed`, `--trunk-seed`,
+  `--diffusion-seed` or a configuration's own seed overrides it (a lone `[0]`, which the format requires of a file that cares
+  nothing for seeds, asks for nothing). A file naming several seeds stops the run and names `foldjet fold-batch --seeds`, which
+  folds one input at many seeds. `foldjet fold-batch` itself folds every input at the seeds of `--seeds` and warns about inputs
+  whose `modelSeeds` it therefore does not fold.
 
 Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/tree/main/docs/examples/inference/).
 
@@ -194,7 +198,7 @@ Details, shared storage and offline installs: [WEIGHTS.md](https://github.com/CS
 | `--name NAME` | name of the output files and default directory (a bare sequence is `query`) |
 | `--msa-server` | fetch MSAs from the ColabFold MMseqs2 server for chains without one |
 | `--samples N` | structures to sample (default 5) |
-| `--seed N` | random seed (default 0) |
+| `--seed N` | random seed (default: an AF3 JSON input's `modelSeeds`, else 0) |
 | `--device cuda:1` | which GPU |
 | `--no-cuda-graph` | sample without CUDA graphs (on by default: faster, same structures) |
 | `--config FILE` | settings file ([CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md)) |

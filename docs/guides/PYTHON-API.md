@@ -119,9 +119,20 @@ with ff.load_model("boltz2", config=config) as model:
 `config` accepts `ff.Config`, a mapping, a YAML path or `None` for defaults. It
 contains execution policy; the model name stays an explicit `load_model()` argument.
 Omitted call options preserve their defaults. YAML sample counts come from the
-input spec unless `samples=` overrides them; a FASTA, a bare sequence and a JSON / mapping input have no such field and sample five,
-as `foldjet fold` does (`foldjet.api.DEFAULT_SAMPLES`).
+input spec unless `samples=` overrides them; a FASTA path and a JSON / mapping input
+(including what `ff.protein(...)` builds) have no such field and sample five, as
+`foldjet fold` does (`foldjet.api.DEFAULT_SAMPLES`) -- `predict`, `Predictor.__call__`
+and `sample_diffusion` with no count alike, so a staged caller that wants one structure
+passes `samples=1`. A bare sequence is a CLI input only: in Python write
+`ff.protein("MQIF...")`.
 All counts must be positive integers. Unknown config fields are rejected.
+
+An AF3 JSON input's `modelSeeds` is the seed the fold runs when the caller sets none
+(`[0]`, which the format requires of a file that cares nothing for seeds, asks for
+nothing; several seeds raise `InputError`). A seed passed in code wins: a `config`
+whose `trunk_seed` or `diffusion_seed` is not 0, or `run_trunk(seed=...)`, which is
+also how `predict_batch` folds one seed per run -- `predict_batch(seeds=[...])` folds
+exactly the seeds it is given and does not read `modelSeeds` at all.
 
 | Operation | Options |
 | --- | --- |

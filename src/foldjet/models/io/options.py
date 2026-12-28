@@ -262,7 +262,7 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--seed",
     type=click.IntRange(0, 2**32 - 1),
-    help="Random seed (default: 0).",
+    help="Random seed (default: an AF3 JSON input's modelSeeds, else 0).",
 )
 @click.option(
     "--compile/--no-compile",

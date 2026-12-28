@@ -1,10 +1,10 @@
 """Reusable prediction and staged sampling; the package root imports this lazily."""
-# ruff: noqa: PLC0415, TC001, TC003, SLF001 - public runtime hints and private state ownership
+# ruff: noqa: PLC0415, TC001, SLF001 - public runtime hints and private state ownership
 
 from __future__ import annotations
 
 import warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -33,9 +33,10 @@ if TYPE_CHECKING:
 
 
 #: Structures sampled when neither the caller nor the input asks for a count. A YAML
-#: spec states its own (``n_diffusion_samples``); a FASTA, a bare sequence and an AF3
-#: JSON input have no such field and get this many, in every entry point (``foldjet
-#: fold``, ``fold-batch``, ``foldjet.predict``, ``Predictor.__call__``).
+#: spec states its own (``n_diffusion_samples``); a FASTA, a bare command-line sequence
+#: and an AF3 JSON input have no such field and get this many, in every entry point
+#: (``foldjet fold``, ``foldjet fold-batch``, :func:`predict`, ``Predictor.__call__``
+#: and :meth:`Predictor.sample_diffusion`, where no count is passed).
 DEFAULT_SAMPLES = 5
 
 
@@ -183,42 +184,73 @@ def _validate_payload_capabilities(model: str, data: dict[str, Any]) -> None:
 
 
 def input_seeds(data: Mapping[str, Any] | None) -> list[int]:
-    """Return the seeds an AF3 JSON input asks for (``modelSeeds``), as integers.
+    """Return the seeds an AF3 JSON input asks for (``modelSeeds``), validated.
 
-    A file that names none is read as ``[0]`` (:meth:`FoldInput.from_dict`), which is
-    also the default seed, so it asks for nothing in particular.
+    AlphaFold 3's format requires the field, and ``[0]`` is both what a file that
+    cares nothing for seeds carries and the default seed, so a lone zero is read as
+    asking for nothing in particular and returned as no seed at all. The values go
+    through the same check as ``--seed`` (a non-negative integer below 2**32), which
+    ``Config`` would otherwise apply only after the weights were downloaded.
     """
-    seeds = (data or {}).get("modelSeeds") or []
-    return [int(seed) for seed in seeds]
+    from foldjet.data.inputs.validation import validate_inference_seed
+
+    seeds = (data or {}).get("modelSeeds")
+    if seeds is None:
+        return []
+    if isinstance(seeds, (str, bytes)) or not isinstance(seeds, Sequence):
+        message = (
+            f"modelSeeds must be a list of whole numbers, not {type(seeds).__name__}"
+        )
+        raise InputError(message)
+    checked = []
+    for seed in seeds:
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            message = f"modelSeeds must hold whole numbers, not {seed!r}"
+            raise InputError(message)
+        try:
+            checked.append(validate_inference_seed(seed))
+        except (ValueError, TypeError) as error:
+            message = f"modelSeeds: {error}"
+            raise InputError(message) from error
+    return [] if checked == [0] else checked
 
 
 def many_seeds_error(seeds: list[int]) -> InputError:
     """Return the error for an input asking for several seeds: one fold is one seed."""
     listed = ", ".join(str(seed) for seed in seeds)
+    option = ",".join(str(seed) for seed in seeds)  # --seeds takes no spaces
     message = (
-        f"the input's modelSeeds asks for {len(seeds)} seeds ({listed}), and one fold "
-        "runs one seed. Fold them with `foldjet fold-batch MODEL INPUT --out DIR "
-        f"--seeds {listed}` (or `foldjet scaling`, which ranks every seed x sample), "
-        "or keep one seed in the file and pass the others with --seed."
+        f"The input's modelSeeds asks for {len(seeds)} seeds ({listed}), and one fold "
+        "runs one seed. Fold them all with `foldjet fold-batch MODEL INPUT --out DIR "
+        f"--seeds {option}` (in Python: `predict_batch(inputs, out, model=..., "
+        f"seeds=[{option}])`), or keep one seed in the file and fold the others one "
+        "at a time with --seed."
     )
     return InputError(message)
 
 
-def _seeded_config(resolved: Config, data: Mapping[str, Any] | None) -> Config:
+def _seeded_config(
+    resolved: Config, data: Mapping[str, Any] | None, *, seed_given: bool
+) -> Config:
     """Apply the single seed an AF3 JSON input asks for, when no seed was given.
 
     The input's own ``modelSeeds`` would otherwise be dropped silently: the fold ran
     the default seed 0 whatever the file said. Several seeds raise
-    (:func:`many_seeds_error`); a caller that passed a seed keeps it (``foldjet fold
-    --seed`` writes that seed into the payload, so the two never disagree here).
+    (:func:`many_seeds_error`). A caller that passed a seed of its own keeps it:
+    ``seed_given`` says so outright (``Predictor.run_trunk(seed=...)``, which is how a
+    batch folds one seed per run), and otherwise a configuration whose seeds are not
+    both 0 counts as given -- ``foldjet fold --seed`` resolves into the configuration,
+    and its own command checks the two against each other before anything is read
+    (:func:`foldjet.models.inference.settle_seed`).
     """
     seeds = input_seeds(data)
     if len(seeds) > 1:
         raise many_seeds_error(seeds)
-    if not seeds or (resolved.trunk_seed, resolved.diffusion_seed) != (0, 0):
+    settled = (resolved.trunk_seed, resolved.diffusion_seed) != (0, 0)
+    if not seeds or seed_given or settled:
         return resolved
-    return resolved.model_copy(
-        update={"trunk_seed": seeds[0], "diffusion_seed": seeds[0]}
+    return Config.model_validate(
+        {**resolved.model_dump(), "trunk_seed": seeds[0], "diffusion_seed": seeds[0]}
     )
 
 
@@ -286,9 +318,15 @@ def plan_prediction(
     base_dir: str | Path | None = None,
     engine_cache_dir: str | Path | None = None,
     verbose: bool = False,
+    seed_given: bool = False,
     _options: _ModelOptions | None = None,
 ) -> PredictionPlan:
-    """Resolve inputs/config/checkpoint before any output directory is created."""
+    """Resolve inputs/config/checkpoint before any output directory is created.
+
+    ``seed_given`` says the caller chose the seed itself, so an AF3 JSON input's
+    ``modelSeeds`` is not applied over it -- including the seed 0 a configuration
+    cannot tell from its default.
+    """
     from foldjet.data.ccd import CCDDatabase, default_path
     from foldjet.models.io.paths import output_directory
     from foldjet.models.io.request import Request
@@ -326,7 +364,7 @@ def plan_prediction(
     else:
         data = _normalize_payload(data)
         _validate_payload_capabilities(model, data)
-        resolved = _seeded_config(resolved, data)
+        resolved = _seeded_config(resolved, data, seed_given=seed_given)
         database_path = (
             Path(ccd_db).expanduser() if ccd_db is not None else default_path()
         )
@@ -541,6 +579,7 @@ class Predictor:
                 ccd_db=ccd_db,
                 base_dir=base_dir,
                 verbose=verbose,
+                seed_given=seed is not None,  # a batch folds seed 0 as seed 0
                 _options=options,
             )
             with self._scope():

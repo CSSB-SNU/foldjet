@@ -30,34 +30,68 @@ def _requested_seeds(seeds: str | None, config: Any) -> set[int]:
     return {int(s[0] if isinstance(s, tuple) else s) for s in parsed}
 
 
-def _check_input_seeds(path: Path, payload: Any, requested: set[int]) -> None:
-    """Refuse an input whose own ``modelSeeds`` the batch would not fold.
+def _unfolded_seeds(payload: Any, requested: set[int]) -> list[int]:
+    """Return the seeds an input asks for that this batch will not fold.
 
-    Every input of a batch is folded at the batch's seeds, and each run is written to
-    ``seed-<s>/`` under that name, so an input asking for a seed of its own cannot be
-    honoured here without the file landing under another seed's name. Before this
-    check, those seeds were dropped without a word.
+    A batch folds every input at the batch's seeds (``--seeds``, else the
+    configuration's) and writes each run to ``seed-<s>/`` named after them, so an
+    input's own ``modelSeeds`` cannot be honoured here. It is not an error -- the
+    seeds of the batch are what the user just typed -- but it used to pass without a
+    word, and the inputs it drops are named in one warning now. A lone 0, which
+    AlphaFold 3's format requires of a file that cares nothing for seeds, asks for
+    nothing and is never reported (:func:`foldjet.api.input_seeds`).
     """
     from foldjet.api import input_seeds
 
-    seeds = input_seeds(payload)
-    listed = ", ".join(str(s) for s in sorted(requested))
-    if len(seeds) > 1:
-        message = (
-            f"{path.name}: the input's modelSeeds asks for {len(seeds)} seeds "
-            f"({', '.join(str(s) for s in seeds)}), and a batch folds every input at "
-            f"the seeds of --seeds (now {listed}). Pass them as "
-            f"--seeds {','.join(str(s) for s in seeds)}, or remove modelSeeds from "
-            "the input."
-        )
+    return [seed for seed in input_seeds(payload) if seed not in requested]
+
+
+def _warn_unfolded_seeds(dropped: dict[str, list[int]], requested: set[int]) -> None:
+    """Name the inputs whose own ``modelSeeds`` this batch does not fold."""
+    if not dropped:
+        return
+    listed = ",".join(str(s) for s in sorted(requested))
+    names = ", ".join(
+        f"{name} ({','.join(str(s) for s in seeds)})"
+        for name, seeds in list(dropped.items())[:3]
+    )
+    more = f" and {len(dropped) - 3} more" if len(dropped) > 3 else ""  # noqa: PLR2004 - three names fit one line
+    were = "input asks" if len(dropped) == 1 else "inputs ask"
+    click.secho(
+        f"Warning: {len(dropped)} {were} for seeds this batch does not fold "
+        f"({names}{more}); every input is folded at --seeds {listed}.\n"
+        f"  Pass --seeds with the seeds you mean (they name the seed-<s>/ "
+        "directories), or remove modelSeeds from the inputs.",
+        fg="yellow",
+        err=True,
+    )
+
+
+def _check_names(files: list[Path]) -> None:
+    """Refuse an empty batch, or two inputs of one name, before any download.
+
+    ``plan_batch`` refuses both as well, but only once the weights are there: a
+    target's name is its directory under ``--out``, so two of a name would write over
+    each other.
+    """
+    if not files:
+        message = "no input files: INPUTS named nothing FoldJet reads"
         raise click.ClickException(message)
-    if seeds and seeds[0] not in requested:
-        message = (
-            f"{path.name}: the input's modelSeeds asks for seed {seeds[0]}, and this "
-            f"batch folds seed {listed}. Pass --seeds {seeds[0]} (every input is "
-            "folded at the same seeds), or remove modelSeeds from the input."
+    seen: dict[str, Path] = {}
+    for path in files:
+        name = (
+            path.parent.name
+            if path.name in {"foldjet.yaml", "foldjet.yml"}
+            else path.stem
         )
-        raise click.ClickException(message)
+        if name in seen:
+            message = (
+                f"two inputs are named {name!r}: {seen[name]} and {path}. Every "
+                "target gets its own directory under --out, so give them distinct "
+                "names."
+            )
+            raise click.ClickException(message)
+        seen[name] = path
 
 
 def _check_inputs(
@@ -83,20 +117,28 @@ def _check_inputs(
     from foldjet.query import read_query
 
     requested = _requested_seeds(seeds, config)
-    without_msa = []
+    without_msa: list[str] = []
+    dropped: dict[str, list[int]] = {}
     for path in files:
+        if path.suffix.lower() in {".yaml", ".yml"}:
+            continue  # a spec carries no modelSeeds and names its own MSA files;
+            # reading it here would parse and index it twice (plan_batch reads them
+            # all, in a thread pool, right after)
         query = read_query(path)
         payload = validate_chemistry(query)
         if payload is not None:
             validate_ccd_codes(fold, payload)
-            _check_input_seeds(path, payload, requested)
+            unfolded = _unfolded_seeds(payload, requested)
+            if unfolded:
+                dropped[path.name] = unfolded
         if not model.startswith("esmfold2") and lacks_msa(query.source):
             without_msa.append(path.name)
     if without_msa and not msa_server:
         shown = ", ".join(without_msa[:3])
         more = f" and {len(without_msa) - 3} more" if len(without_msa) > 3 else ""  # noqa: PLR2004 - three names fit one line
+        has = "input has" if len(without_msa) == 1 else "inputs have"
         click.secho(
-            f"Warning: {len(without_msa)} of {len(files)} input(s) have a protein "
+            f"Warning: {len(without_msa)} of {len(files)} {has} a protein "
             f"chain with no MSA ({shown}{more}), so those chains are folded from "
             "their sequence alone, which is often much less accurate.\n"
             "  Add --msa-server to fetch alignments (sends the sequences to "
@@ -104,6 +146,7 @@ def _check_inputs(
             fg="yellow",
             err=True,
         )
+    _warn_unfolded_seeds(dropped, requested)
 
 
 @click.command("fold-batch", context_settings={"help_option_names": ["-h", "--help"]})
@@ -247,13 +290,20 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
         --config docs/examples/inference/graph-buckets-bf16.yaml
     """
     from foldjet.batch import collect_inputs, predict_batch
-    from foldjet.models.inference import check_gpu, provision, resolve_cli_config
+    from foldjet.models.inference import (
+        check_gpu,
+        check_option_files,
+        provision,
+        resolve_cli_config,
+    )
     from foldjet.models.io.options import FoldArguments
     from foldjet.models.io.paths import run_directory
 
     fold = FoldArguments(
         model=model,
         config=options["config"],
+        checkpoint=options["checkpoint"],
+        ccd_db=options["ccd_db"],
         backend=options["backend"],
         precision=options["precision"],
         recycles=options["recycles"],
@@ -264,11 +314,10 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
         execution_scope=options["execution_scope"],
         max_graphs=options["max_graphs"],
     )
-    if options["config"] is not None and not Path(options["config"]).exists():
-        message = f"--config: file not found: {options['config']}"
-        raise click.ClickException(message)
+    check_option_files(fold)  # --config / --checkpoint / --ccd-db, as `foldjet fold`
     config = resolve_cli_config(fold)  # a bad --config stops here, before any download
     files = collect_inputs(list(inputs))
+    _check_names(files)  # an empty batch or two inputs of one name, before any download
     check_gpu(None)  # stop before any download where FoldJet cannot run
     # the small CCD database first: the input checks below look CCD codes up in it,
     # and a mistake in an input is then reported before the multi-GB weights
