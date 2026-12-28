@@ -179,7 +179,11 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
     # no samples= here: the per-seed plan inside run_trunk sees the spec as written,
     # and the features' signature covers the spec; sample_diffusion takes the count
     plan = plan_prediction(
-        load_inputs(spec), resolved, model=model, checkpoint=checkpoint
+        load_inputs(spec),
+        resolved,
+        model=model,
+        checkpoint=checkpoint,
+        seed_given=True,  # the seeds are --seeds; an input's modelSeeds is not read
     )
     request = plan.request
     if request.resolved_input is None:

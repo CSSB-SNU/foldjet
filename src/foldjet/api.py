@@ -204,10 +204,10 @@ def input_seeds(data: Mapping[str, Any] | None) -> list[int]:
         raise InputError(message)
     checked = []
     for seed in seeds:
-        if isinstance(seed, bool) or not isinstance(seed, int):
+        if isinstance(seed, bool):
             message = f"modelSeeds must hold whole numbers, not {seed!r}"
             raise InputError(message)
-        try:
+        try:  # a quoted seed is accepted, as the loader accepts it
             checked.append(validate_inference_seed(seed))
         except (ValueError, TypeError) as error:
             message = f"modelSeeds: {error}"
@@ -218,13 +218,14 @@ def input_seeds(data: Mapping[str, Any] | None) -> list[int]:
 def many_seeds_error(seeds: list[int]) -> InputError:
     """Return the error for an input asking for several seeds: one fold is one seed."""
     listed = ", ".join(str(seed) for seed in seeds)
-    option = ",".join(str(seed) for seed in seeds)  # --seeds takes no spaces
+    once = list(dict.fromkeys(seeds))  # --seeds takes each seed once, without spaces
+    option = ",".join(str(seed) for seed in once)
     message = (
         f"The input's modelSeeds asks for {len(seeds)} seeds ({listed}), and one fold "
         "runs one seed. Fold them all with `foldjet fold-batch MODEL INPUT --out DIR "
-        f"--seeds {option}` (in Python: `predict_batch(inputs, out, model=..., "
-        f"seeds=[{option}])`), or keep one seed in the file and fold the others one "
-        "at a time with --seed."
+        f"--seeds {option}` (in Python: `ff.predict_batch(inputs, out, "
+        f'model="af3", seeds=[{option}])`), or keep one seed in the file and fold the '
+        "others one at a time with --seed."
     )
     return InputError(message)
 
@@ -243,11 +244,13 @@ def _seeded_config(
     and its own command checks the two against each other before anything is read
     (:func:`foldjet.models.inference.settle_seed`).
     """
+    settled = (resolved.trunk_seed, resolved.diffusion_seed) != (0, 0)
+    if seed_given or settled:
+        return resolved  # the caller chose; the file's seeds are not read at all
     seeds = input_seeds(data)
     if len(seeds) > 1:
         raise many_seeds_error(seeds)
-    settled = (resolved.trunk_seed, resolved.diffusion_seed) != (0, 0)
-    if not seeds or seed_given or settled:
+    if not seeds:
         return resolved
     return Config.model_validate(
         {**resolved.model_dump(), "trunk_seed": seeds[0], "diffusion_seed": seeds[0]}
@@ -521,8 +524,14 @@ class Predictor:
         ccd_db: str | Path | None = None,
         base_dir: str | Path | None = None,
         verbose: bool = False,
+        seed_given: bool = False,
     ) -> PredictionResult:
-        """Predict one target with the shared trunk/sampling network lifecycle."""
+        """Predict one target with the shared trunk/sampling network lifecycle.
+
+        ``seed_given`` says the seed was chosen by the caller, so an AF3 JSON input's
+        ``modelSeeds`` is not read -- including a seed 0 the configuration states
+        outright, which it is otherwise indistinguishable from.
+        """
         from foldjet.models.io.runtime import predict as execute
 
         with self._operation():
@@ -534,6 +543,7 @@ class Predictor:
                 ccd_db=ccd_db,
                 base_dir=base_dir,
                 verbose=verbose,
+                seed_given=seed_given,
                 _options=self._options,
             )
             with self._scope():
@@ -788,6 +798,7 @@ def predict(
     verbose: bool = False,
     device: str | torch.device | None = None,
     download: bool = True,
+    seed_given: bool = False,
 ) -> PredictionResult:
     """Predict one target on CUDA and return CPU tensors, CIFs and metadata.
 
@@ -815,6 +826,7 @@ def predict(
         base_dir=base_dir,
         engine_cache_dir=engine_cache_dir,
         verbose=verbose,
+        seed_given=seed_given,
     )
     with (
         _rank_in_parallel(plan.request.samples),
@@ -833,6 +845,7 @@ def predict(
             out=out,
             ccd_db=ccd_db,
             verbose=verbose,
+            seed_given=seed_given,
         )
 
 

@@ -75,9 +75,14 @@ def collect_inputs(inputs: str | Path | Iterable[str | Path]) -> list[Path]:
     return files
 
 
+def sanitised_name(name: str | None, path: Path) -> str:
+    """The directory a target gets under ``--out``: its own name, else the file's."""
+    chosen = name if name and name != "prediction" else path.stem
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in chosen)
+
+
 def _name_of(inputs: Any, path: Path) -> str:
-    name = inputs.name if inputs.name and inputs.name != "prediction" else path.stem
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+    return sanitised_name(inputs.name, path)
 
 
 def _target_name(source: Any, path: Path) -> str:
@@ -88,8 +93,7 @@ def _target_name(source: Any, path: Path) -> str:
             name = json.loads(source.read_text()).get("name")
         except (OSError, ValueError, AttributeError):
             name = None
-    name = name if name and name != "prediction" else path.stem
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+    return sanitised_name(name, path)
 
 
 def add_msa_server_msas(files: list[Path], out: Path, log: Any = print) -> list[Path]:

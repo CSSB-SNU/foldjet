@@ -127,9 +127,7 @@ class Report:
                 "kernels for sm86; a later release does)"
             )
         if not _kernel_wheel(arch):
-            return _without_wheel(
-                arch, self.torch_cuda, limited=gpu.capability == (8, 6)
-            )
+            return _without_wheel(arch, self.torch_cuda)
         if gpu.capability == (8, 6):
             return (
                 f"{arch} CUDA kernels where they fit the card's 99 KB of "
@@ -167,36 +165,59 @@ def _download_off() -> bool:
     return any(os.environ.get(name, "") not in ("", "0") for name in NO_KERNEL_DOWNLOAD)
 
 
-def _without_wheel(arch: str, torch_cuda: str | None, *, limited: bool = False) -> str:
+def _without_wheel(arch: str, torch_cuda: str | None) -> str:
     """Say how the engine gets this architecture's kernels without their wheel.
 
     The kernels wheels are extras of `foldjet-engine`, so a plain install carries
     none and the engine unpacks the wheels of the GPU at hand into its kernel cache
-    ($FOLDJET_ENGINE_KERNEL_CACHE, else ~/.cache) the first time they are needed --
-    once per cache, not per machine, and this command cannot see whether that has
-    already happened. A CUDA version other than the wheels' rules the download out
-    here; the engine also requires the interpreter and torch the wheels were built
-    for (CPython 3.12, torch 2.13 on linux x86_64), which this project pins.
-    ``limited`` marks a card whose shared memory the larger tiles do not fit.
+    the first time they are needed -- once per cache (and per engine version), not
+    per machine, and this command cannot see whether that has already happened. A
+    CUDA version other than the wheels' rules the download out here; the engine also
+    requires the interpreter and torch the wheels were built for (CPython 3.12, torch
+    2.13 on linux x86_64), which this project pins. One line per GPU: where the
+    kernels have to be installed by hand, :func:`kernel_footnote` says how.
     """
-    extra = KERNEL_EXTRA.get(arch, arch)
-    rest = ", Triton where a tile needs more shared memory than the card has"
-    rest = rest if limited else ""
     if torch_cuda != PREBUILT_CUDA:
         return (
             f"CUDA kernels compiled on first use (torch is CUDA {torch_cuda}, the "
             f"prebuilt {arch} kernels are CUDA {PREBUILT_CUDA}; needs nvcc)"
         )
     if _download_off():
-        return (
-            f"CUDA kernels compiled on first use (no {arch} kernels wheel installed "
-            f"and its download is off; needs nvcc, or pip install "
-            f'"foldjet-engine[{extra}]"){rest}'
-        )
+        return f"{arch} CUDA kernels compiled on first use (download off; needs nvcc)"
+    return f"prebuilt {arch} CUDA kernels, fetched into the engine cache on first use"
+
+
+def kernel_footnote(report: Report) -> str | None:
+    """Say how to install the prebuilt kernels of the GPUs that have none, or None.
+
+    The per-GPU line stays one line; the command belongs here, with the version this
+    release of FoldJet pins, so that `pip install` cannot drag the engine forward.
+    """
+    if _download_off():
+        reason = "their download is turned off"
+    elif report.torch_cuda != PREBUILT_CUDA:
+        return None  # a CUDA mismatch: no wheel of theirs fits, compiling is the way
+    else:
+        reason = "they are fetched into the engine cache on first use"
+    extras = sorted(
+        {
+            KERNEL_EXTRA[arch]
+            for gpu in report.gpus
+            if (arch := PREBUILT.get(gpu.capability)) is not None
+            and arch in KERNEL_EXTRA
+            and not _kernel_wheel(arch)
+        }
+    )
+    if not extras:
+        return None
+    try:
+        pin = f"=={importlib.metadata.version('foldjet-engine')}"
+    except importlib.metadata.PackageNotFoundError:  # pragma: no cover - engine absent
+        pin = ""
+    joined = ",".join(extras)
     return (
-        f"prebuilt {arch} CUDA kernels from the engine kernel cache, fetched there "
-        f'once if not cached (pip install "foldjet-engine[{extra}]" installs them '
-        f"ahead of time){rest}"
+        f"Prebuilt CUDA kernels are not installed for this GPU ({reason}). To install "
+        f'them with the package: pip install "foldjet-engine[{joined}]{pin}"'
     )
 
 
@@ -327,6 +348,9 @@ def describe(report: Report) -> list[str]:
         )
         for gpu in report.gpus
     )
+    footnote = kernel_footnote(report)
+    if footnote:
+        lines.append(footnote)
     if report.problem:
         lines.append(f"Cannot run: {report.problem}")
     else:

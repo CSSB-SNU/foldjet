@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import click
+import yaml
 
 from foldjet.api import (
     _validate_target as _validate_input,  # noqa: F401 - legacy helper export
@@ -82,20 +83,40 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
     return resolve_config(data)
 
 
+def config_sets_seed(arguments: FoldArguments) -> bool:
+    """Tell whether a ``--config`` file states a seed of its own, 0 included.
+
+    ``Config`` cannot say it afterwards: its default seed is 0, so a file that asks
+    for 0 outright (as `docs/examples/inference/native-bf16.yaml` does) looks exactly
+    like a file that says nothing. The YAML is therefore read for the keys.
+    """
+    if arguments.config is None:
+        return False
+    try:
+        data = yaml.safe_load(Path(arguments.config).expanduser().read_text())
+    except (OSError, yaml.YAMLError):
+        return False  # resolve_cli_config reports a file it cannot read
+    return isinstance(data, dict) and any(
+        key in data for key in ("trunk_seed", "diffusion_seed")
+    )
+
+
 def _seed_given(arguments: FoldArguments) -> tuple[int, str] | None:
     """Return the seed the command line gave and the option that gave it.
 
     ``--seed`` sets both seeds; ``--trunk-seed`` / ``--diffusion-seed`` set one each
-    and cannot be combined with it (:func:`normalize_seed_arguments`). The option's
+    and cannot be combined with it (`foldjet.models.io.options` refuses that). The
     own name is returned so a message names what was actually typed.
     """
-    for value, option in (
-        (arguments.seed, "--seed"),
-        (arguments.trunk_seed, "--trunk-seed"),
-        (arguments.diffusion_seed, "--diffusion-seed"),
-    ):
-        if value is not None:
-            return value, option
+    if arguments.seed is not None:
+        return arguments.seed, "--seed"
+    if arguments.trunk_seed is not None:
+        both = arguments.diffusion_seed == arguments.trunk_seed
+        return arguments.trunk_seed, (
+            "--trunk-seed/--diffusion-seed" if both else "--trunk-seed"
+        )
+    if arguments.diffusion_seed is not None:
+        return arguments.diffusion_seed, "--diffusion-seed"
     return None
 
 
@@ -103,31 +124,67 @@ def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
     """Settle the seed options against the input's ``modelSeeds``, before downloads.
 
     An AF3 JSON input states the seeds it is to be folded at (a lone 0, which the
-    format requires of a file that cares nothing for seeds, asks for nothing). One
-    fold runs one seed: several of them stop the run and name `foldjet fold-batch
-    --seeds` (before this, the extra seeds were dropped without a word). A single
-    seed becomes the fold's seed (:func:`foldjet.api.plan_prediction` applies it); a
-    seed option wins over it and says so, except against an explicit 0, which cannot
-    be told from the default, where the command asks which one was meant.
+    format requires of a file that cares nothing for seeds, asks for nothing). Where
+    the command asked for no seed of its own, one seed becomes the fold's seed
+    (:func:`foldjet.api.plan_prediction` applies it) and several stop the run, naming
+    the `foldjet fold-batch --seeds` command that folds them all -- before this, the
+    extra seeds were dropped without a word. Where a seed was asked for (`--seed`,
+    `--trunk-seed`, `--diffusion-seed` or a `--config` file), that seed is folded and
+    the line says so, so nothing is dropped in silence; against an explicit 0, which
+    cannot be told from the default, the command asks which one was meant.
     """
     from foldjet.api import input_seeds, many_seeds_error
 
     seeds = input_seeds(payload)
-    if len(seeds) > 1:
-        raise click.ClickException(str(many_seeds_error(seeds)))
+    if not seeds:
+        return
     given = _seed_given(arguments)
-    if not seeds or given is None or seeds[0] == given[0]:
+    chosen = given is not None or config_sets_seed(arguments)
+    if len(seeds) > 1:
+        if not chosen:
+            raise click.ClickException(str(many_seeds_error(seeds)))
+        listed = ", ".join(str(seed) for seed in seeds)
+        click.secho(
+            f"Warning: the input's modelSeeds asks for {len(seeds)} seeds "
+            f"({listed}); folding the seed that was asked for instead. Fold them all "
+            "with `foldjet fold-batch MODEL INPUT --out DIR --seeds "
+            f"{','.join(str(s) for s in dict.fromkeys(seeds))}`.",
+            fg="yellow",
+            err=True,
+        )
+        return
+    if given is None:
+        if config_sets_seed(arguments):
+            click.secho(
+                f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding "
+                "the seed of --config instead.",
+                fg="yellow",
+                err=True,
+            )
         return
     value, option = given
+    if value == seeds[0] and option != "--diffusion-seed":
+        return
     if value == 0:
         # a seed of 0 is also the default, so "0 wins" cannot be distinguished from
         # "nothing was given and the input's seed wins": ask instead of guessing
         message = (
             f"The input's modelSeeds asks for seed {seeds[0]} and {option} 0 was "
-            f"given. Pass {option} {seeds[0]} to fold the seed the input names, or "
-            "remove modelSeeds from the input to fold seed 0."
+            f"given. Pass --seed {seeds[0]} to fold the seed the input names (it "
+            "sets the trunk and the diffusion seed, as modelSeeds does), or set "
+            "modelSeeds to [0] to fold seed 0."
         )
         raise click.UsageError(message)
+    if option == "--diffusion-seed":
+        # it sets the diffusion seed only, so the input's seed cannot be honoured here
+        click.secho(
+            f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding trunk "
+            f"seed {arguments.trunk_seed or 0} and diffusion seed {value}, as "
+            "--diffusion-seed says. `--seed N` sets both, as modelSeeds does.",
+            fg="yellow",
+            err=True,
+        )
+        return
     click.secho(
         f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding seed "
         f"{value} as {option} says.",
@@ -354,18 +411,31 @@ def validate_chemistry(query: Query) -> dict | None:
     return normalize_payload(deepcopy(payload))
 
 
-def validate_ccd_codes(arguments: FoldArguments, payload: dict) -> None:
-    """Check CCD codes against the database, when it is present (it is small)."""
+def ccd_lookup(arguments: FoldArguments) -> set[str] | None:
+    """Return the CCD codes the database holds, or None where it is not there.
+
+    Opening it parses a manifest and stats every file it names, so a batch takes the
+    lookup once and checks every input against it.
+    """
     from foldjet.data.ccd import CCDDatabase, default_path
-    from foldjet.inputs import check_ccd_codes
 
     path = (
         Path(arguments.ccd_db).expanduser()
         if arguments.ccd_db is not None
         else default_path()
     )
-    if path.exists():  # else the prediction reports the missing database
-        check_ccd_codes(CCDDatabase(path).lookup, payload)
+    if not path.exists():  # else the prediction reports the missing database
+        return None
+    return CCDDatabase(path).lookup
+
+
+def validate_ccd_codes(arguments: FoldArguments, payload: dict) -> None:
+    """Check CCD codes against the database, when it is present (it is small)."""
+    from foldjet.inputs import check_ccd_codes
+
+    lookup = ccd_lookup(arguments)
+    if lookup is not None:
+        check_ccd_codes(lookup, payload)
 
 
 def require_weights(model: str) -> None:
@@ -402,8 +472,10 @@ def execute(arguments: FoldArguments) -> int:
     Order: the configuration file is validated, the input is read and its residues,
     SMILES and seeds checked, the GPU is checked, then (with downloads on) only the
     small CCD database is fetched to check the CCD codes, and only then the multi-GB
-    weights. Everything that can be wrong about the request is therefore reported
-    before anything large is downloaded.
+    weights. What the input says about the chemistry, the seeds and the options is
+    therefore reported before anything large is downloaded; what only the featuriser
+    can judge (an unknown top-level key of an AF3 JSON, a dialect mismatch) is still
+    reported after the weights.
     """
     check_option_files(arguments)
     config = resolve_cli_config(arguments)
@@ -436,6 +508,7 @@ def execute(arguments: FoldArguments) -> int:
         checkpoint=arguments.checkpoint,
         out=output,
         samples=arguments.samples,  # None: the YAML spec's own count, else five
+        seed_given=_seed_given(arguments) is not None or config_sets_seed(arguments),
         ccd_db=arguments.ccd_db,
         download=False,  # provisioned above, or turned off with --no-download
         engine_cache_dir=arguments.engine_cache_dir,

@@ -130,9 +130,12 @@ All counts must be positive integers. Unknown config fields are rejected.
 An AF3 JSON input's `modelSeeds` is the seed the fold runs when the caller sets none
 (`[0]`, which the format requires of a file that cares nothing for seeds, asks for
 nothing; several seeds raise `InputError`). A seed passed in code wins: a `config`
-whose `trunk_seed` or `diffusion_seed` is not 0, or `run_trunk(seed=...)`, which is
-also how `predict_batch` folds one seed per run -- `predict_batch(seeds=[...])` folds
-exactly the seeds it is given and does not read `modelSeeds` at all.
+whose `trunk_seed` or `diffusion_seed` is not 0, `run_trunk(seed=...)`, which is also
+how `predict_batch` folds one seed per run, or `seed_given=True` on `predict` /
+`Predictor.__call__`, which is how to fold seed 0 against a file that names another
+(a `config` seed of 0 is indistinguishable from the default). `predict_batch(seeds=[...])`
+folds exactly the seeds it is given and does not read `modelSeeds` at all; where a seed
+is chosen that way, a file naming several seeds is ignored rather than refused.
 
 | Operation | Options |
 | --- | --- |

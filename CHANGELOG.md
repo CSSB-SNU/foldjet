@@ -13,11 +13,14 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
     `model.config.json`, and `--seed` / `--trunk-seed` / `--diffusion-seed` or a configuration's own seed overrides it, saying so;
     against an explicit 0, which cannot be told from the default, the command asks which was meant. A lone `[0]`, which the format
     requires of a file that cares nothing for seeds, asks for nothing. Several seeds stop the run and name the `fold-batch --seeds`
-    command that folds them all. The values are checked as `--seed` is, before any download, instead of raising a bare `ValueError`.
+    command that folds them all -- unless a seed was asked for, which is folded instead with a line saying so, so a batch never dies
+    on a multi-seed input. The values are checked as `--seed` is, before any download, instead of raising a bare `ValueError`.
   - `fold-batch` folds every input at the seeds of `--seeds` (it names each `seed-<s>/` directory) and now warns about the inputs
     whose own `modelSeeds` it therefore does not fold, instead of dropping them without a word. It also checks what it was given
-    before it downloads anything: `--config` / `--checkpoint` / `--ccd-db` as `foldjet fold` does, an empty batch, two inputs of one
-    name, an input FoldJet cannot read, an unknown CCD code; and it names the inputs with no MSA in one warning, as `fold` did.
+    before it downloads anything: `--config` / `--checkpoint` / `--ccd-db` as `foldjet fold` does (`~` expanded once, for the checks
+    and the fold alike), `--seeds` itself (a seed out of range, unreadable, or a trunk seed twice), an empty batch, two inputs of one
+    target name (the name `plan_batch` will use), an input FoldJet cannot read, a YAML spec that cannot be loaded, an unknown CCD
+    code; and it names the inputs with no MSA in one warning, as `fold` did. Its failures arrive as one line, not a traceback.
   - `foldjet fold` validates the configuration file, the residues, the SMILES strings and the seeds before any download.
   - An AlphaFold Server job file (`"dialect": "alphafoldserver"`, one job or a list) is refused at once, naming the formats FoldJet
     reads and how to write a server job as a FASTA, instead of failing after the weights were fetched.

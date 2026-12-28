@@ -112,7 +112,8 @@ A YAML spec names ligands by CCD code only (`non-polymer` FASTA, `(BEN)`); for a
 `modelSeeds` is the seed the fold runs: `foldjet fold` folds the seed the file names, and `--seed` / `--trunk-seed` /
 `--diffusion-seed` or a configuration's own seed overrides it (a lone `[0]`, which the format requires of a file that cares nothing
 for seeds, asks for nothing). A file naming several seeds stops the run and names `foldjet fold-batch --seeds`, which folds one input
-at many seeds; `fold-batch` folds the seeds of `--seeds` and warns about the `modelSeeds` it does not fold ([BATCH.md](BATCH.md)).
+at many seeds -- unless a seed was asked for, which is folded instead, with a line saying so; `fold-batch` folds the seeds of
+`--seeds` and warns about the `modelSeeds` it does not fold ([BATCH.md](BATCH.md)).
 A JSON input carries no sample count, so a fold samples five structures unless `--samples` says otherwise.
 
 This is AlphaFold 3's own input format, `"dialect": "alphafold3"`. An **AlphaFold Server** job file (`"dialect":
