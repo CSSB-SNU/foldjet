@@ -82,7 +82,7 @@ foldjet fold openfold3 complex.fasta --msa-server
 |---|---|
 | a sequence | `MQIFVKTL...`; several chains: `SEQ1:SEQ2` |
 | a FASTA file | below |
-| an AlphaFold 3 JSON file | `input.json` (the AF3 server / AF3 input format) |
+| an AlphaFold 3 JSON file | `input.json` (AlphaFold 3's own input format, `"dialect": "alphafold3"`; **not** an AlphaFold Server job file, which FoldJet refuses with the formats it reads) |
 | a FoldJet YAML file | one FASTA file per chain, optional A3M files, covalent bonds (`bonded_atom_pairs`), MSA / template LMDBs: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md) |
 
 FASTA headers are `>ID|TYPE` or `>ID|TYPE|MSA`:
@@ -113,7 +113,11 @@ ACGTTGCA
   JSON input, or `bonded_atom_pairs` in the YAML spec.
 - Templates: FoldJet reads templates only from a template LMDB in the MiniWorld format (YAML `template_db`); there is no option to
   pass a template structure file, so with FASTA, JSON or sequence input a fold runs without templates.
-- Contact / pocket constraints are not available: the released models define no such input, and the options raise.
+- Contact / pocket constraints are not available for the models whose releases define no such input, and the options raise. The
+  exception is `opendde-v2`, which was trained with a distance-constraint embedder and takes a `distance_constraint` block in a YAML
+  input ([INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only)); every other model refuses that block.
+- An AF3 JSON input may name the seed to fold in `modelSeeds`: FoldJet folds that seed (`--seed` overrides it). A file naming several
+  seeds stops the run and names `foldjet fold-batch --seeds` / `foldjet scaling`, which fold one input at many seeds.
 
 Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/tree/main/docs/examples/inference/).
 

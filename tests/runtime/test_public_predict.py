@@ -236,7 +236,7 @@ def test_cli_folds_a_fasta_and_prints_a_summary(monkeypatch, tmp_path):
     assert payload["name"] == "complex"
     assert payload["sequences"][1] == {"ligand": {"id": "B", "ccdCodes": ["ATP"]}}
     assert options["model"] == "af3"
-    assert options["samples"] == 5
+    assert options["samples"] is None  # plan_prediction applies the default
     assert options["out"] == tmp_path / "demo"
     assert "Wrote 2 structure(s)" in result.output
     assert "Best: t-seed0-1.cif (ptm 0.800)" in result.output

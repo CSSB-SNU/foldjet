@@ -82,7 +82,46 @@ def resolve_cli_config(arguments: FoldArguments) -> Config:
     return resolve_config(data)
 
 
-DEFAULT_SAMPLES = 5
+def _seed_given(arguments: FoldArguments) -> int | None:
+    """Return the trunk seed the command line gave (``--seed`` or ``--trunk-seed``)."""
+    if arguments.seed is not None:
+        return arguments.seed
+    return arguments.trunk_seed
+
+
+def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
+    """Settle ``--seed`` against the input's own ``modelSeeds``, before any download.
+
+    An AF3 JSON input states the seeds it is to be folded at. One fold runs one seed:
+    several of them stop the run and name `foldjet fold-batch --seeds` (before this,
+    the extra seeds were dropped without a word). A single seed is used as the fold's
+    seed (:func:`foldjet.api.plan_prediction` applies it); an explicit ``--seed``
+    wins over it and says so, except against the default seed 0, where the two
+    cannot be told apart and the command asks which one was meant.
+    """
+    from foldjet.api import input_seeds, many_seeds_error
+
+    seeds = input_seeds(payload)
+    if len(seeds) > 1:
+        raise click.ClickException(str(many_seeds_error(seeds)))
+    given = _seed_given(arguments)
+    if not seeds or given is None or seeds[0] == given:
+        return
+    if given == 0:
+        # a seed of 0 is also the default, so "--seed 0 wins" cannot be distinguished
+        # from "nothing was given and the input's seed wins": ask instead of guessing
+        message = (
+            f"the input's modelSeeds asks for seed {seeds[0]} and --seed 0 was given. "
+            f"Pass --seed {seeds[0]} to fold the seed the input names, or remove "
+            "modelSeeds from the input to fold seed 0."
+        )
+        raise click.UsageError(message)
+    click.secho(
+        f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding seed "
+        f"{given} as --seed says.",
+        fg="yellow",
+        err=True,
+    )
 
 
 def _named(query: Query, name: str | None) -> Query:
@@ -194,7 +233,7 @@ def check_gpu(device: str | None) -> str | None:
     return device
 
 
-def _lacks_msa(source: dict | Path) -> bool:
+def lacks_msa(source: dict | Path) -> bool:
     """Tell whether a FASTA / sequence / AF3 JSON input has a protein with no MSA."""
     data = source
     if isinstance(source, Path):
@@ -217,7 +256,7 @@ def _lacks_msa(source: dict | Path) -> bool:
 
 def warn_without_msa(model: str, source: dict | Path) -> None:
     """Say so when an MSA-based model is about to fold from the sequence alone."""
-    if model.startswith("esmfold2") or not _lacks_msa(source):
+    if model.startswith("esmfold2") or not lacks_msa(source):
         return
     click.secho(
         "Warning: no MSA for at least one protein chain, so it is folded from its "
@@ -267,33 +306,38 @@ def _check_option_files(arguments: FoldArguments) -> None:
             raise click.ClickException(message)
 
 
-def _payload(query: Query) -> dict | None:
-    """Return the AF3 payload of a FASTA / sequence / JSON input, else None (YAML)."""
+def _payload(query: Query) -> dict | list | None:
+    """Return the JSON of a FASTA / sequence / JSON input as it stands, else None.
+
+    A list is returned as it is: an AlphaFold Server job file is one, and
+    :func:`validate_chemistry` reports it here rather than after the weights.
+    """
     source = query.source
     if isinstance(source, dict):
         return source
     if isinstance(source, Path) and source.suffix.lower() == ".json":
         try:
-            data = json.loads(source.read_text())
+            return json.loads(source.read_text())
         except (OSError, ValueError):
             return None  # the loader reports a bad file
-        return data if isinstance(data, dict) else None
     return None
 
 
 def validate_chemistry(query: Query) -> dict | None:
-    """Check residue letters and SMILES strings: no database, no GPU, no download.
+    """Check the dialect, residue letters and SMILES: no database, no GPU, no download.
 
     Returns the payload to check the CCD codes of, or None for a YAML input.
     """
     from copy import deepcopy
 
-    from foldjet.inputs import normalize_payload
+    from foldjet.inputs import is_server_json, normalize_payload
 
     payload = _payload(query)
     if payload is None:
         return None
-    if not isinstance(payload.get("sequences"), list):
+    if is_server_json(payload):
+        normalize_payload(payload)  # raises, naming the format FoldJet reads
+    if not isinstance(payload, dict) or not isinstance(payload.get("sequences"), list):
         return None  # another dialect: the loader reports it
     return normalize_payload(deepcopy(payload))
 
@@ -343,13 +387,17 @@ def _warn_reused(out: Path | None) -> None:
 def execute(arguments: FoldArguments) -> int:
     """Call the public API used by external Python applications.
 
-    Order: the input is read and its residues and SMILES checked, the GPU is
-    checked, then (with downloads on) only the small CCD database is fetched to
-    check the CCD codes, and only then the multi-GB weights.
+    Order: the configuration file is validated, the input is read and its residues,
+    SMILES and seeds checked, the GPU is checked, then (with downloads on) only the
+    small CCD database is fetched to check the CCD codes, and only then the multi-GB
+    weights. Everything that can be wrong about the request is therefore reported
+    before anything large is downloaded.
     """
     _check_option_files(arguments)
+    config = resolve_cli_config(arguments)
     query = _query(arguments)
     payload = validate_chemistry(query)
+    settle_seed(arguments, payload)
     output = run_directory(arguments.out, model=arguments.model, name=query.name)
     _warn_reused(output if arguments.out is not None else None)
     if not arguments.msa_server:
@@ -364,22 +412,18 @@ def execute(arguments: FoldArguments) -> int:
             provision(arguments.model, weights=True, ccd=False)
         else:
             require_weights(arguments.model)
-    config = resolve_cli_config(arguments)
     inputs = query.source
     if arguments.msa_server:
         from foldjet.msa_server import add_msas
 
         inputs = add_msas(inputs, cache=output / "msa")
-    samples = arguments.samples
-    if samples is None and not query.is_yaml:
-        samples = DEFAULT_SAMPLES
     result = predict(
         inputs,
         config,
         model=arguments.model,
         checkpoint=arguments.checkpoint,
         out=output,
-        samples=samples,
+        samples=arguments.samples,  # None: the YAML spec's own count, else five
         ccd_db=arguments.ccd_db,
         download=False,  # provisioned above, or turned off with --no-download
         engine_cache_dir=arguments.engine_cache_dir,

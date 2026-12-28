@@ -119,7 +119,8 @@ with ff.load_model("boltz2", config=config) as model:
 `config` accepts `ff.Config`, a mapping, a YAML path or `None` for defaults. It
 contains execution policy; the model name stays an explicit `load_model()` argument.
 Omitted call options preserve their defaults. YAML sample counts come from the
-input spec unless `samples=` overrides them; JSON/mapping inputs default to one.
+input spec unless `samples=` overrides them; a FASTA, a bare sequence and a JSON / mapping input have no such field and sample five,
+as `foldjet fold` does (`foldjet.api.DEFAULT_SAMPLES`).
 All counts must be positive integers. Unknown config fields are rejected.
 
 | Operation | Options |

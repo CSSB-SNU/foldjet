@@ -70,8 +70,41 @@ def protein(
     return normalize_payload(payload)
 
 
+#: The AlphaFold Server's own JSON dialect (a list of jobs, ``proteinChain`` /
+#: ``dnaSequence`` / ``ligand`` entries with ``count``), which FoldJet does not read:
+#: it takes AlphaFold 3's input format, the ``alphafold3`` dialect.
+_SERVER_DIALECT = "alphafoldserver"
+_SERVER_KEYS = ("proteinChain", "dnaSequence", "rnaSequence", "ion")
+
+
+def is_server_json(data: Any) -> bool:
+    """Whether ``data`` is an AlphaFold Server job file rather than an AF3 input."""
+    jobs = data if isinstance(data, list) else [data]
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        if str(job.get("dialect", "")).lower() == _SERVER_DIALECT:
+            return True
+        chains = job.get("sequences")
+        if isinstance(chains, list) and any(
+            isinstance(c, dict) and any(k in c for k in _SERVER_KEYS) for c in chains
+        ):
+            return True
+    return False
+
+
 def normalize_payload(data: Any) -> dict[str, Any]:
     """Validate raw AF3 inputs, then supply explicit empty conditioning defaults."""
+    if is_server_json(data):
+        message = (
+            "this is an AlphaFold Server job file (dialect 'alphafoldserver'), which "
+            "FoldJet does not read. It takes AlphaFold 3's own input format (dialect "
+            "'alphafold3': one object with `sequences` of `protein` / `dna` / `rna` / "
+            "`ligand` entries, each with an `id`), a FASTA file, a FoldJet YAML file "
+            "or a bare sequence. The quickest route from a server job is a FASTA: "
+            "one `>A|protein` record per chain."
+        )
+        raise InputError(message)
     if not isinstance(data, dict) or not isinstance(data.get("sequences"), list):
         message = "Inputs must contain an AlphaFold3 sequences list"
         raise InputError(message)

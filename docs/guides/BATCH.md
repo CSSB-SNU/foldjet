@@ -69,7 +69,8 @@ residues, MSA + templates). The JSON run records differ only in run metadata: th
 - `--seeds 1,2,3` / `seeds=[1, 2, 3]`: one run per seed, each as `foldjet fold --seed s` (trunk seed = diffusion seed). `1:7` (CLI) or
   `(1, 7)` (Python) sets the two seeds apart; that run's directory is `seed-1_7`. Default: the configuration's two seeds, once
   (`trunk_seed`, `diffusion_seed`, both 0 by default), as `foldjet fold` without `--seed`.
-- `--samples N`: diffusion samples per seed for every input, as `foldjet fold --samples`; default each input's own.
+- `--samples N`: diffusion samples per seed for every input, as `foldjet fold --samples`; default a YAML spec's own count, and five
+  for a FASTA or AF3 JSON input (the default of `foldjet fold`).
 - `--group-seeds K` (default 1): the trunk seeds of a target up to `--group-max-tokens` (512) tokens are sampled K at a time in one sampler
   run: faster on small targets, but the samples are other (equally valid) draws than one by one, so the byte equality above holds only for
   the default 1.

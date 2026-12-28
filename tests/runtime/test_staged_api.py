@@ -196,7 +196,7 @@ def test_concurrent_call_rejected_during_preparation(staged, monkeypatch):
                 model.close()
         finally:
             release.set()
-        assert first.result(timeout=10).coords.shape[0] == 1
+        assert first.result(timeout=10).coords.shape[0] == api.DEFAULT_SAMPLES
 
 
 @pytest.mark.parametrize(
@@ -277,8 +277,8 @@ def test_distinct_predictors_serialize_global_execution_policy(staged):
             assert not second_entered.wait(0.05)
         finally:
             release.set()
-        assert first.result(timeout=10).coords.shape[0] == 1
-        assert second.result(timeout=10).coords.shape[0] == 1
+        assert first.result(timeout=10).coords.shape[0] == api.DEFAULT_SAMPLES
+        assert second.result(timeout=10).coords.shape[0] == api.DEFAULT_SAMPLES
     assert second_entered.is_set()
     other.close()
 

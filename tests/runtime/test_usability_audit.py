@@ -89,7 +89,7 @@ def test_a_good_input_provisions_the_database_before_the_weights(
     def stop(*_a: object, **_k: object) -> None:
         raise StopError
 
-    monkeypatch.setattr(inference, "resolve_cli_config", stop)
+    monkeypatch.setattr(inference, "predict", stop)  # after both provisions
     with pytest.raises(StopError):
         inference.execute(_arguments(SEQUENCE, out=tmp_path / "out"))
     assert no_download == [("boltz2", False, True), ("boltz2", True, False)]

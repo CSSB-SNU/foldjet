@@ -126,10 +126,11 @@ class Report:
                 "kernels for sm86; a later release does)"
             )
         if not _kernel_wheel(arch):
-            return f"CUDA kernels compiled on first use (no kernel wheel for {arch})"
+            return _without_wheel(arch, self.torch_cuda)
         if gpu.capability == (8, 6):
             return (
-                f"{arch} CUDA kernels where they fit the card's 99 KB of shared memory, "
+                f"{arch} CUDA kernels where they fit the card's 99 KB of "
+                "shared memory, "
                 "Triton elsewhere"
             )
         if self.torch_cuda != PREBUILT_CUDA:
@@ -142,6 +143,46 @@ class Report:
     def best(self) -> Gpu | None:
         """Return the GPU with the most free memory."""
         return max(self.gpus, key=lambda g: g.free_gb, default=None)
+
+
+#: The `foldjet-engine` extra that installs each architecture's prebuilt kernels.
+KERNEL_EXTRA = {
+    "sm80": "a100",
+    "sm86": "a100",
+    "sm90": "h100",
+    "sm100": "b200",
+    "sm120": "rtx5090",
+}
+#: Engine variables that forbid fetching the prebuilt kernels on first use.
+NO_KERNEL_DOWNLOAD = ("FOLDJET_ENGINE_NO_KERNEL_DOWNLOAD", "FOLDJET_ENGINE_NO_DOWNLOAD")
+
+
+def _without_wheel(arch: str, torch_cuda: str | None) -> str:
+    """Say how the engine gets this architecture's kernels without their wheel.
+
+    Since the kernels wheels became extras of `foldjet-engine`, a plain install
+    carries none and the engine downloads the wheel of the GPU at hand on first use
+    (once per machine), unless that is turned off or the interpreter / torch is not
+    the one the wheels are built for -- and then the kernels are compiled instead.
+    """
+    import os  # noqa: PLC0415 - read when the report is written, not at import
+
+    extra = KERNEL_EXTRA.get(arch, arch)
+    if torch_cuda != PREBUILT_CUDA:
+        return (
+            f"CUDA kernels compiled on first use (torch is CUDA {torch_cuda}, the "
+            f"prebuilt {arch} kernels are CUDA {PREBUILT_CUDA}; needs nvcc)"
+        )
+    if any(os.environ.get(name) for name in NO_KERNEL_DOWNLOAD):
+        return (
+            f"CUDA kernels compiled on first use (the {arch} kernels wheel is not "
+            "installed and its download is turned off; needs nvcc, or install "
+            f'"foldjet-engine[{extra}]")'
+        )
+    return (
+        f"prebuilt CUDA kernels, fetched on first use (the {arch} wheel, once per "
+        f'machine; `pip install "foldjet-engine[{extra}]"` installs it ahead of time)'
+    )
 
 
 #: Newest foldjet-engine release without sm86 (RTX A5000 / A6000) CUDA kernels.

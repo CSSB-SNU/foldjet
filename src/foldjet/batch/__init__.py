@@ -238,7 +238,7 @@ def predict_batch(
 
     ``inputs``: a directory, a ``.txt`` list, input files (YAML specs, AF3 JSON or FASTA). ``seeds``: trunk seeds, each run as ``--seed s``
     (trunk seed = diffusion seed), or (trunk, diffusion) pairs; default: the configuration's two seeds, once. ``samples``: diffusion
-    samples per seed (default: each input's own). ``config``: what ``load_model`` takes (a Config, mapping or YAML path); for speed on many
+    samples per seed (default: a YAML spec's own count, else :data:`foldjet.api.DEFAULT_SAMPLES`). ``config``: what ``load_model`` takes (a Config, mapping or YAML path); for speed on many
     inputs use CUDA graphs, e.g. docs/examples/inference/graph-buckets-bf16.yaml. ``gpus``: device indices (default:
     CUDA_VISIBLE_DEVICES, else 0). ``group_seeds`` > 1 samples that many trunk seeds of a target (<= ``group_max_tokens`` tokens) in one
     sampler run: faster on small targets, but other (equally valid) samples than one by one. ``small_concurrency`` > 1 runs that many workers

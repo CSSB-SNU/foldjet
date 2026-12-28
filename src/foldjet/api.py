@@ -32,6 +32,13 @@ if TYPE_CHECKING:
     from foldjet.models.io.request import Request
 
 
+#: Structures sampled when neither the caller nor the input asks for a count. A YAML
+#: spec states its own (``n_diffusion_samples``); a FASTA, a bare sequence and an AF3
+#: JSON input have no such field and get this many, in every entry point (``foldjet
+#: fold``, ``fold-batch``, ``foldjet.predict``, ``Predictor.__call__``).
+DEFAULT_SAMPLES = 5
+
+
 def resolve_config(
     config: Config | Mapping[str, Any] | str | Path | None = None,
 ) -> Config:
@@ -175,6 +182,46 @@ def _validate_payload_capabilities(model: str, data: dict[str, Any]) -> None:
         raise _no_templates(model, "`templates` of a protein chain in the input JSON")
 
 
+def input_seeds(data: Mapping[str, Any] | None) -> list[int]:
+    """Return the seeds an AF3 JSON input asks for (``modelSeeds``), as integers.
+
+    A file that names none is read as ``[0]`` (:meth:`FoldInput.from_dict`), which is
+    also the default seed, so it asks for nothing in particular.
+    """
+    seeds = (data or {}).get("modelSeeds") or []
+    return [int(seed) for seed in seeds]
+
+
+def many_seeds_error(seeds: list[int]) -> InputError:
+    """Return the error for an input asking for several seeds: one fold is one seed."""
+    listed = ", ".join(str(seed) for seed in seeds)
+    message = (
+        f"the input's modelSeeds asks for {len(seeds)} seeds ({listed}), and one fold "
+        "runs one seed. Fold them with `foldjet fold-batch MODEL INPUT --out DIR "
+        f"--seeds {listed}` (or `foldjet scaling`, which ranks every seed x sample), "
+        "or keep one seed in the file and pass the others with --seed."
+    )
+    return InputError(message)
+
+
+def _seeded_config(resolved: Config, data: Mapping[str, Any] | None) -> Config:
+    """Apply the single seed an AF3 JSON input asks for, when no seed was given.
+
+    The input's own ``modelSeeds`` would otherwise be dropped silently: the fold ran
+    the default seed 0 whatever the file said. Several seeds raise
+    (:func:`many_seeds_error`); a caller that passed a seed keeps it (``foldjet fold
+    --seed`` writes that seed into the payload, so the two never disagree here).
+    """
+    seeds = input_seeds(data)
+    if len(seeds) > 1:
+        raise many_seeds_error(seeds)
+    if not seeds or (resolved.trunk_seed, resolved.diffusion_seed) != (0, 0):
+        return resolved
+    return resolved.model_copy(
+        update={"trunk_seed": seeds[0], "diffusion_seed": seeds[0]}
+    )
+
+
 def _positive(value: int, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         message = f"{name} must be a positive integer"
@@ -279,10 +326,11 @@ def plan_prediction(
     else:
         data = _normalize_payload(data)
         _validate_payload_capabilities(model, data)
+        resolved = _seeded_config(resolved, data)
         database_path = (
             Path(ccd_db).expanduser() if ccd_db is not None else default_path()
         )
-        count = samples if samples is not None else 1
+        count = samples if samples is not None else DEFAULT_SAMPLES
         name = data["name"]
     if not database_path.exists():
         message = (
