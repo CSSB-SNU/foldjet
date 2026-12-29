@@ -2,7 +2,7 @@
 """The design models of ``foldjet design``, one row each: the data every command layer reads.
 
 A model is added to the command line by adding a row here (plus the command of its own options, if it has some). What
-used to be four hand-kept tables -- the capability lists of ``cli_v2``, the per-model ``--deterministic`` default, the
+used to be four hand-kept tables -- the capability lists of ``cli``, the per-model ``--deterministic`` default, the
 generators wired to ``--mpnn`` and the ``generate``/``sample``/``score`` dispatch -- is derived from :data:`MODELS`.
 
 Torch-free: ``foldjet design --help`` imports this module.
@@ -44,7 +44,7 @@ class Model:
     #: ``--mpnn``: ``stage`` = the generator runs the sequence stage itself on coordinates it holds;
     #: ``handoff`` = the program driver hands its sampled coordinates over (``GenerationSpec.handoff``).
     mpnn: str | None = None
-    #: Verb -> name of the command in :mod:`foldjet.design.cli` that has this model's OWN options, dispatched when the
+    #: Verb -> name of the command in :mod:`foldjet.design.commands` that has this model's OWN options, dispatched when the
     #: verb's first word names the model (``design generate esm3 --help``).
     commands: tuple[tuple[str, str], ...] = ()
     #: ``design generate`` serves the model by the native path (--spec/--weights/--out), or why it cannot (the release is not a registered folding family).

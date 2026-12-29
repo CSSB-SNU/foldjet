@@ -62,7 +62,7 @@ class Options:
     deterministic: bool = False
     #: model-specific options (colabdesign: the protocol and its arguments)
     extra: dict[str, Any] = field(default_factory=dict)
-    #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.cli._mpnn_stage`), or ``None`` without it
+    #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.commands._mpnn_stage`), or ``None`` without it
     mpnn: dict[str, Any] | None = None
     #: hand over rejected trajectories too (smoke tests; upstream hands over accepted ones only)
     mpnn_rejected: bool = False

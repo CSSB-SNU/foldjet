@@ -287,7 +287,7 @@ design weights: each `--weights` / `--checkpoint` is your own copy. Guide: [docs
 ## More
 
 - All documentation: [docs/README.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/README.md); working on FoldJet: [DEVELOPING.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DEVELOPING.md).
-- Formerly **FoldForge**: `import foldforge`, the `foldforge` command and `FOLDFORGE_*` variables still work.
+- Formerly **FoldForge**: the `foldforge` package, command and `FOLDFORGE_*` variables are gone (use `foldjet`); converted weights and databases already under `~/.cache/foldforge` are still read, so nothing has to be downloaded again.
 
 ## Acknowledgements
 

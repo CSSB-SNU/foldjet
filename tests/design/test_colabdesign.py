@@ -18,7 +18,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from foldjet.design import colabdesign_cli
+from foldjet.design import colabdesign_options
 from foldjet.design.hallucination import colabdesign as cd
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination import optim, supervised
@@ -32,9 +32,9 @@ DT = torch.float64
 # the small things
 # --------------------------------------------------------------------------------
 def test_the_torch_free_command_line_names_match_the_library():
-    assert colabdesign_cli.PROTOCOLS == cd.PROTOCOLS
-    assert colabdesign_cli.SCHEDULES == cd.SCHEDULES
-    assert colabdesign_cli.OPTIMISERS == optim.OPTIMISERS
+    assert colabdesign_options.PROTOCOLS == cd.PROTOCOLS
+    assert colabdesign_options.SCHEDULES == cd.SCHEDULES
+    assert colabdesign_options.OPTIMISERS == optim.OPTIMISERS
 
 
 def test_protocol_weights_are_what_each_prep_function_leaves():

@@ -212,10 +212,10 @@ def test_the_record_names_every_setting_and_where_it_came_from():
 
 
 def test_design_sample_and_generate_declare_the_same_rows():
-    from foldjet.design import cli
+    from foldjet.design import commands
 
-    sample = {p.name for p in cli.design.get_command(None, "sample").params}
-    generate = {p.name for p in cli.design.get_command(None, "generate").params}
+    sample = {p.name for p in commands.design.get_command(None, "sample").params}
+    generate = {p.name for p in commands.design.get_command(None, "generate").params}
     for setting in ms.SETTINGS:
         if not setting.fused_only:
             assert (setting.sample_dest or setting.key) in sample, setting.key
@@ -224,13 +224,13 @@ def test_design_sample_and_generate_declare_the_same_rows():
 
 
 def test_design_sample_still_takes_its_structure_arguments_and_a_settings_file(tmp_path):
-    from foldjet.design import cli
+    from foldjet.design import commands
 
     listing = tmp_path / "l.txt"
     listing.write_text("")
     config = tmp_path / "c.yaml"
     config.write_text("num: 3\n")
-    command = cli.design.get_command(None, "sample")
+    command = commands.design.get_command(None, "sample")
     context = command.make_context("sample", ["a.pdb", "--list", str(listing), "--config", str(config), "--num", "2", "--model", "proteinmpnn"])
     assert context.params["structures"] == (Path("a.pdb"),)
     assert context.params["config"] == config

@@ -324,13 +324,13 @@ def test_the_native_loop_hands_every_design_to_the_stage_and_still_writes_its_fi
 def test_mpnn_options_are_checked_before_anything_runs():
     from click.testing import CliRunner
 
-    from foldjet.design import cli
+    from foldjet.design import commands
 
     runner = CliRunner()
-    result = runner.invoke(cli.design, ["generate", "rfd4", "--mpnn-samples", "2"])
+    result = runner.invoke(commands.design, ["generate", "rfd4", "--mpnn-samples", "2"])
     assert result.exit_code == 2
     assert "--mpnn-* options need --mpnn" in result.output
-    result = runner.invoke(cli.design, ["generate", "boltzgen", "--mpnn", "--mpnn-checkpoint", __file__])
+    result = runner.invoke(commands.design, ["generate", "boltzgen", "--mpnn", "--mpnn-checkpoint", __file__])
     assert result.exit_code == 2
     assert "--mpnn is wired for" in result.output
 

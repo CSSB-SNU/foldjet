@@ -88,7 +88,7 @@ def test_the_command_without_a_target_still_prints_the_procedure():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.cli import design
+    from foldjet.design.commands import design
 
     result = CliRunner().invoke(design, ["hallucinate", "boltzdesign1", "--json"])
     assert result.exit_code == 0
@@ -99,7 +99,7 @@ def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.cli import design
+    from foldjet.design.commands import design
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
@@ -112,7 +112,7 @@ def test_dry_run_prints_the_procedure_even_with_a_target(tmp_path):
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.cli import design
+    from foldjet.design.commands import design
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
@@ -153,7 +153,7 @@ def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
 def test_ef2inv_names_what_it_needs_on_the_command_line():
     from click.testing import CliRunner
 
-    from foldjet.design.cli import hallucinate_command
+    from foldjet.design.commands import hallucinate_command
 
     result = CliRunner().invoke(
         hallucinate_command,
@@ -220,7 +220,7 @@ def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
 
 def test_boltzdesign1_recycles_default_to_upstreams_zero():
     pytest.importorskip("rich_click")
-    from foldjet.design.cli import hallucinate_command
+    from foldjet.design.commands import hallucinate_command
 
     option = next(p for p in hallucinate_command.params if p.name == "recycles")
     assert option.default == 0

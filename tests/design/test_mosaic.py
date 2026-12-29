@@ -299,10 +299,10 @@ def test_describe_prints_the_apgm_procedure(capsys) -> None:
     assert '"simplex_apgm"' in shown and '"momentum": 0.9' in shown and '"i_con": 4.0' in shown
 
 
-def test_cli_v2_lists_mosaic() -> None:
-    from foldjet.design import cli_v2  # noqa: PLC0415
+def test_the_design_cli_lists_mosaic() -> None:
+    from foldjet.design import cli  # noqa: PLC0415
 
-    assert "mosaic" in cli_v2.CAPABILITIES["hallucinate"]
+    assert "mosaic" in cli.CAPABILITIES["hallucinate"]
 
 
 # ---------------------------------------------------------------- the release (GPU, real Boltz-2 weights)

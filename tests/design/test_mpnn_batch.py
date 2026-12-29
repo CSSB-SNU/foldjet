@@ -285,7 +285,7 @@ def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, wo
 def test_more_than_one_structure_needs_an_output_directory(folder):
     import rich_click as click
 
-    from foldjet.design.cli import _backbones
+    from foldjet.design.commands import _backbones
 
     with pytest.raises(click.UsageError, match="--out-dir"):
         _backbones((folder,), (), (), None)
@@ -294,7 +294,7 @@ def test_more_than_one_structure_needs_an_output_directory(folder):
 
 
 def test_the_single_structure_call_is_unchanged(folder):
-    from foldjet.design.cli import _backbones
+    from foldjet.design.commands import _backbones
 
     assert _backbones((folder / "a.pdb",), (), (), None) is None
     assert [b.path.name for b in _backbones((folder,), (), (), folder / "out")] == [

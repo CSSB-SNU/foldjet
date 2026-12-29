@@ -26,12 +26,8 @@ try:
 except PackageNotFoundError:  # running from a source tree that is not installed
     __version__ = "unknown"
 
-# first: the pre-rename FOLDFORGE_* environment names (copied to FOLDJET_*)
 # first: the allocator default (expandable segments) before anything touches CUDA
-from foldjet import (
-    _envcompat,  # noqa: F401
-    allocator,  # noqa: F401
-)
+from foldjet import allocator  # noqa: F401
 from foldjet.errors import (
     ConcurrentCallError,
     FoldJetError,

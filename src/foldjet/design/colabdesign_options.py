@@ -1,6 +1,6 @@
 """The ``colabdesign`` options of ``foldjet design hallucinate``, defined once and torch-free.
 
-:mod:`foldjet.design.cli` applies :func:`colabdesign_options` and turns what they produce
+:mod:`foldjet.design.commands` applies :func:`colabdesign_options` and turns what they produce
 into the runner's ``Options.extra`` with :func:`extras`.
 """
 

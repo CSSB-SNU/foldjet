@@ -9,32 +9,32 @@ import sys
 import pytest
 import rich_click as click
 
-from foldjet.design import cli, cli_v2, options, registry
+from foldjet.design import commands, cli, options, registry
 
 
 def test_the_registry_has_one_row_per_model_and_every_model_is_listed_once():
     names = [m.name for m in registry.MODELS]
     assert len(names) == len(set(names))
     assert {m.capability for m in registry.MODELS} == set(registry.CAPABILITY_ORDER)
-    assert cli_v2.CAPABILITIES == registry.capabilities()
+    assert cli.CAPABILITIES == registry.capabilities()
 
 
 def test_the_tables_cli_used_to_hold_by_hand_are_the_registry_rows():
-    assert cli._DETERMINISTIC_BY_DEFAULT == dict.fromkeys(
+    assert commands._DETERMINISTIC_BY_DEFAULT == dict.fromkeys(
         ("pxdesign", "boltzgen", "rfd4", "bindcraft", "bindcraft2", "boltzdesign1", "ef2inv"), False
     )
-    assert cli._MPNN_CONNECTED == ("apnovo", "bindcraft", "bindcraft2", "genie3")
-    assert cli._HANDOFF_MODELS == ("pxdesign", "rfd4")
+    assert commands._MPNN_CONNECTED == ("apnovo", "bindcraft", "bindcraft2", "genie3")
+    assert commands._HANDOFF_MODELS == ("pxdesign", "rfd4")
 
 
 def test_every_dispatched_model_has_its_own_command_in_the_verb_table():
-    tables = {"generate": cli._GENERATE_MODELS, "sample": cli._SAMPLE_MODELS, "score": cli._SCORE_MODELS}
+    tables = {"generate": commands._GENERATE_MODELS, "sample": commands._SAMPLE_MODELS, "score": commands._SCORE_MODELS}
     for verb, table in tables.items():
         assert set(table) == set(registry.dispatch_commands(verb))
         for model, command in table.items():
             assert isinstance(command, click.Command), (verb, model)
-    assert set(cli._GENERATE_MODELS) == {"esm3"}
-    assert set(cli._SAMPLE_MODELS) == set(cli._SCORE_MODELS) == {"esmif1"}
+    assert set(commands._GENERATE_MODELS) == {"esm3"}
+    assert set(commands._SAMPLE_MODELS) == set(commands._SCORE_MODELS) == {"esmif1"}
 
 
 def test_shared_options_have_one_spelling():
@@ -76,7 +76,7 @@ def test_user_errors_turns_a_library_failure_into_a_click_error_and_leaves_the_r
 def test_the_command_line_layer_imports_no_torch():
     """``foldjet design --help`` must stay light: the registry, the options and both command modules load without torch."""
     code = (
-        "import sys; import foldjet.design.cli, foldjet.design.cli_v2, foldjet.design.registry, foldjet.design.options; "
+        "import sys; import foldjet.design.commands, foldjet.design.cli, foldjet.design.registry, foldjet.design.options; "
         "assert 'torch' not in sys.modules, 'torch imported'"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)

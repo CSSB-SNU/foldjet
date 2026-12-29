@@ -86,13 +86,13 @@ def test_the_old_module_is_gone():
 
 
 def test_deterministic_is_a_switch_with_a_per_model_default():
-    from foldjet.design import cli
+    from foldjet.design import commands
 
-    assert set(cli._DETERMINISTIC_BY_DEFAULT) >= {  # noqa: SLF001
+    assert set(commands._DETERMINISTIC_BY_DEFAULT) >= {  # noqa: SLF001
         "pxdesign", "boltzgen", "rfd4", "bindcraft", "boltzdesign1", "ef2inv"
     }
     for name in ("generate", "hallucinate"):
-        option = next(p for p in cli.design.commands[name].params if p.name == "deterministic")
+        option = next(p for p in commands.design.commands[name].params if p.name == "deterministic")
         assert option.secondary_opts == ["--no-deterministic"]
         assert option.envvar is None
         assert option.default is None

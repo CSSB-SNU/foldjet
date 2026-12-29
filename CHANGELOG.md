@@ -4,6 +4,14 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 
 ## [Unreleased]
 
+- Tidying, with no change to what FoldJet computes:
+  - The pre-rename `foldforge` package is gone: `src/` holds one package. `import foldforge`, the `foldforge` command and the
+    `FOLDFORGE_*` environment names are no longer served (use `foldjet`, `foldjet` and `FOLDJET_*`). Converted weights and databases
+    already under `~/.cache/foldforge` are still read, so nothing has to be fetched again.
+  - `foldjet.design`'s three command-line modules say what they are: `design/commands.py` holds the per-model commands (it was
+    `cli.py`), `design/cli.py` is the `foldjet design` command tree (it was `cli_v2.py`, and its group `design_v2` is `design_group`),
+    and `design/colabdesign_options.py` holds the ColabDesign options (it was `colabdesign_cli.py`).
+
 - Usability, sixth round (options that are honoured where they are offered):
   - `fold-batch --ccd-db` / `predict_batch(ccd_db=)` is folded with, not only checked against: the workers take `--ccd-db` and
     fold AF3 JSON inputs against that database (a YAML spec still names its own). It used to be dropped between the check and the

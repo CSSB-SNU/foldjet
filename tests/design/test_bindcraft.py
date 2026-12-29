@@ -849,7 +849,7 @@ def test_the_hallucinate_command_prints_each_models_procedure():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.cli import design
+    from foldjet.design.commands import design
 
     runner = CliRunner()
     for model, steps in (("bindcraft", 140), ("boltzdesign1", 157), ("ef2inv", 150)):
@@ -871,7 +871,7 @@ def test_the_hallucinate_command_reads_bindcrafts_own_settings():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.cli import design
+    from foldjet.design.commands import design
 
     with CliRunner().isolated_filesystem():
         Path("settings.json").write_text(json.dumps(DEFAULT_4STAGE))

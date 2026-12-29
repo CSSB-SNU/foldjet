@@ -105,7 +105,7 @@ Three families of design models must share one implementation of every feature t
 * `rfd4.undrawn_weights` / `pxdesign.undrawn_weights`: patch different upstream constructors.
 * `boltzdesign._engine_forward` / `ef2inv._engine_forward`: different upstream signatures (`Pairformer(s, z, ...)` vs `FoldingTrunk(pair)`), different checkpointing.
 * BoltzGen paths: frozen by the user.
-* CLI / registry / options (`cli.py`, `cli_v2.py`, `native.py`, `terms.py`, `loading.py`) and training (`design/training`, `*/train.py`): other agents' areas.
+* CLI / registry / options (`cli.py`, `cli.py`, `native.py`, `terms.py`, `loading.py`) and training (`design/training`, `*/train.py`): other agents' areas.
 
 ### Adding a model to a family
 
@@ -144,18 +144,18 @@ Tests: `tests/design/test_residues.py` (tables; `atom_table` and `write_complex`
 ## CLI layer
 
 Scope: `foldjet design ...` command registration, the option sets every model repeats, start-up helpers, error translation.
-Files: `src/foldjet/design/{registry,options,loading,cli,cli_v2}.py` (`registry` and `options` are torch-free: `foldjet design --help`
+Files: `src/foldjet/design/{registry,options,loading,cli,cli}.py` (`registry` and `options` are torch-free: `foldjet design --help`
 imports them and must stay light).
 
 ### Audit (before)
 
 | feature | where it was copied | what it was |
 |---|---|---|
-| capability -> model lists | `cli_v2.CAPABILITIES`; help text of `cli.design` / `cli_v2._HELP`; the `Choice` of a skeleton `hallucinate` command in `cli_v2` | hand-kept lists of the same 16 names |
+| capability -> model lists | `cli.CAPABILITIES`; help text of `cli.design` / `cli._HELP`; the `Choice` of a skeleton `hallucinate` command in `cli` | hand-kept lists of the same 16 names |
 | `--deterministic` default per model | `cli._DETERMINISTIC_BY_DEFAULT` | a dict beside the generators' wiring |
 | models wired to `--mpnn` | `cli._MPNN_CONNECTED`, `cli._HANDOFF_MODELS`, `cli._NO_MPNN` (always empty) | three module constants, one dead |
 | a model with its own command line behind a verb | `cli._GENERATE_MODELS/_SAMPLE_MODELS/_SCORE_MODELS` filled by three assignments at the end of `cli.py` | model -> command, hand-wired |
-| `--seed` | 8 option definitions in `cli.py` (one with help, one without a type), one in `cli_v2.seed_option`, one `click.Option(...)` in `cli_v2._wrapped` | same default / `show_default` / type |
+| `--seed` | 8 option definitions in `cli.py` (one with help, one without a type), one in `cli.seed_option`, one `click.Option(...)` in `cli._wrapped` | same default / `show_default` / type |
 | `--deterministic/--no-deterministic` | 2 definitions (`generate`, `hallucinate`) | same envvar, default, switch |
 | `--accept-terms` (+ per-model older spellings) | 3 definitions (`train`, `generate`, `esm3`) | same flag, three aliases |
 | `--graph/--no-graph`, `--device`, `--precision`, `--backend`, `--num`, `--out`, `--weights` | 4 + 2 + 1 + 1 + 3 + 6 + 3 definitions | the same click option with other help text |
@@ -163,7 +163,7 @@ imports them and must stay light).
 | reversed-decorator loops | `_many_options`, `_esmif1_options` | the loop `for option in reversed(...)` twice |
 | first-step / card warm-up | `cli._warm_the_card` (decoding-step warm-up) next to `loading.warm_the_card` (context + loaders) | two helpers in two files; `cli` kept its own copy |
 | checkpoint page-cache read-ahead | `cli._esmif1` private `_warm_file` thread, identical to `prefetch.prefetch` | a copy of an existing helper |
-| dead skeleton | `cli_v2.hallucinate` (67 lines; the group always used `cli.hallucinate`) | dead since the real command exists |
+| dead skeleton | `cli.hallucinate` (67 lines; the group always used `cli.hallucinate`) | dead since the real command exists |
 
 Found but not changed here (other owners, listed for them): `generation/driver.py` (`foldjet-cuda` warm thread),
 `hallucination/runner.py` (`foldjet-cuda-warm`), `boltzgen/core.py` / `boltzgen/handoff.py` (import / preload threads) are four more
@@ -176,7 +176,7 @@ the registry does not: backends, upstream pipelines); `terms.require("af2" | "ge
 
 `registry.MODELS` is a tuple of `Model(name, capability, deterministic, mpnn, commands)` rows. Everything below is *derived* from it:
 
-* `registry.capabilities()` -> `cli_v2.CAPABILITIES` (the `generate | hallucinate | sequence` model lists, in row order);
+* `registry.capabilities()` -> `cli.CAPABILITIES` (the `generate | hallucinate | sequence` model lists, in row order);
 * `registry.deterministic_defaults()` -> `cli._DETERMINISTIC_BY_DEFAULT` (`deterministic=False` rows);
 * `registry.mpnn_stage_models()` / `mpnn_handoff_models()` -> `cli._MPNN_CONNECTED` / `cli._HANDOFF_MODELS` (`mpnn="stage" | "handoff"`);
 * `registry.dispatch_commands(verb)` -> the tables `_GENERATE_MODELS`, `_SAMPLE_MODELS`, `_SCORE_MODELS` (`commands=(("generate", "esm3_command"),)`

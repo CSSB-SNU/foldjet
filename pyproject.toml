@@ -64,7 +64,6 @@ Issues = "https://github.com/CSSB-SNU/foldjet/issues"
 
 [project.scripts]
 foldjet = "foldjet.cli:console"
-foldforge = "foldjet.cli:console"  # the name before the rename
 
 [build-system]
 requires = ["hatchling>=1.27"]  # >=1.27 for PEP 639 (SPDX `license` + `license-files`)
@@ -75,7 +74,7 @@ build-backend = "hatchling.build"
 include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE", "/licenses", "/pyproject.toml"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/foldjet", "src/foldforge"]
+packages = ["src/foldjet"]
 # The prebuilt native libraries are gitignored build products: `artifacts` puts them in the wheel, the
 # hook (hatch_build.py) checks them against MANIFEST.json and tags the wheel py3-none-<platform>.
 artifacts = ["src/foldjet/structure/_native/*.so", "src/foldjet/structure/_native/*.so.*", "src/foldjet/structure/_native/MANIFEST.json"]

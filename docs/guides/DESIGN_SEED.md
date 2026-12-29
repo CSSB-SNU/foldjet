@@ -1,7 +1,7 @@
 # One seed contract for `foldjet design`
 
 Status: proposal plus measurements (2026-12-14). Code: `src/foldjet/utils/seed.py` (the one seed module, prediction and design; tested in
-`tests/design/test_seeding.py`) and `src/foldjet/design/cli_v2.py` (the `foldjet design` group of the console). Nothing in an
+`tests/design/test_seeding.py`) and `src/foldjet/design/cli.py` (the `foldjet design` group of the console). Nothing in an
 existing design file has been changed; section 8 lists the patches, one per owner file, that apply it.
 
 The folding side already has the shape this document asks for: one `DenseSpec`, models as data, `foldjet fold <model>`,
@@ -142,8 +142,8 @@ All of them take `--seed N` (default 0), with the one meaning above. A command f
 | `design mpnn-prepare` | `design sequence prepare` (proposal) | deterministic data preparation: no `--seed` |
 | *(none)* | `design hallucinate MODEL` | new; a skeleton whose body is the model owner's `run_from_cli` |
 
-`cli_v2.py` builds this group from the commands of `cli.py` as they are, so it cannot drift from them; `foldjet.cli` adds it
-(`app.add_command(design_v2)`) as the `foldjet design` of the console, and the old command names stay as hidden aliases.
+`cli.py` builds this group from the commands of `cli.py` as they are, so it cannot drift from them; `foldjet.cli` adds it
+(`app.add_command(design_group)`) as the `foldjet design` of the console, and the old command names stay as hidden aliases.
 
 ## 6. What the code did before the contract (measured 2026-12-14/15)
 
@@ -220,7 +220,7 @@ the difference is cuBLAS's own scheduling, not an engine kernel. The AF2 design 
 #### Default decision (measured 2026-12-15, H100, `seed-unify2`)
 
 `--deterministic/--no-deterministic` (and `runtime.deterministic=0|1`) is on `design generate` and
-`design hallucinate`; the default per model is the table `_DETERMINISTIC_BY_DEFAULT` in `design/cli.py`. The rule: on only
+`design hallucinate`; the default per model is the table `_DETERMINISTIC_BY_DEFAULT` in `design/commands.py`. The rule: on only
 if the cost is at most 3 % and it makes a same-seed rerun identical where it was not. Whole-command wall time,
 5 interleaved off/on repeats each, same seed; "identical" = the 4 reruns are byte-identical to the first (structure files,
 `.npz`; `_entry.time`/paths/`seconds` ignored).
