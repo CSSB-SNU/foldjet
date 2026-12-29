@@ -6,6 +6,7 @@ of the ``Structure`` equals ``read_structure(file)`` of the file the generator w
 
 import numpy as np
 import pytest
+import torch
 
 from foldjet.design.shared import fused
 from foldjet.design.shared.structure import read_structure
@@ -201,7 +202,6 @@ def test_the_bounded_writer_never_holds_more_than_it_may_and_reports_a_failure()
 
 
 def _model():
-    torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
     from foldjet.design.models.mpnn import core
 
@@ -512,7 +512,6 @@ def test_columns_of_an_all_atom_array_hand_over_what_the_file_gives_back(
 @pytest.mark.parametrize("decimals", [3, 6, None])
 @pytest.mark.parametrize("where", ["cpu", "cuda"])
 def test_the_device_rounding_is_the_host_rounding_value_for_value(decimals, where):
-    torch = pytest.importorskip("torch")
     if where == "cuda" and not torch.cuda.is_available():
         pytest.skip("no card")
     rng = np.random.default_rng(7)
@@ -562,7 +561,6 @@ def test_the_device_rounding_is_the_host_rounding_value_for_value(decimals, wher
 
 
 def test_a_device_resident_structure_gives_the_same_sequences_as_the_host_one(tmp_path):
-    torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("no card")
     model = _model().cuda()

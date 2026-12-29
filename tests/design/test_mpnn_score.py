@@ -5,6 +5,7 @@ The released-weight comparison against the original is not part of the suite.
 
 import numpy as np
 import pytest
+import torch
 
 from foldjet.design.shared.structure import nearest_ligand_atoms, read_structure
 
@@ -71,7 +72,6 @@ def test_read_structure(pdb):
 
 @pytest.mark.parametrize("ligand", [False, True])
 def test_score_cpu(pdb, ligand):
-    torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
     from foldjet.design.models import mpnn
 
@@ -97,7 +97,6 @@ def test_score_cpu(pdb, ligand):
 
 def test_score_graph_equals_eager(pdb):
     """From GRAPH_FROM_ORDERS on, the orders replay one capture: the same numbers."""
-    torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
     if not torch.cuda.is_available():
         pytest.skip("the capture needs a GPU")

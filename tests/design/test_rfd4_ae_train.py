@@ -1,6 +1,7 @@
 """RFD4 autoencoder training: the command line."""
 
 import pytest
+import torch
 
 rfd4_ae_train = pytest.importorskip("foldjet.design.models.rfd4.ae_train")
 
@@ -44,7 +45,6 @@ class _Logged:
 
 
 def test_the_logged_statistics_are_the_masked_ones_without_a_host_read():
-    torch = pytest.importorskip("torch")
     generator = torch.Generator().manual_seed(0)
     v = torch.randn(3, 17, 5, generator=generator) * 3 + 1
     mask = torch.rand(3, 17, generator=generator) > 0.3
@@ -75,7 +75,6 @@ def test_the_logged_statistics_are_the_masked_ones_without_a_host_read():
 
 
 def test_only_every_50th_step_logs_and_a_histogram_step_is_upstream_s():
-    torch = pytest.importorskip("torch")
     v, mask = torch.ones(1, 2, 3), torch.ones(1, 2, dtype=torch.bool)
     model = _Logged(7)
     rfd4_ae_train._log_statistics(model, bs=1, v=v, log_prefix="train_x", mask=mask)

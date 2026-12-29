@@ -1,8 +1,7 @@
 """``foldjet.design.shared.graphs.capture_step``: the one step capture, and the engine's static scopes it applies (``static`` / ``model`` / config switches)."""
 
 import pytest
-
-torch = pytest.importorskip("torch")
+import torch
 
 from foldjet.design.shared import graphs
 

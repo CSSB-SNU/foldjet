@@ -848,7 +848,6 @@ def test_the_captured_step_is_kept_by_shape_and_the_step_uses_it():
 
 
 def test_the_hallucinate_command_prints_each_models_procedure():
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design
@@ -870,7 +869,6 @@ def test_the_hallucinate_command_prints_each_models_procedure():
 
 
 def test_the_hallucinate_command_reads_bindcrafts_own_settings():
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design

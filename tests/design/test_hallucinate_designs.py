@@ -88,7 +88,6 @@ def test_the_writer_reports_a_missing_design_as_bad(tmp_path):
 
 
 def test_the_command_without_a_target_still_prints_the_procedure():
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design
@@ -99,7 +98,6 @@ def test_the_command_without_a_target_still_prints_the_procedure():
 
 
 def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design
@@ -114,7 +112,6 @@ def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
 
 
 def test_dry_run_prints_the_procedure_even_with_a_target(tmp_path):
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design
@@ -231,7 +228,6 @@ def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
 
 
 def test_boltzdesign1_recycles_default_to_upstreams_zero():
-    pytest.importorskip("rich_click")
     from foldjet.design.cli.commands import hallucinate_command
 
     option = next(p for p in hallucinate_command.params if p.name == "recycles")
@@ -247,7 +243,6 @@ def test_every_hallucination_model_has_one_runner_entry():
 
 
 def test_the_runner_checks_each_models_required_options(tmp_path):
-    pytest.importorskip("rich_click")
     import rich_click as click
 
     from foldjet.design.hallucination import runner

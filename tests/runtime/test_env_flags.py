@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 import pytest
+import torch
 
 from foldjet import config, env
 
@@ -241,7 +242,6 @@ def test_native_io_switch_reaches_the_structure_core():
 
 
 def test_boltzgen_single_bf16_switches_the_inference_pair_and_single_dtype(monkeypatch):
-    torch = pytest.importorskip("torch")
     core = pytest.importorskip("foldjet.design.models.boltzgen.core")
 
     class Stack(torch.nn.Module):

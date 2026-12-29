@@ -4,6 +4,7 @@ import contextlib
 
 import numpy as np
 import pytest
+import torch
 
 rfd4_data = pytest.importorskip("foldjet.design.models.rfd4.data")
 
@@ -58,7 +59,6 @@ def test_segments_uniform_is_upstreams_check():
 def test_one_main_thread_while_training_then_restored():
     from foldjet.config import scoped_config
 
-    torch = pytest.importorskip("torch")
     before = torch.get_num_threads()
     with rfd4_data.fast_data_pipeline():
         assert torch.get_num_threads() == 1
@@ -160,7 +160,6 @@ def _connector(trainer):
 
 
 def test_deferred_logging_writes_every_interval_with_its_step():
-    torch = pytest.importorskip("torch")
     pytest.importorskip("lightning.pytorch")
     if not torch.cuda.is_available():
         pytest.skip("needs a GPU")

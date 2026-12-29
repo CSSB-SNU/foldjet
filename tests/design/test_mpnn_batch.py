@@ -6,6 +6,7 @@ backbone (``backbone_seed``), on CPU with random weights, in the same bucket and
 
 import numpy as np
 import pytest
+import torch
 
 from foldjet.design.shared import inputs
 from foldjet.design.shared.prefetch import Readahead, ReadError, read_backbone
@@ -131,7 +132,6 @@ def test_readahead_without_fork_reads_in_process(folder, monkeypatch):
 
 
 def _model(*, ligand):
-    torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
     from foldjet.design.models import mpnn
 
@@ -270,7 +270,6 @@ def test_scores_match_the_single_structure_score(folder):
 @pytest.mark.parametrize("workers", [1, 3])
 def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, workers):
     """Helpers that fill shared slots (no unpickling in the parent) give the same scores bit for bit."""
-    pytest.importorskip("torch")
     from foldjet.design import mpnn_batch
     from foldjet.design.models.mpnn.fast import Arena, FastReader
 
@@ -324,7 +323,6 @@ def test_the_single_structure_call_is_unchanged(folder):
 
 def test_a_replayed_graph_serves_every_group_of_its_bucket(folder):
     """GPU: the one captured graph of a bucket, refilled with each group's backbones, gives the eager result."""
-    torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
     from foldjet.design import mpnn_batch
@@ -350,7 +348,6 @@ def test_a_replayed_graph_serves_every_group_of_its_bucket(folder):
 @pytest.mark.parametrize("ligand", [False, True])
 def test_a_captured_scoring_group_gives_the_eager_score(folder, ligand):
     """GPU: the captured encoder + score of a bucket, refilled with each group, equals the eager score."""
-    torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
     from foldjet.design import mpnn_batch

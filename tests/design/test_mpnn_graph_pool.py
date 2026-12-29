@@ -8,8 +8,8 @@ inside ``cuGraphLaunch``). Captures now run under :func:`foldjet.design.models.m
 
 import numpy as np
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
 
 

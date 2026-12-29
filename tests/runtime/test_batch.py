@@ -4,6 +4,7 @@ import json
 import textwrap
 from pathlib import Path
 
+import click
 import pytest
 
 from foldjet.batch import _seeds_arg, collect_inputs, runner, schedule
@@ -287,3 +288,47 @@ def test_real_worker_fails_a_rejected_first_target_once_without_respawn(tmp_path
     assert "kind=InputError fails=1" in events, events
     failures = (out / "failures.tsv").read_text().splitlines()
     assert any(line.startswith("t5i28\tInputError\t") for line in failures)
+
+
+def test_fold_batch_states_the_options_it_shares_with_fold_as_fold_states_them():
+    """An option both commands take is one option: same values, same sentence.
+
+    `fold-batch` declares its own options rather than reusing `fold`'s decorators,
+    which is how `--execution-scope` came to refuse `model` -- a scope `fold`
+    accepts, the configuration defines and the batch passes straight through to the
+    same `resolve_cli_config` -- and how three help lines came to drop the default
+    they state in `fold`. Where an option of `fold-batch` has a counterpart in
+    `fold`, it must offer the same values and say the same thing; `fold-batch` may
+    add "As in `foldjet fold`: " in front, and may state a default of its own where
+    it has one (`--download`, `--msa-server`).
+    """
+    from foldjet.batch.cli import fold_batch_command
+    from foldjet.models.io.options import fold_command
+
+    def options(command):
+        return {
+            o.name: o
+            for o in command.params
+            if isinstance(o, click.Option) and o.name is not None
+        }
+
+    fold, batch = options(fold_command), options(fold_batch_command)
+    prefix = "As in `foldjet fold`: "
+    drift = []
+    for name, option in sorted(batch.items()):
+        theirs = fold.get(name)
+        if theirs is None or option.default is not None:  # the batch's own default
+            continue
+        mine = (option.help or "").removeprefix(prefix)
+        mine = mine[0].upper() + mine[1:] if mine else mine
+        if mine != (theirs.help or ""):
+            drift.append(
+                f"--{name.replace('_', '-')} help: {mine!r} != {theirs.help!r}"
+            )
+        ours = getattr(option.type, "choices", None)
+        yours = getattr(theirs.type, "choices", None)
+        if ours != yours:
+            drift.append(f"--{name.replace('_', '-')} values: {ours} != {yours}")
+    assert not drift, (
+        "fold-batch and fold disagree about an option they share:\n" + "\n".join(drift)
+    )

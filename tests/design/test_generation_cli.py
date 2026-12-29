@@ -26,7 +26,6 @@ def test_the_binder_command_passes_a_bare_dashdash_line_to_the_default_model(
     monkeypatch,
 ):
     """The line `design binder -- infer ...` that the command's own help gives."""
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import BINDER_MODEL, design
@@ -146,7 +145,6 @@ def test_the_fast_exit_only_fires_when_this_process_is_the_command(monkeypatch):
 def test_the_generate_command_still_refuses_a_model_it_does_not_know():
     """``generate`` defaults to rfd4, whose arguments are FoldJet's own: a first word
     that is not a model is a mistake there and is named as one."""
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design
@@ -158,7 +156,6 @@ def test_the_generate_command_still_refuses_a_model_it_does_not_know():
 
 def test_a_model_with_its_own_options_is_reached_through_its_capability_verb(tmp_path):
     """``generate esm3`` / ``sample esmif1`` / ``score esmif1``: the verb dispatches, the model parses its own line."""
-    pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
     from foldjet.design.cli.commands import design

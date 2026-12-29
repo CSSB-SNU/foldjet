@@ -3,8 +3,8 @@
 import copy
 
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 grouped_muon = pytest.importorskip("rfproteina.utils.grouped_muon")
 rfd4_optim = pytest.importorskip("foldjet.design.training.optim")
 

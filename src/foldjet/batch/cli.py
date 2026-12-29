@@ -438,9 +438,11 @@ def _check_inputs(
 @click.option(
     "--recycles",
     type=click.IntRange(min=1),
-    help="Total trunk passes, including the first.",
+    help="Total trunk passes, including the first (default: 10).",
 )
-@click.option("--steps", type=click.IntRange(min=1), help="Diffusion steps.")
+@click.option(
+    "--steps", type=click.IntRange(min=1), help="Diffusion steps (default: 200)."
+)
 @click.option(
     "--msa-depth", type=click.IntRange(min=1), help="Maximum prepared MSA depth."
 )
@@ -456,13 +458,13 @@ def _check_inputs(
 )
 @click.option(
     "--execution-scope",
-    type=click.Choice(("denoiser", "trunk")),
-    help="Compile/graph scope.",
+    type=click.Choice(("denoiser", "trunk", "model")),
+    help="Compile/graph scope (default: denoiser).",
 )
 @click.option(
     "--max-graphs",
     type=click.IntRange(1, 32),
-    help="Maximum cached graphs per callable.",
+    help="Maximum cached graphs (default: 4).",
 )
 @click.option(
     "--msa-server",

@@ -15,6 +15,7 @@ import types
 
 import numpy as np
 import pytest
+import torch
 
 from foldjet.design.shared.structure import read_structure
 
@@ -40,7 +41,6 @@ def structure(tmp_path):
 
 
 def _model():
-    torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
     from foldjet.design.models import mpnn
 
@@ -104,7 +104,6 @@ def test_the_bucket_moves_no_draw(structure, monkeypatch):
 
 def _fake_release(monkeypatch, record):
     """A release that reads its own flag, torch's and NumPy's streams, like the three do."""
-    torch = pytest.importorskip("torch")
     from foldjet.design.generation import spec as spec_module
 
     def entry(args=None, standalone_mode=False):
@@ -174,7 +173,6 @@ def test_without_a_seed_the_driver_seeds_nothing(monkeypatch):
 
 def test_deterministic_is_opt_in_and_only_for_the_run(monkeypatch):
     """Off by default (speed, and the release's own behaviour); on inside the run only."""
-    torch = pytest.importorskip("torch")
     from foldjet.design.generation import driver
 
     seen: list = []

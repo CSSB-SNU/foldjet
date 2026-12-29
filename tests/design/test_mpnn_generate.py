@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 from foldjet.design.shared.structure import ALPHABET, read_structure
 
@@ -43,7 +44,6 @@ def structure(pdb):
 
 
 def _model(*, ligand: bool) -> Any:
-    torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
     from foldjet.design.models import mpnn
 
@@ -209,7 +209,6 @@ def test_generate_cpu(structure, ligand):
 @pytest.mark.parametrize("ligand", [False, True])
 def test_generate_is_the_scoring_path(structure, ligand):
     """The step's conditional log-probabilities are the teacher-forced ones."""
-    torch = pytest.importorskip("torch")
     from foldjet.design import mpnn_generate
     from foldjet.design.models import mpnn
     from foldjet.design.sequence import core  # the ligand inputs both paths build
@@ -301,7 +300,6 @@ def test_capture_is_thread_local(structure):
     ("global") fails every non-capture-safe CUDA call made by any other thread while
     the capture runs, which is how a pinned-memory loader beside a decode dies.
     """
-    torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("the capture needs a CUDA GPU")
     import threading

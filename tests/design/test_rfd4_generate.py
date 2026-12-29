@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import torch
 
 rfd4 = pytest.importorskip("foldjet.design.models.rfd4")
 
@@ -37,7 +38,6 @@ def test_plain_upstream_keeps_its_own_lengths():
 @pytest.mark.parametrize("compile_blocks", [False, True])
 def test_graph_runner_matches_eager_calls_for_every_padding_mask(compile_blocks):
     """As in the sampler: inference mode, bf16 autocast, one shape, many lengths."""
-    torch = pytest.importorskip("torch")
     modules = pytest.importorskip("foldjet_engine.modules")
     if not hasattr(modules, "RFD4Trunk") or not torch.cuda.is_available():
         pytest.skip("needs a GPU and an engine with RFD4Trunk")
@@ -138,7 +138,6 @@ def test_a_draw_a_strict_assigning_load_replaces_is_skipped():
     and persistent buffer a key of the checkpoint, assign replaces each one. So a module
     built without the draws, loaded that way, is the module built with them -- and a
     deterministic fill (a gate's bias) still runs."""
-    torch = pytest.importorskip("torch")
 
     class Model(torch.nn.Module):
         def __init__(self) -> None:

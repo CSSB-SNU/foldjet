@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-torch = pytest.importorskip("torch")
+import torch
 
 from foldjet.design.generation import sampler_base, sequence_base
 from foldjet.design.generation.native import GeneratedDesign

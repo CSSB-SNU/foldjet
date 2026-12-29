@@ -12,8 +12,8 @@ import pickle
 
 import numpy as np
 import pytest
+import torch
 
-torch = pytest.importorskip("torch")
 pytest.importorskip("foldjet_engine.modules.mpnn")
 
 from foldjet.design.models.caliby import core, generate, sampler

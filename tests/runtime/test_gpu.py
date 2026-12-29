@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+import torch
 
 from foldjet import gpu
 from foldjet.gpu import Gpu, Report
@@ -45,7 +46,6 @@ def test_best_is_the_gpu_with_most_free_memory() -> None:
 def test_detect_explains_a_torch_newer_than_the_driver(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(gpu, "_nvidia_smi", lambda: ("575.51.03", "12.9"))
@@ -57,7 +57,6 @@ def test_detect_explains_a_torch_newer_than_the_driver(
 
 
 def test_detect_without_a_driver(monkeypatch: pytest.MonkeyPatch) -> None:
-    torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.version, "cuda", "12.9")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(gpu, "_nvidia_smi", lambda: (None, None))

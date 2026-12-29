@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 import pytest
+import torch
 
 PYTHON = sys.executable
 
@@ -41,7 +42,6 @@ def test_the_warm_up_is_skipped_without_a_card():
 
 def test_the_warm_up_leaves_the_sampling_stream_alone():
     """It runs `multinomial`, so it must not draw from the default CUDA generator."""
-    torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
     from foldjet.design.shared.loading import warm_first_step as _warm_the_card

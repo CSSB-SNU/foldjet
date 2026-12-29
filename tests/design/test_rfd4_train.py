@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+import torch
 
 rfd4_train = pytest.importorskip("foldjet.design.models.rfd4.train")
 
@@ -89,7 +90,6 @@ def test_recipes_keep_the_papers_global_batch(tmp_path):
 
 def test_lora_adapter_reaches_the_tied_engine_layer():
     """The engine reads a projection's weight directly: the adapter must be in it."""
-    torch = pytest.importorskip("torch")
     peft = pytest.importorskip("peft")
     rfd4 = pytest.importorskip("foldjet.design.models.rfd4")
 
@@ -154,7 +154,6 @@ def _ranks(rank, world, port, results):  # a spawned rank
 
 
 def test_ranks_start_equal_and_average_their_gradients():
-    torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("CUDA tensors")
     import socket
@@ -185,7 +184,6 @@ def test_ranks_start_equal_and_average_their_gradients():
 
 
 def test_cached_average_update_matches_torch():
-    torch = pytest.importorskip("torch")
     from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
     torch.manual_seed(0)
@@ -213,7 +211,6 @@ def test_cached_average_update_matches_torch():
 def test_a_checkpoint_with_adapters_is_refused_as_the_finetune_start(tmp_path):
     """The released flow checkpoint is the fine-tuned model: upstream would fail on it
     minutes in, in hundreds of key errors."""
-    torch = pytest.importorskip("torch")
     plain, adapted = tmp_path / "pre.ckpt", tmp_path / "done.ckpt"
     torch.save({"state_dict": {"nn.a.to_qkv.weight": torch.zeros(2, 2)}}, plain)
     torch.save(
@@ -231,7 +228,6 @@ def test_a_checkpoint_with_adapters_is_refused_as_the_finetune_start(tmp_path):
 
 
 def test_one_norm_finds_a_nan_but_not_an_overflow():
-    torch = pytest.importorskip("torch")
     clean = [torch.ones(3), torch.full((2, 2), 1e30)]
     assert not rfd4_train._has_nan(clean)
     assert rfd4_train._has_nan([*clean, torch.tensor([1.0, float("nan")])])
@@ -342,7 +338,6 @@ _TEST_DATASET = (
 def test_the_release_recipes_run_and_the_adapters_train(tmp_path):
     """Both of the paper's stages, with only their datasets replaced: pretraining from
     scratch, then LoRA fine-tuning at crop 384 from the checkpoint it wrote."""
-    torch = pytest.importorskip("torch")
     pre = tmp_path / "pre"
     _losses(pre, "--recipe", "pretrain", overrides=_TEST_DATASET, logged=False)
     start = pre / "checkpoints" / "last.ckpt"
@@ -412,7 +407,6 @@ def test_graphs_follow_recycling_noise_candidates_and_checkpointing(tmp_path):
 
 
 def test_direct_checkpoint_write_matches_upstream_atomic_save(tmp_path):
-    torch = pytest.importorskip("torch")
     cloud_io = pytest.importorskip("lightning.fabric.utilities.cloud_io")
     import zipfile
 
@@ -446,7 +440,6 @@ def test_direct_checkpoint_write_matches_upstream_atomic_save(tmp_path):
 
 
 def test_overwritten_init_skips_draws_only_when_a_strict_load_follows(monkeypatch):
-    torch = pytest.importorskip("torch")
     import sys
     import types
 
@@ -481,7 +474,6 @@ def test_overwritten_init_skips_draws_only_when_a_strict_load_follows(monkeypatc
 
 def _module_named(name, *, tied=False, frozen=()):
     """A tiny module whose class has the name of an upstream model (``Proteina`` / ``AutoEncoder``)."""
-    torch = pytest.importorskip("torch")
 
     class Model(torch.nn.Module):
         def __init__(self):
@@ -500,7 +492,6 @@ def _module_named(name, *, tied=False, frozen=()):
 
 
 def _state(model):
-    torch = pytest.importorskip("torch")
     return {k: torch.randn_like(v) for k, v in model.state_dict().items()}
 
 
@@ -521,7 +512,6 @@ def test_assigned_load_makes_the_parameters_the_checkpoint_tensors_and_keeps_req
 
 
 def test_assigned_load_copies_for_other_models_tied_parameters_and_non_strict_loads():
-    torch = pytest.importorskip("torch")
     for model, kwargs in (
         (_module_named("Other"), {}),  # not one of the two models
         (
