@@ -13,14 +13,20 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 
 import numpy as np
 import torch
-from torch._dynamo.utils import counters
 
-from foldjet.utils.seed import RNGState
+from foldjet.utils.seed import RNGState, fork_torch_rng
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from foldjet.models.config import ExecutionConfig
+
+
+def _unique_graphs() -> int:
+    """Graphs ``torch.compile`` has built so far; ``torch._dynamo`` (1 s to import) is loaded only by a command that asks."""
+    from torch._dynamo.utils import counters
+
+    return counters["stats"]["unique_graphs"]
 
 
 #: `Execution.release_fold_state` frees a fold's diffusion state (before that fold's heads and before the next fold's trunk) only when the kept pair
@@ -55,6 +61,195 @@ def own_cublas_workspace():
         yield
     finally:
         _clear_cublas_workspaces()
+
+
+def new_graph() -> torch.cuda.CUDAGraph:
+    """An empty ``torch.cuda.CUDAGraph`` (the only place besides :func:`capture_graph` that builds one)."""
+    return torch.cuda.CUDAGraph()
+
+
+@contextlib.contextmanager
+def capture_graph(
+    graph: torch.cuda.CUDAGraph | None = None,
+    *,
+    pool: Any = None,
+    stream: torch.cuda.Stream | None = None,
+    capture_error_mode: str = "thread_local",
+    generator: torch.Generator | None = None,
+    release_cache: bool = True,
+):
+    """The one way FoldJet captures a CUDA graph: ``with capture_graph(pool=..., stream=...) as graph: out = fn(...)``.
+
+    * ``own_cublas_workspace`` always surrounds the capture: ``torch.cuda.graph`` runs ``empty_cache`` on entry, which frees torch's per-(handle,
+      stream) cuBLAS workspace, and an earlier graph's fp32 split-K GEMMs then write into the freed memory (Warp illegal address).
+    * ``capture_error_mode`` is ``thread_local``: another thread of the process (a data loader's pin-memory thread, a finishing thread decoding the
+      previous sample) may use CUDA while the capture runs; torch's default ``global`` mode fails that thread's call or the capture. Pass
+      ``"global"`` only for a process known to be single-threaded.
+    * Never put ``torch.autocast`` around the capture of a backward pass (``make_graphed``: it switches autocast off for the capture; a
+      ``torch.autograd`` backward captured under autocast replays the casts of the wrong dtype). A site that captures a forward under autocast
+      enters it itself, with ``cache_enabled=False`` (a cast made during the capture would live in the graph pool).
+    * DataLoader ``pin_memory`` must be off while a graph is captured in the same process (``cudaHostAlloc`` during a capture fails it): the
+      BoltzGen training loader defaults to it.
+
+    ``generator`` registers a custom CUDA generator's state with the graph before the capture. Yields the graph (a new one unless given).
+
+    ``release_cache=False`` skips the entry's ``torch.cuda.empty_cache`` (and the pinned host cache's): a caller that captures many graphs in a row
+    with eager work between them (a probe of each shape) keeps its cached blocks instead of handing gigabytes back to the driver and allocating
+    them again at every capture; it releases the cache itself, once, when the captures are done."""
+    if graph is None:
+        graph = torch.cuda.CUDAGraph()
+    if generator is not None:
+        graph.register_generator_state(generator)
+    entry = torch.cuda.graph if release_cache else _GraphKeepingCache
+    with (
+        own_cublas_workspace(),
+        entry(graph, pool=pool, stream=stream, capture_error_mode=capture_error_mode),
+    ):
+        yield graph
+
+
+class _GraphKeepingCache(torch.cuda.graph):
+    """``torch.cuda.graph`` whose entry keeps the allocator caches (the rest of the entry, and the exit, are torch's)."""
+
+    def __enter__(self) -> None:
+        torch.cuda.synchronize()
+        self.stream_ctx.__enter__()
+        self.cuda_graph.capture_begin(*self.pool, capture_error_mode=self.capture_error_mode)
+
+
+def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any) -> Any:
+    """``torch.cuda.make_graphed_callables`` (forward AND backward graphs) with its own cuBLAS workspace and autocast OFF.
+
+    The captured backward must not be recorded under autocast (the ``GraphedGradModule`` fix, 32a1f95): the caller enters the autocast of the
+    replay itself, around the call of the returned callable."""
+    with own_cublas_workspace(), torch.autocast("cuda", enabled=False):
+        return torch.cuda.make_graphed_callables(
+            module_or_fn, sample_args, num_warmup_iters=num_warmup_iters, **kwargs
+        )
+
+
+def _reachable_leaves(outputs: tuple, exclude: set[int]) -> list[torch.Tensor]:
+    """Every leaf tensor that requires grad and that autograd reaches from ``outputs`` (an ``AccumulateGrad`` node's ``variable``), in discovery order.
+
+    A module's ``parameters()`` is not that set: a block of the engine reads weights that live in another module (the conditioning's pair-bias
+    projections) or are views over one fused weight (the swish gate's two halves). ``torch.autograd.grad`` over ``module.parameters()`` alone
+    never computes their gradients."""
+    seen: set[int] = set()
+    leaves: list[torch.Tensor] = []
+    stack = [o.grad_fn for o in outputs if o.grad_fn is not None]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        variable = getattr(node, "variable", None)
+        if variable is not None:
+            if variable.requires_grad and id(variable) not in exclude:
+                leaves.append(variable)
+            continue
+        stack.extend(fn for fn, _ in node.next_functions)
+    return leaves
+
+
+def make_graphed_accumulating(
+    module: torch.nn.Module,
+    sample_args: tuple,
+    grad_buffer: Callable[[torch.nn.Parameter], torch.Tensor | None],
+    *,
+    num_warmup_iters: int = 3,
+) -> Callable[..., tuple]:
+    """A module's forward AND backward as two CUDA graphs whose parameter gradients accumulate INSIDE the backward graph.
+
+    ``torch.cuda.make_graphed_callables`` hands the parameters' gradients back to autograd: one ``AccumulateGrad`` (an eager ``add_``, one
+    launch from the host) per parameter per backward, and, while ``param.grad`` is ``None``, ``param.grad`` IS the graph's static buffer (the next
+    replay rewrites it). Here the parameters are not inputs of the autograd function: the backward graph computes their gradients and adds them,
+    with one foreach kernel, into the buffer ``grad_buffer(param)`` (a tensor that lives as long as the graph, e.g. a persistent ``param.grad``;
+    ``None`` leaves that parameter's gradient out). The caller zeroes the buffers in place between optimiser steps. Graph capture is
+    ``make_graphed``'s (the module's own cuBLAS workspace, autocast off, one private pool for the pair of graphs); the outputs are tensors, the
+    arguments tensors (a ``requires_grad`` argument gets its gradient returned to autograd, as before). Returns ``fn(*tensors) -> tuple``."""
+    n_user = len(sample_args)
+    static_in = tuple(sample_args)
+    wanted = [i for i, a in enumerate(static_in) if a.requires_grad]
+    with own_cublas_workspace(), torch.autocast("cuda", enabled=False):
+        torch.cuda.synchronize()
+        with torch.cuda.stream(torch.cuda.Stream()):
+            probe = tuple(module(*static_in))
+            found = _reachable_leaves(tuple(o for o in probe if o.requires_grad), {id(a) for a in static_in})
+            del probe
+        torch.cuda.synchronize()
+        params = list(dict.fromkeys([*(p for p in module.parameters() if p.requires_grad), *found]))
+        surface = [static_in[i] for i in wanted] + params
+        got: tuple = (None,) * len(surface)
+        with torch.cuda.stream(torch.cuda.Stream()):
+            for _ in range(num_warmup_iters):
+                outs = tuple(module(*static_in))
+                og = tuple(o for o in outs if o.requires_grad)
+                if og:
+                    got = torch.autograd.grad(
+                        og, surface, tuple(torch.empty_like(o) for o in og), only_inputs=True, allow_unused=True
+                    )
+            used = [g is not None for g in got[len(wanted) :]]  # a parameter this module never reads keeps ``.grad`` None (the optimiser skips it)
+            del outs, og, got
+        # BEFORE the capture: a buffer allocated inside it would live in the graph's pool
+        buffers = [grad_buffer(p) if u else None for p, u in zip(params, used, strict=True)]
+        torch.cuda.synchronize()
+        pool = torch.cuda.graph_pool_handle()
+        fwd_graph, bwd_graph = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
+        with torch.cuda.graph(fwd_graph, pool=pool):
+            static_outs = tuple(module(*static_in))
+        og = tuple(o for o in static_outs if o.requires_grad)
+        static_go = tuple(torch.empty_like(o) for o in og)
+        static_gi: tuple = ()
+        if og:
+            with torch.cuda.graph(bwd_graph, pool=pool):
+                grads = torch.autograd.grad(og, surface, static_go, only_inputs=True, allow_unused=True)
+                static_gi = tuple(grads[: len(wanted)])
+                targets, values = [], []
+                for buffer, g in zip(buffers, grads[len(wanted) :], strict=True):
+                    if g is None or buffer is None:
+                        continue
+                    targets.append(buffer)
+                    values.append(g if g.dtype == buffer.dtype else g.to(buffer.dtype))
+                if targets:
+                    torch._foreach_add_(targets, values)  # noqa: SLF001
+                del targets, values, grads
+    grad_slots = {j: i for j, i in enumerate(wanted)}
+    out_requires = [o.requires_grad for o in static_outs]
+
+    class Graphed(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx: Any, anchor: torch.Tensor, *inputs: torch.Tensor) -> tuple:  # noqa: ANN401, ARG004
+            for static, live in zip(static_in, inputs, strict=True):
+                if static.data_ptr() != live.data_ptr():
+                    static.copy_(live)
+            fwd_graph.replay()
+            return tuple(o.detach() for o in static_outs)
+
+        @staticmethod
+        @torch.autograd.function.once_differentiable
+        def backward(ctx: Any, *grads: torch.Tensor) -> tuple:  # noqa: ANN401, ARG004
+            it = iter(zip(out_requires, grads, strict=True))
+            targets = [g for need, g in it if need]
+            for static, g in zip(static_go, targets, strict=True):
+                if g is None:
+                    static.zero_()
+                elif static.data_ptr() != g.data_ptr():
+                    static.copy_(g)
+            bwd_graph.replay()
+            result: list = [None] * (n_user + 1)
+            for j, i in grad_slots.items():
+                g = static_gi[j]
+                result[i + 1] = None if g is None else g.detach()
+            return tuple(result)
+
+    anchor = torch.zeros((), device=static_in[0].device if static_in else "cuda", requires_grad=True)
+
+    def graphed(*user_args: torch.Tensor) -> tuple:
+        # ``anchor`` makes the outputs require grad even when no argument does (the parameters are not inputs here)
+        return Graphed.apply(anchor, *user_args)
+
+    graphed.fwd_graph, graphed.bwd_graph = fwd_graph, bwd_graph  # type: ignore[attr-defined]
+    return graphed
 
 
 class ExecutionPolicy(Protocol):
@@ -209,7 +404,7 @@ class _Graph:
         # conditioning inputs keep their contents for the life of the graph (see
         # `epoch_key`).
         hoist = _static_inputs(static_inputs)
-        with hoist, torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+        with hoist, fork_torch_rng([torch.cuda.current_device()]):
             stream = torch.cuda.Stream()
             stream.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(stream):
@@ -217,14 +412,10 @@ class _Graph:
                     fn(*self.args, **self.kwargs)
             torch.cuda.current_stream().wait_stream(stream)
             torch.cuda.synchronize()
-            self.graph = torch.cuda.CUDAGraph()
             # thread_local: another thread of the process (a finishing thread decoding
             # the previous sample, ExecutionConfig.deferred_finish) may use CUDA while
             # this graph is captured; the default "global" mode fails that capture
-            with (
-                own_cublas_workspace(),
-                torch.cuda.graph(self.graph, capture_error_mode="thread_local"),
-            ):
+            with capture_graph() as self.graph:
                 self.output = fn(*self.args, **self.kwargs)
             torch.cuda.synchronize()
         # Freed capture temporaries remain reserved in this private pool. Live
@@ -540,7 +731,7 @@ class Execution:
         self.config = config
         self.wrappers = []
         self.sampler_scope = None
-        self.initial_graphs = counters["stats"]["unique_graphs"]
+        self.initial_graphs = _unique_graphs()
         self.compiled_seen = False
         self.compiled_before_request = False
         if not (config.compile or config.cuda_graph):
@@ -639,7 +830,7 @@ class Execution:
         from foldjet.modules.engine.serving import reset_observations
 
         reset_observations(self.model)
-        self.initial_graphs = counters["stats"]["unique_graphs"]
+        self.initial_graphs = _unique_graphs()
         self.compiled_before_request = self.compiled_seen
         tf32 = bool(self.config.tf32 or getattr(self.model, "reference_tf32", False))
         torch.set_float32_matmul_precision("high" if tf32 else "highest")
@@ -674,7 +865,7 @@ class Execution:
         """Report observed compiler graphs and successful manual replays."""
         from foldjet.modules.engine.serving import report_observations
 
-        compiled = int(counters["stats"]["unique_graphs"] - self.initial_graphs)
+        compiled = int(_unique_graphs() - self.initial_graphs)
         # A second predictor of the same model in one process reuses the compiled code of the first (its guards pass: no new graph is counted).
         self.compiled_seen = (
             self.compiled_seen

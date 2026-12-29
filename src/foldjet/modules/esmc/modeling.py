@@ -20,6 +20,7 @@
 # src/transformers/models/esmc/.
 """PyTorch ESMC model."""
 
+import functools
 import logging
 import math
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
+
+from foldjet.config import get_config
 
 from .configuration import ESMCConfig
 
@@ -181,6 +184,25 @@ def _apply_rotary_emb_torch(
     )
 
 
+#: ``False``: the torch statements (a same-process A/B switch; the engine launch is bit-equal); ``runtime.off=esmcrope``
+#: (``esmcswiglu`` for the SwiGLU) switches them for a process.
+FUSED_ROPE = "esmcrope" not in get_config().runtime.off
+FUSED_SWIGLU = "esmcswiglu" not in get_config().runtime.off
+
+
+def _fused_rope_serves(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, interleaved: bool) -> bool:
+    """Whether the engine's one-launch rotary serves this call: bf16 CUDA q / k of the full head width, half-split layout, the engine importable."""
+    if not FUSED_ROPE or interleaved or q.dtype != torch.bfloat16 or k.dtype != torch.bfloat16 or cos.dtype != torch.bfloat16:
+        return False
+    if q.dim() != 4 or q.shape != k.shape or cos.shape[-1] * 2 != q.shape[-1] or not q.is_cuda:
+        return False
+    try:
+        from foldjet_engine.kernels import design_glue
+    except ImportError:
+        return False
+    return design_glue.supported(q) and design_glue.supported(k)
+
+
 class RotaryEmbedding(nn.Module):
     """Rotary position embeddings (RoPE) as described in `RoFormer`_.
 
@@ -330,6 +352,11 @@ class RotaryEmbedding(nn.Module):
         if _flash_attn_rotary_available and q.device.type == "cuda":
             q_rot = apply_triton_rotary(q, cos, sin, interleaved=self.interleaved)  # type: ignore[misc]
             k_rot = apply_triton_rotary(k, cos, sin, interleaved=self.interleaved)  # type: ignore[misc]
+        elif _fused_rope_serves(q, k, cos, self.interleaved):
+            # one launch for q and k, forward and backward, bit-equal to the torch statements below
+            from foldjet_engine.kernels import design_glue
+
+            q_rot, k_rot = design_glue.esmc_rope(q, k, cos[: q.shape[1]], sin[: q.shape[1]])
         else:
             q_rot = _apply_rotary_emb_torch(q, cos, sin, self.interleaved)
             k_rot = _apply_rotary_emb_torch(k, cos, sin, self.interleaved)
@@ -346,12 +373,21 @@ def _swiglu_hidden_dim(expansion_ratio: float, d_model: int) -> int:
     return int(((expansion_ratio * d_model) + 255) // 256 * 256)
 
 
+def swiglu_halves(x: torch.Tensor) -> torch.Tensor:
+    """``silu(x1) * x2`` of ``x [..., 2F]`` split in halves.
+
+    The engine's one-launch ``design_glue.swiglu`` is not connected: against these torch ops it measured 0.994x on the ef2inv step
+    (CUDA-graph step, alternating in one process, 7 reps).
+    """
+    x1, x2 = x.chunk(2, dim=-1)
+    return F.silu(x1) * x2
+
+
 class _SwiGLU(nn.Module):
     """SwiGLU activation: ``silu(x1) * x2`` where ``x`` is split along the last dim."""
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x1, x2 = x.chunk(2, dim=-1)
-        return F.silu(x1) * x2
+        return swiglu_halves(x)
 
 
 class _PyTorchLayerNormLinear(nn.Module):
@@ -406,8 +442,7 @@ class _PyTorchLayerNormMLP(nn.Module):
             self.eps,
         )
         x = F.linear(x, self.fc1_weight)
-        x1, x2 = x.chunk(2, dim=-1)
-        x = F.silu(x1) * x2
+        x = swiglu_halves(x)
         return F.linear(x, self.fc2_weight)
 
 
@@ -527,6 +562,17 @@ def _scaled_dot_product_attention(
         context = F.scaled_dot_product_attention(q, k, v, mask)
     else:
         context = F.scaled_dot_product_attention(q, k, v)
+    _, h, _, d_out = context.shape
+    return context.transpose(1, 2).reshape(b, s, h * d_out)
+
+
+def _masked_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, n_heads: int, mask: torch.Tensor | None) -> torch.Tensor:
+    """:func:`_scaled_dot_product_attention` for the forward of a stack, with a chain mask built by the caller (once per stack, not per block; ``None``: one chain)."""
+    b, s, _ = q.shape
+    q = q.view(b, s, n_heads, -1).transpose(1, 2)
+    k = k.view(b, s, n_heads, -1).transpose(1, 2)
+    v = v.view(b, s, n_heads, -1).transpose(1, 2)
+    context = F.scaled_dot_product_attention(q, k, v, mask)
     _, h, _, d_out = context.shape
     return context.transpose(1, 2).reshape(b, s, h * d_out)
 
@@ -689,6 +735,46 @@ class UnifiedTransformerBlock(nn.Module):
         return x, attn_weights
 
 
+#: ``True``: a stack run for its INPUT gradient (frozen weights, bf16 stream: the masked-LM gradient of a design run) takes the engine's block glue --
+#: residual add + LayerNorm, QK norm + rotary, SwiGLU, each one launch forward and backward (``design_glue``) -- between the block's four GEMMs and the
+#: attention. ``False`` (or ``runtime.off=esmcblock``): the torch statements (a same-process A/B switch).
+FUSED_BLOCK = "esmcblock" not in get_config().runtime.off
+
+#: ``True``: the folding tower (no gradient, bf16 stream, fp32 LayerNorm values, chain mask, hidden states collected) takes the same block glue in its
+#: forward. ``False`` (or ``runtime.off=esmctower``): the module statements.
+FUSED_FOLD_TOWER = "esmctower" not in get_config().runtime.off
+
+
+def _norm_layout(module: nn.Module, *weights: str) -> bool:
+    """A LayerNorm + projection(s) block of the pure-torch layout: the torch fallback itself, or the tower's fp32-norm copy of it (same parameter names)."""
+    return all(hasattr(module, name) for name in ("layer_norm_weight", "layer_norm_bias", "eps", *weights)) and not isinstance(module, nn.LayerNorm)
+
+
+class _PrefixLinear(torch.autograd.Function):
+    """``F.linear`` of a ``[B, L, K]`` stream whose input gradient is wanted for the first ``keep`` sequences only (frozen weight): the backward GEMM runs on
+    those rows and the rest of the gradient is zero, so a batch that carries a forward-only sequence beside the differentiated ones costs no extra backward GEMM."""
+
+    
+    def forward(ctx, x, weight, keep):
+        ctx.save_for_backward(weight)
+        ctx.keep = keep
+        return F.linear(x, weight)
+
+    
+    def backward(ctx, grad):
+        (weight,) = ctx.saved_tensors
+        keep = ctx.keep
+        dx = grad.new_empty(*grad.shape[:-1], weight.shape[1])
+        head = grad[:keep].reshape(-1, grad.shape[-1])
+        torch.mm(head, weight, out=dx[:keep].view(-1, weight.shape[1]))
+        dx[keep:].zero_()
+        return dx, None, None
+
+
+def _prefix_linear(x: torch.Tensor, weight: torch.Tensor, keep: int) -> torch.Tensor:
+    return _PrefixLinear.apply(x, weight, keep)
+
+
 class TransformerStack(nn.Module):
     """Stack of :class:`UnifiedTransformerBlock` layers with a final LayerNorm.
 
@@ -734,12 +820,103 @@ class TransformerStack(nn.Module):
         )
         self.norm = nn.LayerNorm(d_model, bias=False)
 
+    def _fused_serves(self, x: torch.Tensor, *, forward_only: bool = False) -> bool:
+        """Whether the block glue serves this call: a bf16 CUDA stream that requires a gradient (or, with ``forward_only``, one that does not and is not
+        differentiated: the folding tower), every block of the pure-torch layout (no Transformer Engine, no flash-attention rotary / variant; the
+        LayerNorm values may be fp32, as the tower keeps them), and no parameter that needs a gradient (the glue computes the input gradient only)."""
+        if (
+            x.dim() != 3
+            or x.dtype != torch.bfloat16
+            or (x.requires_grad and torch.is_grad_enabled()) == forward_only
+            or _te_available
+            or _flash_attn_rotary_available
+        ):
+            return False
+        try:
+            from foldjet_engine.kernels import design_glue
+        except ImportError:
+            return False
+        if not design_glue.esmc_block_supported(x, x.shape[-1]):
+            return False
+        for block in self.blocks:
+            attn = block.attn
+            if (
+                type(attn) is not MultiHeadAttention
+                or not _norm_layout(attn.layernorm_qkv, "weight")
+                or not _norm_layout(block.ffn, "fc1_weight", "fc2_weight")
+                or not isinstance(attn.q_ln, nn.LayerNorm)
+                or not isinstance(attn.k_ln, nn.LayerNorm)
+                or attn.rotary.interleaved
+                or attn.rotary.scale is not None
+                or attn.d_head % 2
+                or any(p.requires_grad for p in block.parameters())
+                or attn.layernorm_qkv.weight.dtype != torch.bfloat16
+                or block.ffn.fc1_weight.dtype != torch.bfloat16
+                or attn.q_ln.bias is not None
+                or attn.q_ln.weight.dtype != attn.k_ln.weight.dtype
+                or attn.q_ln.eps != attn.k_ln.eps
+            ):
+                return False
+        return not any(p.requires_grad for p in self.norm.parameters())
+
+    def _forward_fused(
+        self, x: torch.Tensor, sequence_id: torch.Tensor | None = None, collect: tuple[int, ...] = (), grad_batch: int | None = None
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        """The blocks of :meth:`forward` for an input gradient (or, with ``collect`` / ``sequence_id``, for the folding tower's forward): the same statements,
+        with the casts / LayerNorms / residual adds / QK norm + rotary / SwiGLU around each GEMM and the attention one engine launch each (and their
+        backwards). Returns ``(x, collected)``: the stream entering each block listed in ``collect``; the chain mask of ``sequence_id`` is built once, not per block."""
+        mask = None
+        if sequence_id is not None:  # additive (0 / -inf, the stream's dtype): the bool mask would be converted by a `where` launch in every block
+            same = (sequence_id.unsqueeze(-1) == sequence_id.unsqueeze(-2)).unsqueeze(1)
+            mask = torch.zeros(same.shape, dtype=x.dtype, device=x.device).masked_fill_(~same, float("-inf"))
+        collected: list[torch.Tensor] = []
+        # the first ``grad_batch`` sequences of the batch are the ones a gradient is taken for: the GEMMs of the backward run on those rows only
+        linear = F.linear if grad_batch is None else functools.partial(_prefix_linear, keep=grad_batch)
+        from foldjet_engine.kernels import design_glue
+
+        batch, length, width = x.shape
+        blocks = self.blocks
+        first = blocks[0].attn.layernorm_qkv
+        xn = design_glue.esmc_ln(x, first.layer_norm_weight, first.layer_norm_bias, first.eps)
+        for index, block in enumerate(blocks):
+            if index in collect:
+                collected.append(x)
+            attn, ffn = block.attn, block.ffn
+            qkv = linear(xn, attn.layernorm_qkv.weight)
+            rotary = attn.rotary
+            rotary._update_cos_sin_cache(length, device=x.device, dtype=x.dtype)
+            q, k, v = design_glue.esmc_qk_rope(
+                qkv.view(batch * length, 3 * width),
+                attn.q_ln.weight,
+                attn.k_ln.weight,
+                rotary._cos_cached[:length],
+                rotary._sin_cached[:length],
+                batch,
+                length,
+                attn.d_head,
+                attn.q_ln.eps,
+            )
+            if mask is not None:
+                context = _masked_attention(q, k, v, attn.n_heads, mask)
+            else:
+                context = _scaled_dot_product_attention(q, k, v, n_heads=attn.n_heads, d_head=attn.d_head, seq_id=None)
+            x, xn = design_glue.esmc_add_ln(x, linear(context, attn.out_proj.weight), ffn.layer_norm_weight, ffn.layer_norm_bias, block.scaling_factor, ffn.eps)
+            hidden = design_glue.esmc_swiglu(linear(xn, ffn.fc1_weight))
+            update = linear(hidden, ffn.fc2_weight)
+            if index + 1 < len(blocks):
+                following = blocks[index + 1].attn.layernorm_qkv
+                x, xn = design_glue.esmc_add_ln(x, update, following.layer_norm_weight, following.layer_norm_bias, block.scaling_factor, following.eps)
+            else:
+                x = x + update / block.scaling_factor
+        return x, collected
+
     def forward(
         self,
         x: torch.Tensor,
         sequence_id: torch.Tensor | None = None,
         layers_to_collect: list[int] | None = None,
         output_attentions: bool = False,
+        grad_batch: int | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -765,6 +942,30 @@ class TransformerStack(nn.Module):
         """
         if layers_to_collect is None:
             layers_to_collect = []
+
+        if (
+            FUSED_BLOCK
+            and not output_attentions
+            and sequence_id is None
+            and (not layers_to_collect or max(layers_to_collect) <= len(self.blocks))
+            and self._fused_serves(x)
+        ):
+            x, collected = self._forward_fused(x, None, tuple(layers_to_collect), grad_batch)
+            norm_x = self.norm(x)
+            if len(self.blocks) in layers_to_collect:
+                collected.append(norm_x)
+            return norm_x, x, tuple(collected), None
+        if (
+            FUSED_FOLD_TOWER
+            and not output_attentions
+            and (not layers_to_collect or max(layers_to_collect) <= len(self.blocks))
+            and self._fused_serves(x, forward_only=True)
+        ):
+            x, collected = self._forward_fused(x, sequence_id, tuple(layers_to_collect))
+            norm_x = self.norm(x)
+            if len(self.blocks) in layers_to_collect:
+                collected.append(norm_x)
+            return norm_x, x, tuple(collected), None
 
         collected: list[torch.Tensor] = []
         all_attentions: list[torch.Tensor] = []
@@ -901,4 +1102,77 @@ class ESMCModel(ESMCPreTrainedModel):
         )
 
 
-__all__ = ["ESMCModel", "ESMCPreTrainedModel"]
+def _esmc_lm_head(
+    d_model: int, output_dim: int, hidden_dim: int | None = None
+) -> nn.Sequential:
+    """Linear → GELU → LayerNorm → Linear projection head for masked LM."""
+    hidden_dim = hidden_dim if hidden_dim is not None else d_model
+    return nn.Sequential(
+        nn.Linear(d_model, hidden_dim),
+        nn.GELU(),
+        nn.LayerNorm(hidden_dim),
+        nn.Linear(hidden_dim, output_dim),
+    )
+
+
+@dataclass
+class ESMCMaskedLMOutput:
+    """``logits`` ``(batch, length, vocab_size)`` and the encoder's outputs (``loss`` with ``labels``)."""
+
+    loss: torch.Tensor | None = None
+    logits: torch.Tensor | None = None
+    last_hidden_state: torch.Tensor | None = None
+    hidden_states: torch.Tensor | None = None
+    attentions: tuple[torch.Tensor, ...] | None = None
+
+
+class ESMCForMaskedLM(ESMCPreTrainedModel):
+    """ESMC with its masked language modelling head (design models read its logits).
+
+    The head is Linear, GELU, LayerNorm, Linear to ``vocab_size``. The model is plain
+    ``nn.Module`` like :class:`ESMCModel`; weights come from
+    :func:`foldjet.modules.language_model.load_esmc_masked_lm`.
+    """
+
+    def __init__(self, config: ESMCConfig):
+        super().__init__(config)
+        self.esmc = ESMCModel(config)
+        self.lm_head = _esmc_lm_head(config.d_model, config.vocab_size)
+        self.apply(self._init_weights)
+
+    def get_output_embeddings(self) -> nn.Linear:
+        return self.lm_head[-1]  # type: ignore[return-value]
+
+    def forward(
+        self,
+        input_ids: Optional[torch.Tensor] = None,
+        attention_mask: Optional[torch.Tensor] = None,
+        sequence_id: Optional[torch.Tensor] = None,
+        output_hidden_states: Optional[bool] = None,
+        output_attentions: Optional[bool] = None,
+        labels: Optional[torch.Tensor] = None,
+    ) -> ESMCMaskedLMOutput:
+        """Logits for every position; ``labels`` (``-100`` ignored) add the cross-entropy ``loss``."""
+        encoder = self.esmc(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            sequence_id=sequence_id,
+            output_hidden_states=output_hidden_states,
+            output_attentions=output_attentions,
+        )
+        logits = self.lm_head(encoder.last_hidden_state)
+        loss = None
+        if labels is not None:
+            loss = F.cross_entropy(
+                logits.view(-1, self.config.vocab_size), labels.view(-1), ignore_index=-100
+            )
+        return ESMCMaskedLMOutput(
+            loss=loss,
+            logits=logits,
+            last_hidden_state=encoder.last_hidden_state,
+            hidden_states=encoder.hidden_states,
+            attentions=encoder.attentions,
+        )
+
+
+__all__ = ["ESMCForMaskedLM", "ESMCModel", "ESMCPreTrainedModel"]

@@ -1,7 +1,7 @@
 """MSAs from the ColabFold MMseqs2 server (``foldjet fold ... --msa-server``).
 
 Opt-in: the protein sequences of the input are sent to the server
-(https://api.colabfold.com unless ``$FOLDJET_MSA_SERVER`` names another
+(https://api.colabfold.com unless ``runtime.msa_server`` names another
 instance, e.g. a local ColabFold MSA server). Each distinct protein sequence
 gets an unpaired MSA (UniRef30 + the environmental databases); a complex with
 two or more distinct protein sequences also gets paired rows, row-aligned across
@@ -12,7 +12,7 @@ same sequence is folded into the same output directory again.
 The server is a shared academic service: please cite ColabFold (Mirdita et al.,
 Nature Methods 2022) and MMseqs2 when you publish results that use it, and
 run your own server for large batches. A search that is not finished after 600 s
-($FOLDJET_MSA_TIMEOUT) or an HTTP 429 / RATELIMIT answer stops with a message; there
+(``runtime.msa_timeout``) or an HTTP 429 / RATELIMIT answer stops with a message; there
 are no automatic retries.
 """
 
@@ -21,7 +21,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import os
 import tarfile
 import time
 import urllib.error
@@ -50,8 +49,10 @@ class MSAServerError(FoldJetError, RuntimeError):
 
 
 def server() -> str:
-    """Return the MMseqs2 server URL (``$FOLDJET_MSA_SERVER`` overrides it)."""
-    return os.environ.get("FOLDJET_MSA_SERVER", DEFAULT_SERVER).rstrip("/")
+    """Return the MMseqs2 server URL (config ``runtime.msa_server`` overrides it)."""
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    return (get_config().runtime.msa_server or DEFAULT_SERVER).rstrip("/")
 
 
 def _request(url: str, data: dict[str, str] | None = None) -> bytes:
@@ -76,7 +77,7 @@ def _rate_limited(what: str) -> str:
     return (
         f"MSA server {server()} is rate-limiting this client ({what}). FoldJet does "
         "not retry automatically: wait a few minutes and run again, run your own "
-        "server (FOLDJET_MSA_SERVER), or give an a3m with `>A|protein|file.a3m`"
+        "server (`runtime.msa_server`), or give an a3m with `>A|protein|file.a3m`"
     )
 
 
@@ -89,18 +90,18 @@ def _submit(sequences: list[str], endpoint: str, mode: str) -> str:
     if status in {"ERROR", "MAINTENANCE", "UNKNOWN"} or "id" not in reply:
         message = (
             f"MSA server refused the request (status {status}); try again later or "
-            "run your own server (FOLDJET_MSA_SERVER)"
+            "run your own server (`runtime.msa_server`)"
         )
         raise MSAServerError(message)
     return reply["id"]
 
 
 def timeout_seconds() -> float:
-    """Longest wait for one MSA search (``$FOLDJET_MSA_TIMEOUT``, default 600 s)."""
-    try:
-        return float(os.environ["FOLDJET_MSA_TIMEOUT"])
-    except (KeyError, ValueError):
-        return TIMEOUT_SECONDS
+    """Longest wait for one MSA search (config ``runtime.msa_timeout``, default 600 s)."""
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    configured = get_config().runtime.msa_timeout
+    return TIMEOUT_SECONDS if configured is None else float(configured)
 
 
 def _wait(ticket: str, log: Callable[[str], object]) -> None:
@@ -121,7 +122,7 @@ def _wait(ticket: str, log: Callable[[str], object]) -> None:
         if elapsed > limit:
             message = (
                 f"MSA search did not finish within {limit:.0f} s (server {server()}, "
-                "busy or slow). Try again later, raise FOLDJET_MSA_TIMEOUT, or give "
+                "busy or slow). Try again later, raise `runtime.msa_timeout`, or give "
                 "an a3m with `>A|protein|file.a3m`"
             )
             raise MSAServerError(message)

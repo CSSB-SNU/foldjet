@@ -55,6 +55,7 @@ import torch
 import torch.nn.functional as F
 
 from foldjet.train.data import TrainBatch
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -285,7 +286,7 @@ def _sample_pool(msa_mask: torch.Tensor, rows: int, seed: int) -> torch.Tensor:
     if valid.numel() <= rows:
         return valid.to(msa_mask.device)
     others = valid[valid != 0]
-    gen = torch.Generator().manual_seed(seed)
+    gen = seedlib.make_generator(seed)
     keep = others[torch.randperm(others.numel(), generator=gen)[: rows - 1]]
     return torch.cat([valid.new_zeros(1), keep]).sort().values.to(msa_mask.device)
 

@@ -205,7 +205,9 @@ def run(
         return w.slot > 0 or any(x.alive for x in extras(w))
 
     # ------------------------------------------------------------ CUDA MPS (small concurrency): one daemon for the job, node-local pipe dir
-    env_base = dict(os.environ, **(worker_env or {}))
+    from foldjet.config import child_environment
+
+    env_base = dict(os.environ, **child_environment(), **(worker_env or {}))  # the workers run on this process' config
     ctl = {"mps_dir": None, "exiting": False, "t_end": None}
     if (K > 1 and mps != "off") or mps == "on":
         mps_dir = f"/tmp/fbmps_{os.getpid()}_{secrets.token_hex(4)}"  # noqa: S108 - node-local, removed at the end

@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        help="database to create (default: FOLDJET_CCD_DB or cache); pack: the archive",
+        help="database to create (default: paths.ccd_db or cache); pack: the archive",
     )
     parser.add_argument("--ccd-db", type=Path, help="verify, pack: the database")
     parser.add_argument(

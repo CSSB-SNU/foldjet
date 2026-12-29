@@ -34,10 +34,10 @@ fails the call at once. A target is named by its input's `name` (else the file n
 
 `foldjet fold-batch MODEL inputs/ --out runs --msa-server` (Python: `predict_batch(..., msa_server=True)`) does what `foldjet fold --msa-server`
 does for every FASTA / AF3 JSON input whose protein chains have no MSA, before any GPU work: the sequences go to the public ColabFold MMseqs2
-server (api.colabfold.com, or `$FOLDJET_MSA_SERVER`). The inputs are searched one after the other, each search prints its progress and
+server (api.colabfold.com, or config `runtime.msa_server`). The inputs are searched one after the other, each search prints its progress and
 elapsed time, A3M files are cached by sequence in `<out>/msa/` (a repeated sequence is not searched again), and the inputs with their
 alignments are written to `<out>/inputs_msa/<target>.json` (what the batch folds). Targets already finished in `<out>` are not searched
-again. A rate limit (HTTP 429), an outage or a search over 600 s (`$FOLDJET_MSA_TIMEOUT`) stops the batch with the reason and no GPU work
+again. A rate limit (HTTP 429), an outage or a search over 600 s (config `runtime.msa_timeout`) stops the batch with the reason and no GPU work
 started; there are no automatic retries. It is meant for a handful of inputs: for a large screen run your own ColabFold server or
 bring A3M files (`>A|protein|file.a3m`). YAML specs are refused (they name their MSA files themselves).
 

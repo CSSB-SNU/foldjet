@@ -101,7 +101,6 @@ def folds(tmp_path_factory):
             f"backend: {backend}\nmode: exact\ntrunk:\n  recycles: 3\n"
             "diffusion:\n  steps: 200\n"
         )
-        monkeypatch.setenv("FOLDJET_RUNS", str(root / "runs"))
         code = inference.run(
             "af3",
             [

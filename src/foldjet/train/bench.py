@@ -14,7 +14,6 @@ rows, templates), which the stand-ins have.
 from __future__ import annotations
 
 import json
-import os
 import random
 import statistics
 import subprocess
@@ -28,6 +27,7 @@ import torch
 import foldjet as ff
 from foldjet.train.bucket_batch import BucketSpec, bucket_example, count_signatures
 from foldjet.train.data import TrainBatch, features_to_device, fixed_atom_index
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -80,12 +80,6 @@ def micro_plan(
     rng = random.Random(base_seed * 1_000_003 + global_index)
     example = rng.randrange(pool_size)
     passes = rng.randint(cfg.recycles_min, cfg.recycles_max)
-    # e.g. "1,2,3,4": measurement only, recycle counts cycle by global micro index
-    # (capture-order test)
-    forced = os.environ.get("FF_BENCH_PASSES_SEQ")
-    if forced:
-        seq = [int(x) for x in forced.split(",")]
-        passes = seq[global_index % len(seq)]
     return MicroPlan(example=example, passes=passes, torch_seed=rng.getrandbits(62))
 
 
@@ -182,8 +176,7 @@ def standin_example(
     finally:
         net.run_trunk = original
     if seed is not None:
-        torch.manual_seed(seed)
-        torch.cuda.manual_seed_all(seed)
+        seedlib.seed_all(seed)
     with torch.no_grad(), pred._scope():  # noqa: SLF001 - the predictor's run scope
         samples = net.sample_diffusion(captured["trunk"])["diffusion_samples"][
             "atom_positions"

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import pickle
 import threading
 import time
@@ -172,7 +171,7 @@ def _prefetch_job(
             False,  # noqa: FBT003 - verbose, positional like the other call
             spec.glycan_leaving_atoms,
         ),
-        (payload if os.environ.get("FF_PREFETCH_DEBUG") else None),
+        None,
     )
 
 

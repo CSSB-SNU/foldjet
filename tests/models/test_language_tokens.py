@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 
+from foldjet.models import checkpoints
 from foldjet.models.io import language
 from foldjet.modules import language_model as tower
 
@@ -25,6 +26,9 @@ def test_esmc_pair_path_hands_the_tower_vocabulary_ids(tmp_path, monkeypatch):
         seen["ids"] = input_ids.clone()
         return torch.zeros(*input_ids.shape, 2, 4)
 
+    # The tower is mocked: the 12 GB esmc-6b checkpoint is never read, so its
+    # directory is not looked up either.
+    monkeypatch.setattr(checkpoints, "resolve", lambda *_, **__: tmp_path)
     monkeypatch.setattr(tower, "load_esmc", lambda *_, **__: object())
     monkeypatch.setattr(tower, "compute_lm_hidden_states", hidden)
     monkeypatch.setattr(tower, "load_pair_shim", lambda _: _Shim())
@@ -56,6 +60,7 @@ def test_language_tower_and_shim_are_owned_by_the_predictor_cache(
     hidden = Mock(
         side_effect=lambda _model, ids, *_args, **_kwargs: torch.ones(*ids.shape, 2, 4)
     )
+    monkeypatch.setattr(checkpoints, "resolve", lambda *_, **__: tmp_path)
     monkeypatch.setattr(tower, "load_esmc", load)
     monkeypatch.setattr(tower, "compute_lm_hidden_states", hidden)
     monkeypatch.setattr(tower, "load_pair_shim", shim)

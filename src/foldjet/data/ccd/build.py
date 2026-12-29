@@ -24,6 +24,7 @@ from biomol.core import EdgeFeature, FeatureContainer, IndexTable, NodeFeature
 
 from foldjet.data.ccd.lmdb_store import SCHEMA
 from foldjet.data.ccd.mol import CCDMol
+from foldjet.structure.cif import CIFBlock, CIFFile
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence

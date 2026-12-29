@@ -2,15 +2,16 @@
 
 ``--out`` may be any directory: a relative path is taken from the current
 directory, an absolute one as given. Without ``--out`` a prediction goes to
-``foldjet_out/<target>`` under the current directory (or under ``$FOLDJET_RUNS``
-when that is set), with ``_2``, ``_3``, ... appended when the directory already
-holds files, so a rerun never overwrites an earlier result.
+``foldjet_out/<target>`` under the current directory (or under the configured
+``paths.runs`` when that is set), with ``_2``, ``_3``, ... appended when the directory
+already holds files, so a rerun never overwrites an earlier result.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
+
+from foldjet.config import get_config
 
 DEFAULT_PARENT = "foldjet_out"
 
@@ -27,9 +28,9 @@ def output_directory(value: str | Path) -> Path:
 
 
 def default_parent() -> Path:
-    """``$FOLDJET_RUNS`` (or the old ``$FOLDFORGE_RUNS``) if set, else ./foldjet_out."""
-    configured = os.environ.get("FOLDJET_RUNS") or os.environ.get("FOLDFORGE_RUNS")
-    return Path(configured).expanduser() if configured else Path.cwd() / DEFAULT_PARENT
+    """The configured ``paths.runs`` if set, else ./foldjet_out (no env var is read)."""
+    configured = get_config().paths.runs
+    return configured.expanduser() if configured else Path.cwd() / DEFAULT_PARENT
 
 
 def _unused(directory: Path) -> Path:

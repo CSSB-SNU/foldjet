@@ -45,7 +45,7 @@ and can be installed offline with `foldjet ccd download --archive <file>`. Prepa
 and installation use a temporary sibling directory and rename it after success; an
 existing destination is never overwritten.
 The environment pins remain unchanged; `lmdb` is now a direct locked dependency.
-`FOLDJET_CCD_DB` overrides the CLI default. A plain external MiniWorld LMDB can
+`paths.ccd_db` overrides the CLI default. A plain external MiniWorld LMDB can
 be opened with `CCDLookup`; released-model views additionally require the full
 chemistry metadata produced by `ccd prepare`.
 

@@ -638,7 +638,7 @@ def resolve_native(model: str) -> Path:
             )
         message = (
             f"no miniworld-format checkpoint ({NATIVE_FILES[model]}) for {model!r}: "
-            f"{step} (FOLDJET_HOME / FOLDJET_CHECKPOINT_DIR set where to look)"
+            f"{step} (FOLDJET_HOME or paths.checkpoint_dir set where to look)"
         )
         raise FileNotFoundError(message) from error
 

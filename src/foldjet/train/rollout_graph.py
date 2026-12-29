@@ -54,8 +54,9 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from foldjet.models import sampler_graph
-from foldjet.models.execution import _flatten, _map, own_cublas_workspace
+from foldjet.models.execution import _flatten, _map, capture_graph
 from foldjet.modules.engine import capture as engine_capture
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -377,7 +378,7 @@ class RolloutGraph:
         batch, embeddings = static["batch"], static["emb"]
         device = torch.cuda.current_device()
         head = model.diffusion_head
-        rng_state = torch.cuda.get_rng_state(device)
+        rng_state = seedlib.cuda_rng_state(device)
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
         with _no_autocast_cache(), torch.cuda.stream(side):
@@ -386,17 +387,12 @@ class RolloutGraph:
         torch.cuda.current_stream().wait_stream(side)
         torch.cuda.synchronize()
         # the warm-up's numbers are not the caller's
-        torch.cuda.set_rng_state(rng_state, device)
+        seedlib.restore_cuda_rng_state(rng_state, device)
         # entries the eager warm-up made must not be served to the capture: the capture
         # has to record the packing kernels itself
         torch.autograd.graph.increment_version(list(head.parameters()))
-        graph = torch.cuda.CUDAGraph()
         reserved = torch.cuda.memory_reserved()
-        with (
-            _no_autocast_cache(),
-            own_cublas_workspace(),
-            torch.cuda.graph(graph, capture_error_mode="thread_local"),
-        ):
+        with _no_autocast_cache(), capture_graph() as graph:
             out = rollout_body(model, batch, embeddings, steps)
         torch.cuda.synchronize()
         pool_bytes = max(0, torch.cuda.memory_reserved() - reserved)

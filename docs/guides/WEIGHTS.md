@@ -14,7 +14,7 @@ Automatic models other than `opendde-v2` install FoldJet's converted copy of the
 converted on your machine. Each model's folder there carries the upstream licence and a notice naming the original authors; these
 are converted copies, not official releases. Two language models stay with their publishers and are downloaded from there:
 Chai-1's ESM2 (chaiassets.com) and ESM-C 6B for ESMFold2 (Hugging Face `biohub/ESMC-6B`). `--keep-originals` /
-`FOLDJET_KEEP_ORIGINALS=1` keep downloaded release files (only relevant where a release is converted locally, see below).
+`runtime.keep_originals = true` (config) keep downloaded release files (only relevant where a release is converted locally, see below).
 `foldjet weights list` shows, for every model, how it installs and whether it is installed.
 
 `opendde-v2` is not hosted: the first fold downloads `checkpoints/v2/opendde_v2.pt` from the publisher (Hugging Face
@@ -33,7 +33,7 @@ command stops with one message pointing to the [offline install](#offline).
 pip install foldjet --extra-index-url https://download.pytorch.org/whl/cu129
 
 # shared storage: set the same variable for the download and for inference
-export FOLDJET_CHECKPOINT_DIR=/data/foldjet/checkpoints
+export paths.checkpoint_dir=/data/foldjet/checkpoints
 
 foldjet weights download boltz2 chai1              # several models at once
 foldjet weights list                               # every model: automatic or register, installed or not
@@ -46,8 +46,8 @@ foldjet weights register openfold3 of3-ob-2025-06-30-174k.pt   # a model you dow
 cannot be installed (for example `foldjet weights download af3` before registering) prints what to do and the command exits with `1`.
 `--all-public` is the same selection as `--all` without the list of the others.
 
-The default location is `$FOLDJET_CHECKPOINT_DIR`, else `$FOLDJET_HOME/checkpoints` (`FOLDJET_HOME` default: `~/.cache/foldjet`).
-`--root /data/foldjet/checkpoints` sets it for one call; inference then needs the same `FOLDJET_CHECKPOINT_DIR`.
+The default location is `paths.checkpoint_dir`, else `$FOLDJET_HOME/checkpoints` (`FOLDJET_HOME` default: `~/.cache/foldjet`).
+`--root /data/foldjet/checkpoints` sets it for one call; inference then needs the same `paths.checkpoint_dir`.
 
 ```python
 import foldjet as ff
@@ -105,6 +105,16 @@ The model names are shared by the Python API and the CLI. The path and GB are th
 | `protenix2` | `protenix/protenix2.bin.zst` | 1.33 | register | not a public download (above) |
 | `opendde-v2` | `opendde-v2/opendde_v2.bin.zst` | 1.54 | automatic (from the publisher, converted locally) | `checkpoints/v2/opendde_v2.pt` of [OpenDDE](https://huggingface.co/aurekaresearch/OpenDDE) (revision `e37b53cd`); **OpenDDE-v2 Community License**: serving it to third parties needs notice to / an agreement with Aureka ([LICENSES.md](LICENSES.md#model-weights)); not hosted by FoldJet |
 | `mol1` | `mol1/mol1.bin.zst` | 2.15 | register | `mol-1-base.pt` of [Mol-1](https://github.com/molence/Mol-1) (Molence Bio; the URL its README names, sha256 `d5b83a86884a`); no separate weights terms stated |
+
+`foldjet design generate esm3` (ESM3-open) is not installed by `foldjet weights`: download `data/weights/esm3_sm_open_v1.pth`,
+`esm3_structure_encoder_v0.pth`, `esm3_structure_decoder_v0.pth` and `esm3_function_decoder_v0.pth` from
+[biohub/esm3-sm-open-v1](https://huggingface.co/biohub/esm3-sm-open-v1) into a private directory and pass it as `--weights`
+(2.8 GB trunk), together with its `data/hyperplanes_8bit_58641.npz` and the residue-annotation `.csv`. The function and
+keyword tables (`keyword_vocabulary_*.txt`, `keyword_idf_*.npy`, `interpro_*_to_keywords_*.csv`, `entry_list_*.list`) are the files
+of `esm/data` in the [upstream code repository](https://github.com/evolutionaryscale/esm); copy them to the `data/` of the same
+directory. The files are read as they are (bf16 trunk, fp32 tokenizer and decoders), nothing is converted or copied; all of them are
+plain text, `.npy` or `.npz` (no pickle). Read the
+licence first ([LICENSES.md](LICENSES.md#model-weights)); the command shows the terms and needs `--accept-terms`.
 
 Conversion constraints and the manual conversion procedure: [CHECKPOINTS.md](CHECKPOINTS.md). That a release can be downloaded and
 that it is validated as a FoldJet checkpoint are two different facts. The command never changes a lock file and never installs a

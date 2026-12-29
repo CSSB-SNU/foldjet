@@ -582,6 +582,10 @@ class Evoformer(nn.Module):
             is_ligand=token_features.is_ligand,
             asym_id=token_features.asym_id,
         ).to(dtype=dtype)
+        rewrite = getattr(self, "foldjet_msa_rows", None)
+        if rewrite is not None:
+            # a design loop's differentiable query row (Mosaic's ``set_binder_sequence``)
+            rows = rewrite(rows)
         if self.spec.msa_query_paired is not None:
             flag = torch.zeros_like(rows[..., :1])
             flag[0] = self.spec.msa_query_paired
@@ -589,10 +593,7 @@ class Evoformer(nn.Module):
         msa = self.msa_activations(rows)
         msa += self.extra_msa_target_feat(target_feat)[None]
         pair = pair_activations
-        for block in self.msa_stack:
-            msa, pair = block(
-                msa=msa, pair=pair, msa_mask=row_mask, pair_mask=pair_mask
-            )
+        msa, pair = engine_graph.run_msa_stack(self.msa_stack, msa, pair, row_mask, pair_mask)
         if self.spec.msa_double_add:
             # The vendor's caller adds the returned pair to its input again;
             # the weights were fitted with both copies.

@@ -99,7 +99,7 @@ def list_weights(*, as_json: bool) -> None:
 @click.option(
     "--root",
     type=click.Path(path_type=Path, file_okay=False),
-    help="Checkpoint destination; default: FOLDJET_CHECKPOINT_DIR or cache.",
+    help="Checkpoint destination; default: paths.checkpoint_dir or cache.",
 )
 def register(model: str, path: Path | None, root: Path | None) -> None:
     """Install MODEL from the official weight file PATH that you downloaded.
@@ -138,7 +138,7 @@ def register(model: str, path: Path | None, root: Path | None) -> None:
         return
     if root is not None:
         destination = root.expanduser().resolve()
-        click.echo(f"For inference, set FOLDJET_CHECKPOINT_DIR={destination}")
+        click.echo(f"For inference, set paths.checkpoint_dir = {destination} in the FoldJet config")
     try:
         native = register_weights(model, path, root=root, report=click.echo)
     except (OSError, RuntimeError, ValueError) as error:
@@ -163,7 +163,7 @@ def register(model: str, path: Path | None, root: Path | None) -> None:
 @click.option(
     "--root",
     type=click.Path(path_type=Path, file_okay=False),
-    help="Checkpoint destination; default: FOLDJET_CHECKPOINT_DIR or cache.",
+    help="Checkpoint destination; default: paths.checkpoint_dir or cache.",
 )
 @click.option(
     "--from-dir",
@@ -208,7 +208,7 @@ def download(
     destination = (root or paths.checkpoints()).expanduser().resolve()
     click.echo(f"Checkpoint root: {destination}")
     if root is not None:
-        click.echo(f"For inference, set FOLDJET_CHECKPOINT_DIR={destination}")
+        click.echo(f"For inference, set paths.checkpoint_dir={destination}")
     if dry_run:
         _print_plan(selected, data, source_dir=source_dir)
         return
@@ -411,7 +411,7 @@ def _present(model: str, filename: str) -> bool:
 @click.option(
     "--root",
     type=click.Path(path_type=Path, file_okay=False),
-    help="Checkpoint directory; default: FOLDJET_CHECKPOINT_DIR or cache.",
+    help="Checkpoint directory; default: paths.checkpoint_dir or cache.",
 )
 def clean(models: tuple[str, ...], *, dry_run: bool, root: Path | None) -> None:
     """Delete the files installed models no longer need (default: all models).

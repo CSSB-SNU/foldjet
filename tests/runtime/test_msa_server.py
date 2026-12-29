@@ -119,9 +119,10 @@ def test_a_slow_search_reports_elapsed_time_and_times_out(monkeypatch):
     monkeypatch.setattr(
         msa_server, "_request", lambda *a, **k: b'{"status": "RUNNING"}'
     )
-    monkeypatch.setenv("FOLDJET_MSA_TIMEOUT", "100")
+    from foldjet.config import scoped_config
+
     lines = []
-    with pytest.raises(
+    with scoped_config({"runtime.msa_timeout": 100}), pytest.raises(
         msa_server.MSAServerError, match=r"within 100 s.*>A\|protein\|file\.a3m"
     ):
         msa_server._wait("t", lines.append)

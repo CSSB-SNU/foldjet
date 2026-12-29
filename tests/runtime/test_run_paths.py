@@ -13,9 +13,8 @@ from foldjet.prediction import Prediction
 
 
 @pytest.fixture
-def cwd(tmp_path, monkeypatch):
-    monkeypatch.delenv("FOLDJET_RUNS", raising=False)
-    monkeypatch.delenv("FOLDFORGE_RUNS", raising=False)
+def cwd(tmp_path, monkeypatch, set_runs):
+    set_runs(None)
     monkeypatch.chdir(tmp_path)
     return tmp_path
 
@@ -47,8 +46,8 @@ def test_default_never_reuses_a_directory_with_files(cwd):
     assert paths.run_directory(name="1ubq") == first.with_name("1ubq_3")
 
 
-def test_foldjet_runs_moves_the_default_parent(cwd, tmp_path, monkeypatch):
-    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path / "runs"))
+def test_foldjet_runs_moves_the_default_parent(cwd, tmp_path, monkeypatch, set_runs):
+    set_runs(str(tmp_path / "runs"))
     assert paths.run_directory(name="t") == tmp_path / "runs" / "t"
 
 

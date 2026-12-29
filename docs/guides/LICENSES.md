@@ -77,6 +77,14 @@ prints the official page and the terms to read before you fetch the file:
   repository is Apache-2.0; neither it, its documentation nor its technical report states separate terms for the weights, so check
   with Molence Bio before relying on them for anything the repository licence does not plainly cover. Only the base model is released
   (Mol-1-constraint runs only on Molence's web platform).
+- **ESM3-open (`esm3-sm-open-v1`)**: you download it yourself from [Hugging Face](https://huggingface.co/biohub/esm3-sm-open-v1);
+  FoldJet does not ship or redistribute it. Two licence histories were found. The repository was gated under the *Cambrian
+  Non-Commercial License Agreement* (non-commercial use by users at non-commercial organisations only; outputs not offered as a
+  service; "Built with ESM" attribution) in revisions up to at least January 2025; its current model card says MIT, the repository
+  is ungated and the upstream code repository is MIT. **You must check which applies to the copy you hold**; if it carries the
+  non-commercial terms, use it for non-commercial purposes at a non-commercial organisation only. The licensor's
+  [acceptable use policy](https://biohub.org/acceptable-use-policy/) applies either way. `foldjet design generate esm3` prints this notice
+  on every run and runs only with `--accept-terms` typed on that command line; FoldJet accepts no terms on your behalf.
 
 ## Data
 

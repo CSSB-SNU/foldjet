@@ -14,6 +14,9 @@ from typing import Any
 import torch
 
 TOKEN_BUCKET_SIZE = 128
+# Design-model inference (generation, hallucination) pads to 64 tokens;
+# folding-style inference and all training stay on TOKEN_BUCKET_SIZE (128).
+DESIGN_TOKEN_BUCKET_SIZE = 64
 ATOM_SHAPES = (
     1024,
     2048,
@@ -38,6 +41,15 @@ def token_bucket(size: int) -> int:
         message = f"tokens must be positive, got {size}"
         raise ValueError(message)
     return ((size + TOKEN_BUCKET_SIZE - 1) // TOKEN_BUCKET_SIZE) * TOKEN_BUCKET_SIZE
+
+
+def design_token_bucket(size: int) -> int:
+    """Round design-inference tokens up to the next multiple of 64."""
+    if size < 1:
+        message = f"tokens must be positive, got {size}"
+        raise ValueError(message)
+    step = DESIGN_TOKEN_BUCKET_SIZE
+    return ((size + step - 1) // step) * step
 
 
 def ceiling(size: int, edges: tuple[int, ...], axis: str) -> int:

@@ -244,7 +244,7 @@ A directory or list of inputs (FASTA, JSON, YAML) on one or more GPUs, the model
 foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
 ```
 
-`foldjet design` scores sequences with ProteinMPNN / LigandMPNN and generates backbones with RFD4-Proteina; it needs a foldjet-engine build that carries the design modules ([DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md)).
+Design models: [below](#design-models).
 
 ## Python
 
@@ -263,6 +263,26 @@ with foldjet.load_model("boltz2", device="cuda:0") as model:
 As with the CLI, the weights of the automatic models and the CCD database are downloaded on first use (`download=False` turns this off); the other models need a one-time `foldjet weights register` first ([Weights](#weights)).
 `foldjet.load_inputs("complex.fasta")` reads a FASTA (same headers as the CLI), AF3 JSON or YAML file; `foldjet.__version__` is the installed version.
 [PYTHON-API.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/PYTHON-API.md).
+
+## Design models
+
+`foldjet design` runs the protein-design models on the same engine kernels, one verb per capability and the model as a word:
+`generate {rfd4,pxdesign,boltzgen,apnovo,esm3}`, `hallucinate {bindcraft,bindcraft2,boltzdesign1,ef2inv}`,
+`sequence {score,sample} [proteinmpnn|ligandmpnn|esmif1]`, `train`. Every command takes `--seed` (default 0, one seed module); a model
+whose weights carry terms of use prints them on every run and needs `--accept-terms` typed on that command line. FoldJet ships no
+design weights: each `--weights` / `--checkpoint` is your own copy. Guide: [docs/guides/DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md); measurements:
+[docs/design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md); licences: [licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md).
+
+## Backends, precision, modes
+
+- `backend`: `miniworld` (default: per module `cuda` where the engine class has it, else `triton`, else `pytorch`), or one of
+  `pytorch | cuda | triton | anthropic | cueq` (`cuequivariance` is an alias). Single ops can be pinned with `engine.ops`;
+  `engine.unsupported: fallback | error`. See [BACKENDS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BACKENDS.md).
+- `precision`: `bf16` (default; fp32 parameters, bf16 autocast = engine `master`) or `fp32`; see [CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md).
+- `mode`: `fast` (default: where a release's own convention and AF3's give the same structure, AF3's shared computation is used) or
+  `exact` (every convention of the release kept as released).
+- MSA: every predictor keeps up to 16,384 rows and embeds a fresh random 1,024 per trunk pass (the AF3 rule;
+  [MINIWORLD-FORMAT.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/MINIWORLD-FORMAT.md)).
 
 ## More
 

@@ -56,8 +56,8 @@ def test_msa_display_cap_does_not_truncate_coverage():
     np.testing.assert_equal(result["msa_coverage"], [len(msa), len(msa)])
 
 
-def test_prediction_units_and_sample_axes(tmp_path, monkeypatch):
-    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path))
+def test_prediction_units_and_sample_axes(tmp_path, monkeypatch, set_runs):
+    set_runs(str(tmp_path))
     prediction = Prediction(
         coords=torch.zeros(2, 3, 3),
         plddt=torch.tensor([[0.4, 0.8], [0.3, 0.9]]),
@@ -96,8 +96,8 @@ def test_prediction_units_and_sample_axes(tmp_path, monkeypatch):
     )
 
 
-def test_png_render_and_missing_heads(tmp_path, monkeypatch):
-    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path))
+def test_png_render_and_missing_heads(tmp_path, monkeypatch, set_runs):
+    set_runs(str(tmp_path))
     result = Decoded(
         "target", Prediction(torch.zeros(1, 1, 3), plddt=torch.ones(1, 2)), ["data_a\n"]
     )
@@ -113,8 +113,8 @@ def test_png_render_and_missing_heads(tmp_path, monkeypatch):
     }
 
 
-def test_disabled_images_do_not_render(tmp_path, monkeypatch):
-    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path))
+def test_disabled_images_do_not_render(tmp_path, monkeypatch, set_runs):
+    set_runs(str(tmp_path))
 
     def fail(*_args: object) -> None:
         pytest.fail("Images are disabled")

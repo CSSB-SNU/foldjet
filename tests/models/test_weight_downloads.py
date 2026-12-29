@@ -473,7 +473,6 @@ def hub_release(tmp_path, tiny_catalog, monkeypatch):
     )
     monkeypatch.setattr(weights, "_download", urlopen_free_download)
     monkeypatch.setattr(weights, "_convert", convert)
-    monkeypatch.delenv("FOLDJET_KEEP_ORIGINALS", raising=False)
     return tmp_path / "root"
 
 
@@ -494,14 +493,15 @@ def test_every_name_of_the_release_is_gone_after_conversion(hub_release, tiny_ca
     assert kept[0].stat().st_nlink == 1
 
 
-@pytest.mark.parametrize("how", ["argument", "environment"])
+@pytest.mark.parametrize("how", ["argument", "config"])
 def test_originals_can_be_kept(hub_release, tiny_catalog, monkeypatch, how):
     root = hub_release
-    if how == "environment":
-        monkeypatch.setenv("FOLDJET_KEEP_ORIGINALS", "1")
-    result = weights.download_weights(
-        ["boltz2"], root=root, keep_originals=how == "argument"
-    )[0]
+    from foldjet.config import scoped_config
+
+    with scoped_config({"runtime.keep_originals": how == "config"}):
+        result = weights.download_weights(
+            ["boltz2"], root=root, keep_originals=how == "argument"
+        )[0]
     assert result.installed, result.message
     assert files_with(root, tiny_catalog[-1])
     freed = weights.clean_weights(["boltz2"], root=root, dry_run=True)
@@ -871,7 +871,6 @@ def stand_in_hub(tmp_path, tiny_catalog, monkeypatch):
     monkeypatch.setattr(
         weights, "_convert", lambda *_: pytest.fail("converted a hosted model")
     )
-    monkeypatch.delenv("FOLDJET_KEEP_ORIGINALS", raising=False)
     return data, native, calls
 
 

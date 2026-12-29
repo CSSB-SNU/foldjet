@@ -233,10 +233,10 @@ def test_public_runtime_annotations_resolve():
     assert get_type_hints(ff.Prediction)
 
 
-def test_library_output_is_owned_by_the_caller(staged, tmp_path, monkeypatch):
+def test_library_output_is_owned_by_the_caller(staged, tmp_path, monkeypatch, set_runs):
 
     model, inputs, options, _, _ = staged
-    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path / "cli-runs"))
+    set_runs(str(tmp_path / "cli-runs"))
     destination = tmp_path / "service-results"
     result = model(inputs, out=destination, **options)
     assert result.output_dir == destination

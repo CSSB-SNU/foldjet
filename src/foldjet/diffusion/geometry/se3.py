@@ -8,6 +8,8 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from foldjet.utils.seed import entropy_numpy_rng
+
 
 def hat_so3(omega: Tensor) -> Tensor:
     """(B,3) -> (B,3,3) skew matrix."""
@@ -463,7 +465,7 @@ def SE3_oper(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Generate random SE(3) rotations (length,3,3) and Gaussian noise (length,3)."""
     if rng is None:
-        rng = np.random.default_rng()
+        rng = entropy_numpy_rng()
 
     u1 = rng.random(size=length)
     u2 = rng.random(size=length)

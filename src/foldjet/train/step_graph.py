@@ -45,7 +45,7 @@ report):
   EAGER caches.
 * Random numbers (augmentation, noise, dropout, MSA draw, rollout) come from the
   default CUDA generator, which a capture registers with the graph: a replay draws NEW
-  numbers from the generator's current seed / offset (``torch.manual_seed`` before a
+  numbers from the generator's current seed / offset (seeding the generator before a
   replay seeds it). The stream differs from the eager one (other op order), the
   distribution is the same.
 * Activation checkpointing is not special-cased: ``torch.utils.checkpoint``
@@ -57,16 +57,16 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import logging
-import os
 import time
 from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet.models.execution import own_cublas_workspace
+from foldjet.models.execution import capture_graph
 from foldjet.modules.engine import capture as engine_capture
 from foldjet.train import compile as train_compile
 from foldjet.train import rollout_graph
+from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -383,35 +383,6 @@ class StepGraph:
                     self.warned = True
                 self.fallbacks += 1
                 return None
-            # diagnosis of a split signature: what differs from the first captured
-            # example
-            if os.environ.get("FF_STEP_GRAPH_DEBUG"):
-                sig = example_signature(example)
-                first = getattr(self, "_debug_sig", None)
-                if first is None:
-                    self._debug_sig = sig
-                else:
-                    diff = [
-                        (a, b) for a, b in zip(first[0], sig[0], strict=False) if a != b
-                    ] + [
-                        (a, b)
-                        for a, b in zip(first[1:], sig[1:], strict=False)
-                        if a != b
-                    ]
-                    LOG.warning(
-                        "step graph key %d (%s): signature differs from the first in "
-                        "%d fields: %s",
-                        len(self.entries),
-                        example.name,
-                        len(diff),
-                        str(diff)[:1500],
-                    )
-                    if not diff:
-                        LOG.warning(
-                            "step graph: signature equal, key differs in (passes, "
-                            "scale, cfg, model, precision): %s",
-                            (passes, scale),
-                        )
             try:
                 entry = self._capture(model, example, cfg, passes, scale)
             except torch.OutOfMemoryError:
@@ -454,7 +425,7 @@ class StepGraph:
         params = [p for p in model.parameters() if p.requires_grad]
         static = static_example(example)
         device = torch.cuda.current_device()
-        rng_state = torch.cuda.get_rng_state(device)
+        rng_state = seedlib.cuda_rng_state(device)
         # The warm-up runs for the FIRST graph only (kernel autotune, engine caches,
         # lazily built modules, the gradient buffers). A later key (another recycle
         # count) captures directly: the graphs share ONE private pool, and an eager
@@ -488,18 +459,12 @@ class StepGraph:
                 else:
                     p.grad.copy_(g)
             del saved
-            torch.cuda.set_rng_state(rng_state, device)
+            seedlib.restore_cuda_rng_state(rng_state, device)
         # a throwaway capture first (as the engine measurer): code that branches on "is
         # the stream capturing" compiles its capture variant here; the kept capture then
         # compiles nothing
         if cfg.compile and not self.entries:
-            with (
-                _mode(model, "capture"),
-                own_cublas_workspace(),
-                torch.cuda.graph(
-                    torch.cuda.CUDAGraph(), capture_error_mode="thread_local"
-                ),
-            ):
+            with _mode(model, "capture"), capture_graph():
                 micro_step_device(model, static, cfg, passes, scale=scale)
             torch.cuda.synchronize()
             model.diffusion_head.release_fold_state()
@@ -509,7 +474,6 @@ class StepGraph:
         rollout_graph.bump_versions(model)
         if self.pool is None:
             self.pool = torch.cuda.graph_pool_handle()
-        graph = torch.cuda.CUDAGraph()
         # identity: the capture must accumulate into these very tensors
         grads_before = [p.grad for p in params]
         # what torch.cuda.graph does on entry: the reserved delta below is then the
@@ -520,10 +484,7 @@ class StepGraph:
         try:
             with (
                 _mode(model, "capture"),
-                own_cublas_workspace(),
-                torch.cuda.graph(
-                    graph, pool=self.pool, capture_error_mode="thread_local"
-                ),
+                capture_graph(pool=self.pool) as graph,
                 train_compile.strict() if cfg.compile else contextlib.nullcontext(),
             ):
                 # set inside the context: capture_begin itself synchronizes

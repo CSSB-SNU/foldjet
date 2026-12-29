@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import warnings
 from importlib import import_module
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import rich_click as click
 
 from foldjet.batch.cli import fold_batch_command
-from foldjet.design.cli import design
+from foldjet.design.cli_v2 import design_v2
 from foldjet.errors import InputError, InputWarning
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
@@ -43,7 +44,7 @@ app.add_command(fold_command)
 app.add_command(fold_batch_command)
 app.add_command(scaling_command)
 app.add_command(weights)
-app.add_command(design)
+app.add_command(design_v2)
 
 
 @app.result_callback()
@@ -190,11 +191,52 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except (InputError, FileNotFoundError, MSAServerError) as error:
         # A user mistake, not a bug: one line instead of a traceback
-        # (FOLDJET_DEBUG=1 keeps the traceback).
-        if os.environ.get("FOLDJET_DEBUG"):
+        # (config runtime.debug keeps the traceback).
+        from foldjet.config import get_config
+
+        if get_config().runtime.debug:
             raise
         click.ClickException(str(error)).show()
         return 1
+
+
+#: The commands whose process may be ended without finalising the interpreter. A
+#: command belongs here only if it writes and closes everything it produces before it
+#: returns and leaves no thread, subprocess or ``atexit`` handler to run:
+#: ``design sequence sample|score`` (and the older ``design sample`` / ``design score``) print their JSON through click, writes the FASTA with
+#: ``write_text`` and the probabilities with ``np.savez``, and starts nothing; ``design score`` prints its JSON
+#: through click, writes its ``--out`` with ``np.savez`` and starts nothing either.
+#: ``fold`` must NOT be here -- its MSA server and ``fold-batch``'s workers are shut
+#: down by exactly the handlers this skips.
+_EXIT_WITHOUT_FINALISING = (("design", "sample"), ("design", "score"), ("design", "sequence"))
+#: ``design generate esm3`` (and its older spelling ``design esm3``): every design
+#: file is written and closed before the command returns, and the only thread (the
+#: function-table reader) has delivered its result by then. ``design generate`` as a
+#: whole is NOT here: the other models start workers.
+_EXIT_WITHOUT_FINALISING_COMMANDS = (("design", "generate", "esm3"), ("design", "esm3"))
+
+
+def console() -> int:
+    """Run :func:`main`, then end the process the cheapest correct way.
+
+    For the commands of ``_EXIT_WITHOUT_FINALISING`` the streams are flushed and the
+    process is ended with ``os._exit``, which skips interpreter finalisation and the
+    CUDA context teardown -- measured on an RTX 5090 at 2.59 -> 2.15 s for
+    ``design sample`` on 68 residues and 32 sequences, and 3.97 -> 3.55 s at 3576
+    residues, which is a fifth of the short command. Every other command returns
+    normally.
+
+    This is the console entry point and nothing else: :func:`main` returns an int and
+    the test suite calls it in process, so the exit cannot live there.
+    """
+    code = main()
+    argv = tuple(sys.argv[1:4])
+    named = any(argv[: len(command)] == command for command in _EXIT_WITHOUT_FINALISING_COMMANDS)
+    if argv[:2] not in _EXIT_WITHOUT_FINALISING and not named:
+        return code
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code if isinstance(code, int) else 0)
 
 
 if __name__ == "__main__":

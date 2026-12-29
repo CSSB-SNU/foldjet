@@ -243,7 +243,7 @@ def test_cli_folds_a_fasta_and_prints_a_summary(monkeypatch, tmp_path):
     assert "Mean pLDDT: 90.0" in result.output
 
 
-def test_cli_spec_keeps_its_own_sample_count(monkeypatch, tmp_path):
+def test_cli_spec_keeps_its_own_sample_count(monkeypatch, tmp_path, set_runs):
     from foldjet.models import inference
 
     seen = []
@@ -253,7 +253,7 @@ def test_cli_spec_keeps_its_own_sample_count(monkeypatch, tmp_path):
     monkeypatch.setattr(inference, "provision", lambda *_a, **_k: None)
     monkeypatch.setattr(inference, "check_gpu", lambda device: device)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("FOLDJET_RUNS")
+    set_runs(None)
     result = CliRunner().invoke(app, ["fold", "af3", "--spec", "input.yaml"])
     assert result.exit_code == 0, result.output
     assert seen[0][0] is target

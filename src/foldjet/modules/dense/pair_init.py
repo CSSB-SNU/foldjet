@@ -131,11 +131,17 @@ class SummedInputEmbedder(nn.Module):
             return F.one_hot(index.to(torch.int64), classes).to(dtype)
 
         out = token_act.to(dtype)
-        out = out + self.res_type_encoding(one_hot(features.aatype, 31))
+        res_type = one_hot(features.aatype, 31)
         profile = torch.cat(
             [batch.msa.profile.to(dtype), batch.msa.deletion_mean[..., None].to(dtype)],
             dim=-1,
         )
+        rewrite = getattr(self, "foldjet_sequence", None)
+        if rewrite is not None:
+            # a design loop's differentiable residue type and profile (Mosaic's
+            # ``set_binder_sequence``): the hook returns the rows it replaced
+            res_type, profile = rewrite(res_type, profile)
+        out = out + self.res_type_encoding(res_type)
         out = out + self.msa_profile_encoding(profile)
         mol_type = (
             features.is_dna.to(torch.int64)

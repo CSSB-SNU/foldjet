@@ -1,11 +1,28 @@
 """Keep prediction-writing tests inside isolated temporary run roots."""
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
+
+from foldjet import config
+
+
+@pytest.fixture
+def set_runs(monkeypatch):
+    """Set the config field ``paths.runs`` for one test (``None``: unset)."""
+
+    def apply(root: Path | str | None) -> None:
+        cfg = config.get_config()
+        paths = replace(cfg.paths, runs=None if root is None else Path(root))
+        monkeypatch.setattr(config, "_CURRENT", replace(cfg, paths=paths))
+
+    return apply
 
 
 @pytest.fixture(autouse=True)
-def isolated_run_root(tmp_path, monkeypatch):
-    monkeypatch.setenv("FOLDJET_RUNS", str(tmp_path))
+def isolated_run_root(tmp_path, set_runs):
+    set_runs(tmp_path)
 
 
 #: Every family reads a checkpoint and an input; a CLI test that is about

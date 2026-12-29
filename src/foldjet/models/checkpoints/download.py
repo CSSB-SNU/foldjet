@@ -892,8 +892,9 @@ class DownloadResult:
 
 
 def _keep_originals() -> bool:
-    value = os.environ.get("FOLDJET_KEEP_ORIGINALS", "").strip().lower()
-    return value not in {"", "0", "false", "no"}
+    from foldjet.config import get_config  # noqa: PLC0415
+
+    return get_config().runtime.keep_originals
 
 
 def download_weights(
@@ -909,7 +910,7 @@ def download_weights(
     Each model ends as the one file inference loads (``<model>.miniworld.pt``) plus
     whatever it loads as downloaded (language models, sidecars). Once that file is
     written and verified, the release files are deleted, unless ``keep_originals``
-    (or ``FOLDJET_KEEP_ORIGINALS=1``). A failed or interrupted conversion deletes
+    (or config ``runtime.keep_originals``). A failed or interrupted conversion deletes
     nothing: the next run starts from the same download.
 
     ``source_dir`` is an authorized local checkpoint tree in the locked layout;

@@ -14,8 +14,8 @@ Nothing: `foldjet fold MODEL INPUT` (and `foldjet fold-batch`, `foldjet.load_mod
 | the chemical component database (every model) | the first fold downloads the prebuilt database (~90 MB; without one it fetches the pinned wwPDB `components.cif`, ~490 MB, and builds it in a minute or two on a CPU) | `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb` |
 
 `foldjet weights download <model>` and `foldjet ccd download` do the same ahead of time (for an offline node, or to separate the download from
-the fold); `--no-download` turns the automatic download off. `FOLDJET_HOME` defaults to `~/.cache/foldjet`; `FOLDJET_CHECKPOINT_DIR` and
-`FOLDJET_CCD_DB` move the two parts separately.
+the fold); `--no-download` turns the automatic download off. `FOLDJET_HOME` defaults to `~/.cache/foldjet`; `paths.checkpoint_dir` and
+`paths.ccd_db` move the two parts separately.
 
 ## The simple input: FASTA
 
@@ -127,8 +127,8 @@ FoldJet itself does not search sequence databases. Three ways to give a chain an
 
 - **`--msa-server`** (`foldjet fold` and `foldjet fold-batch`; FASTA, JSON or a bare sequence, not YAML specs): the protein chains without
   an MSA are searched on the public ColabFold MMseqs2 server (UniRef30 + environmental databases; paired rows for a complex), which
-  **sends your sequences to api.colabfold.com** (or `$FOLDJET_MSA_SERVER`). It prints the search progress with elapsed seconds, waits at
-  most 600 s per search (`$FOLDJET_MSA_TIMEOUT`), and on a rate limit (HTTP 429) or outage stops with a message: it never retries by
+  **sends your sequences to api.colabfold.com** (or config `runtime.msa_server`). It prints the search progress with elapsed seconds, waits at
+  most 600 s per search (config `runtime.msa_timeout`), and on a rate limit (HTTP 429) or outage stops with a message: it never retries by
   itself. The A3M files are kept in `<out>/msa/` and reused for the same sequence. Please cite ColabFold and MMseqs2.
 - **An A3M file** from any tool (an MMseqs2 or jackhmmer / HHblits pipeline), the first record being the chain's query sequence exactly:
   `>A|protein|file.a3m` in a FASTA, or `a3m: {A: file.a3m}` in a YAML spec.
@@ -211,7 +211,7 @@ GPU.
 
 ## Outputs
 
-`--out DIR` writes to `DIR` (any path). Without `--out`: `./foldjet_out/<input name>/` (`$FOLDJET_RUNS/<input name>/` when set), with
+`--out DIR` writes to `DIR` (any path). Without `--out`: `./foldjet_out/<input name>/` (`<paths.runs>/<input name>/` when set), with
 `_2`, `_3`, ... added when that directory is already in use. `--msa-server` also keeps the fetched alignments in `msa/`.
 `result.save(dir)` writes the prediction files to `dir`. Files are named `<name>-seed<trunk seed>`; with `name: 3ptb`, seed 0 and five
 samples:

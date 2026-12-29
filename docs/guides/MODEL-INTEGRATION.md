@@ -828,7 +828,7 @@ foldjet fold opendde $FOLDJET_HOME/benchmarks/data/1ubq/af-family.json \
 Defaults are MiniWorld, native BF16, 10 recycles, 200 diffusion steps and 5
 samples. Use `--backend pytorch` for the corresponding ported reference equations.
 Protenix/OpenDDE templates are opt-in (`--templates`). `--no-msa` is a smoke-test
-option. All commands use `--ccd-db` (default `FOLDJET_CCD_DB`, otherwise `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb`).
+option. All commands use `--ccd-db` (default `paths.ccd_db`, otherwise `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb`).
 The former model-specific `--assets` options are replaced. The database is MiniWorld-compatible BioMol LMDB. Per-record metadata preserves
 full CCD categories, with a lazy AF3 mapping over those
 same records. There are no runtime CIF/pickle database fallbacks. See

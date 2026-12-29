@@ -218,6 +218,27 @@ def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
     assert Path(out / "a1" / "done").exists()
 
 
+def _missing_assets() -> str:
+    """What the real worker needs and this machine lacks ("" when it has it all)."""
+    from foldjet import paths
+    from foldjet.models import checkpoints
+
+    missing = []
+    if not (paths.ccd_db() / "manifest.json").is_file():
+        missing.append(
+            f"a prepared CCD database ({paths.ccd_db()}/manifest.json; "
+            "`foldjet ccd prepare`)"
+        )
+    try:
+        checkpoints.resolve("esmfold2")
+    except FileNotFoundError:
+        missing.append("the esmfold2 checkpoint (paths.checkpoint_dir)")
+    return " and ".join(missing)
+
+
+_MISSING = _missing_assets()
+
+
 def _cuda() -> bool:
     import torch
 
@@ -225,6 +246,7 @@ def _cuda() -> bool:
 
 
 @pytest.mark.skipif(not _cuda(), reason="the real worker loads a model on a GPU")
+@pytest.mark.skipif(bool(_MISSING), reason=f"the real worker needs {_MISSING}")
 @pytest.mark.checkpoints
 def test_real_worker_fails_a_rejected_first_target_once_without_respawn(tmp_path):
     """esmfold2 rejects template inputs with an InputError.

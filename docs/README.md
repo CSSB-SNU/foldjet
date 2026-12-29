@@ -8,7 +8,10 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | page | what |
 |---|---|
 | [guides/INPUTS-AND-OUTPUTS.md](guides/INPUTS-AND-OUTPUTS.md) | **start here**: the CCD database, the input YAML and FASTA types, MSAs, every output file |
-| [guides/DESIGN.md](guides/DESIGN.md) | design models: ProteinMPNN / LigandMPNN sequence scoring, what is not connected |
+| [guides/DESIGN.md](guides/DESIGN.md) | design models (`foldjet design generate, sequence, hallucinate, train`): RFD4-Proteina, PXDesign, BoltzGen, AlphaProtein Novo, ESM3, BindCraft / BindCraft2, BoltzDesign1, ef2inv, ProteinMPNN / LigandMPNN, ESM-IF1; what is not connected |
+| [guides/DESIGN_SEED.md](guides/DESIGN_SEED.md) | the one seed contract of the design commands (`--seed`, `foldjet.utils.seed`) |
+| [guides/ENV_FLAGS.md](guides/ENV_FLAGS.md) | the `FOLDJET_*` environment switches and the config keys they became |
+| [design_benchmark_results.md](design_benchmark_results.md) | design models: one unified table (upstream vs FoldJet, steady and whole GPU utilisation) and the sections behind each row |
 | [guides/WEIGHTS.md](guides/WEIGHTS.md) | downloading, converting and verifying weights for every model; language models; offline import |
 | [guides/LICENSES.md](guides/LICENSES.md) | licences and terms of use: MIT own code + Apache-2.0 derived files, model weights (some non-commercial), CCD data |
 | [guides/CLUSTER.md](guides/CLUSTER.md) | a Slurm cluster: install on a compute node, `tools/activate_env.sh` in a job, host compiler, a fold as a batch job |
@@ -50,6 +53,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | [guides/CODE-STRUCTURE.md](guides/CODE-STRUCTURE.md) | the directory guide: who owns what (FoldJet vs foldjet-engine), where a change goes |
 | [guides/DATA-AND-EVALUATION.md](guides/DATA-AND-EVALUATION.md) | which module owns constants, CCD, featurization, inputs, judging, confidence decoding |
 | [guides/CODE-QUALITY.md](guides/CODE-QUALITY.md) | Ruff / Pyright scope, numerical-code exceptions, compute-node regression checks |
+| [guides/DESIGN-TEST-ENV.md](guides/DESIGN-TEST-ENV.md) | Private environment recipe for the AF2 (`ml_collections`) and PXDesign (`protenix`) design tests |
 | [ENGINE-UNSUPPORTED.md](ENGINE-UNSUPPORTED.md) *dated* | what the engine (2.5.x) did not support and what FoldJet does meanwhile; cited by source comments, keep the path |
 | [ENGINE-REQUESTS.md](ENGINE-REQUESTS.md) *dated* | numbered requests to the engine team (2.5.0 - 2.5.6) |
 | [assets/model_code_branches.dot](assets/model_code_branches.dot) | Graphviz diagram of the per-model code branches (2026-11-10, labels in Korean) |

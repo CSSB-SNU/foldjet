@@ -245,11 +245,6 @@ def main(argv: list[str] | None = None) -> None:
     WID = args.wid
     out = Path(args.out)
 
-    if os.environ.get("FF_ALLOW_SIZE_MISMATCH"):
-        import foldjet.models.checkpoints.lock as _LK
-
-        _LK.check_size = lambda _p: None
-
     import foldjet as ff
     from foldjet.models.grouped import GroupedUnsupported
     from foldjet.models.io import dense_atoms
@@ -514,7 +509,7 @@ def main(argv: list[str] | None = None) -> None:
         ex = getattr(model, "_execution", None)
         load_s = time.time() - t_all
         log(f"model {args.model} loaded in {load_s:.0f} s")
-        # Engine 3.x FP8 (FOLDJET_ENGINE_FP8 set): log the routes in force at load, the route counters after the first target and at exit (the
+        # Engine 3.x FP8 (the engine's FOLDJET_ENGINE_FP8 set): log the routes in force at load, the route counters after the first target and at exit (the
         # saturation check and redo below use fp8_mod).
         FP8 = None
         try:
@@ -531,8 +526,8 @@ def main(argv: list[str] | None = None) -> None:
         # FP8 guard contract (foldjet_engine/fp8.py): after every forward, outside any graph, fp8.check() once; True = a static-scale route saturated
         # and was rescaled -> run that forward again (at most 3 times). Active only when FOLDJET_ENGINE_FP8 is set; the counts go to run.json ("fp8").
         fp8_mod = None
-        if os.environ.get("FOLDJET_ENGINE_FP8"):
-            import foldjet_engine.fp8 as fp8_mod
+        if FP8 is not None:  # the engine's own FOLDJET_ENGINE_FP8 switch is set (preset())
+            fp8_mod = FP8
 
         gstate = {"res_bucket": None, "graphs": True}
 

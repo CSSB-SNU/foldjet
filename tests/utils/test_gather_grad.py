@@ -157,13 +157,15 @@ def test_convert_forward_backward_same_bits(monkeypatch):
     base = torch.randn((48, 384, 128), generator=gen).to(torch.bfloat16).cuda()
     grad = _gradient((48, 128, 32, 128), torch.bfloat16, gen)
     outs, grads = [], []
-    for flag in ("1", "0"):
-        monkeypatch.setenv("FOLDJET_GATHER_GRAD", flag)
-        x = base.clone().requires_grad_(requires_grad=True)
-        y = atom_layout.convert(info, x, layout_axes=(1,))
-        (gx,) = torch.autograd.grad(y, x, grad)
-        outs.append(y.detach())
-        grads.append(gx)
+    from foldjet.config import scoped_config
+
+    for flag in (True, False):
+        with scoped_config({"runtime.gather_grad": flag}):
+            x = base.clone().requires_grad_(requires_grad=True)
+            y = atom_layout.convert(info, x, layout_axes=(1,))
+            (gx,) = torch.autograd.grad(y, x, grad)
+            outs.append(y.detach())
+            grads.append(gx)
     assert torch.equal(_bits(outs[0]), _bits(outs[1]))
     assert torch.equal(_bits(grads[0]), _bits(grads[1]))
 
@@ -180,5 +182,7 @@ def test_applies_only_where_torch_is_reproduced(monkeypatch):
     assert not gather_grad.applies(x, idx.int(), 0)
     with torch.no_grad():
         assert not gather_grad.applies(x, idx, 0)
-    monkeypatch.setenv("FOLDJET_GATHER_GRAD", "0")
-    assert not gather_grad.applies(x, idx, 0)
+    from foldjet.config import scoped_config
+
+    with scoped_config({"runtime.gather_grad": False}):
+        assert not gather_grad.applies(x, idx, 0)
