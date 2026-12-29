@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -78,8 +79,9 @@ def _warn_unfolded_seeds(
 ) -> None:
     """Name the inputs whose own ``modelSeeds`` this batch does not fold.
 
-    ``folded`` is what the batch does fold, written as the user would read it: the
-    seeds of ``--seeds``, else the configuration's trunk and diffusion seed.
+    ``folded`` is what the batch does fold, written as the user typed it: the value
+    of ``--seeds``, else ``trunk:diffusion`` of the resolved configuration (which is
+    ``0:0`` when no ``--config`` named one, so it is not called a configuration).
     """
     if not dropped:
         return
@@ -93,16 +95,91 @@ def _warn_unfolded_seeds(
     seed_word = (
         "a seed" if one_input and len(next(iter(dropped.values()))) == 1 else "seeds"
     )
-    where = f"--seeds {folded}" if from_option else f"the configuration's seed {folded}"
+    trunk, _, diffusion = folded.partition(":")
+    where = (
+        f"--seeds {folded}"
+        if from_option
+        else f"trunk seed {trunk} and diffusion seed {diffusion}"
+    )
     click.secho(
         f"Warning: {len(dropped)} {asks} for {seed_word} this batch does not fold "
-        f"({names}{more}); every input is folded at {where}, which names the run "
-        "directories.\n"
+        f"({names}{more}); every input is folded at {where}, which the run "
+        "directories are named after.\n"
         "  Pass --seeds with the seeds you mean, or set modelSeeds to [0] in the "
         "inputs (the format requires the field).",
         fg="yellow",
         err=True,
     )
+
+
+#: Why a YAML spec and ``--msa-server`` do not go together (it names its own MSAs).
+_NO_MSA_SERVER_FOR_YAML = (
+    "--msa-server works with FASTA / AF3 JSON inputs, not YAML specs (a YAML input "
+    "names its MSA files itself)"
+)
+
+
+@dataclass(frozen=True)
+class _InputFailure:
+    """An input that could not be read or checked, kept so the rest are checked too."""
+
+    path: Path
+    error: Exception
+
+
+def _report_broken(broken: list[tuple[Path, Exception]]) -> None:
+    """Refuse the batch naming the inputs that are wrong, before any download.
+
+    Every input is checked before the first is reported, so a batch of five broken
+    files is five fixes in one pass rather than five runs; and every message carries
+    its file name, which the checks themselves do not (a bare "modelSeeds must be a
+    list of whole numbers" says nothing about which of 500 inputs said it).
+    """
+    if not broken:
+        return
+    shown = "\n".join(f"  {path}: {error}" for path, error in broken[:5])
+    more = (
+        f"\n  ... and {len(broken) - 5} more"
+        if len(broken) > 5  # noqa: PLR2004 - five lines fit a screen
+        else ""
+    )
+    head = (
+        "this input cannot be folded:"
+        if len(broken) == 1
+        else f"{len(broken)} of the inputs cannot be folded:"
+    )
+    message = f"{head}\n{shown}{more}"
+    raise click.ClickException(message)
+
+
+def _check_gpus(gpus: str | None) -> None:
+    """Report the GPUs the batch will use, before any download.
+
+    `foldjet fold` checks the one GPU it folds on; a batch checks the ones
+    ``--gpus`` names (an index the machine does not have would otherwise surface
+    from the scheduler, once the weights were there), and reports the first, as it
+    reports one fold's.
+    """
+    from foldjet.gpu import detect
+    from foldjet.models.inference import check_gpu
+
+    wanted = [g.strip() for g in (gpus or "").split(",") if g.strip()]
+    if not wanted:
+        check_gpu(None)
+        return
+    report = detect(driver_info=False)
+    if report.problem:
+        raise click.ClickException(report.problem)
+    have = {str(gpu.index) for gpu in report.gpus}
+    missing = [g for g in wanted if g not in have]
+    if missing:
+        listed = ", ".join(missing)
+        known = ", ".join(sorted(have, key=int)) or "none"
+        message = (
+            f"--gpus names {listed}, which this machine does not have (it has {known})."
+        )
+        raise click.ClickException(message)
+    check_gpu(f"cuda:{wanted[0]}")
 
 
 def _check_not_empty(files: list[Path]) -> None:
@@ -127,13 +204,35 @@ def _check_name(path: Path, name: str, seen: dict[str, Path]) -> None:
         message = (
             f"two inputs are named {name!r}: {seen[name]} and {path}. Every target "
             "gets its own directory under --out, so give them distinct names (the "
-            "`name` field of the input, else the file name)."
+            "`name` of an AF3 JSON or a YAML spec, else the file name)."
         )
         raise click.ClickException(message)
     seen[name] = path
 
 
-def _check_inputs(
+def _warn_without_msa(without_msa: list[str], examined: int) -> None:
+    """Name the inputs whose protein chains have no MSA, in one warning."""
+    shown = ", ".join(without_msa[:3])
+    more = f" and {len(without_msa) - 3} more" if len(without_msa) > 3 else ""  # noqa: PLR2004 - three names fit one line
+    one = len(without_msa) == 1
+    # "1 of 5 inputs has": the noun follows the 5, the verb follows the 1
+    has = "has" if one else "have"
+    inputs = "input" if examined == 1 else "inputs"
+    those = (
+        "that chain is folded from its" if one else "those chains are folded from their"
+    )
+    click.secho(
+        f"Warning: {len(without_msa)} of {examined} {inputs} {has} a protein "
+        f"chain with no MSA ({shown}{more}), so {those} "
+        "sequence alone, which is often much less accurate.\n"
+        "  Add --msa-server to fetch alignments (sends the sequences to "
+        "api.colabfold.com), or give .a3m files: >A|protein|chain_A.a3m",
+        fg="yellow",
+        err=True,
+    )
+
+
+def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four checks `foldjet fold` makes on its one
     model: str,
     files: list[Path],
     fold: Any,
@@ -150,7 +249,8 @@ def _check_inputs(
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from foldjet.batch import _target_name, sanitised_name
+    from foldjet.batch import _target_name, spec_name
+    from foldjet.errors import InputError
     from foldjet.inputs import check_ccd_codes
     from foldjet.models.inference import ccd_lookup, lacks_msa, validate_chemistry
     from foldjet.query import read_query
@@ -161,56 +261,64 @@ def _check_inputs(
     examined = 0
     dropped: dict[Path, list[int]] = {}
     seen: dict[str, Path] = {}
+
+    def read(path: Path) -> Any:
+        try:
+            return read_query(path)
+        except (OSError, ValueError, InputError) as error:
+            return _InputFailure(path, error)
+
+    def chemistry(query: Any) -> dict | None:
+        """The input's payload, checked; a YAML spec has none to check here."""
+        payload = validate_chemistry(query)
+        if payload is not None and lookup is not None:
+            check_ccd_codes(lookup, payload)
+        if query.kind == "yaml" and msa_server:
+            raise InputError(_NO_MSA_SERVER_FOR_YAML)
+        return payload
+
     # every input is read here, a YAML spec included (its chains, MSA and template
     # references are resolved by the read): a spec that cannot be loaded is reported
     # before the weights, not inside the scheduler. plan_batch reads them all again,
     # in a thread pool; this read runs in one too, so a large batch starts as before.
     with ThreadPoolExecutor(min(16, max(1, len(files)))) as pool:
-        queries = list(pool.map(read_query, files))
-    for path, query in zip(files, queries, strict=True):
-        payload = validate_chemistry(query)
-        if payload is not None:
-            examined += 1
-            if lookup is not None:
-                check_ccd_codes(lookup, payload)
-            unfolded = _unfolded_seeds(payload, requested)
-            if unfolded:
-                dropped[path] = unfolded
-        # the name plan_batch will use: for a FASTA / JSON input `_target_name` is
-        # that name exactly; a YAML spec's comes from the spec it just read
-        name = (
-            sanitised_name(query.name, path)
-            if query.kind == "yaml"
-            else _target_name(query.source, path)
-        )
-        _check_name(path, name, seen)
+        queries = list(pool.map(read, files))
+    broken: list[tuple[Path, Exception]] = [
+        (q.path, q.error) for q in queries if isinstance(q, _InputFailure)
+    ]
+
+    def examine(path: Path, query: Any) -> dict | None:
+        """Check one input and record what the warnings below count; None: broken."""
+        try:
+            payload = chemistry(query)
+            # the seeds too: `modelSeeds` that is not a list of whole numbers must be
+            # reported with the file that holds it, not as a bare line
+            unfolded = _unfolded_seeds(payload, requested) if payload else []
+        except (OSError, ValueError, InputError) as error:
+            broken.append((path, error))
+            return None
+        if unfolded:
+            dropped[path] = unfolded
+        # the name plan_batch will use, from the input's own `name` as written:
+        # `_target_name` reads a FASTA / JSON input's, `spec_name` a YAML spec's
         source = payload if payload is not None else query.source
+        name = spec_name(path) if query.kind == "yaml" else _target_name(source, path)
+        _check_name(path, name, seen)
         if not model.startswith("esmfold2") and lacks_msa(source):
             without_msa.append(path.name)
+        return payload
+
+    for path, query in zip(files, queries, strict=True):
+        if isinstance(query, _InputFailure):
+            continue
+        if examine(path, query) is not None:
+            examined += 1
+    _report_broken(broken)
     if without_msa and not msa_server:
-        shown = ", ".join(without_msa[:3])
-        more = f" and {len(without_msa) - 3} more" if len(without_msa) > 3 else ""  # noqa: PLR2004 - three names fit one line
-        one = len(without_msa) == 1
-        has = "input has" if one else "inputs have"
-        those = (
-            "that chain is folded from its"
-            if one
-            else "those chains are folded from their"
-        )
-        click.secho(
-            f"Warning: {len(without_msa)} of {examined} {has} a protein "
-            f"chain with no MSA ({shown}{more}), so {those} "
-            "sequence alone, which is often much less accurate.\n"
-            "  Add --msa-server to fetch alignments (sends the sequences to "
-            "api.colabfold.com), or give .a3m files: >A|protein|chain_A.a3m",
-            fg="yellow",
-            err=True,
-        )
-    folded = (
-        ",".join(str(s) for s in sorted(requested))
-        if seeds
-        else f"{config.trunk_seed}:{config.diffusion_seed}"
-    )
+        _warn_without_msa(without_msa, examined)
+    # --seeds as it was typed: `requested` holds the trunk seeds alone, so a
+    # trunk:diffusion pair would come back as a command that folds something else
+    folded = seeds or f"{config.trunk_seed}:{config.diffusion_seed}"
     _warn_unfolded_seeds(dropped, folded, from_option=bool(seeds))
 
 
@@ -354,25 +462,37 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
       foldjet fold-batch af3 inputs/ --out runs/batch-1 --seeds 1,2,3 --gpus 0,1 \\
         --config docs/examples/inference/graph-buckets-bf16.yaml
     """
-    try:
-        return _fold_batch(model, inputs, **options)
-    except (OSError, ValueError, yaml.YAMLError) as error:
-        # as `foldjet fold` does through foldjet.cli.dispatch: one line, not a
-        # traceback (a pydantic ValidationError is a ValueError)
-        raise click.ClickException(str(error)) from error
+    return _fold_batch(model, inputs, **options)
 
 
 def _fold_batch(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
     """Run `fold-batch`: checks first, then the weights, then the scheduler."""
-    from foldjet.batch import collect_inputs, predict_batch
+    from foldjet.models.inference import provision
+
+    try:
+        # only what the run is checked with: a failure inside the scheduler, hours
+        # in, keeps its traceback instead of arriving as one unhelpful line
+        config, files, seeds = _checked(model, inputs, options)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        # as `foldjet fold` does through foldjet.cli.dispatch: one line, not a
+        # traceback (a pydantic ValidationError is a ValueError)
+        raise click.ClickException(str(error)) from error
+    if options["checkpoint"] is None:
+        provision(model, weights=True, ccd=False)
+    return _run(model, files, config, seeds, options)
+
+
+def _checked(
+    model: str, inputs: tuple[Path, ...], options: dict[str, Any]
+) -> tuple[Any, list[Path], Any]:
+    """Check everything the weights are not needed for; return what the run takes."""
+    from foldjet.batch import collect_inputs
     from foldjet.models.inference import (
-        check_gpu,
         check_option_files,
         provision,
         resolve_cli_config,
     )
     from foldjet.models.io.options import FoldArguments
-    from foldjet.models.io.paths import run_directory
 
     expanded = {
         name: Path(options[name]).expanduser() if options[name] is not None else None
@@ -399,7 +519,7 @@ def _fold_batch(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
     config = resolve_cli_config(fold)  # a bad --config stops here, before any download
     files = list(dict.fromkeys(collect_inputs(list(inputs))))  # one path once
     _check_not_empty(files)  # nothing to fold: before any download
-    check_gpu(None)  # stop before any download where FoldJet cannot run
+    _check_gpus(options["gpus"])  # stop before any download: no CUDA, no such GPU
     # the small CCD database first: the input checks below look CCD codes up in it,
     # and a mistake in an input is then reported before the multi-GB weights
     provision(model, weights=False, ccd=options["ccd_db"] is None)
@@ -411,8 +531,16 @@ def _fold_batch(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
         seeds=options["seeds"],
         msa_server=options["msa_server"],
     )
-    if options["checkpoint"] is None:
-        provision(model, weights=True, ccd=False)
+    return config, files, seeds
+
+
+def _run(
+    model: str, files: list[Path], config: Any, seeds: Any, options: dict[str, Any]
+) -> int:
+    """Hand the checked batch to the scheduler and report what it did."""
+    from foldjet.batch import predict_batch
+    from foldjet.models.io.paths import run_directory
+
     result = predict_batch(
         files,
         run_directory(options["out"], model=model),

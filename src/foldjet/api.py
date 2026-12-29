@@ -23,6 +23,7 @@ from foldjet.lifecycle import PROCESS_LOCK, CallGuard
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.config import Config
 from foldjet.models.execution import Execution
+from foldjet.models.io.options import DEFAULT_SAMPLES as _DEFAULT_SAMPLES
 from foldjet.result import DeferredFinish, PredictionResult
 from foldjet.stages import TrunkState
 
@@ -32,12 +33,14 @@ if TYPE_CHECKING:
     from foldjet.models.io.request import Request
 
 
-#: Structures sampled when neither the caller nor the input asks for a count. A YAML
-#: spec states its own (``n_diffusion_samples``); a FASTA, a bare command-line sequence
-#: and an AF3 JSON input have no such field and get this many, in every entry point
-#: (``foldjet fold``, ``foldjet fold-batch``, :func:`predict`, ``Predictor.__call__``
-#: and :meth:`Predictor.sample_diffusion`, where no count is passed).
-DEFAULT_SAMPLES = 5
+#: Structures sampled when neither the caller nor the input asks for a count, in
+#: every entry point (``foldjet fold``, ``foldjet fold-batch``, ``foldjet scaling``,
+#: :func:`predict`, ``Predictor.__call__`` and :meth:`Predictor.sample_diffusion`,
+#: where no count is passed). A YAML spec states its own (``n_diffusion_samples``); a
+#: FASTA, a bare command-line sequence and an AF3 JSON input have no such field. This
+#: is the documented name; it is defined in `foldjet.models.io.options`, which the
+#: parsers read without importing torch.
+DEFAULT_SAMPLES = _DEFAULT_SAMPLES
 
 
 def resolve_config(
@@ -190,7 +193,9 @@ def input_seeds(data: Mapping[str, Any] | None) -> list[int]:
     cares nothing for seeds carries and the default seed, so a lone zero is read as
     asking for nothing in particular and returned as no seed at all. The values go
     through the same check as ``--seed`` (a non-negative integer below 2**32), which
-    ``Config`` would otherwise apply only after the weights were downloaded.
+    ``Config`` would otherwise apply only after the weights were downloaded. A seed
+    named twice is one seed: ``[7, 7]`` folds seed 7 once, and ``[0, 0]`` asks for
+    nothing, as ``[0]`` does.
     """
     from foldjet.data.inputs.validation import validate_inference_seed
 
@@ -212,26 +217,34 @@ def input_seeds(data: Mapping[str, Any] | None) -> list[int]:
         except (ValueError, TypeError) as error:
             message = f"modelSeeds: {error}"
             raise InputError(message) from error
-    return [] if checked == [0] else checked
+    once = list(dict.fromkeys(checked))  # a seed named twice is still one seed
+    return [] if once == [0] else once
 
 
-def many_seeds_error(seeds: list[int]) -> InputError:
-    """Return the error for an input asking for several seeds: one fold is one seed."""
+def many_seeds_error(seeds: list[int], *, model: str = "af3") -> InputError:
+    """Return the error for an input asking for several seeds: one fold is one seed.
+
+    ``model`` is the model being folded, so the commands quoted fold that one and not
+    another; it defaults to the default of `predict`.
+    """
     listed = ", ".join(str(seed) for seed in seeds)
-    once = list(dict.fromkeys(seeds))  # --seeds takes each seed once, without spaces
-    option = ",".join(str(seed) for seed in once)
+    option = ",".join(str(seed) for seed in seeds)  # --seeds takes them without spaces
     message = (
         f"The input's modelSeeds asks for {len(seeds)} seeds ({listed}), and one fold "
-        "runs one seed. Fold them all with `foldjet fold-batch MODEL INPUT --out DIR "
-        f"--seeds {option}` (in Python: `ff.predict_batch(inputs, out, "
-        f'model="af3", seeds=[{option}])`), or keep one seed in the file and fold the '
-        "others one at a time with --seed."
+        f"runs one seed. Fold them all with `foldjet fold-batch {model} INPUT --out "
+        f"DIR --seeds {option}` (in Python: `ff.predict_batch(inputs, out, "
+        f'model="{model}", seeds=[{option}])`), or keep one seed in the file and fold '
+        "the others one at a time with --seed."
     )
     return InputError(message)
 
 
 def _seeded_config(
-    resolved: Config, data: Mapping[str, Any] | None, *, seed_given: bool
+    resolved: Config,
+    data: Mapping[str, Any] | None,
+    *,
+    seed_given: bool,
+    model: str = "af3",
 ) -> Config:
     """Apply the single seed an AF3 JSON input asks for, when no seed was given.
 
@@ -249,7 +262,7 @@ def _seeded_config(
         return resolved  # the caller chose; the file's seeds are not read at all
     seeds = input_seeds(data)
     if len(seeds) > 1:
-        raise many_seeds_error(seeds)
+        raise many_seeds_error(seeds, model=model)
     if not seeds:
         return resolved
     return Config.model_validate(
@@ -367,7 +380,7 @@ def plan_prediction(
     else:
         data = _normalize_payload(data)
         _validate_payload_capabilities(model, data)
-        resolved = _seeded_config(resolved, data, seed_given=seed_given)
+        resolved = _seeded_config(resolved, data, seed_given=seed_given, model=model)
         database_path = (
             Path(ccd_db).expanduser() if ccd_db is not None else default_path()
         )
@@ -775,13 +788,13 @@ def load_model(
     return Predictor(options, network, execution)
 
 
-def _provision(model: str, *, ccd: bool) -> None:
+def _provision(model: str, *, ccd: bool, weights: bool = True) -> None:
     """Download a registered model's missing weights (and the default CCD database)."""
     from foldjet.models import registered_models
     from foldjet.models.inference import provision
 
     if model in registered_models():  # an unknown name gets _model_options' error
-        provision(model, weights=True, ccd=ccd)
+        provision(model, weights=weights, ccd=ccd)
 
 
 def predict(
@@ -808,12 +821,16 @@ def predict(
     search. Without ``checkpoint``, missing weights and the CCD database are
     downloaded on first use; ``download=False`` raises instead.
     """
-    if download and checkpoint is None:
+    fetch = download and checkpoint is None
+    if fetch:
         yaml_input = isinstance(inputs, (str, Path)) and Path(inputs).suffix in {
             ".yaml",
             ".yml",
         }
-        _provision(model, ccd=ccd_db is None and not yaml_input)
+        # the small CCD database only: what the input says about its chemistry, its
+        # seeds and the model's reach is checked below, before the multi-GB weights
+        # (`foldjet fold` orders them the same way, see `models.inference.execute`)
+        _provision(model, ccd=ccd_db is None and not yaml_input, weights=False)
     inputs = load_inputs(inputs, base_dir=base_dir)
     plan = plan_prediction(
         inputs,
@@ -828,6 +845,8 @@ def predict(
         verbose=verbose,
         seed_given=seed_given,
     )
+    if fetch:
+        _provision(model, ccd=False)
     with (
         _rank_in_parallel(plan.request.samples),
         load_model(

@@ -408,20 +408,98 @@ def _gpu_times(events: list[list[Any]], per_seed: list[dict[str, Any]]) -> None:
         row["gpu_gap_s"] = events[i - 1][2].elapsed_time(start) / 1e3 if i else 0.0
 
 
+_MAX_SEEDS = 100_000
+"""Most seeds one `foldjet scaling` run will hold in memory (`parse_seed_list`)."""
+
+
+def _one_seed(value: str, whole: str) -> int:
+    """Check one seed of ``--seeds``, as ``--seed`` and `fold-batch` check theirs."""
+    from foldjet.data.inputs.validation import validate_inference_seed
+
+    value = value.strip()
+    if not value.isdigit():  # a minus sign included: seeds are not negative
+        message = f"--seeds {whole!r}: seed must be a whole number; got {value!r}"
+        raise ValueError(message)
+    try:
+        return validate_inference_seed(int(value))
+    except (TypeError, ValueError) as error:
+        message = f"--seeds {whole!r}: {error}"
+        raise ValueError(message) from error
+
+
+def _seed_span(part: str, whole: str) -> list[int]:
+    """Return the seeds of one comma-separated part: a seed, or a ``low-high`` range."""
+    first, dash, last = part.partition("-")
+    if not dash:
+        return [_one_seed(first, whole)]
+    low, high = _one_seed(first, whole), _one_seed(last, whole)
+    if high < low:
+        message = f"--seeds {whole!r}: the range {part!r} counts down"
+        raise ValueError(message)
+    if high - low >= _MAX_SEEDS:
+        message = (
+            f"--seeds {whole!r}: the range {part!r} holds {high - low + 1} seeds, "
+            f"more than the {_MAX_SEEDS} this command holds in memory."
+        )
+        raise ValueError(message)
+    return list(range(low, high + 1))
+
+
+def _repeated(seeds: list[int]) -> list[int]:
+    """Return the seeds named more than once, in order."""
+    seen: set[int] = set()
+    repeated: dict[int, None] = {}
+    for seed in seeds:
+        if seed in seen:
+            repeated[seed] = None
+        seen.add(seed)
+    return list(repeated)
+
+
 def parse_seed_list(text: str) -> list[int]:
-    """Parse seeds: ``"100"`` / ``"1-100"`` -> 1..100; ``"42,66,1-3"`` -> a list."""
+    """Parse seeds: ``"100"`` / ``"1-100"`` -> 1..100; ``"42,66,1-3"`` -> a list.
+
+    Every seed is checked here, as ``--seed`` and ``fold-batch --seeds`` check theirs
+    (`foldjet.data.inputs.validation.validate_inference_seed`): a typo would otherwise
+    arrive as a traceback, or as a range too large to hold in memory, and an
+    out-of-range seed only after the weights were loaded.
+    """
     text = text.strip()
+    if not text:
+        message = "--seeds is empty: give a count, a range or a list of seeds"
+        raise ValueError(message)
     if text.isdigit():
-        return list(range(1, int(text) + 1))
+        count = _one_seed(text, text)
+        if count == 0:
+            message = "--seeds '0' asks for no seeds; '1' folds seed 1, '0-0' seed 0"
+            raise ValueError(message)
+        if count > _MAX_SEEDS:
+            message = (
+                f"--seeds {text!r} asks for {count} seeds, more than the {_MAX_SEEDS} "
+                "this command holds in memory: give a range or a list."
+            )
+            raise ValueError(message)
+        return list(range(1, count + 1))
     seeds: list[int] = []
     for part in text.split(","):
-        first, dash, last = part.strip().partition("-")
-        seeds.extend(range(int(first), int(last) + 1) if dash else [int(first)])
+        seeds.extend(_seed_span(part.strip(), text))
+    if not seeds:
+        message = f"--seeds {text!r} names no seeds"
+        raise ValueError(message)
+    twice = _repeated(seeds)
+    if twice:
+        listed = ", ".join(str(s) for s in twice[:5])
+        message = (
+            f"--seeds {text!r}: every seed is ranked once, and {listed} appears twice"
+        )
+        raise ValueError(message)
     return seeds
 
 
 def _command() -> Any:
     import rich_click as click
+
+    from foldjet.models.io.options import DEFAULT_SAMPLES  # torch-free, for --help
 
     @click.command("scaling")
     @click.argument("model")
@@ -434,7 +512,7 @@ def _command() -> Any:
     @click.option(
         "--samples",
         type=click.IntRange(min=1),
-        default=5,
+        default=DEFAULT_SAMPLES,
         show_default=True,
         help="Samples a seed.",
     )
@@ -477,10 +555,14 @@ def _command() -> Any:
         AlphaFold 3's modelSeeds, e.g.
         foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out run-1
         """
+        try:
+            seeds = parse_seed_list(kw["seeds"])
+        except ValueError as error:
+            raise click.ClickException(str(error)) from error
         run_scaling(
             kw["model"],
             kw["spec"],
-            seeds=parse_seed_list(kw["seeds"]),
+            seeds=seeds,
             samples=kw["samples"],
             out=kw["out"],
             config=kw["config"],

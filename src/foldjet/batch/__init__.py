@@ -81,6 +81,24 @@ def sanitised_name(name: str | None, path: Path) -> str:
     return "".join(c if c.isalnum() or c in "-_." else "_" for c in chosen)
 
 
+def spec_name(path: Path) -> str:
+    """The name `plan_batch` will give a YAML spec (before the spec is loaded).
+
+    `plan_batch` names a target from the spec's own ``name`` as written, so the name
+    is taken from the file here too: ``Query.name`` is not it (`foldjet.query` puts
+    that through ``target_name``, which folds runs of odd characters and trims to 64
+    characters, and a check against it would refuse names that do not collide).
+    """
+    import yaml
+
+    try:
+        data = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError):
+        data = None  # read_query reports a spec it cannot read
+    name = data.get("name") if isinstance(data, dict) else None
+    return sanitised_name(name, path)
+
+
 def _name_of(inputs: Any, path: Path) -> str:
     return sanitised_name(inputs.name, path)
 
@@ -254,6 +272,7 @@ def predict_batch(
     from foldjet.batch import runner, schedule
 
     out = Path(out).expanduser().resolve()
+    seed_args, runs = _seeds_arg(seeds)  # a seed that is no seed: before any search
     files = collect_inputs(inputs)
     if not files:
         message = f"no input files in {inputs!r} (YAML specs, AF3 JSON or FASTA)"
@@ -268,7 +287,6 @@ def predict_batch(
         # timing repeats re-run every forward (same outputs): pointless in a batch
         execution = resolved.execution.model_copy(update={"benchmark_repeats": 0})
         resolved = resolved.model_copy(update={"execution": execution})
-    seed_args, runs = _seeds_arg(seeds)
     items = plan_batch(files, runs=runs, model=model, ccd_db=ccd_db, cost_tsv=cost_tsv)
     names = [it["t"] for it in items]
     todo = set(runner.pending(names, out))

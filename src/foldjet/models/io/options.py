@@ -13,6 +13,16 @@ from foldjet.models import known_models
 from foldjet.models.config.runtime import IMAGE_KINDS
 from foldjet.modules.engine.backends import BACKENDS
 
+#: Structures sampled when neither the caller nor the input asks for a count. A YAML
+#: spec states its own (``n_diffusion_samples``); a FASTA, a bare command-line sequence
+#: and an AF3 JSON input have no such field and get this many, in every entry point
+#: (``foldjet fold``, ``foldjet fold-batch``, ``foldjet scaling``, `foldjet.predict`,
+#: ``Predictor.__call__`` and ``Predictor.sample_diffusion``, where no count is
+#: passed). It lives here, not in `foldjet.api`, because the parsers read it while
+#: building ``--samples`` and must not import torch to do it; `foldjet.api` re-exports
+#: it as :data:`foldjet.api.DEFAULT_SAMPLES`, which is the documented name.
+DEFAULT_SAMPLES = 5
+
 
 class ModelChoice(click.Choice):
     """A model name; a typo gets the closest names instead of the whole list."""

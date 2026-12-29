@@ -5,10 +5,11 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 ## [Unreleased]
 
 - Usability, second round (one sample count, seeds, and mistakes reported before downloads):
-  - **Breaking for Python callers:** five structures are sampled wherever no count is given -- `foldjet fold`, `foldjet fold-batch`,
+  - **Breaking for Python callers and `fold-batch`:** five structures are sampled wherever no count is given -- `foldjet fold`, `foldjet fold-batch`,
     `foldjet.predict`, `Predictor.__call__` and `sample_diffusion` alike (`foldjet.api.DEFAULT_SAMPLES`), where the Python API and
     `fold-batch` sampled one. A YAML spec keeps its own `n_diffusion_samples`. Pass `samples=1` for the old count; a run without one
-    now costs five samples of diffusion time, memory and files.
+    now costs five samples of diffusion time, memory and files. The count lives in `foldjet.api.DEFAULT_SAMPLES`;
+    `foldjet.models.inference.DEFAULT_SAMPLES`, which was the same 5, is gone.
   - An AF3 JSON input's `modelSeeds` is honoured by `foldjet fold`: the seed the file names is folded and recorded in
     `model.config.json`, and `--seed` / `--trunk-seed` / `--diffusion-seed` or a configuration's own seed overrides it, saying so;
     against an explicit 0, which cannot be told from the default, the command asks which was meant. A lone `[0]`, which the format
@@ -17,16 +18,26 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
     on a multi-seed input. The values are checked as `--seed` is, before any download, instead of raising a bare `ValueError`.
   - `fold-batch` folds every input at the seeds of `--seeds` (it names each `seed-<s>/` directory) and now warns about the inputs
     whose own `modelSeeds` it therefore does not fold, instead of dropping them without a word. It also checks what it was given
-    before it downloads anything: `--config` / `--checkpoint` / `--ccd-db` as `foldjet fold` does (`~` expanded once, for the checks
-    and the fold alike), `--seeds` itself (a seed out of range, unreadable, or a trunk seed twice), an empty batch, two inputs of one
-    target name (the name `plan_batch` will use), an input FoldJet cannot read, a YAML spec that cannot be loaded, an unknown CCD
-    code; and it names the inputs with no MSA in one warning, as `fold` did. Its failures arrive as one line, not a traceback.
+    before the weights (the small CCD database first, so an unknown CCD code is reported too): `--config` / `--checkpoint` /
+    `--ccd-db` as `foldjet fold` does (`~` expanded once, for the checks and the fold alike), `--seeds` itself (a seed out of range,
+    unreadable, or a trunk seed twice), the GPUs of `--gpus` (an index the machine does not have), an empty batch, two inputs of one
+    target name (the name `plan_batch` will use), an input FoldJet cannot read, a YAML spec that cannot be loaded, `--msa-server`
+    against a YAML spec, an unknown CCD code; and it names the inputs with no MSA in one warning, as `fold` did. Every input is
+    checked before the first is reported, and every failure names its file, as one line rather than a traceback.
+  - `fold-batch` folds an input named twice -- the same path given twice, or a directory and a file inside it -- once.
   - `foldjet fold` validates the configuration file, the residues, the SMILES strings and the seeds before any download.
   - An AlphaFold Server job file (`"dialect": "alphafoldserver"`, one job or a list) is refused at once, naming the formats FoldJet
     reads and how to write a server job as a FASTA, instead of failing after the weights were fetched.
   - `foldjet gpu` describes the kernels as foldjet-engine now ships them: extras (`pip install "foldjet-engine[h100]"` and friends),
     else unpacked into the engine's kernel cache on first use, or compiled where that download is off (read as the engine reads it,
-    so `FOLDJET_ENGINE_NO_DOWNLOAD=0` is not "off").
+    so `FOLDJET_ENGINE_NO_DOWNLOAD=0` is not "off"). The device lines stay one line each and the `pip install` that installs the
+    kernels is a footnote under the report, which is one line more than the report had (a script that parses the output sees it).
+    "Installed" now means what it means to the engine: every wheel of the architecture, at the engine's own version.
+  - `foldjet scaling --seeds` is checked where it is typed, as `fold-batch --seeds` is: a seed that is not a whole number, out of
+    range, repeated, a range that counts down, or a count larger than this command holds in memory is one line, not a traceback
+    after the weights were loaded.
+  - `foldjet.predict` checks the input, its seeds and the model's reach before it downloads the weights, as `foldjet fold` does;
+    `predict_batch` refuses an empty `seeds=[]` before it searches for MSAs.
   - README, INPUTS-AND-OUTPUTS.md, BATCH.md and PYTHON-API.md follow, including the correction that contact / pocket constraints are
     available in no released model and that `opendde-v2`'s `distance_constraint` is a separate input, not an exception to them.
 

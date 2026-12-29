@@ -97,7 +97,7 @@ def config_sets_seed(arguments: FoldArguments) -> bool:
     except (OSError, yaml.YAMLError):
         return False  # resolve_cli_config reports a file it cannot read
     return isinstance(data, dict) and any(
-        key in data for key in ("trunk_seed", "diffusion_seed")
+        key in data for key in ("seed", "trunk_seed", "diffusion_seed")
     )
 
 
@@ -120,6 +120,28 @@ def _seed_given(arguments: FoldArguments) -> tuple[int, str] | None:
     return None
 
 
+def _typed_seeds(arguments: FoldArguments) -> str:
+    """Return the seed options as typed, so a message can say which to replace."""
+    typed = [
+        f"{name} {value}"
+        for name, value in (
+            ("--trunk-seed", arguments.trunk_seed),
+            ("--diffusion-seed", arguments.diffusion_seed),
+        )
+        if value is not None
+    ]
+    return " ".join(typed) if typed else f"--seed {arguments.seed}"
+
+
+def _batch_note(arguments: FoldArguments) -> str:
+    """Remind a `--config` run to pass it to `fold-batch` too: it is not implied."""
+    if arguments.config is None:
+        return ""
+    return (
+        f" Give it --config {arguments.config} as well, or it folds with the defaults."
+    )
+
+
 def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
     """Settle the seed options against the input's ``modelSeeds``, before downloads.
 
@@ -139,22 +161,27 @@ def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
     if not seeds:
         return
     given = _seed_given(arguments)
-    chosen = given is not None or config_sets_seed(arguments)
+    from_config = given is None and config_sets_seed(arguments)
     if len(seeds) > 1:
-        if not chosen:
-            raise click.ClickException(str(many_seeds_error(seeds)))
+        if given is None and not from_config:
+            message = (
+                f"{many_seeds_error(seeds, model=arguments.model)}"
+                f"{_batch_note(arguments)}"
+            )
+            raise click.ClickException(message)
         listed = ", ".join(str(seed) for seed in seeds)
         click.secho(
             f"Warning: the input's modelSeeds asks for {len(seeds)} seeds "
             f"({listed}); folding the seed that was asked for instead. Fold them all "
             "with `foldjet fold-batch MODEL INPUT --out DIR --seeds "
-            f"{','.join(str(s) for s in dict.fromkeys(seeds))}`.",
+            f"{','.join(str(s) for s in seeds)}`."
+            f"{_batch_note(arguments)}",
             fg="yellow",
             err=True,
         )
         return
     if given is None:
-        if config_sets_seed(arguments):
+        if from_config:
             click.secho(
                 f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding "
                 "the seed of --config instead.",
@@ -163,24 +190,33 @@ def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
             )
         return
     value, option = given
-    if value == seeds[0] and option != "--diffusion-seed":
+    # --seed sets both seeds, as modelSeeds does; --trunk-seed and --diffusion-seed
+    # set one each, so the other half of the input's seed is not folded either way
+    both = option in ("--seed", "--trunk-seed/--diffusion-seed")
+    typed = _typed_seeds(arguments)
+    if value == seeds[0] and both:
         return
     if value == 0:
         # a seed of 0 is also the default, so "0 wins" cannot be distinguished from
         # "nothing was given and the input's seed wins": ask instead of guessing
+        instead = "" if both and option == "--seed" else f" in place of {typed}"
         message = (
             f"The input's modelSeeds asks for seed {seeds[0]} and {option} 0 was "
-            f"given. Pass --seed {seeds[0]} to fold the seed the input names (it "
-            "sets the trunk and the diffusion seed, as modelSeeds does), or set "
-            "modelSeeds to [0] to fold seed 0."
+            f"given. Pass --seed {seeds[0]}{instead} to fold the seed the input "
+            "names (it sets the trunk and the diffusion seed, as modelSeeds does, "
+            "and cannot be combined with them), or set modelSeeds to [0] to fold "
+            "seed 0."
         )
         raise click.UsageError(message)
-    if option == "--diffusion-seed":
-        # it sets the diffusion seed only, so the input's seed cannot be honoured here
+    if not both:
+        # one side only: name both seeds, since one of them is the default, not the
+        # input's, and name the option to drop for `--seed`, which cannot join it
+        trunk = arguments.trunk_seed or 0
+        diffusion = arguments.diffusion_seed or 0
         click.secho(
             f"Warning: the input's modelSeeds asks for seed {seeds[0]}; folding trunk "
-            f"seed {arguments.trunk_seed or 0} and diffusion seed {value}, as "
-            "--diffusion-seed says. `--seed N` sets both, as modelSeeds does.",
+            f"seed {trunk} and diffusion seed {diffusion}, as {option} says. "
+            f"`--seed {seeds[0]}` in place of {typed} sets both, as modelSeeds does.",
             fg="yellow",
             err=True,
         )
@@ -485,7 +521,9 @@ def execute(arguments: FoldArguments) -> int:
     output = run_directory(arguments.out, model=arguments.model, name=query.name)
     _warn_reused(output if arguments.out is not None else None)
     if not arguments.msa_server:
-        warn_without_msa(arguments.model, query.source)
+        # the payload is already parsed; `query.source` would read the file again
+        source = payload if payload is not None else query.source
+        warn_without_msa(arguments.model, source)
     device = check_gpu(arguments.device)
     if arguments.download and _needs_default_ccd(arguments, query):
         provision(arguments.model, weights=False, ccd=True)

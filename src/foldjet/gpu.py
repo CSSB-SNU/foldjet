@@ -126,14 +126,17 @@ class Report:
                 "Triton kernels (this foldjet-engine release has no CUDA "
                 "kernels for sm86; a later release does)"
             )
+        fits = (
+            ", where they fit the card's 99 KB of shared memory"
+            if gpu.capability == (8, 6)
+            else ""
+        )
         if not _kernel_wheel(arch):
-            return _without_wheel(arch, self.torch_cuda)
-        if gpu.capability == (8, 6):
-            return (
-                f"{arch} CUDA kernels where they fit the card's 99 KB of "
-                "shared memory, "
-                "Triton elsewhere"
-            )
+            # the card's own limit belongs in this line too: the kernels that do not
+            # fit run on Triton whether they were fetched, installed or compiled
+            return f"{_without_wheel(arch, self.torch_cuda)}{fits}"
+        if fits:
+            return f"{arch} CUDA kernels{fits}, Triton elsewhere"
         if self.torch_cuda != PREBUILT_CUDA:
             return (
                 f"CUDA kernels compiled on first use (torch is CUDA {self.torch_cuda}, "
@@ -193,12 +196,13 @@ def kernel_footnote(report: Report) -> str | None:
     The per-GPU line stays one line; the command belongs here, with the version this
     release of FoldJet pins, so that `pip install` cannot drag the engine forward.
     """
-    if _download_off():
-        reason = "their download is turned off"
-    elif report.torch_cuda != PREBUILT_CUDA:
+    if report.torch_cuda != PREBUILT_CUDA:
         return None  # a CUDA mismatch: no wheel of theirs fits, compiling is the way
-    else:
-        reason = "they are fetched into the engine cache on first use"
+    reason = (
+        "their download is turned off"
+        if _download_off()
+        else "they are fetched into the engine cache on first use"
+    )
     extras = sorted(
         {
             KERNEL_EXTRA[arch]
@@ -206,6 +210,8 @@ def kernel_footnote(report: Report) -> str | None:
             if (arch := PREBUILT.get(gpu.capability)) is not None
             and arch in KERNEL_EXTRA
             and not _kernel_wheel(arch)
+            # a card this engine serves with Triton gains nothing from the wheels
+            and "Triton" not in report.kernels(gpu)
         }
     )
     if not extras:
@@ -236,11 +242,32 @@ def _engine_serves_sm86() -> bool:
 
 
 def _kernel_wheel(arch: str) -> bool:
+    """Tell whether ``arch``'s prebuilt kernels are installed, as the engine tells it.
+
+    sm90 and sm100 ship in two wheels (PyPI's per-file limit) and the engine uses a
+    bundle only when every wheel of it is there at the engine's own version, so one
+    half, or a half left behind by an older engine, is not "installed": it fetches or
+    compiles after all. The engine is asked rather than guessed at; where this release
+    of it keeps the table elsewhere, the first wheel's name is the old check.
+    """
     try:
-        importlib.metadata.version(f"foldjet-engine-kernels-{arch}-cu129")
+        # the engine keeps its wheel table in this module; the fallback below covers
+        # a release that moves it
+        from foldjet_engine.kernels import _kernel_wheels as wheels  # noqa: PLC0415
+
+        bundle = wheels.BUNDLES[arch]
+        return all(
+            importlib.metadata.version(wheel.dist) == wheels.VERSION
+            for wheel in bundle.wheels
+        )
     except importlib.metadata.PackageNotFoundError:
         return False
-    return True
+    except (ImportError, AttributeError, KeyError):  # pragma: no cover - older engine
+        try:
+            importlib.metadata.version(f"foldjet-engine-kernels-{arch}-cu129")
+        except importlib.metadata.PackageNotFoundError:
+            return False
+        return True
 
 
 def _nvidia_smi() -> tuple[str | None, str | None]:

@@ -136,7 +136,8 @@ source files are not modified. Shared language models and sidecars are copied to
 The weights are not the only download a first fold makes: a plain `pip install foldjet` carries no CUDA kernels, and the engine
 fetches the ones this GPU needs from PyPI the first time a fold runs. On a node with no network, install them with the package
 instead -- `pip install "foldjet-engine[h100]==1.0.5"` (or `[a100]`, `[rtx5090]`, `[b200]`, `[all]`) -- or let the engine compile
-them, which needs `nvcc`. `foldjet gpu` says which of the two the machine is set up for.
+them, which needs `nvcc`. `foldjet gpu` says whether the prebuilt kernels are installed, will be fetched, or will be compiled; it does
+not check that `nvcc` is there.
 
 ```bash
 foldjet weights download boltz2 chai1 --from-dir /shared/authorized-checkpoints

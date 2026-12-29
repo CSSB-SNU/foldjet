@@ -104,8 +104,9 @@ def server_json_error() -> InputError:
         "`ligand` entries, each with an `id`), a FASTA file, a FoldJet YAML file "
         "or a bare sequence. The quickest route from a server job is a FASTA: one "
         "`>A|protein` record per chain, with every ligand or ion written again as "
-        "its own `>B|ccd` record (a server job's counts, glycans and modifications "
-        "have no FASTA form and must be written out as chains)."
+        "its own `>B|ccd` record (a modified residue goes in the sequence as "
+        "`(SEP)`; a chain `count` above 1 has no FASTA form and is written out as "
+        "that many chains)."
     )
     return InputError(message)
 

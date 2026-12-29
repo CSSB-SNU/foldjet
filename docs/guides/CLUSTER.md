@@ -42,4 +42,4 @@ several nodes; the engine's JIT cache (`$XDG_CACHE_HOME/foldjet_engine_jit`, def
 no prebuilt kernels. The prebuilt kernels themselves are unpacked into `$FOLDJET_ENGINE_KERNEL_CACHE`
 (default `$XDG_CACHE_HOME/foldjet_engine_kernels/<engine version>/<arch>`) the first time a fold needs them, unless they were
 installed with the package (`pip install "foldjet-engine[h100]==1.0.5"` and friends, or `[all]` for every architecture): put that
-directory on the shared file system, or every node downloads its own copy (40 to 110 MB).
+directory on the shared file system, or every node downloads its own copy (36 to 109 MB, by architecture).
