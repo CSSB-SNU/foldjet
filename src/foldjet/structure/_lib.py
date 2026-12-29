@@ -21,7 +21,14 @@ import numpy as np
 
 from foldjet.config import get_config
 
-__all__ = ["LEVELS", "NativeLibraryMissingError", "lib", "load_native", "native_level", "ptr"]
+__all__ = [
+    "LEVELS",
+    "NativeLibraryMissingError",
+    "lib",
+    "load_native",
+    "native_level",
+    "ptr",
+]
 
 _DIR = Path(__file__).parent / "_native"
 
@@ -29,8 +36,22 @@ SPAN = np.dtype([("off", "<u4"), ("len", "<u4")])
 
 # best first; each entry: level -> /proc/cpuinfo flags that must all be present
 LEVELS: dict[str, frozenset[str]] = {
-    "x86-64-v4": frozenset({"avx2", "bmi1", "bmi2", "fma", "movbe", "f16c", "abm", "avx512f", "avx512bw",
-                            "avx512cd", "avx512dq", "avx512vl"}),
+    "x86-64-v4": frozenset(
+        {
+            "avx2",
+            "bmi1",
+            "bmi2",
+            "fma",
+            "movbe",
+            "f16c",
+            "abm",
+            "avx512f",
+            "avx512bw",
+            "avx512cd",
+            "avx512dq",
+            "avx512vl",
+        }
+    ),
     "x86-64-v3": frozenset({"avx2", "bmi1", "bmi2", "fma", "movbe", "f16c", "abm"}),
     "x86-64": frozenset(),
 }
@@ -73,7 +94,9 @@ def _order() -> tuple[list[str], bool]:
     forced = get_config().io.native_level.strip()
     if forced:
         if forced not in LEVELS:
-            raise NativeLibraryMissingError(f"io.native_level={forced!r} is not one of {sorted(LEVELS)}")
+            raise NativeLibraryMissingError(
+                f"io.native_level={forced!r} is not one of {sorted(LEVELS)}"
+            )
         return [forced], True
     return _levels_for_cpu(), False
 
@@ -103,8 +126,13 @@ def load_native(stem: str) -> C.CDLL:
             errors.append(f"{path.name}: not built")
             continue
         entry = manifest.get((stem, level))
-        if entry is not None and hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
-            errors.append(f"{path.name}: sha256 differs from MANIFEST.json (corrupt or rebuilt without the manifest)")
+        if (
+            entry is not None
+            and hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]
+        ):
+            errors.append(
+                f"{path.name}: sha256 differs from MANIFEST.json (corrupt or rebuilt without the manifest)"
+            )
             continue
         try:
             dll = C.CDLL(str(path))
@@ -117,7 +145,12 @@ def load_native(stem: str) -> C.CDLL:
     raise NativeLibraryMissingError(
         f"no usable native library lib{stem}_*.so (CPU levels supported: {cpu}"
         + (f"; io.native_level={levels[0]}" if strict else "")
-        + "). Tried: " + "; ".join(tried) + ". Errors: " + "; ".join(errors or ["none"]) + ". " + _BUILD_HINT
+        + "). Tried: "
+        + "; ".join(tried)
+        + ". Errors: "
+        + "; ".join(errors or ["none"])
+        + ". "
+        + _BUILD_HINT
     )
 
 
@@ -170,7 +203,10 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_wr_size": (sz, [vp]),
         "fj_wr_copy": (None, [vp, vp, ci]),
         "fj_wr_free": (None, [vp]),
-        "fj_fast_write_pdb": (ci, [sz, vp, vp, vp, vp, vp, ci, vp, ci, vp, ci, vp, ci, vp, ci, vp, vp, ci]),
+        "fj_fast_write_pdb": (
+            ci,
+            [sz, vp, vp, vp, vp, vp, ci, vp, ci, vp, ci, vp, ci, vp, ci, vp, vp, ci],
+        ),
         "fj_cl_prepare": (vp, [vp, vp, ci, sz, ci, C.POINTER(ci)]),
         "fj_cl_size": (sz, [vp]),
         "fj_cl_fill": (None, [vp, vp, ci]),
@@ -181,7 +217,10 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_first_altloc": (None, [sz, vp, vp, vp, vp, vp, vp, vp, vp]),
         "fj_residue_starts": (sz, [sz, vp, vp, vp, vp, vp]),
         "fj_write_rows": (sz, [vp, ci, sz, vp, sz]),
-        "fj_write_pdb": (sz, [sz, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, C.c_int32, vp, sz]),
+        "fj_write_pdb": (
+            sz,
+            [sz, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, vp, C.c_int32, vp, sz],
+        ),
         "fj_factorize_u64": (sz, [vp, sz, vp, vp]),
         "fj_serialize_looped": (sz, [vp, vp, ci, sz, vp, sz]),
         "fj_cif_loop_rows": (sz, [vp, vp, ci, sz, vp, sz]),
@@ -197,29 +236,6 @@ def _prototypes(d: C.CDLL) -> None:
         "fj_dp_column_fill": (None, [vp, sz, vp]),
         "fj_cifdict_nbytes": (vp, [vp]),
         "fj_cifdict_values": (vp, [vp, C.POINTER(sz)]),
-        "fj_fast_read": (vp, [cp, vp, sz, ci, ci, ci, ci, ci, C.POINTER(ci)]),
-        "fj_fast_info": (None, [vp, vp]),
-        "fj_fast_fill": (ci, [vp, vp, ci]),
-        "fj_fast_free": (None, [vp]),
-        "fj_wr_format": (vp, [vp, ci, sz, ci, C.POINTER(ci)]),
-        "fj_wr_size": (sz, [vp]),
-        "fj_wr_copy": (None, [vp, vp, ci]),
-        "fj_wr_free": (None, [vp]),
-        "fj_fast_write_pdb": (ci, [sz, vp, vp, vp, vp, vp, ci, vp, ci, vp, ci, vp, ci, vp, ci, vp, vp, ci]),
-        "fj_cl_prepare": (vp, [vp, vp, ci, sz, ci, C.POINTER(ci)]),
-        "fj_cl_size": (sz, [vp]),
-        "fj_cl_fill": (None, [vp, vp, ci]),
-        "fj_cl_free": (None, [vp]),
-        "fj_serialize_looped_mt": (sz, [vp, vp, ci, sz, ci, vp, sz]),
-        "fj_wr_save": (ci, [vp, cp, cp, sz, cp, sz, ci]),
-        "fj_file_write": (ci, [cp, vp, vp, ci, ci]),
-        "fj_dp_parse": (vp, [vp, sz, ci, C.POINTER(ci)]),
-        "fj_dp_free": (None, [vp]),
-        "fj_dp_keys": (vp, [vp, C.POINTER(sz), C.POINTER(sz)]),
-        "fj_dp_counts": (vp, [vp]),
-        "fj_dp_column_size": (sz, [vp, sz]),
-        "fj_dp_column_fill": (None, [vp, sz, vp]),
-        "fj_cifdict_nbytes": (vp, [vp]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)

@@ -60,51 +60,259 @@ logger = logging.getLogger("foldjet.structure.cif_out")
 ENTRY_DATE = "1970-01-01"
 ENTRY_TIME = "00:00:00"
 
-_L_PEP = ("L-BETA-PEPTIDE, C-GAMMA LINKING", "L-GAMMA-PEPTIDE, C-DELTA LINKING", "L-PEPTIDE COOH CARBOXY TERMINUS",
-          "L-PEPTIDE NH3 AMINO TERMINUS", "L-PEPTIDE LINKING")
-_D_PEP = ("D-BETA-PEPTIDE, C-GAMMA LINKING", "D-GAMMA-PEPTIDE, C-DELTA LINKING", "D-PEPTIDE COOH CARBOXY TERMINUS",
-          "D-PEPTIDE NH3 AMINO TERMINUS", "D-PEPTIDE LINKING")
+_L_PEP = (
+    "L-BETA-PEPTIDE, C-GAMMA LINKING",
+    "L-GAMMA-PEPTIDE, C-DELTA LINKING",
+    "L-PEPTIDE COOH CARBOXY TERMINUS",
+    "L-PEPTIDE NH3 AMINO TERMINUS",
+    "L-PEPTIDE LINKING",
+)
+_D_PEP = (
+    "D-BETA-PEPTIDE, C-GAMMA LINKING",
+    "D-GAMMA-PEPTIDE, C-DELTA LINKING",
+    "D-PEPTIDE COOH CARBOXY TERMINUS",
+    "D-PEPTIDE NH3 AMINO TERMINUS",
+    "D-PEPTIDE LINKING",
+)
 _AA_LIKE = frozenset((*_L_PEP, *_D_PEP, "PEPTIDE LINKING", "PEPTIDE-LIKE"))
 _POLYPEPTIDE_L = frozenset(_L_PEP)
 _POLYPEPTIDE_D = frozenset(_D_PEP)
-_RNA_LIKE = frozenset(("L-RNA LINKING", "RNA OH 3 PRIME TERMINUS", "RNA OH 5 PRIME TERMINUS", "RNA LINKING"))
-_DNA_LIKE = frozenset(("DNA OH 3 PRIME TERMINUS", "DNA OH 5 PRIME TERMINUS", "DNA LINKING", "L-DNA LINKING"))
+_RNA_LIKE = frozenset(
+    (
+        "L-RNA LINKING",
+        "RNA OH 3 PRIME TERMINUS",
+        "RNA OH 5 PRIME TERMINUS",
+        "RNA LINKING",
+    )
+)
+_DNA_LIKE = frozenset(
+    (
+        "DNA OH 3 PRIME TERMINUS",
+        "DNA OH 5 PRIME TERMINUS",
+        "DNA LINKING",
+        "L-DNA LINKING",
+    )
+)
 _NA_LIKE = _RNA_LIKE | _DNA_LIKE
-_STANDARD_AA = ("ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO",
-                "SER", "THR", "TRP", "TYR", "VAL")
+_STANDARD_AA = (
+    "ALA",
+    "ARG",
+    "ASN",
+    "ASP",
+    "CYS",
+    "GLN",
+    "GLU",
+    "GLY",
+    "HIS",
+    "ILE",
+    "LEU",
+    "LYS",
+    "MET",
+    "PHE",
+    "PRO",
+    "SER",
+    "THR",
+    "TRP",
+    "TYR",
+    "VAL",
+)
 _STANDARD_RNA = ("A", "C", "G", "U")
 _STANDARD_DNA = ("DA", "DC", "DG", "DT")
 _STANDARD_NA = _STANDARD_RNA + _STANDARD_DNA
 _STANDARD_POLYMER = _STANDARD_AA + _STANDARD_RNA + _STANDARD_DNA
-_CANONICAL_LINK_RESIDUES = (*_STANDARD_AA, "PYL", "SEC", "A", "DA", "G", "DG", "C", "DC", "U", "DT")
-_STANDARD_CIF_ANNOTATIONS = frozenset((
-    "atom_name", "ins_code", "element", "atom_id", "b_factor", "chain_id", "res_id", "res_name", "altloc_id",
-    "occupancy", "charge", "hetero",
-))
+_CANONICAL_LINK_RESIDUES = (
+    *_STANDARD_AA,
+    "PYL",
+    "SEC",
+    "A",
+    "DA",
+    "G",
+    "DG",
+    "C",
+    "DC",
+    "U",
+    "DT",
+)
+_STANDARD_CIF_ANNOTATIONS = frozenset(
+    (
+        "atom_name",
+        "ins_code",
+        "element",
+        "atom_id",
+        "b_factor",
+        "chain_id",
+        "res_id",
+        "res_name",
+        "altloc_id",
+        "occupancy",
+        "charge",
+        "hetero",
+    )
+)
 _ALTLOC_DEFAULT_IDS = (".", "?", " ", "")
-_RESERVED_EXTRA = ("hetero", "element", "atom_name", "res_name", "chain_id", "res_id", "ins_code", "atom_id", "b_factor",
-                   "occupancy", "charge")
-_ELEMENTS = (
-    "H HE LI BE B C N O F NE NA MG AL SI P S CL AR K CA SC TI V CR MN FE CO NI CU ZN GA GE AS SE BR KR RB SR Y ZR NB "
-    "MO TC RU RH PD AG CD IN SN SB TE I XE CS BA LA CE PR ND PM SM EU GD TB DY HO ER TM YB LU HF TA W RE OS IR PT AU "
-    "HG TL PB BI PO AT RN FR RA AC TH PA U NP PU AM CM BK CF ES FM MD NO LR RF DB SG BH HS MT DS RG CN NH FL MC LV "
-    "TS OG"
-).split()
-_NUMBER_TO_ELEMENT = {**{i + 1: e for i, e in enumerate(_ELEMENTS)}, **{str(i + 1): e for i, e in enumerate(_ELEMENTS)},
-                      0: "X", "0": "X"}
+_RESERVED_EXTRA = (
+    "hetero",
+    "element",
+    "atom_name",
+    "res_name",
+    "chain_id",
+    "res_id",
+    "ins_code",
+    "atom_id",
+    "b_factor",
+    "occupancy",
+    "charge",
+)
+_ELEMENTS = [
+    "H",
+    "HE",
+    "LI",
+    "BE",
+    "B",
+    "C",
+    "N",
+    "O",
+    "F",
+    "NE",
+    "NA",
+    "MG",
+    "AL",
+    "SI",
+    "P",
+    "S",
+    "CL",
+    "AR",
+    "K",
+    "CA",
+    "SC",
+    "TI",
+    "V",
+    "CR",
+    "MN",
+    "FE",
+    "CO",
+    "NI",
+    "CU",
+    "ZN",
+    "GA",
+    "GE",
+    "AS",
+    "SE",
+    "BR",
+    "KR",
+    "RB",
+    "SR",
+    "Y",
+    "ZR",
+    "NB",
+    "MO",
+    "TC",
+    "RU",
+    "RH",
+    "PD",
+    "AG",
+    "CD",
+    "IN",
+    "SN",
+    "SB",
+    "TE",
+    "I",
+    "XE",
+    "CS",
+    "BA",
+    "LA",
+    "CE",
+    "PR",
+    "ND",
+    "PM",
+    "SM",
+    "EU",
+    "GD",
+    "TB",
+    "DY",
+    "HO",
+    "ER",
+    "TM",
+    "YB",
+    "LU",
+    "HF",
+    "TA",
+    "W",
+    "RE",
+    "OS",
+    "IR",
+    "PT",
+    "AU",
+    "HG",
+    "TL",
+    "PB",
+    "BI",
+    "PO",
+    "AT",
+    "RN",
+    "FR",
+    "RA",
+    "AC",
+    "TH",
+    "PA",
+    "U",
+    "NP",
+    "PU",
+    "AM",
+    "CM",
+    "BK",
+    "CF",
+    "ES",
+    "FM",
+    "MD",
+    "NO",
+    "LR",
+    "RF",
+    "DB",
+    "SG",
+    "BH",
+    "HS",
+    "MT",
+    "DS",
+    "RG",
+    "CN",
+    "NH",
+    "FL",
+    "MC",
+    "LV",
+    "TS",
+    "OG",
+]
+_NUMBER_TO_ELEMENT = {
+    **{i + 1: e for i, e in enumerate(_ELEMENTS)},
+    **{str(i + 1): e for i, e in enumerate(_ELEMENTS)},
+    0: "X",
+    "0": "X",
+}
 
 # bond order tables (chem_comp_bond value_order + aromatic flag <-> BondType)
 _ORDER_TO_TYPE = {
-    ("SING", "N"): BondType.SINGLE, ("DOUB", "N"): BondType.DOUBLE, ("TRIP", "N"): BondType.TRIPLE,
-    ("QUAD", "N"): BondType.QUADRUPLE, ("SING", "Y"): BondType.AROMATIC_SINGLE,
-    ("DOUB", "Y"): BondType.AROMATIC_DOUBLE, ("TRIP", "Y"): BondType.AROMATIC_TRIPLE,
+    ("SING", "N"): BondType.SINGLE,
+    ("DOUB", "N"): BondType.DOUBLE,
+    ("TRIP", "N"): BondType.TRIPLE,
+    ("QUAD", "N"): BondType.QUADRUPLE,
+    ("SING", "Y"): BondType.AROMATIC_SINGLE,
+    ("DOUB", "Y"): BondType.AROMATIC_DOUBLE,
+    ("TRIP", "Y"): BondType.AROMATIC_TRIPLE,
     ("AROM", "Y"): BondType.AROMATIC,
 }
 _TYPE_TO_ORDER = {v: k for k, v in _ORDER_TO_TYPE.items()}
 _STRUCT_CONN_ORDER = {
-    BondType.SINGLE: "sing", BondType.DOUBLE: "doub", BondType.TRIPLE: "trip", BondType.QUADRUPLE: "quad",
-    BondType.AROMATIC_SINGLE: "sing", BondType.AROMATIC_DOUBLE: "doub", BondType.AROMATIC_TRIPLE: "trip",
-    BondType.ANY: "", BondType.AROMATIC: "", BondType.COORDINATION: "",
+    BondType.SINGLE: "sing",
+    BondType.DOUBLE: "doub",
+    BondType.TRIPLE: "trip",
+    BondType.QUADRUPLE: "quad",
+    BondType.AROMATIC_SINGLE: "sing",
+    BondType.AROMATIC_DOUBLE: "doub",
+    BondType.AROMATIC_TRIPLE: "trip",
+    BondType.ANY: "",
+    BondType.AROMATIC: "",
+    BondType.COORDINATION: "",
 }
 
 
@@ -132,7 +340,11 @@ class ChainType(IntEnum):
         return self.value <= 7
 
     def is_protein(self) -> bool:
-        return self in (ChainType.POLYPEPTIDE_D, ChainType.POLYPEPTIDE_L, ChainType.CYCLIC_PSEUDO_PEPTIDE)
+        return self in (
+            ChainType.POLYPEPTIDE_D,
+            ChainType.POLYPEPTIDE_L,
+            ChainType.CYCLIC_PSEUDO_PEPTIDE,
+        )
 
     def is_nucleic_acid(self) -> bool:
         return self in (ChainType.DNA, ChainType.RNA, ChainType.DNA_RNA_HYBRID)
@@ -153,11 +365,17 @@ class ChainType(IntEnum):
 
 
 _CHAIN_MMCIF = {
-    ChainType.CYCLIC_PSEUDO_PEPTIDE: "cyclic-pseudo-peptide", ChainType.OTHER_POLYMER: "other",
-    ChainType.PEPTIDE_NUCLEIC_ACID: "peptide nucleic acid", ChainType.DNA: "polydeoxyribonucleotide",
+    ChainType.CYCLIC_PSEUDO_PEPTIDE: "cyclic-pseudo-peptide",
+    ChainType.OTHER_POLYMER: "other",
+    ChainType.PEPTIDE_NUCLEIC_ACID: "peptide nucleic acid",
+    ChainType.DNA: "polydeoxyribonucleotide",
     ChainType.DNA_RNA_HYBRID: "polydeoxyribonucleotide/polyribonucleotide hybrid",
-    ChainType.POLYPEPTIDE_D: "polypeptide(D)", ChainType.POLYPEPTIDE_L: "polypeptide(L)", ChainType.RNA: "polyribonucleotide",
-    ChainType.BRANCHED: "branched", ChainType.MACROLIDE: "macrolide", ChainType.NON_POLYMER: "non-polymer",
+    ChainType.POLYPEPTIDE_D: "polypeptide(D)",
+    ChainType.POLYPEPTIDE_L: "polypeptide(L)",
+    ChainType.RNA: "polyribonucleotide",
+    ChainType.BRANCHED: "branched",
+    ChainType.MACROLIDE: "macrolide",
+    ChainType.NON_POLYMER: "non-polymer",
     ChainType.WATER: "water",
 }
 _CHAIN_FROM_STRING = {v.upper(): k for k, v in _CHAIN_MMCIF.items()}
@@ -178,7 +396,9 @@ class CcdTemplate:
     aromatic: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
     leaving: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
     coord: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.float32))
-    bonds: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.int64))  # canonical (low, high, type)
+    bonds: np.ndarray = field(
+        default_factory=lambda: np.zeros((0, 3), np.int64)
+    )  # canonical (low, high, type)
     one_letter: str | None = None  # a valid single-letter code, else None
 
 
@@ -192,7 +412,7 @@ class NativeCcd:
     """Templates read from a CCD ``components.cif`` through the native block index."""
 
     def __init__(self, source: object) -> None:
-        from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
+        from foldjet.structure.ccd import CcdIndex
 
         self._index = source if isinstance(source, CcdIndex) else CcdIndex(source)  # type: ignore[arg-type]
         self._cache: dict[str, CcdTemplate | None] = {}
@@ -209,14 +429,32 @@ class NativeCcd:
         if code not in self._index:
             return None
         block = self._index.block(code)
-        return {k: block.text("chem_comp", k) for k in ("id", "type", "name", "pdbx_synonyms", "formula", "formula_weight")}
+        return {
+            k: block.text("chem_comp", k)
+            for k in (
+                "id",
+                "type",
+                "name",
+                "pdbx_synonyms",
+                "formula",
+                "formula_weight",
+            )
+        }
 
     def _build(self, code: str) -> CcdTemplate:
         block = self._index.block(code)
-        field_name = "type" if block.has("chem_comp", "type") else ("pdbx_type" if block.has("chem_comp", "pdbx_type") else "")
-        chem_type = block.text("chem_comp", field_name).upper() if field_name else "OTHER"
+        field_name = (
+            "type"
+            if block.has("chem_comp", "type")
+            else ("pdbx_type" if block.has("chem_comp", "pdbx_type") else "")
+        )
+        chem_type = (
+            block.text("chem_comp", field_name).upper() if field_name else "OTHER"
+        )
         one = None
-        if block.has("chem_comp", "one_letter_code") and block.has("chem_comp", "three_letter_code"):
+        if block.has("chem_comp", "one_letter_code") and block.has(
+            "chem_comp", "three_letter_code"
+        ):
             o = block.text("chem_comp", "one_letter_code")
             t = block.text("chem_comp", "three_letter_code")
             if len(o) == 1 and o != "?" and t != "?":
@@ -228,22 +466,43 @@ class NativeCcd:
         n = len(names)
 
         def flag(item: str) -> np.ndarray:
-            return block.strings(c, item) == "Y" if block.has(c, item) else np.zeros(n, bool)
+            return (
+                block.strings(c, item) == "Y"
+                if block.has(c, item)
+                else np.zeros(n, bool)
+            )
 
-        charge = block.ints(c, "charge", null=0).astype(np.int8) if block.has(c, "charge") else np.zeros(n, np.int8)
+        charge = (
+            block.ints(c, "charge", null=0).astype(np.int8)
+            if block.has(c, "charge")
+            else np.zeros(n, np.int8)
+        )
         coord = np.full((n, 3), np.nan, np.float32)
         have = False
         kinds = (
-            ("pdbx_model_Cartn_x_ideal", "pdbx_model_Cartn_y_ideal", "pdbx_model_Cartn_z_ideal", c),
+            (
+                "pdbx_model_Cartn_x_ideal",
+                "pdbx_model_Cartn_y_ideal",
+                "pdbx_model_Cartn_z_ideal",
+                c,
+            ),
             ("model_Cartn_x", "model_Cartn_y", "model_Cartn_z", c),
-            ("Cartn_x_rdkit", "Cartn_y_rdkit", "Cartn_z_rdkit", "pdbe_chem_comp_rdkit_conformer"),
+            (
+                "Cartn_x_rdkit",
+                "Cartn_y_rdkit",
+                "Cartn_z_rdkit",
+                "pdbe_chem_comp_rdkit_conformer",
+            ),
         )
         for kx, ky, kz, cat in kinds:
             if cat not in block or not all(block.has(cat, k) for k in (kx, ky, kz)):
                 continue
             if cat != c and not np.array_equal(block.strings(cat, "atom_id"), names):
                 continue
-            cand = np.stack([np.nan_to_num(block.floats(cat, k), nan=0.0) for k in (kx, ky, kz)], axis=1).astype(np.float32)
+            cand = np.stack(
+                [np.nan_to_num(block.floats(cat, k), nan=0.0) for k in (kx, ky, kz)],
+                axis=1,
+            ).astype(np.float32)
             if np.all(cand == 0) or np.all(np.isnan(cand)):
                 continue
             coord, have = cand, True
@@ -257,19 +516,42 @@ class NativeCcd:
             order = np.char.upper(block.strings(b, "value_order"))
             arom = block.strings(b, "pdbx_aromatic_flag")
             bonds = _template_bonds(names, a1, a2, order, arom)
-        return CcdTemplate(code, chem_type, names, block.strings(c, "type_symbol"), charge, flag("pdbx_aromatic_flag"),
-                           flag("pdbx_leaving_atom_flag"), coord, bonds, one)
+        return CcdTemplate(
+            code,
+            chem_type,
+            names,
+            block.strings(c, "type_symbol"),
+            charge,
+            flag("pdbx_aromatic_flag"),
+            flag("pdbx_leaving_atom_flag"),
+            coord,
+            bonds,
+            one,
+        )
 
 
-def _template_bonds(names: np.ndarray, a1: np.ndarray, a2: np.ndarray, order: np.ndarray, arom: np.ndarray) -> np.ndarray:
+def _template_bonds(
+    names: np.ndarray,
+    a1: np.ndarray,
+    a2: np.ndarray,
+    order: np.ndarray,
+    arom: np.ndarray,
+) -> np.ndarray:
     """Bond rows of a template: dict by (atom, atom) keeps the last entry; all name matches are bonded."""
     table: dict[tuple[str, str], int] = {}
-    for x, y, o, f in zip(a1.tolist(), a2.tolist(), order.tolist(), arom.tolist(), strict=True):
+    for x, y, o, f in zip(
+        a1.tolist(), a2.tolist(), order.tolist(), arom.tolist(), strict=True
+    ):
         table[x, y] = int(_ORDER_TO_TYPE.get((o, f), BondType.ANY))
     where: dict[str, list[int]] = {}
     for i, nm in enumerate(names.tolist()):
         where.setdefault(nm, []).append(i)
-    rows = [(i, j, t) for (x, y), t in table.items() for i in where.get(x, ()) for j in where.get(y, ())]
+    rows = [
+        (i, j, t)
+        for (x, y), t in table.items()
+        for i in where.get(x, ())
+        for j in where.get(y, ())
+    ]
     if not rows:
         return np.zeros((0, 3), np.int64)
     return BondList(len(names), np.array(rows, np.int64)).as_array()
@@ -295,7 +577,13 @@ class StandardAnnotationValue:
 # native typed looped serialiser
 # --------------------------------------------------------------------------------------------
 class _OutCol(C.Structure):
-    _fields_ = (("kind", C.c_int32), ("pad", C.c_int32), ("width", C.c_int64), ("data", C.c_void_p), ("mask", C.c_void_p))
+    _fields_ = (
+        ("kind", C.c_int32),
+        ("pad", C.c_int32),
+        ("width", C.c_int64),
+        ("data", C.c_void_p),
+        ("mask", C.c_void_p),
+    )
 
 
 _PROTO_SET = False
@@ -306,7 +594,14 @@ def _proto() -> None:
     if not _PROTO_SET:
         fn = lib().fj_out_looped
         fn.restype = C.c_size_t
-        fn.argtypes = [C.c_void_p, C.c_int, C.c_size_t, C.c_void_p, C.c_size_t, C.POINTER(C.c_size_t)]
+        fn.argtypes = [
+            C.c_void_p,
+            C.c_int,
+            C.c_size_t,
+            C.c_void_p,
+            C.c_size_t,
+            C.POINTER(C.c_size_t),
+        ]
         _PROTO_SET = True
 
 
@@ -367,7 +662,9 @@ def _looped(columns: Sequence[Column]) -> bytes:
     need = C.c_size_t()
     while True:
         out = np.empty(cap, np.uint8)
-        written = lib().fj_out_looped(structs, len(columns), n, ptr(out), cap, C.byref(need))
+        written = lib().fj_out_looped(
+            structs, len(columns), n, ptr(out), cap, C.byref(need)
+        )
         if written == 2**64 - 2:
             cap = need.value
             continue
@@ -407,7 +704,10 @@ def _category(name: str, columns: dict[str, Column]) -> bytes:
     if n == 1:
         names = [f"_{name}.{k}" for k in keys]
         req = max(len(x) for x in names) + 3
-        lines = [(x.ljust(req) + _escape(_item_text(*columns[k]))).strip() for x, k in zip(names, keys, strict=True)]
+        lines = [
+            (x.ljust(req) + _escape(_item_text(*columns[k]))).strip()
+            for x, k in zip(names, keys, strict=True)
+        ]
         return ("\n".join([*lines, ""]) + "#\n").encode()
     head = "loop_\n" + "".join(f"_{name}.{k} \n" for k in keys)
     return head.encode() + _looped([columns[k] for k in keys]) + b"#\n"
@@ -439,7 +739,11 @@ def _biotite_residue_starts(arr: object) -> np.ndarray:
 
 
 def _atomworks_residue_starts(arr: object) -> np.ndarray:
-    extra = ["transformation_id"] if "transformation_id" in arr.get_annotation_categories() else []  # type: ignore[attr-defined]
+    extra = (
+        ["transformation_id"]
+        if "transformation_id" in arr.get_annotation_categories()
+        else []
+    )  # type: ignore[attr-defined]
     return _residue_starts(arr, extra=extra)
 
 
@@ -461,7 +765,9 @@ def _first_index(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 class _Chem:
     """Per-call component lookups (types, one-letter maps) with caching."""
 
-    def __init__(self, ccd: CcdSource, overrides: dict[str, CcdTemplate] | None) -> None:
+    def __init__(
+        self, ccd: CcdSource, overrides: dict[str, CcdTemplate] | None
+    ) -> None:
         self.ccd = ccd
         self.over = overrides or {}
         self._t: dict[str, CcdTemplate | None] = {}
@@ -488,10 +794,20 @@ class _Chem:
             return "-"
         t = self.template(code)
         if chain_type.is_protein():
-            ok = t is not None and t.one_letter and t.chem_type in _AA_LIKE and (closest or code in _STANDARD_AA)
+            ok = (
+                t is not None
+                and t.one_letter
+                and t.chem_type in _AA_LIKE
+                and (closest or code in _STANDARD_AA)
+            )
             return t.one_letter if ok else "X"  # type: ignore[union-attr,return-value]
         if chain_type.is_nucleic_acid():
-            ok = t is not None and t.one_letter and t.chem_type in _NA_LIKE and (closest or code in _STANDARD_NA)
+            ok = (
+                t is not None
+                and t.one_letter
+                and t.chem_type in _NA_LIKE
+                and (closest or code in _STANDARD_NA)
+            )
             return t.one_letter if ok else "N"  # type: ignore[union-attr,return-value]
         return "X"
 
@@ -515,7 +831,11 @@ class _Chem:
         if counts["rna"] > 0 and counts["dna"] > 0:
             return ChainType.DNA_RNA_HYBRID
         if counts["l"] > 0 or counts["d"] > 0:
-            return ChainType.POLYPEPTIDE_L if counts["l"] >= counts["d"] else ChainType.POLYPEPTIDE_D
+            return (
+                ChainType.POLYPEPTIDE_L
+                if counts["l"] >= counts["d"]
+                else ChainType.POLYPEPTIDE_D
+            )
         if counts["aa"] > 0:
             return ChainType.POLYPEPTIDE_L
         if counts["rna"] > 0:
@@ -544,7 +864,11 @@ def _chain_info(arr: object, chem: _Chem) -> dict[str, dict]:
     starts = _atomworks_residue_starts(_View(arr, keep))
     chain = col("chain_id")
     chains_at = chain[starts]
-    res_ids, res_names, hetero = col("res_id")[starts], col("res_name")[starts], col("hetero")[starts]
+    res_ids, res_names, hetero = (
+        col("res_id")[starts],
+        col("res_name")[starts],
+        col("hetero")[starts],
+    )
     uniq, first = np.unique(chains_at, return_index=True)
     order = uniq[np.argsort(first)]
     info: dict[str, dict] = {}
@@ -552,18 +876,31 @@ def _chain_info(arr: object, chem: _Chem) -> dict[str, dict]:
         sel = chains_at == cid
         seq = res_names[sel]
         if "chain_type" not in cats:
-            ct = ChainType.NON_POLYMER if np.all(hetero[sel]) else chem.infer_chain_type(seq.tolist())
+            ct = (
+                ChainType.NON_POLYMER
+                if np.all(hetero[sel])
+                else chem.infer_chain_type(seq.tolist())
+            )
         else:
             first_atom = int(np.flatnonzero(chain == cid)[0])
             ct = ChainType.as_enum(col("chain_type")[first_atom])
-        entry = {"chain_type": ct, "is_polymer": ct.is_polymer(), "res_id": res_ids[sel].tolist(), "res_name": seq.tolist()}
+        entry = {
+            "chain_type": ct,
+            "is_polymer": ct.is_polymer(),
+            "res_id": res_ids[sel].tolist(),
+            "res_name": seq.tolist(),
+        }
         if "label_entity_id" in cats:
             first_atom = int(np.flatnonzero(chain == cid)[0])
             entry["label_entity"] = str(col("label_entity_id")[first_atom])
         if ct.is_polymer():
             names = entry["res_name"]
-            entry["noncanon"] = "".join(chem.one_letter(r, ct, closest=False) for r in names)
-            entry["canon"] = "".join(chem.one_letter(r, ct, closest=True) for r in names)
+            entry["noncanon"] = "".join(
+                chem.one_letter(r, ct, closest=False) for r in names
+            )
+            entry["canon"] = "".join(
+                chem.one_letter(r, ct, closest=True) for r in names
+            )
         info[cid] = entry
     return info
 
@@ -604,19 +941,47 @@ def _entity_categories(arr: object, chem: _Chem) -> dict[str, dict[str, Column]]
         if not c["is_polymer"]:
             continue
         nonstd = not np.all(np.isin(c["res_name"], _STANDARD_POLYMER))
-        poly_rows.append((str(eid), c["chain_type"].mmcif, "no", "yes" if nonstd else "no", _wrap(c["noncanon"], 80),
-                          _wrap(c["canon"], 80), ",".join(str(x) for x in chains), "?"))
-        seq_rows += [(str(eid), "n", rn, rid) for rid, rn in zip(c["res_id"], c["res_name"], strict=True)]
+        poly_rows.append(
+            (
+                str(eid),
+                c["chain_type"].mmcif,
+                "no",
+                "yes" if nonstd else "no",
+                _wrap(c["noncanon"], 80),
+                _wrap(c["canon"], 80),
+                ",".join(str(x) for x in chains),
+                "?",
+            )
+        )
+        seq_rows += [
+            (str(eid), "n", rn, rid)
+            for rid, rn in zip(c["res_id"], c["res_name"], strict=True)
+        ]
     out: dict[str, dict[str, Column]] = {
-        "entity": {k: _str([r[i] for r in ent_rows]) for i, k in enumerate(("id", "type", "pdbx_description"))}
+        "entity": {
+            k: _str([r[i] for r in ent_rows])
+            for i, k in enumerate(("id", "type", "pdbx_description"))
+        }
     }
     if poly_rows:
-        keys = ("entity_id", "type", "nstd_linkage", "nstd_monomer", "pdbx_seq_one_letter_code",
-                "pdbx_seq_one_letter_code_can", "pdbx_strand_id", "pdbx_target_identifier")
-        out["entity_poly"] = {k: _str([r[i] for r in poly_rows]) for i, k in enumerate(keys)}
+        keys = (
+            "entity_id",
+            "type",
+            "nstd_linkage",
+            "nstd_monomer",
+            "pdbx_seq_one_letter_code",
+            "pdbx_seq_one_letter_code_can",
+            "pdbx_strand_id",
+            "pdbx_target_identifier",
+        )
+        out["entity_poly"] = {
+            k: _str([r[i] for r in poly_rows]) for i, k in enumerate(keys)
+        }
         out["entity_poly_seq"] = {
-            "entity_id": _str([r[0] for r in seq_rows]), "hetero": _str([r[1] for r in seq_rows]),
-            "mon_id": _str([r[2] for r in seq_rows]), "num": (np.asarray([r[3] for r in seq_rows], np.int64), None),
+            "entity_id": _str([r[0] for r in seq_rows]),
+            "hetero": _str([r[1] for r in seq_rows]),
+            "mon_id": _str([r[2] for r in seq_rows]),
+            "num": (np.asarray([r[3] for r in seq_rows], np.int64), None),
         }
     return out
 
@@ -647,17 +1012,47 @@ def _chem_comp(arr: object, chem: _Chem) -> dict[str, dict[str, Column]]:
     ids = uniq
     ctype = types[starts][first]
     q = np.full(len(ids), "?")
-    return {"chem_comp": {"id": _str(ids), "name": _str(ids), "type": _str(ctype), "formula": _str(q),
-                          "mon_nstd_parent_comp_id": _str(q), "pdbx_synonyms": _str(q), "formula_weight": _str(q)}}
+    return {
+        "chem_comp": {
+            "id": _str(ids),
+            "name": _str(ids),
+            "type": _str(ctype),
+            "formula": _str(q),
+            "mon_nstd_parent_comp_id": _str(q),
+            "pdbx_synonyms": _str(q),
+            "formula_weight": _str(q),
+        }
+    }
 
 
 def _chem_comp_atom_bond(arr: object, chem: _Chem) -> dict[str, dict[str, Column]]:
     """``chem_comp_atom`` / ``chem_comp_bond`` rows: CCD templates; residues without one come from the array."""
     names = arr.get_annotation("res_name")  # type: ignore[attr-defined]
     codes = np.unique(names).tolist()
-    atom_cols: dict[str, list[np.ndarray]] = {k: [] for k in ("comp_id", "atom_id", "type_symbol", "charge", "pdbx_aromatic_flag",
-                                                              "pdbx_leaving_atom_flag", "x", "y", "z")}
-    bond_cols: dict[str, list[np.ndarray]] = {k: [] for k in ("comp_id", "atom_id_1", "atom_id_2", "value_order", "pdbx_aromatic_flag")}
+    atom_cols: dict[str, list[np.ndarray]] = {
+        k: []
+        for k in (
+            "comp_id",
+            "atom_id",
+            "type_symbol",
+            "charge",
+            "pdbx_aromatic_flag",
+            "pdbx_leaving_atom_flag",
+            "x",
+            "y",
+            "z",
+        )
+    }
+    bond_cols: dict[str, list[np.ndarray]] = {
+        k: []
+        for k in (
+            "comp_id",
+            "atom_id_1",
+            "atom_id_2",
+            "value_order",
+            "pdbx_aromatic_flag",
+        )
+    }
     array_only: list[str] = []
     for code in codes:
         t = chem.template(code)
@@ -673,9 +1068,17 @@ def _chem_comp_atom_bond(arr: object, chem: _Chem) -> dict[str, dict[str, Column
             atom_cols["pdbx_aromatic_flag"].append(np.where(t.aromatic, "Y", "N"))
             atom_cols["pdbx_leaving_atom_flag"].append(np.where(t.leaving, "Y", "N"))
             xyz = t.coord.astype(np.float32).astype(np.float64)
-            atom_cols["x"].append(xyz[:, 0]); atom_cols["y"].append(xyz[:, 1]); atom_cols["z"].append(xyz[:, 2])  # noqa: E702
+            atom_cols["x"].append(xyz[:, 0])
+            atom_cols["y"].append(xyz[:, 1])
+            atom_cols["z"].append(xyz[:, 2])
         if len(t.bonds):
-            order = np.array([_TYPE_TO_ORDER.get(BondType(int(b)), ("SING", "N")) for b in t.bonds[:, 2]], dtype=str).reshape(-1, 2)
+            order = np.array(
+                [
+                    _TYPE_TO_ORDER.get(BondType(int(b)), ("SING", "N"))
+                    for b in t.bonds[:, 2]
+                ],
+                dtype=str,
+            ).reshape(-1, 2)
             bond_cols["comp_id"].append(np.full(len(t.bonds), code))
             bond_cols["atom_id_1"].append(t.atom_names[t.bonds[:, 0]])
             bond_cols["atom_id_2"].append(t.atom_names[t.bonds[:, 1]])
@@ -685,24 +1088,32 @@ def _chem_comp_atom_bond(arr: object, chem: _Chem) -> dict[str, dict[str, Column
         _array_component_atoms(arr, code, atom_cols)
     bond_rows = _array_bond_rows(arr, set(array_only))
     if bond_rows is not None:
-        for k in bond_cols:
-            bond_cols[k].append(bond_rows[k])
+        for k, column in bond_cols.items():
+            column.append(bond_rows[k])
     out: dict[str, dict[str, Column]] = {}
     if atom_cols["comp_id"]:
-        cat = lambda k: np.concatenate(atom_cols[k])  # noqa: E731
+        cat = lambda k: np.concatenate(atom_cols[k])
         out["chem_comp_atom"] = {
-            "comp_id": _str(cat("comp_id")), "atom_id": _str(cat("atom_id")), "type_symbol": _str(cat("type_symbol")),
-            "charge": (cat("charge"), None), "pdbx_aromatic_flag": _str(cat("pdbx_aromatic_flag")),
+            "comp_id": _str(cat("comp_id")),
+            "atom_id": _str(cat("atom_id")),
+            "type_symbol": _str(cat("type_symbol")),
+            "charge": (cat("charge"), None),
+            "pdbx_aromatic_flag": _str(cat("pdbx_aromatic_flag")),
             "pdbx_leaving_atom_flag": _str(cat("pdbx_leaving_atom_flag")),
-            "pdbx_model_Cartn_x_ideal": (cat("x"), None), "pdbx_model_Cartn_y_ideal": (cat("y"), None),
+            "pdbx_model_Cartn_x_ideal": (cat("x"), None),
+            "pdbx_model_Cartn_y_ideal": (cat("y"), None),
             "pdbx_model_Cartn_z_ideal": (cat("z"), None),
         }
     if bond_cols["comp_id"]:
-        out["chem_comp_bond"] = {k: _str(np.concatenate(v)) for k, v in bond_cols.items()}
+        out["chem_comp_bond"] = {
+            k: _str(np.concatenate(v)) for k, v in bond_cols.items()
+        }
     return out
 
 
-def _array_component_atoms(arr: object, code: str, atom_cols: dict[str, list[np.ndarray]]) -> None:
+def _array_component_atoms(
+    arr: object, code: str, atom_cols: dict[str, list[np.ndarray]]
+) -> None:
     """chem_comp_atom rows of the first residue named ``code`` (atoms of the array itself)."""
     starts = _atomworks_residue_starts(arr)
     stops = np.append(starts[1:], len(arr.coord))  # type: ignore[attr-defined]
@@ -717,11 +1128,23 @@ def _array_component_atoms(arr: object, code: str, atom_cols: dict[str, list[np.
     atom_cols["comp_id"].append(np.full(n, code))
     atom_cols["atom_id"].append(g("atom_name")[a:b].astype(str))
     atom_cols["type_symbol"].append(g("element")[a:b].astype(str))
-    atom_cols["charge"].append(g("charge")[a:b].astype(np.int64) if "charge" in cats else np.zeros(n, np.int64))
-    atom_cols["pdbx_aromatic_flag"].append(np.where(g("is_aromatic")[a:b], "Y", "N") if "is_aromatic" in cats else np.full(n, "N"))
-    atom_cols["pdbx_leaving_atom_flag"].append(np.where(g("is_leaving_atom")[a:b], "Y", "N") if "is_leaving_atom" in cats else np.full(n, "N"))
+    atom_cols["charge"].append(
+        g("charge")[a:b].astype(np.int64) if "charge" in cats else np.zeros(n, np.int64)
+    )
+    atom_cols["pdbx_aromatic_flag"].append(
+        np.where(g("is_aromatic")[a:b], "Y", "N")
+        if "is_aromatic" in cats
+        else np.full(n, "N")
+    )
+    atom_cols["pdbx_leaving_atom_flag"].append(
+        np.where(g("is_leaving_atom")[a:b], "Y", "N")
+        if "is_leaving_atom" in cats
+        else np.full(n, "N")
+    )
     xyz = np.asarray(arr.coord[a:b], np.float32).astype(np.float64)  # type: ignore[attr-defined]
-    atom_cols["x"].append(xyz[:, 0]); atom_cols["y"].append(xyz[:, 1]); atom_cols["z"].append(xyz[:, 2])  # noqa: E702
+    atom_cols["x"].append(xyz[:, 0])
+    atom_cols["y"].append(xyz[:, 1])
+    atom_cols["z"].append(xyz[:, 2])
 
 
 def _intra_bonds(arr: object, bonds: np.ndarray) -> np.ndarray:
@@ -748,7 +1171,9 @@ def _unique_first(*cols: np.ndarray) -> np.ndarray:
     """Sorted indices of the first row of every distinct tuple of ``cols``."""
     n = len(cols[0])
     codes = [np.unique(c, return_inverse=True)[1].astype(np.int64) for c in cols]
-    order = np.lexsort((np.arange(n), *reversed(codes)))  # first column is the primary key; ties by position
+    order = np.lexsort(
+        (np.arange(n), *reversed(codes))
+    )  # first column is the primary key; ties by position
     keep = np.ones(n, bool)
     same = np.ones(max(n - 1, 0), bool)
     for c in codes:
@@ -778,8 +1203,13 @@ def _array_bond_rows(arr: object, codes: set[str]) -> dict[str, np.ndarray] | No
     order = np.where(order == "", "?", order)
     arom = np.where(arom == "", "?", arom)
     keep = _unique_first(comp, a1, a2)
-    return {"comp_id": comp[keep].astype(str), "atom_id_1": a1[keep].astype(str), "atom_id_2": a2[keep].astype(str),
-            "value_order": order[keep], "pdbx_aromatic_flag": arom[keep]}
+    return {
+        "comp_id": comp[keep].astype(str),
+        "atom_id_1": a1[keep].astype(str),
+        "atom_id_2": a2[keep].astype(str),
+        "value_order": order[keep],
+        "pdbx_aromatic_flag": arom[keep],
+    }
 
 
 # --------------------------------------------------------------------------------------------
@@ -813,7 +1243,9 @@ def _has_multiple_altlocs(arr: object) -> bool:
     if "transformation_id" in cats:
         tr = arr.get_annotation("transformation_id")[nd]  # type: ignore[attr-defined]
         res_keys = set(zip(chains.tolist(), rids.tolist(), tr.tolist(), strict=True))
-        alt_keys = set(zip(chains.tolist(), rids.tolist(), tr.tolist(), alts.tolist(), strict=True))
+        alt_keys = set(
+            zip(chains.tolist(), rids.tolist(), tr.tolist(), alts.tolist(), strict=True)
+        )
     else:
         res_keys = set(zip(chains.tolist(), rids.tolist(), strict=True))
         alt_keys = set(zip(chains.tolist(), rids.tolist(), alts.tolist(), strict=True))
@@ -829,7 +1261,9 @@ def _entity_ids(arr: object) -> np.ndarray:
         return (arr.get_annotation("chain_entity") + 1).astype(np.int8)  # type: ignore[attr-defined]
     chain = arr.get_annotation("chain_id")  # type: ignore[attr-defined]
     rid, rname = arr.get_annotation("res_id"), arr.get_annotation("res_name")  # type: ignore[attr-defined]
-    bonds = arr.bonds.as_array() if arr.bonds is not None else np.zeros((0, 3), np.int64)  # type: ignore[attr-defined]
+    bonds = (
+        arr.bonds.as_array() if arr.bonds is not None else np.zeros((0, 3), np.int64)
+    )  # type: ignore[attr-defined]
     out = np.zeros(len(chain), np.int16)
     seen: dict[object, int] = {}
     for cid in np.unique(chain).tolist():
@@ -856,8 +1290,14 @@ def _cell(box: np.ndarray) -> dict[str, Column]:
     alpha = np.arccos(np.dot(b, c) / (lb * lc))
     beta = np.arccos(np.dot(a, c) / (la * lc))
     gamma = np.arccos(np.dot(a, b) / (la * lb))
-    vals = {"length_a": la, "length_b": lb, "length_c": lc, "angle_alpha": np.rad2deg(alpha),
-            "angle_beta": np.rad2deg(beta), "angle_gamma": np.rad2deg(gamma)}
+    vals = {
+        "length_a": la,
+        "length_b": lb,
+        "length_c": lc,
+        "angle_alpha": np.rad2deg(alpha),
+        "angle_beta": np.rad2deg(beta),
+        "angle_gamma": np.rad2deg(gamma),
+    }
     return {k: (np.asarray([v]), None) for k, v in vals.items()}
 
 
@@ -872,8 +1312,10 @@ def _struct_conn(arr: object, atom_site: dict[str, Column]) -> dict[str, Column]
         return None
     rn, an = arr.get_annotation("res_name"), arr.get_annotation("atom_name")  # type: ignore[attr-defined]
     canonical = (
-        np.isin(rn[b[:, 0]], _CANONICAL_LINK_RESIDUES) & np.isin(rn[b[:, 1]], _CANONICAL_LINK_RESIDUES)
-        & np.isin(an[b[:, 0]], ("C", "O3'")) & np.isin(an[b[:, 1]], ("N", "P"))
+        np.isin(rn[b[:, 0]], _CANONICAL_LINK_RESIDUES)
+        & np.isin(rn[b[:, 1]], _CANONICAL_LINK_RESIDUES)
+        & np.isin(an[b[:, 0]], ("C", "O3'"))
+        & np.isin(an[b[:, 1]], ("N", "P"))
         & (ridx[b[:, 1]] - ridx[b[:, 0]] == 1)
     )
     b = b[~canonical]
@@ -882,10 +1324,21 @@ def _struct_conn(arr: object, atom_site: dict[str, Column]) -> dict[str, Column]
     types = b[:, 2]
     conn_type = np.where(types == BondType.COORDINATION, "metalc", "covale")
     order = np.array([_STRUCT_CONN_ORDER[BondType(int(t))] for t in types], dtype=str)
-    mask = np.where(np.isin(types, (BondType.ANY, BondType.COORDINATION)), 2, 0).astype(np.uint8)
-    out: dict[str, Column] = {"id": (np.arange(1, len(b) + 1, dtype=np.int64), None), "conn_type_id": _str(conn_type),
-                              "pdbx_value_order": (order, mask)}
-    for col in ("label_asym_id", "label_comp_id", "label_seq_id", "label_atom_id", "pdbx_PDB_ins_code"):
+    mask = np.where(np.isin(types, (BondType.ANY, BondType.COORDINATION)), 2, 0).astype(
+        np.uint8
+    )
+    out: dict[str, Column] = {
+        "id": (np.arange(1, len(b) + 1, dtype=np.int64), None),
+        "conn_type_id": _str(conn_type),
+        "pdbx_value_order": (order, mask),
+    }
+    for col in (
+        "label_asym_id",
+        "label_comp_id",
+        "label_seq_id",
+        "label_atom_id",
+        "pdbx_PDB_ins_code",
+    ):
         for i in range(2):
             vals, mk = atom_site[col]
             name = _conn_name(col, i + 1)
@@ -895,7 +1348,7 @@ def _struct_conn(arr: object, atom_site: dict[str, Column]) -> dict[str, Column]
 
 def _conn_name(col: str, partner: int) -> str:
     if col.startswith("pdbx_"):
-        return f"pdbx_ptnr{partner}_{col[len('pdbx_'):]}"
+        return f"pdbx_ptnr{partner}_{col[len('pdbx_') :]}"
     return f"ptnr{partner}_{col}"
 
 
@@ -910,16 +1363,25 @@ class _Prepared:
     extra_fields: list[str]
 
 
-def _prepare(arr: AtomArray, sa: list[StandardAnnotationValue], *, extra_fields: Sequence[str] | str,
-             chain_disambiguation: str | None, save_sa: bool, include_nan: bool) -> _Prepared:
+def _prepare(
+    arr: AtomArray,
+    sa: list[StandardAnnotationValue],
+    *,
+    extra_fields: Sequence[str] | str,
+    chain_disambiguation: str | None,
+    save_sa: bool,
+    include_nan: bool,
+) -> _Prepared:
     arr = arr.copy()
     arr.coord = np.round(arr.coord, 3)
     cats = arr.get_annotation_categories()
     fields = extra_fields
     if _has_ambiguous(arr):
         if chain_disambiguation is None:
-            message = ("Ambiguous chain annotations detected. Multiple atoms share the same "
-                       "(chain_id, res_id, res_name, atom_name, ins_code) identifier.")
+            message = (
+                "Ambiguous chain annotations detected. Multiple atoms share the same "
+                "(chain_id, res_id, res_name, atom_name, ins_code) identifier."
+            )
             raise ValueError(message)
         if chain_disambiguation == "transformation_id":
             if "transformation_id" not in cats:
@@ -942,13 +1404,20 @@ def _prepare(arr: AtomArray, sa: list[StandardAnnotationValue], *, extra_fields:
         arr.set_annotation("altloc_id", np.full(len(arr), ".", "U1"))
     if isinstance(fields, str):
         legacy = set()
-        names = sorted(set(arr.get_annotation_categories()) - _STANDARD_CIF_ANNOTATIONS - legacy)
-        if save_sa:
-            sa_names = {s.full_name for s in sa}
-            names = [x for x in names if x not in sa_names or True]
+        names = sorted(
+            set(arr.get_annotation_categories()) - _STANDARD_CIF_ANNOTATIONS - legacy
+        )
+        # The standard-annotation names stay in `names` even when `save_sa` writes them as
+        # annotations: upstream's own output lists them in both places, and the equality
+        # tests against it compare the columns. (This was `[x for x in names if x not in
+        # sa_names or True]`, a filter the `or True` had always disabled.)
         fields = names
     fields = list(fields)
-    scalar = [s.full_name for s in sa if s.n_body == 1 and np.asarray(s.value).ndim == 1] if save_sa else []
+    scalar = (
+        [s.full_name for s in sa if s.n_body == 1 and np.asarray(s.value).ndim == 1]
+        if save_sa
+        else []
+    )
     if save_sa and not isinstance(extra_fields, str):
         existing = set(fields)
         fields += [f for f in scalar if f not in existing]
@@ -1024,7 +1493,11 @@ def _atom_site(prep: _Prepared) -> dict[str, Column]:
             raise ValueError(message)
         s[name] = (np.asarray(sa_values[name] if name in sa_values else g(name)), None)
     xyz = arr.coord
-    s["Cartn_x"], s["Cartn_y"], s["Cartn_z"] = (xyz[:, 0], None), (xyz[:, 1], None), (xyz[:, 2], None)
+    s["Cartn_x"], s["Cartn_y"], s["Cartn_z"] = (
+        (xyz[:, 0], None),
+        (xyz[:, 1], None),
+        (xyz[:, 2], None),
+    )
     s["pdbx_PDB_model_num"] = (np.ones(n, np.int32), None)
     if "atom_id" not in cats:
         s["id"] = (np.arange(1, n + 1, dtype=np.int64), None)
@@ -1051,7 +1524,9 @@ def _sa_categories(prep: _Prepared) -> dict[str, dict[str, Column]]:
             idxs, values = np.arange(n), s.value
         idxs = _atleast_2d_last(idxs)
         values = _atleast_2d_last(values)
-        cols: dict[str, Column] = {f"idx{i}": (idxs[:, i], None) for i in range(idxs.shape[1])}
+        cols: dict[str, Column] = {
+            f"idx{i}": (idxs[:, i], None) for i in range(idxs.shape[1])
+        }
         cols |= {f"val{i}": (values[:, i], None) for i in range(values.shape[1])}
         cols = {k: v for k, v in cols.items() if len(v[0])}
         if cols:
@@ -1107,7 +1582,8 @@ def to_cif_text(
     ccd_entries: dict[str, CcdTemplate] | None = None,
 ) -> bytes:
     """The bytes ``to_cif_file`` writes (``include_entity_categories`` defaults to False here, as
-    atomworks' ``CIFWriteConfig``; ``to_cif_file`` below defaults it to True as atomworks' file writer)."""
+    atomworks' ``CIFWriteConfig``; ``to_cif_file`` below defaults it to True as atomworks' file writer).
+    """
     if ccd is None:
         ccd = _default_ccd()
     if standard_annotations is None:
@@ -1124,13 +1600,19 @@ def to_cif_text(
         base = structure.copy()
         base.set_annotation("label_entity_id", _entity_ids(structure))
     prep = _prepare(
-        base, sa, extra_fields=extra_fields if extra_fields else [], chain_disambiguation=chain_disambiguation,
-        save_sa=save_standard_annotations, include_nan=include_nan_coords,
+        base,
+        sa,
+        extra_fields=extra_fields or [],
+        chain_disambiguation=chain_disambiguation,
+        save_sa=save_standard_annotations,
+        include_nan=include_nan_coords,
     )
     parts: list[bytes] = [f"data_{id}\n#\n".encode()]
     ent_src = base
     entry = {"id": id, "author": author, "date": date, "time": time}
-    parts.append(_category("entry", {k: _str([v]) for k, v in entry.items() if v != ""}))
+    parts.append(
+        _category("entry", {k: _str([v]) for k, v in entry.items() if v != ""})
+    )
     if include_entity_categories:
         try:
             for name, cols in _entity_categories(ent_src, chem).items():
@@ -1157,9 +1639,15 @@ def to_cif_text(
             m = np.where(anym[keep], 2, 0).astype(np.uint8)
             biotite_bond = {
                 "pdbx_ordinal": (np.arange(1, len(keep) + 1, dtype=np.int32), None),
-                "comp_id": (nm[b[keep, 0]], None), "atom_id_1": (an[b[keep, 0]], None), "atom_id_2": (an[b[keep, 1]], None),
-                "value_order": (order[keep], m), "pdbx_aromatic_flag": (arom[keep], m),
-                "pdbx_stereo_config": (np.zeros(len(keep), "U1"), np.full(len(keep), 2, np.uint8)),
+                "comp_id": (nm[b[keep, 0]], None),
+                "atom_id_1": (an[b[keep, 0]], None),
+                "atom_id_2": (an[b[keep, 1]], None),
+                "value_order": (order[keep], m),
+                "pdbx_aromatic_flag": (arom[keep], m),
+                "pdbx_stereo_config": (
+                    np.zeros(len(keep), "U1"),
+                    np.full(len(keep), 2, np.uint8),
+                ),
             }
     comp_atom_bond: dict[str, dict[str, Column]] = {}
     if include_chem_comp:
@@ -1170,7 +1658,9 @@ def to_cif_text(
     if conn is not None:
         parts.append(_category("struct_conn", conn))
     bond_cols = comp_atom_bond.get("chem_comp_bond", biotite_bond)
-    if bond_cols is not None and biotite_bond is not None:  # biotite's category exists: replaced in place
+    if (
+        bond_cols is not None and biotite_bond is not None
+    ):  # biotite's category exists: replaced in place
         parts.append(_category("chem_comp_bond", bond_cols))
     parts.append(_category("atom_site", atom_site))
     if arr.box is not None:
@@ -1186,7 +1676,9 @@ def to_cif_text(
         parts.append(_category(name, cols))
     if "chem_comp_atom" in comp_atom_bond:
         parts.append(_category("chem_comp_atom", comp_atom_bond["chem_comp_atom"]))
-    if bond_cols is not None and biotite_bond is None:  # new category: appended after chem_comp_atom
+    if (
+        bond_cols is not None and biotite_bond is None
+    ):  # new category: appended after chem_comp_atom
         parts.append(_category("chem_comp_bond", bond_cols))
     return b"".join(parts)
 
@@ -1197,7 +1689,7 @@ _DEFAULT_CCD: CcdSource | None = None
 def _default_ccd() -> CcdSource:
     global _DEFAULT_CCD  # noqa: PLW0603
     if _DEFAULT_CCD is None:
-        from foldjet.structure.aw_ccd import default_components_path  # noqa: PLC0415
+        from foldjet.structure.aw_ccd import default_components_path
 
         path = get_config().paths.ccd_cif or default_components_path()
         if not path:
@@ -1217,7 +1709,12 @@ def to_cif_file(
 ) -> Path:
     """Write :func:`to_cif_text` to ``path`` (the entry id defaults to the file name)."""
     path = Path(os.path.abspath(path))
-    data = to_cif_text(structure, id=id or path.name, include_entity_categories=include_entity_categories, **kwargs)  # type: ignore[arg-type]
+    data = to_cif_text(
+        structure,
+        id=id or path.name,
+        include_entity_categories=include_entity_categories,
+        **kwargs,
+    )  # type: ignore[arg-type]
     path.write_bytes(data)
     return path
 
@@ -1225,14 +1722,39 @@ def to_cif_file(
 # --------------------------------------------------------------------------------------------
 # PXDesign: ``pxdesign.data.utils.CIFWriter.save_to_cif`` (biotite 1.0.1 ``set_structure`` semantics)
 # --------------------------------------------------------------------------------------------
-_PX_STD_RESIDUES = frozenset((
-    *_STANDARD_AA, "UNK", "A", "G", "C", "U", "N", "DA", "DG", "DC", "DT", "DN", "xpb", "xpa", "rbb", "raa",
-))
-_PX_CHEM_COMP_FIELDS = ("id", "type", "mon_nstd_flag", "name", "pdbx_synonyms", "formula", "formula_weight")
+_PX_STD_RESIDUES = frozenset(
+    (
+        *_STANDARD_AA,
+        "UNK",
+        "A",
+        "G",
+        "C",
+        "U",
+        "N",
+        "DA",
+        "DG",
+        "DC",
+        "DT",
+        "DN",
+        "xpb",
+        "xpa",
+        "rbb",
+        "raa",
+    )
+)
+_PX_CHEM_COMP_FIELDS = (
+    "id",
+    "type",
+    "mon_nstd_flag",
+    "name",
+    "pdbx_synonyms",
+    "formula",
+    "formula_weight",
+)
 
 
 def _legacy_residue_starts(arr: object) -> np.ndarray:
-    """biotite 1.0.1: a new residue where chain_id, res_id, ins_code or res_name changes."""
+    """Biotite 1.0.1: a new residue where chain_id, res_id, ins_code or res_name changes."""
     return _residue_starts(arr, extra=("res_name",))
 
 
@@ -1241,8 +1763,15 @@ def _px_chem_comp(arr: object, ccd: NativeCcd) -> dict[str, Column]:
     for code in np.unique(arr.get_annotation("res_name")).tolist():  # type: ignore[attr-defined]
         row = ccd.chem_comp_row(code)
         if row is None:
-            vals = {"id": code, "type": "?", "name": "?", "mon_nstd_flag": "n", "pdbx_synonyms": "?", "formula": "?",
-                    "formula_weight": "?"}
+            vals = {
+                "id": code,
+                "type": "?",
+                "name": "?",
+                "mon_nstd_flag": "n",
+                "pdbx_synonyms": "?",
+                "formula": "?",
+                "formula_weight": "?",
+            }
         else:
             if code in _PX_STD_RESIDUES and code not in ("N", "DN", "UNK"):
                 flag = "y"
@@ -1275,7 +1804,9 @@ def px_cif_text(
         ccd = _default_ccd()  # type: ignore[assignment]
     g = atom_array.get_annotation
     cats = atom_array.get_annotation_categories()
-    parts: list[bytes] = [f"data_{block_name if block_name is not None else entry_id}\n#\n".encode()]
+    parts: list[bytes] = [
+        f"data_{block_name if block_name is not None else entry_id}\n#\n".encode()
+    ]
     parts.append(_category("entry", {"id": _str([entry_id])}))
     parts.append(_category("chem_comp", _px_chem_comp(atom_array, ccd)))
     if entity_poly_type:
@@ -1293,11 +1824,20 @@ def px_cif_text(
             s = ",".join(ids.tolist())
             if s == "":
                 continue
-            poly["entity_id"].append(str(e)); poly["pdbx_strand_id"].append(s); poly["type"].append(str(t))  # noqa: E702
+            poly["entity_id"].append(str(e))
+            poly["pdbx_strand_id"].append(s)
+            poly["type"].append(str(t))
         if poly["entity_id"]:
-            parts.append(_category("entity_poly", {k: _str(v) for k, v in poly.items()}))
-            seq: dict[str, list] = {"entity_id": [], "hetero": [], "mon_id": [], "num": []}
-            for e, s in zip(poly["entity_id"], poly["pdbx_strand_id"], strict=True):
+            parts.append(
+                _category("entity_poly", {k: _str(v) for k, v in poly.items()})
+            )
+            seq: dict[str, list] = {
+                "entity_id": [],
+                "hetero": [],
+                "mon_id": [],
+                "num": [],
+            }
+            for _e, s in zip(poly["entity_id"], poly["pdbx_strand_id"], strict=True):
                 first = s.split(",")[0]
                 sel = np.flatnonzero(asym == first)
                 chain = g("chain_id")[sel]
@@ -1307,13 +1847,23 @@ def px_cif_text(
                 sub = sel[:end]
                 starts = _legacy_residue_starts(_View(atom_array, sub))
                 pick = sub[starts]
-                seq["entity_id"] += [str(x) for x in g("label_entity_id")[pick].tolist()]
+                seq["entity_id"] += [
+                    str(x) for x in g("label_entity_id")[pick].tolist()
+                ]
                 seq["hetero"] += ["y" if h else "n" for h in g("hetero")[pick].tolist()]
                 seq["mon_id"] += g("res_name")[pick].tolist()
                 seq["num"] += g("res_id")[pick].tolist()
-            parts.append(_category("entity_poly_seq", {
-                "entity_id": _str(seq["entity_id"]), "hetero": _str(seq["hetero"]), "mon_id": _str(seq["mon_id"]),
-                "num": (np.asarray(seq["num"], np.int64), None)}))
+            parts.append(
+                _category(
+                    "entity_poly_seq",
+                    {
+                        "entity_id": _str(seq["entity_id"]),
+                        "hetero": _str(seq["hetero"]),
+                        "mon_id": _str(seq["mon_id"]),
+                        "num": (np.asarray(seq["num"], np.int64), None),
+                    },
+                )
+            )
     if atom_array_output_mask is not None:
         starts = _legacy_residue_starts(atom_array)
         stops = np.append(starts[1:], len(atom_array))
@@ -1326,13 +1876,24 @@ def px_cif_text(
         if mask.any():
             polymer = np.isin(g("label_entity_id")[mask], list(entity_poly_type.keys()))
             k = int(mask.sum())
-            parts.append(_category("pdbx_unobs_or_zero_occ_residues", {
-                "id": (np.arange(k) + 1, None), "PDB_model_num": (np.ones(k, np.int64), None),
-                "polymer_flag": _str(np.where(polymer, "Y", "N")), "occupancy_flag": (np.ones(k, np.int64), None),
-                "auth_asym_id": (g("chain_id")[mask], None), "auth_comp_id": (g("res_name")[mask], None),
-                "auth_seq_id": (g("res_id")[mask], None), "PDB_ins_code": _str(["?"] * k),
-                "label_asym_id": (g("chain_id")[mask], None), "label_comp_id": (g("res_name")[mask], None),
-                "label_seq_id": (g("res_id")[mask], None)}))
+            parts.append(
+                _category(
+                    "pdbx_unobs_or_zero_occ_residues",
+                    {
+                        "id": (np.arange(k) + 1, None),
+                        "PDB_model_num": (np.ones(k, np.int64), None),
+                        "polymer_flag": _str(np.where(polymer, "Y", "N")),
+                        "occupancy_flag": (np.ones(k, np.int64), None),
+                        "auth_asym_id": (g("chain_id")[mask], None),
+                        "auth_comp_id": (g("res_name")[mask], None),
+                        "auth_seq_id": (g("res_id")[mask], None),
+                        "PDB_ins_code": _str(["?"] * k),
+                        "label_asym_id": (g("chain_id")[mask], None),
+                        "label_comp_id": (g("res_name")[mask], None),
+                        "label_seq_id": (g("res_id")[mask], None),
+                    },
+                )
+            )
         arr = atom_array[atom_array_output_mask]
     else:
         arr = atom_array
@@ -1348,7 +1909,10 @@ def px_cif_text(
     s["label_asym_id"] = (g("chain_id"), None)
     chain = g("chain_id")
     firsts = {c: i + 1 for i, c in enumerate(dict.fromkeys(chain.tolist()))}
-    s["label_entity_id"] = (np.array([firsts[c] for c in chain.tolist()], np.int64), None)
+    s["label_entity_id"] = (
+        np.array([firsts[c] for c in chain.tolist()], np.int64),
+        None,
+    )
     s["label_seq_id"] = (g("res_id"), None)
     ins = g("ins_code")
     s["pdbx_PDB_ins_code"] = (ins, np.where(ins == "", 1, 0).astype(np.uint8))
@@ -1372,35 +1936,69 @@ def px_cif_text(
             if len(inter):
                 rn, an = g("res_name"), g("atom_name")
                 canonical = (
-                    np.isin(rn[inter[:, 0]], _CANONICAL_LINK_RESIDUES) & np.isin(rn[inter[:, 1]], _CANONICAL_LINK_RESIDUES)
-                    & np.isin(an[inter[:, 0]], ("C", "O3'")) & np.isin(an[inter[:, 1]], ("N", "P"))
+                    np.isin(rn[inter[:, 0]], _CANONICAL_LINK_RESIDUES)
+                    & np.isin(rn[inter[:, 1]], _CANONICAL_LINK_RESIDUES)
+                    & np.isin(an[inter[:, 0]], ("C", "O3'"))
+                    & np.isin(an[inter[:, 1]], ("N", "P"))
                     & (ridx[inter[:, 1]] - ridx[inter[:, 0]] == 1)
                 )
                 inter = inter[~canonical]
             if len(inter):
                 types = inter[:, 2]
-                order = np.array([_STRUCT_CONN_ORDER[BondType(int(t))] for t in types], dtype=str)
-                conn = {"id": (np.arange(1, len(inter) + 1, dtype=np.int64), None), "conn_type_id": _str(np.full(len(inter), "covale")),
-                        "pdbx_value_order": (order, np.where(types == BondType.ANY, 2, 0).astype(np.uint8))}
-                for col in ("label_asym_id", "label_comp_id", "label_seq_id", "label_atom_id", "pdbx_PDB_ins_code"):
+                order = np.array(
+                    [_STRUCT_CONN_ORDER[BondType(int(t))] for t in types], dtype=str
+                )
+                conn = {
+                    "id": (np.arange(1, len(inter) + 1, dtype=np.int64), None),
+                    "conn_type_id": _str(np.full(len(inter), "covale")),
+                    "pdbx_value_order": (
+                        order,
+                        np.where(types == BondType.ANY, 2, 0).astype(np.uint8),
+                    ),
+                }
+                for col in (
+                    "label_asym_id",
+                    "label_comp_id",
+                    "label_seq_id",
+                    "label_atom_id",
+                    "pdbx_PDB_ins_code",
+                ):
                     vals, mk = s[col]
                     for i in range(2):
-                        conn[_conn_name(col, i + 1)] = (vals[inter[:, i]], None if mk is None else mk[inter[:, i]])
+                        conn[_conn_name(col, i + 1)] = (
+                            vals[inter[:, i]],
+                            None if mk is None else mk[inter[:, i]],
+                        )
             if include_bonds:
                 intra = b[ridx[b[:, 0]] == ridx[b[:, 1]]]
                 if len(intra):
                     order, arom, anym = _bond_value_columns(intra[:, 2])
                     rn, an = g("res_name"), g("atom_name")
-                    keep = _unique_first(rn[intra[:, 0]], an[intra[:, 0]], an[intra[:, 1]])
+                    keep = _unique_first(
+                        rn[intra[:, 0]], an[intra[:, 0]], an[intra[:, 1]]
+                    )
                     m = np.where(anym[keep], 2, 0).astype(np.uint8)
                     bond = {
-                        "pdbx_ordinal": (np.arange(1, len(keep) + 1, dtype=np.int32), None),
-                        "comp_id": (rn[intra[keep, 0]], None), "atom_id_1": (an[intra[keep, 0]], None),
-                        "atom_id_2": (an[intra[keep, 1]], None), "value_order": (order[keep], m),
+                        "pdbx_ordinal": (
+                            np.arange(1, len(keep) + 1, dtype=np.int32),
+                            None,
+                        ),
+                        "comp_id": (rn[intra[keep, 0]], None),
+                        "atom_id_1": (an[intra[keep, 0]], None),
+                        "atom_id_2": (an[intra[keep, 1]], None),
+                        "value_order": (order[keep], m),
                         "pdbx_aromatic_flag": (arom[keep], m),
-                        "pdbx_stereo_config": (np.zeros(len(keep), "U1"), np.full(len(keep), 2, np.uint8))}
+                        "pdbx_stereo_config": (
+                            np.zeros(len(keep), "U1"),
+                            np.full(len(keep), 2, np.uint8),
+                        ),
+                    }
     xyz = arr.coord
-    s["Cartn_x"], s["Cartn_y"], s["Cartn_z"] = (xyz[:, 0], None), (xyz[:, 1], None), (xyz[:, 2], None)
+    s["Cartn_x"], s["Cartn_y"], s["Cartn_z"] = (
+        (xyz[:, 0], None),
+        (xyz[:, 1], None),
+        (xyz[:, 2], None),
+    )
     s["pdbx_PDB_model_num"] = (np.ones(n, np.int32), None)
     if "atom_id" not in cats:
         s["id"] = (np.arange(1, n + 1, dtype=np.int64), None)

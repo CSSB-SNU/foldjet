@@ -12,6 +12,11 @@ import copy
 import pytest
 import torch
 
+pytest.importorskip(
+    "ml_collections",
+    reason="the `design-af2` extra: vendored OpenFold's config (docs/guides/DESIGN.md)",
+)
+
 from foldjet.design.af2 import (
     PAIR_KERNEL_WIDTHS,
     AF2Multimer,
@@ -306,8 +311,17 @@ def test_a_soft_sequence_is_on_the_autograd_graph(small_model, feats):
     out = small_model(feats, soft_sequence=soft, num_recycles=0)
 
     # every output the design loss reads is differentiable
-    for name in ("positions", "plddt", "pae", "ptm", "iptm",
-                 "distogram_logits", "aligned_error_logits", "single", "pair"):
+    for name in (
+        "positions",
+        "plddt",
+        "pae",
+        "ptm",
+        "iptm",
+        "distogram_logits",
+        "aligned_error_logits",
+        "single",
+        "pair",
+    ):
         assert getattr(out, name).requires_grad, name
     assert not out.atom_mask.requires_grad
 
@@ -352,9 +366,7 @@ def test_dropout_changes_the_answer_and_leaves_the_module_in_eval(live_model, fe
     # the call is the whole scope of "dropout on"
     assert not live_model.training
     assert not any(
-        m.training
-        for m in live_model.modules()
-        if isinstance(m, torch.nn.Dropout)
+        m.training for m in live_model.modules() if isinstance(m, torch.nn.Dropout)
     )
 
 
@@ -405,9 +417,10 @@ def test_stop_rot_gradient_is_colabdesigns_and_does_not_touch_the_forward(
     assert small_model.af.structure_module.stop_rot_gradient is False
     assert design_config("model_1_multimer_v3").globals.stop_rot_gradient is False
     assert (
-        AF2Multimer("model_1_multimer_v3", config=design_config(
-            "model_1_multimer_v3", stop_rot_gradient=True
-        )).af.structure_module.stop_rot_gradient
+        AF2Multimer(
+            "model_1_multimer_v3",
+            config=design_config("model_1_multimer_v3", stop_rot_gradient=True),
+        ).af.structure_module.stop_rot_gradient
         is True
     )
 
@@ -548,9 +561,7 @@ def test_connect_ties_upstreams_own_parameter_objects(small_model):
     # a view is not a leaf: an optimiser over the engine stack never sees one
     assert "to_left.weight" not in dict(eng.tri_mul_out.named_parameters())
     # nothing left on the meta device
-    assert not [
-        n for n, t in eng.named_parameters() if t.device.type == "meta"
-    ]
+    assert not [n for n, t in eng.named_parameters() if t.device.type == "meta"]
 
 
 def test_the_packed_halves_carry_their_gradient_onto_the_fused_matrix(live_model):
@@ -840,9 +851,7 @@ def test_connect_moves_every_outer_product_and_gives_it_back(small_model, feats)
             parts=["outer_product_mean"],
             report=report,
         ) as moves:
-            assert moves == {
-                "outer_product_mean": EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS
-            }
+            assert moves == {"outer_product_mean": EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS}
             assert set(report.values()) == {"pytorch"}
             assert report["opm.evoformer.0"] == "pytorch"
             during = small_model(feats, soft_sequence=soft)
@@ -863,7 +872,10 @@ def test_a_design_model_takes_no_weight_gradient(small_model, feats):
     assert all(p.grad is None for p in small_model.parameters())
 
 
-@pytest.mark.skipif(not _ON_H100, reason="H100 (sm_90a): the shallow-MSA routes are the engine's H100 kernels")
+@pytest.mark.skipif(
+    not _ON_H100,
+    reason="H100 (sm_90a): the shallow-MSA routes are the engine's H100 kernels",
+)
 def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
     """The opt-in shallow-MSA routes (``SHALLOW_MSA``, ``FJ_AF2_SHALLOW_MSA``): an Evoformer block's column attention and MSA transition
     of a two-row MSA on the engine -- the update and the MSA gradient against float64 at the bf16 floor, and upstream's own module
@@ -872,13 +884,22 @@ def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
 
     from foldjet.design.af2.msa_ops import iter_msa_transitions
 
-    C = importlib.import_module("foldjet.design.af2.connect")  # noqa: N806
+    C = importlib.import_module("foldjet.design.af2.connect")
     model = copy.deepcopy(live_model).cuda()
-    block = next(b for _, _, b in iter_msa_transitions(model) if hasattr(b.msa_att_col, "_msa_att"))
-    refs = {n: copy.deepcopy(getattr(block, n)).double() for n in ("msa_transition", "msa_att_col")}
+    block = next(
+        b
+        for _, _, b in iter_msa_transitions(model)
+        if hasattr(b.msa_att_col, "_msa_att")
+    )
+    refs = {
+        n: copy.deepcopy(getattr(block, n)).double()
+        for n in ("msa_transition", "msa_att_col")
+    }
     torch.manual_seed(3)
     length = 37
-    msa = (torch.randn(1, 2, length, block.msa_transition.c_m, device="cuda") * 2).requires_grad_(True)
+    msa = (
+        torch.randn(1, 2, length, block.msa_transition.c_m, device="cuda") * 2
+    ).requires_grad_(True)
     mask = torch.ones(1, 2, length, device="cuda")
     mask[:, 1, : length // 3] = 0.0
     ct = torch.randn(1, 2, length, msa.shape[-1], device="cuda")
@@ -893,7 +914,9 @@ def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
 
     report = {}
     with connect(model, backend="cuda", parts=["msa"], report=report):
-        assert {v for k, v in report.items() if k.endswith("msa_att_col")} == {"upstream"}
+        assert {v for k, v in report.items() if k.endswith("msa_att_col")} == {
+            "upstream"
+        }
         assert not [k for k in report if k.endswith("msa_transition")]
     from foldjet.config import scoped_config
 
@@ -903,7 +926,11 @@ def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
         with connect(model, backend="cuda", parts=["msa"], report=report) as moves:
             assert moves["msa_transition"] == EVOFORMER_BLOCKS + EXTRA_MSA_BLOCKS
             for name, key in (("msa_transition", "transition"), ("msa_att_col", "col")):
-                want = run(refs[name].cuda(), mask.double(), msa.detach().double().requires_grad_(True))
+                want = run(
+                    refs[name].cuda(),
+                    mask.double(),
+                    msa.detach().double().requires_grad_(True),
+                )
                 errs = {}
                 for on in (True, False):
                     C.SHALLOW_MSA[key] = on

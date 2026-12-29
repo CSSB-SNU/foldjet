@@ -53,16 +53,36 @@ _MASK = {
     "sasa": C.SASA_PAD,
     "function": C.INTERPRO_PAD,
 }
-_PAD = {"sequence": C.SEQUENCE_PAD, "structure": C.STRUCTURE_PAD, "secondary_structure": C.SS8_PAD, "sasa": C.SASA_PAD, "function": 0}
-_BOS = {"sequence": C.SEQUENCE_BOS, "structure": C.STRUCTURE_BOS, "secondary_structure": C.SS8_PAD, "sasa": C.SASA_PAD, "function": 0}
-_EOS = {"sequence": C.SEQUENCE_EOS, "structure": C.STRUCTURE_EOS, "secondary_structure": C.SS8_PAD, "sasa": C.SASA_PAD, "function": 0}
+_PAD = {
+    "sequence": C.SEQUENCE_PAD,
+    "structure": C.STRUCTURE_PAD,
+    "secondary_structure": C.SS8_PAD,
+    "sasa": C.SASA_PAD,
+    "function": 0,
+}
+_BOS = {
+    "sequence": C.SEQUENCE_BOS,
+    "structure": C.STRUCTURE_BOS,
+    "secondary_structure": C.SS8_PAD,
+    "sasa": C.SASA_PAD,
+    "function": 0,
+}
+_EOS = {
+    "sequence": C.SEQUENCE_EOS,
+    "structure": C.STRUCTURE_EOS,
+    "secondary_structure": C.SS8_PAD,
+    "sasa": C.SASA_PAD,
+    "function": 0,
+}
 #: tokens per residue of each track
 _DEPTH = {"function": 8}
 #: mean probability of "none" over the 8 depths above which a position is decoded as having no function
 _NONE_THRESHOLD = 0.05
 #: Ids a track may be sampled from: everything that is not special (``get_invalid_tokenizer_ids`` of the release).
 _VALID = {
-    "sequence": tuple(i for i in range(len(C.SEQUENCE_VOCAB)) if i not in C.SEQUENCE_SPECIAL_IDS),
+    "sequence": tuple(
+        i for i in range(len(C.SEQUENCE_VOCAB)) if i not in C.SEQUENCE_SPECIAL_IDS
+    ),
     "structure": tuple(range(C.CODEBOOK)),
     "secondary_structure": tuple(range(3, C.SS8_TOKENS)),
     "sasa": tuple(range(3, C.SASA_TOKENS)),
@@ -136,7 +156,11 @@ class Design:
         tokens = getattr(self, name)
         if tokens is not None:
             return tokens
-        out = np.full((self.length + 2, *([_DEPTH[name]] if name in _DEPTH else [])), _MASK[name], np.int64)
+        out = np.full(
+            (self.length + 2, *([_DEPTH[name]] if name in _DEPTH else [])),
+            _MASK[name],
+            np.int64,
+        )
         out[0], out[-1] = _BOS[name], _EOS[name]
         return out
 
@@ -157,7 +181,9 @@ def num_to_sample(config: GenerationConfig, total: int) -> list[int]:
     steps = config.steps if not 0 < total < config.steps else total
     out, still = [], total
     for step in range(steps):
-        target = int(schedule_fraction(config.schedule, (step + 1) / steps) * total + 0.1)
+        target = int(
+            schedule_fraction(config.schedule, (step + 1) / steps) * total + 0.1
+        )
         keep = max(still - target, 0)
         out.append(keep)
         still -= keep
@@ -167,45 +193,102 @@ def num_to_sample(config: GenerationConfig, total: int) -> list[int]:
 def temperatures(config: GenerationConfig, steps: int) -> list[float]:
     if not config.temperature_annealing:
         return [config.temperature] * steps
-    return [max(config.temperature - step / max(1, steps - 1), 0.001) ** 2 for step in range(steps)]
+    return [
+        max(config.temperature - step / max(1, steps - 1), 0.001) ** 2
+        for step in range(steps)
+    ]
 
 
 class _StepGraph:
     """The forward of one ``(batch, bucket, track)`` shape: static inputs, one CUDA graph (or eager calls)."""
 
-    def __init__(self, model: ESM3, batch: int, length: int, track: str, *, frames: bool, padded: bool, graph: bool, pool, function: bool = False, residue: bool = False) -> None:  # noqa: ANN001
+    def __init__(
+        self,
+        model: ESM3,
+        batch: int,
+        length: int,
+        track: str,
+        *,
+        frames: bool,
+        padded: bool,
+        graph: bool,
+        pool,
+        function: bool = False,
+        residue: bool = False,
+    ) -> None:
         device = model.device
         self.model, self.track = model, track
         i64 = {"dtype": torch.long, "device": device}
         self.sequence = torch.full((batch, length), C.SEQUENCE_PAD, **i64)
-        self.structure = torch.full((batch, length), C.STRUCTURE_PAD, **i64)  # what the model reads (specials overridden)
+        self.structure = torch.full(
+            (batch, length), C.STRUCTURE_PAD, **i64
+        )  # what the model reads (specials overridden)
         self.secondary_structure = torch.zeros((batch, length), **i64)
         self.sasa = torch.zeros((batch, length), **i64)
         self.confidence = torch.zeros((batch, length), **i64)
-        self.function = torch.zeros((batch, length, 8), **i64) if (function or track == "function") else None
+        self.function = (
+            torch.zeros((batch, length, 8), **i64)
+            if (function or track == "function")
+            else None
+        )
         self.residue = torch.zeros((batch, length, 16), **i64) if residue else None
-        self.real = torch.zeros((batch, length), dtype=torch.bool, device=device) if padded else None
+        self.real = (
+            torch.zeros((batch, length), dtype=torch.bool, device=device)
+            if padded
+            else None
+        )
         # frames are built once per batch (the coordinates never change in a run), outside the replayed graph
         self.frames = None
         if frames:
             rot = torch.eye(3, device=device).expand(batch, length, 3, 3).contiguous()
-            self.frames = (rot, torch.zeros(batch, length, 3, device=device), torch.zeros(batch, length, dtype=torch.bool, device=device))
+            self.frames = (
+                rot,
+                torch.zeros(batch, length, 3, device=device),
+                torch.zeros(batch, length, dtype=torch.bool, device=device),
+            )
         self.out: torch.Tensor | None = None
         self.graph = None
         if graph:
             self._capture(pool)
 
     def _prompt(self) -> Prompt:
-        return Prompt(self.sequence, self.structure, self.secondary_structure, self.sasa, self.confidence, self.real, self.frames, self.function, self.residue)
+        return Prompt(
+            self.sequence,
+            self.structure,
+            self.secondary_structure,
+            self.sasa,
+            self.confidence,
+            self.real,
+            self.frames,
+            self.function,
+            self.residue,
+        )
 
-    def _capture(self, pool) -> None:  # noqa: ANN001
-        from foldjet.design.graphs import capture_step  # noqa: PLC0415
+    def _capture(self, pool) -> None:
+        from foldjet.design.graphs import capture_step
 
-        self.graph, self.out = capture_step(lambda: self.model.logits(self._prompt(), self.track), pool=pool, static=None, model="esm3")
+        self.graph, self.out = capture_step(
+            lambda: self.model.logits(self._prompt(), self.track),
+            pool=pool,
+            static=None,
+            model="esm3",
+        )
 
-    def load(self, tokens: dict[str, torch.Tensor], coordinates: torch.Tensor | None, real: torch.Tensor | None) -> None:
+    def load(
+        self,
+        tokens: dict[str, torch.Tensor],
+        coordinates: torch.Tensor | None,
+        real: torch.Tensor | None,
+    ) -> None:
         """Copy a batch's prompt into the static inputs (the release's special-position overrides and frames included)."""
-        built = build_prompt(tokens["sequence"], tokens["structure"], tokens["secondary_structure"], tokens["sasa"], coordinates, real=real)
+        built = build_prompt(
+            tokens["sequence"],
+            tokens["structure"],
+            tokens["secondary_structure"],
+            tokens["sasa"],
+            coordinates,
+            real=real,
+        )
         self.sequence.copy_(built.sequence)
         self.structure.copy_(built.structure)
         self.secondary_structure.copy_(built.secondary_structure)
@@ -234,34 +317,56 @@ class _StepGraph:
         return self.out
 
 
-
-def connect_trunk_ops(net: torch.nn.Module, plan, device) -> dict[str, dict]:  # noqa: ANN001
+def connect_trunk_ops(net: torch.nn.Module, plan, device) -> dict[str, dict]:
     """Backends of the engine's ESM3 ops (``QKNormRotary``, ``AddLayerNorm``, ``RotaryQK``, ``SwiGLUGate``, ``GeometricAttentionCore``: ``kernels/esm3_trunk``) of ``net``, by the plan's policy.
 
     ``RotaryQK`` takes bf16 activations only: in a network held in fp32 it runs on the engine's reference backend without a refusal; the other ops take bf16 or fp32.
     Reported like ``apply_plan`` does: ``{module name: {"op", "backend", "requested", "reason"}}``.
     """
-    from foldjet_engine.modules import AddLayerNorm, GeometricAttentionCore, QKNormRotary, RotaryQK, SwiGLUGate  # noqa: PLC0415
+    from foldjet_engine.modules import (
+        AddLayerNorm,
+        GeometricAttentionCore,
+        QKNormRotary,
+        RotaryQK,
+        SwiGLUGate,
+    )
 
-    from foldjet.modules.engine.backends import choose_backend  # noqa: PLC0415
-    from foldjet.modules.engine.policy import guard  # noqa: PLC0415
+    from foldjet.modules.engine.backends import choose_backend
+    from foldjet.modules.engine.policy import guard
 
     first = next(iter(net.parameters()), None)
     half = first is not None and first.dtype == torch.bfloat16
     report = {}
     for name, module in net.named_modules():
-        if isinstance(module, (QKNormRotary, AddLayerNorm, RotaryQK, SwiGLUGate, GeometricAttentionCore)):
-            eligible = half or not isinstance(module, RotaryQK)  # every op but the rotary of the function decoder also has an fp32 kernel
-            backend, reason = choose_backend(plan.backend, type(module), device) if eligible else ("pytorch", None)
+        if isinstance(
+            module,
+            (QKNormRotary, AddLayerNorm, RotaryQK, SwiGLUGate, GeometricAttentionCore),
+        ):
+            eligible = half or not isinstance(
+                module, RotaryQK
+            )  # every op but the rotary of the function decoder also has an fp32 kernel
+            backend, reason = (
+                choose_backend(plan.backend, type(module), device)
+                if eligible
+                else ("pytorch", None)
+            )
             module.set_backend(backend)
             guard(module, plan.unsupported)
-            report[name] = {"op": "esm3_trunk", "backend": backend, "requested": plan.backend, "reason": reason}
+            report[name] = {
+                "op": "esm3_trunk",
+                "backend": backend,
+                "requested": plan.backend,
+                "reason": reason,
+            }
     return report
+
 
 class Esm3:
     """The open small model with its structure tokenizer, ready to decode tracks."""
 
-    def __init__(self, trunk: ESM3, encoder=None, decoder=None, *, graph: bool = True) -> None:  # noqa: ANN001
+    def __init__(
+        self, trunk: ESM3, encoder=None, decoder=None, *, graph: bool = True
+    ) -> None:
         self.trunk, self.encoder, self.decoder = trunk, encoder, decoder
         self.use_graph = graph and trunk.device.type == "cuda"
         self._graphs: dict[tuple, _StepGraph] = {}
@@ -271,26 +376,44 @@ class Esm3:
 
     def _install_backends(self) -> dict[str, dict]:
         """Give the engine LayerNorms of the three networks this card's backend plan; the choice per module is reported (never silent)."""
-        from foldjet.modules.engine.backends import BackendPlan  # noqa: PLC0415
-        from foldjet.modules.engine.policy import apply_plan  # noqa: PLC0415
+        from foldjet.modules.engine.backends import BackendPlan
+        from foldjet.modules.engine.policy import apply_plan
 
         plan = BackendPlan.make()
         report = {}
-        for name, net in (("trunk", self.trunk), ("encoder", self.encoder), ("decoder", self.decoder)):
+        for name, net in (
+            ("trunk", self.trunk),
+            ("encoder", self.encoder),
+            ("decoder", self.decoder),
+        ):
             if net is not None:
-                report[name] = {**apply_plan(net, plan, self.device), **{f"{k} (esm3 op)": v for k, v in connect_trunk_ops(net, plan, self.device).items()}}
+                report[name] = {
+                    **apply_plan(net, plan, self.device),
+                    **{
+                        f"{k} (esm3 op)": v
+                        for k, v in connect_trunk_ops(net, plan, self.device).items()
+                    },
+                }
         return report
 
     @classmethod
-    def from_directory(cls, directory: str | Path, device: str = "cuda", *, graph: bool = True, structure: bool = True) -> Esm3:
+    def from_directory(
+        cls,
+        directory: str | Path,
+        device: str = "cuda",
+        *,
+        graph: bool = True,
+        structure: bool = True,
+    ) -> Esm3:
         """Read the released checkpoints below ``directory`` (the layout ``data/weights/*.pth`` of the Hugging Face repo)."""
-        from foldjet.design.esm3 import vqvae  # noqa: PLC0415
-        from foldjet_engine.kernels import esm3_trunk  # noqa: PLC0415
-        from foldjet_engine.kernels.layernorm.cuda import pipe  # noqa: PLC0415
+        from foldjet_engine.kernels import esm3_trunk
+        from foldjet_engine.kernels.layernorm.cuda import pipe
+
+        from foldjet.design.esm3 import vqvae
 
         root = Path(directory)
         # the CUDA context and the engine libraries come up beside the host reading the checkpoint
-        loaders = (esm3_trunk._fused_ext, esm3_trunk._ext, pipe._ext)  # noqa: SLF001
+        loaders = (esm3_trunk._fused_ext, esm3_trunk._ext, pipe._ext)
         warming = warm_the_card(device, *loaders)
         trunk = load_trunk(str(root / C.WEIGHT_FILES["trunk"]), device)
         encoder = decoder = None
@@ -310,19 +433,22 @@ class Esm3:
     capture_lock = threading.Lock()
     graph_ready = threading.Event()
 
-    def preload_function(self):  # noqa: ANN201
+    def preload_function(self):
         """Read the function tables and build the decoder on the card from a thread beside the generating card.
 
         The checkpoint is read on the CPU, copied to the card on a side stream and the network is run once on a full chunk
         (the cuBLAS and LayerNorm plans of the decode), so that nothing of the decode start-up is left for the end of the run.
         """
-        from foldjet.design.esm3.functions import FunctionData  # noqa: PLC0415
-
-        from foldjet.design.esm3.functions import read_decoder_state  # noqa: PLC0415
+        from foldjet.design.esm3.functions import (
+            FunctionData,
+            read_decoder_state,
+        )
 
         data = FunctionData(self.root)
         state = read_decoder_state(self.root)
-        self.graph_ready.wait(timeout=120)  # after the first capture; the card is busy with replays from then on
+        self.graph_ready.wait(
+            timeout=120
+        )  # after the first capture; the card is busy with replays from then on
         stream = torch.cuda.Stream(self.device)
         with self.capture_lock, torch.cuda.stream(stream):
             self._function_state = state
@@ -331,12 +457,12 @@ class Esm3:
         stream.synchronize()
         return data, decoder
 
-    def adopt_function(self, loaded) -> None:  # noqa: ANN001
+    def adopt_function(self, loaded) -> None:
         self._function_data, self._function_decoder = loaded
 
-    def function_tables(self):  # noqa: ANN201
+    def function_tables(self):
         """The keyword / InterPro / residue-annotation tables of `<weights>/data` (read on first use)."""
-        from foldjet.design.esm3.functions import FunctionData  # noqa: PLC0415
+        from foldjet.design.esm3.functions import FunctionData
 
         if self._function_data is None:
             if self.root is None:
@@ -345,11 +471,11 @@ class Esm3:
             self._function_data = FunctionData(self.root)
         return self._function_data
 
-    def function_decoder(self):  # noqa: ANN201
+    def function_decoder(self):
         """The function-token decoder network (read on first use), with the engine LayerNorm plan applied."""
-        from foldjet.design.esm3.functions import load_decoder  # noqa: PLC0415
-        from foldjet.modules.engine.backends import BackendPlan  # noqa: PLC0415
-        from foldjet.modules.engine.policy import apply_plan  # noqa: PLC0415
+        from foldjet.design.esm3.functions import load_decoder
+        from foldjet.modules.engine.backends import BackendPlan
+        from foldjet.modules.engine.policy import apply_plan
 
         if self._function_decoder is None:
             if self.root is None:
@@ -358,7 +484,13 @@ class Esm3:
             net = load_decoder(self.root, self.device, self._function_state)
             self._function_state = None
             plan = BackendPlan.make()
-            self.backends["function_decoder"] = {**apply_plan(net, plan, self.device), **{f"{k} (esm3 op)": v for k, v in connect_trunk_ops(net, plan, self.device).items()}}
+            self.backends["function_decoder"] = {
+                **apply_plan(net, plan, self.device),
+                **{
+                    f"{k} (esm3 op)": v
+                    for k, v in connect_trunk_ops(net, plan, self.device).items()
+                },
+            }
             self._function_decoder = net
         return self._function_decoder
 
@@ -373,19 +505,23 @@ class Esm3:
         if self.encoder is None:
             message = "this model was loaded without the structure tokenizer"
             raise RuntimeError(message)
-        coords = torch.as_tensor(np.asarray(backbone, np.float32)[:, :3], device=self.device)[None]
+        coords = torch.as_tensor(
+            np.asarray(backbone, np.float32)[:, :3], device=self.device
+        )[None]
         length = coords.shape[1]
         index = torch.arange(1, length + 1, device=self.device)[None]
         tokens = self.encoder.encode(coords, index)[0].cpu().numpy().astype(np.int64)
         padded = np.full((length + 2, 3, 3), np.inf, np.float32)
         padded[1:-1] = np.asarray(backbone, np.float32)[:, :3]
-        structure = np.concatenate([[C.STRUCTURE_BOS], tokens, [C.STRUCTURE_EOS]]).astype(np.int64)
+        structure = np.concatenate(
+            [[C.STRUCTURE_BOS], tokens, [C.STRUCTURE_EOS]]
+        ).astype(np.int64)
         return Design(length=length, structure=structure, coordinates=padded)
 
     @torch.no_grad()
     def decode_structure(self, designs: Sequence[Design]) -> None:
         """Fill ``backbone`` (``[L, 4, 3]`` N CA C O), ``plddt`` (0..1) and ``ptm`` of designs whose structure track is fully decoded."""
-        from foldjet.design.esm3.frames import infer_oxygen  # noqa: PLC0415
+        from foldjet.design.esm3.frames import infer_oxygen
 
         if self.decoder is None:
             message = "this model was loaded without the structure tokenizer"
@@ -396,24 +532,46 @@ class Esm3:
                 continue
             by_length.setdefault(design.length, []).append(design)
         for group in by_length.values():
-            tokens = torch.as_tensor(np.stack([d.structure for d in group]), device=self.device)
+            tokens = torch.as_tensor(
+                np.stack([d.structure for d in group]), device=self.device
+            )
             # fp32 GEMMs on TF32 tensor cores (IEEE FFMA otherwise: 3x slower)
             with tf32_matmul():
                 out = self.decoder.decode(tokens)
             for row, design in enumerate(group):
                 bb = out["bb_pred"][row, 1:-1]
-                design.backbone = torch.cat([bb, infer_oxygen(bb)[:, None]], dim=1).cpu().numpy()
+                design.backbone = (
+                    torch.cat([bb, infer_oxygen(bb)[:, None]], dim=1).cpu().numpy()
+                )
                 design.plddt = out["plddt"][row, 1:-1].cpu().numpy()
                 design.ptm = float(out["ptm"][row])
 
     # ------------------------------------------------------------------ decoding
-    def _graph_for(self, batch: int, length: int, track: str, frames: bool, padded: bool, function: bool = False, residue: bool = False) -> _StepGraph:
+    def _graph_for(
+        self,
+        batch: int,
+        length: int,
+        track: str,
+        frames: bool,
+        padded: bool,
+        function: bool = False,
+        residue: bool = False,
+    ) -> _StepGraph:
         key = (batch, length, track, frames, padded, function, residue)
         if key not in self._graphs:
             # a capture must not meet a CUDA call of another thread (`preload_function` copies the decoder in one)
             with self.capture_lock:
                 self._graphs[key] = _StepGraph(
-                self.trunk, batch, length, track, frames=frames, padded=padded, graph=self.use_graph, pool=self._pool, function=function, residue=residue
+                    self.trunk,
+                    batch,
+                    length,
+                    track,
+                    frames=frames,
+                    padded=padded,
+                    graph=self.use_graph,
+                    pool=self._pool,
+                    function=function,
+                    residue=residue,
                 )
             self.graph_ready.set()
         return self._graphs[key]
@@ -434,7 +592,12 @@ class Esm3:
         """
         out: list[Design | None] = [None] * len(designs)
         for group in self._groups(designs, batch_size):
-            done = self._generate_group([designs[i] for i in group], config, seed, [first_index + i for i in group])
+            done = self._generate_group(
+                [designs[i] for i in group],
+                config,
+                seed,
+                [first_index + i for i in group],
+            )
             for i, result in zip(group, done, strict=True):
                 out[i] = result
         return [d for d in out if d is not None]
@@ -444,10 +607,29 @@ class Esm3:
         """Group the designs (as indices) that share one forward: a 64-token bucket, with / without coordinates, function and residue prompts."""
         keyed: dict[tuple, list[int]] = {}
         for i, design in enumerate(designs):
-            keyed.setdefault((round_up(design.length + 2), design.coordinates is None, design.function is None, design.residue is None), []).append(i)
-        return [members[lo : lo + batch_size] for members in keyed.values() for lo in range(0, len(members), batch_size)]
+            keyed.setdefault(
+                (
+                    round_up(design.length + 2),
+                    design.coordinates is None,
+                    design.function is None,
+                    design.residue is None,
+                ),
+                [],
+            ).append(i)
+        return [
+            members[lo : lo + batch_size]
+            for members in keyed.values()
+            for lo in range(0, len(members), batch_size)
+        ]
 
-    def prepare(self, designs: Sequence[Design], tracks: Sequence[str], *, batch_size: int = 16, tight: bool = True) -> None:
+    def prepare(
+        self,
+        designs: Sequence[Design],
+        tracks: Sequence[str],
+        *,
+        batch_size: int = 16,
+        tight: bool = True,
+    ) -> None:
         """Capture the step graphs of every track of a multi-track run before the first track decodes.
 
         Each capture is the same host work wherever it happens; made here it no longer sits between two tracks, where the card waits for it
@@ -462,21 +644,41 @@ class Esm3:
             padded = any(d.length + 2 != width for d in members)
             coordinates = any(d.coordinates is not None for d in members)
             for track in tracks:
-                self._graph_for(len(members), width, track, coordinates, padded, members[0].function is not None, members[0].residue is not None)
+                self._graph_for(
+                    len(members),
+                    width,
+                    track,
+                    coordinates,
+                    padded,
+                    members[0].function is not None,
+                    members[0].residue is not None,
+                )
 
     @torch.no_grad()
-    def _generate_group(self, designs: list[Design], config: GenerationConfig, seed: int, indices: list[int]) -> list[Design]:
+    def _generate_group(
+        self,
+        designs: list[Design],
+        config: GenerationConfig,
+        seed: int,
+        indices: list[int],
+    ) -> list[Design]:
         device, track = self.device, config.track
         batch = len(designs)
         lengths = [d.length + 2 for d in designs]
         width = tight_rows(max(lengths), tight=config.tight_extent)
         padded = any(n != width for n in lengths)
 
-        def stack(name: str, depth: int | None = None, source: str | None = None) -> torch.Tensor:
+        def stack(
+            name: str, depth: int | None = None, source: str | None = None
+        ) -> torch.Tensor:
             depth = _DEPTH.get(name) if depth is None else depth
-            rows = np.full((batch, width, *([depth] if depth else [])), _PAD.get(name, 0), np.int64)
+            rows = np.full(
+                (batch, width, *([depth] if depth else [])), _PAD.get(name, 0), np.int64
+            )
             for row, design in enumerate(designs):
-                rows[row, : design.length + 2] = design.track(name) if source is None else getattr(design, source)
+                rows[row, : design.length + 2] = (
+                    design.track(name) if source is None else getattr(design, source)
+                )
             return torch.as_tensor(rows, device=device)
 
         prompt = {name: stack(name) for name in TRACKS}
@@ -494,7 +696,11 @@ class Esm3:
             if config.condition_on_coordinates_only:
                 # the structure tokens are dropped and the coordinates stay, as the release does before decoding
                 special = prompt["structure"] >= C.CODEBOOK
-                prompt["structure"] = torch.where(special, prompt["structure"], torch.full_like(prompt["structure"], C.STRUCTURE_MASK))
+                prompt["structure"] = torch.where(
+                    special,
+                    prompt["structure"],
+                    torch.full_like(prompt["structure"], C.STRUCTURE_MASK),
+                )
         lengths_device = torch.as_tensor(lengths, device=device)[:, None]
         position = torch.arange(width, device=device)[None, :]
         real = (position < lengths_device) if padded else None
@@ -509,19 +715,44 @@ class Esm3:
         eligible_all = (position >= 1) & (position < lengths_device - 1) & ~chain_break
         tokens = prompt[track].clone()
         if track == "structure":
-            tokens = torch.where(chain_break, torch.full_like(tokens, C.STRUCTURE_CHAINBREAK), tokens)
-        totals = (masked(tokens) & eligible_all).sum(-1).tolist()  # the one read-back of a run
+            tokens = torch.where(
+                chain_break, torch.full_like(tokens, C.STRUCTURE_CHAINBREAK), tokens
+            )
+        totals = (
+            (masked(tokens) & eligible_all).sum(-1).tolist()
+        )  # the one read-back of a run
         if min(totals) == 0:
             message = f"cannot sample {track}: a design has no masked position"
             raise ValueError(message)
         plans = [num_to_sample(config, total) for total in totals]
         rounds = max(len(plan) for plan in plans)
-        keep_all = torch.as_tensor([[plan[t] if t < len(plan) else 0 for plan in plans] for t in range(rounds)], device=device)
-        kmax = [max(plan[t] if t < len(plan) else 0 for plan in plans) for t in range(rounds)]
+        keep_all = torch.as_tensor(
+            [
+                [plan[t] if t < len(plan) else 0 for plan in plans]
+                for t in range(rounds)
+            ],
+            device=device,
+        )
+        kmax = [
+            max(plan[t] if t < len(plan) else 0 for plan in plans)
+            for t in range(rounds)
+        ]
         temps = [temperatures(config, len(plan)) for plan in plans]
-        temp_all = torch.as_tensor([[row[t] if t < len(row) else 1.0 for row in temps] for t in range(rounds)], device=device, dtype=torch.float32)
+        temp_all = torch.as_tensor(
+            [[row[t] if t < len(row) else 1.0 for row in temps] for t in range(rounds)],
+            device=device,
+            dtype=torch.float32,
+        )
 
-        step = self._graph_for(batch, width, track, coordinates is not None, padded, function_prompted, residue_prompted)
+        step = self._graph_for(
+            batch,
+            width,
+            track,
+            coordinates is not None,
+            padded,
+            function_prompted,
+            residue_prompted,
+        )
         step.load(prompt, coordinates, real)
         if track == "structure" and bool(chain_break.any()):
             step.set_track(track, tokens)
@@ -534,50 +765,93 @@ class Esm3:
             if track in _DEPTH:
                 # the release's function sampling: argmax per depth of the (annealed) distribution, "none" at positions
                 # where the mean probability of none over the 8 depths is above 5 %; no draw is involved
-                from foldjet.design.esm3.functions import NONE  # noqa: PLC0415
+                from foldjet.design.esm3.functions import NONE
 
-                scaled = top_p_filter(step(), config.top_p) / temp_all[t].clamp_min(1e-6)[:, None, None, None]
+                scaled = (
+                    top_p_filter(step(), config.top_p)
+                    / temp_all[t].clamp_min(1e-6)[:, None, None, None]
+                )
                 log_p = scaled.log_softmax(-1)  # [B, W, 8, 260]
                 where_none = log_p[..., NONE].exp().mean(-1) > _NONE_THRESHOLD
                 none_column = torch.arange(log_p.shape[-1], device=device) == NONE
-                log_p = log_p.masked_fill((~where_none)[..., None, None] & none_column, float("-inf"))
-                sampled = torch.where(where_none[..., None], torch.full_like(log_p[..., 0], NONE, dtype=torch.long), log_p.argmax(-1))
+                log_p = log_p.masked_fill(
+                    (~where_none)[..., None, None] & none_column, float("-inf")
+                )
+                sampled = torch.where(
+                    where_none[..., None],
+                    torch.full_like(log_p[..., 0], NONE, dtype=torch.long),
+                    log_p.argmax(-1),
+                )
                 clean = log_p.masked_fill(torch.isneginf(log_p), 0.0)
                 entropy = -(log_p.exp() * clean).sum(-1).sum(-1)
                 if config.strategy == "entropy":
                     score = entropy
                 else:
-                    score = torch.stack([torch.rand(width, generator=g, device=device) for g in generators])
+                    score = torch.stack(
+                        [
+                            torch.rand(width, generator=g, device=device)
+                            for g in generators
+                        ]
+                    )
             else:
-                logits = top_p_filter(step().masked_fill(~valid, float("-inf")), config.top_p)
+                logits = top_p_filter(
+                    step().masked_fill(~valid, float("-inf")), config.top_p
+                )
                 if config.strategy == "entropy":
                     log_probs = logits.log_softmax(-1)
-                    score = -(log_probs.exp() * log_probs.masked_fill(torch.isneginf(log_probs), 0.0)).sum(-1)
+                    score = -(
+                        log_probs.exp()
+                        * log_probs.masked_fill(torch.isneginf(log_probs), 0.0)
+                    ).sum(-1)
                 else:
-                    score = torch.stack([torch.rand(width, generator=g, device=device) for g in generators])
+                    score = torch.stack(
+                        [
+                            torch.rand(width, generator=g, device=device)
+                            for g in generators
+                        ]
+                    )
             if kmax[t] == 0:
                 continue
             if track not in _DEPTH:
                 if config.temperature == 0:
                     sampled = logits.argmax(-1)
                 else:
-                    noise = torch.stack([_gumbel(g, tuple(logits.shape[1:]), device) for g in generators])
+                    noise = torch.stack(
+                        [
+                            _gumbel(g, tuple(logits.shape[1:]), device)
+                            for g in generators
+                        ]
+                    )
                     sampled = (logits + temp_all[t][:, None, None] * noise).argmax(-1)
             eligible = masked(tokens) & eligible_all
-            chosen = score.masked_fill(~eligible, float("inf")).topk(kmax[t], dim=-1, largest=False).indices  # [B, k]
-            take = (torch.arange(kmax[t], device=device)[None, :] < keep_all[t][:, None]) & eligible.gather(1, chosen)
+            chosen = (
+                score.masked_fill(~eligible, float("inf"))
+                .topk(kmax[t], dim=-1, largest=False)
+                .indices
+            )  # [B, k]
+            take = (
+                torch.arange(kmax[t], device=device)[None, :] < keep_all[t][:, None]
+            ) & eligible.gather(1, chosen)
             if track in _DEPTH:
                 index = chosen[..., None].expand(-1, -1, _DEPTH[track])
-                new = torch.where(take[..., None], sampled.gather(1, index), tokens.gather(1, index))
+                new = torch.where(
+                    take[..., None], sampled.gather(1, index), tokens.gather(1, index)
+                )
                 tokens = tokens.scatter(1, index, new)
             else:
-                tokens = tokens.scatter(1, chosen, torch.where(take, sampled.gather(1, chosen), tokens.gather(1, chosen)))
+                tokens = tokens.scatter(
+                    1,
+                    chosen,
+                    torch.where(
+                        take, sampled.gather(1, chosen), tokens.gather(1, chosen)
+                    ),
+                )
             step.set_track(track, tokens)
 
         host = tokens.cpu().numpy()
         results = []
         for row, design in enumerate(designs):
-            updated = Design(**{**design.__dict__})
+            updated = Design(**design.__dict__)
             setattr(updated, track, host[row, : design.length + 2].copy())
             results.append(updated)
         return results
@@ -588,16 +862,26 @@ class Esm3:
         """Fill ``annotations`` of every design whose function track is decoded (``functions.FunctionDecoder.decode``)."""
         data, decoder = self.function_tables(), self.function_decoder()
         todo = [d for d in designs if d.function is not None]
-        found = decoder.decode_many(data, [torch.as_tensor(d.function, device=self.device) for d in todo])
-        for design, annotations in zip(todo, found, strict=True):
-            design.annotations = annotations
-
+        found = decoder.decode_many(
+            data, [torch.as_tensor(d.function, device=self.device) for d in todo]
+        )
+        for design, decoded in zip(todo, found, strict=True):
+            design.annotations = decoded
 
 
 def _head_size(track: str) -> int:
-    return {"sequence": 64, "structure": C.CODEBOOK, "secondary_structure": C.SS8_TOKENS, "sasa": C.SASA_TOKENS}[track]
+    return {
+        "sequence": 64,
+        "structure": C.CODEBOOK,
+        "secondary_structure": C.SS8_TOKENS,
+        "sasa": C.SASA_TOKENS,
+    }[track]
 
 
-def _gumbel(generator: torch.Generator, shape: tuple[int, ...], device: torch.device) -> torch.Tensor:
-    uniform = torch.rand(*shape, generator=generator, device=device).clamp_(1e-20, 1 - 1e-7)
+def _gumbel(
+    generator: torch.Generator, shape: tuple[int, ...], device: torch.device
+) -> torch.Tensor:
+    uniform = torch.rand(*shape, generator=generator, device=device).clamp_(
+        1e-20, 1 - 1e-7
+    )
     return -torch.log(-torch.log(uniform))

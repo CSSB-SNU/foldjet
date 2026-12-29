@@ -231,9 +231,9 @@ def engine_pairformer(
     if single:
         config.d_single = int(first.pre_norm_s.weight.shape[0])
         config.n_head_single = int(first.num_heads)
-        config.single_transition_n = int(
-            first.transition_s.fc1.weight.shape[0]
-        ) // config.d_single
+        config.single_transition_n = (
+            int(first.transition_s.fc1.weight.shape[0]) // config.d_single
+        )
     what = "pairformer" if single else "pair-only pairformer"
     stack = connector.on_meta(
         lambda: Pairformer(
@@ -259,7 +259,12 @@ def engine_pairformer(
 
 def _fp32_tracks(stack: torch.nn.Module, dtype: torch.dtype | None) -> bool:
     """Whether this call's pair goes to the engine as an fp32 residual stream (the H100 kernel backend's default)."""
-    if dtype is None or get_config().design.boltzgen.single_precision == "bf16" or stack.training or torch.is_grad_enabled():  # inference only: the engine's fp32 pair stream has no backward
+    if (
+        dtype is None
+        or get_config().design.boltzgen.single_precision == "bf16"
+        or stack.training
+        or torch.is_grad_enabled()
+    ):  # inference only: the engine's fp32 pair stream has no backward
         return False
     if getattr(stack, "backend", None) != "cuda" or not torch.cuda.is_available():
         return False
@@ -292,7 +297,11 @@ def _prepare(
     dtype = connector.activation_dtype(stack.backend)
     # H100 kernel backend: the pair is an fp32 residual stream (the engine's bf16 update-only kernels + fp32 adds, upstream's layout; a bf16
     # pair costs 5-6x upstream's error on the real trunk) and the single stays fp32; ``design.boltzgen.single_precision=bf16`` opts both out.
-    single_dtype = torch.float32 if get_config().design.boltzgen.single_precision == "fp32" else dtype
+    single_dtype = (
+        torch.float32
+        if get_config().design.boltzgen.single_precision == "fp32"
+        else dtype
+    )
     if _fp32_tracks(stack, dtype):
         dtype = torch.float32
     if single is not None:
@@ -380,7 +389,7 @@ class _Graphed:
     def _key(args: Sequence[torch.Tensor]) -> tuple:
         return tuple((tuple(a.shape), a.dtype) for a in args)
 
-    def __call__(self, *args: torch.Tensor):  # noqa: ANN204
+    def __call__(self, *args: torch.Tensor):
         if self.off or not _capturable(self.stack, args):
             return self.stack(*args)
         key = self._key(args)
@@ -442,14 +451,22 @@ def precapture_trunk(model: torch.nn.Module, lengths: Sequence[int]) -> list[tup
     capture itself (the same warm-ups, :meth:`_Graphed._capture`), only earlier, while the card has nothing else to do. The
     stand-in draws from a private generator (never the process's streams). Returns the keys captured.
     """
-    from foldjet.utils import seed as seeding  # noqa: PLC0415
+    from foldjet.utils import seed as seeding
 
     module = getattr(model, "pairformer_module", None)
     if module is None:
         return []
     forward = getattr(getattr(module, "_orig_mod", module), "forward", None)
-    runner, stack = getattr(forward, "engine_runner", None), getattr(forward, "engine_stack", None)
-    if not isinstance(runner, _Graphed) or runner.off or stack is None or stack.training:
+    runner, stack = (
+        getattr(forward, "engine_runner", None),
+        getattr(forward, "engine_stack", None),
+    )
+    if (
+        not isinstance(runner, _Graphed)
+        or runner.off
+        or stack is None
+        or stack.training
+    ):
         return []
     first = next(iter(module.layers))
     d_pair, d_single = _shape(first)["d_pair"], int(first.pre_norm_s.weight.shape[0])
@@ -460,25 +477,27 @@ def precapture_trunk(model: torch.nn.Module, lengths: Sequence[int]) -> list[tup
         for n in lengths:
             z = torch.randn((1, n, n, d_pair), generator=generator).to(device)
             s = torch.randn((1, n, d_single), generator=generator).to(device)
-            ready = _prepare(stack, z, torch.ones((1, n), dtype=torch.bool, device=device), s)
+            ready = _prepare(
+                stack, z, torch.ones((1, n), dtype=torch.bool, device=device), s
+            )
             args = (ready.pair, ready.mask, ready.single)
-            key = runner._key(args)  # noqa: SLF001
+            key = runner._key(args)
             if key in runner.graphs or len(runner.graphs) >= MAX_GRAPHS:
                 continue
-            if runner._capture(args, key) is not None:  # noqa: SLF001
+            if runner._capture(args, key) is not None:
                 runner.hits[key] = CAPTURE_AFTER
                 done.append(key)
     return done
 
 
-def _runner(stack: torch.nn.Module, *, graphs: bool):  # noqa: ANN202
+def _runner(stack: torch.nn.Module, *, graphs: bool):
     """The stack, or on a kernel backend with ``graphs`` a :class:`_Graphed` of it."""
     if graphs and stack.backend != "pytorch":
         return _Graphed(stack)
     return stack
 
 
-def _checkpointed(stack, upstream, run, *args):  # noqa: ANN001, ANN202
+def _checkpointed(stack, upstream, run, *args):
     """``run(*args)``, or -- for a training stack whose upstream module has
     ``activation_checkpointing`` set (``boltzgen.yaml``: the 64-block trunk, the MSA module,
     the diffusion transformer) -- every block recomputed in the backward, as upstream does it.
@@ -492,12 +511,14 @@ def _checkpointed(stack, upstream, run, *args):  # noqa: ANN001, ANN202
         and torch.is_grad_enabled()
     ):
         return run(*args)
-    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+    from torch.utils.checkpoint import checkpoint
 
     pair, mask, *single = args
     for block in stack.pairformer_blocks:
         if single:
-            pair, single[0] = checkpoint(block, pair, mask, single[0], use_reentrant=False)
+            pair, single[0] = checkpoint(
+                block, pair, mask, single[0], use_reentrant=False
+            )
         else:
             pair = checkpoint(block, pair, mask, use_reentrant=False)
     return (pair, single[0]) if single else pair
@@ -509,11 +530,13 @@ def _engine_pair_forward(
     """Upstream's ``PairformerNoSeqModule.forward(z, pair_mask, ...)`` on the stack."""
     run = _runner(stack, graphs=graphs)
 
-    def forward(z, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
+    def forward(z, pair_mask, *args, **kwargs):
         del args, kwargs  # the chunk size and the kernel flag are the torch path's
         length, dtype = z.shape[1], z.dtype
         ready = _prepare(stack, z, connector.residue_mask(pair_mask, defer=True))
-        return _checkpointed(stack, upstream, run, ready.pair, ready.mask)[:, :length, :length].to(dtype)
+        return _checkpointed(stack, upstream, run, ready.pair, ready.mask)[
+            :, :length, :length
+        ].to(dtype)
 
     forward.engine_stack, forward.engine_runner = stack, run
     return forward
@@ -531,19 +554,25 @@ def _engine_forward(
     """
     run = _runner(stack, graphs=graphs)
 
-    def forward(s, z, mask, pair_mask, *args, **kwargs):  # noqa: ANN001, ANN202
+    def forward(s, z, mask, pair_mask, *args, **kwargs):
         del args, kwargs
         residue = connector.residue_mask(pair_mask, defer=True)
         if not connector._capturing():
-            connector._note((residue != (mask > 0)).any())  # noqa: SLF001  (read by check_masks when the connection ends: no host wait here)
+            connector._note((residue != (mask > 0)).any())
         length, dtype = z.shape[1], z.dtype
         if torch.is_grad_enabled() and stack.training:
             # the single attention's pair-norm offset: absorbed by the softmax, its gradient is exactly zero (see ABSORBED); routed so the leaf has one
-            s = s + sum(layer.attention.proj_z[0].bias.sum() for layer in upstream.layers) * 0.0
+            s = (
+                s
+                + sum(layer.attention.proj_z[0].bias.sum() for layer in upstream.layers)
+                * 0.0
+            )
         ready = _prepare(stack, z, residue, s)
         # the engine blocks cast their own operands (the pair is bf16, the single fp32 as upstream's): no autocast region around them
         with torch.autocast("cuda", enabled=False):
-            pair, single = _checkpointed(stack, upstream, run, ready.pair, ready.mask, ready.single)
+            pair, single = _checkpointed(
+                stack, upstream, run, ready.pair, ready.mask, ready.single
+            )
         return single[:, :length].float(), pair[:, :length, :length].to(dtype)
 
     # the stack and its graph cache, for a caller that wants to look at them
@@ -609,7 +638,9 @@ MSA_TOKENS = 2048
 
 
 @contextlib.contextmanager
-def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_msa(
+    model: torch.nn.Module, *, backend: str = "auto"
+) -> Iterator[dict[str, int]]:
     """The MSA module's pair-weighted averaging and outer product mean on the engine, for the duration.
 
     ``MSALayer`` is: pair-weighted averaging (``m += pwa(m, z)``), the MSA transition, the outer product mean (``z += opm(m)``), a
@@ -620,11 +651,11 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
     that is not a multiple of 128, or an odd depth, is padded to whole tiles by the engine, the padded keys masked) up to
     :data:`MSA_TOKENS`; a call they refuse (a width they do not have, a longer pair) runs upstream's own, and ``stats`` counts both.
     """
-    from foldjet_engine.modules.msa import (  # noqa: PLC0415
+    from foldjet_engine.modules.msa import (
         MSAPairWeightedAveraging,
         OuterProductMean,
     )
-    from foldjet_engine.modules.primitives import BackendUnsupported  # noqa: PLC0415
+    from foldjet_engine.modules.primitives import BackendUnsupported
 
     module = model.msa_module
     layers = list(module.layers)
@@ -638,13 +669,22 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
 
     opms = connector.on_meta(
         lambda: torch.nn.ModuleList(
-            OuterProductMean(d_msa, d_pair, d_hidden, master_weights=True, backend=backend) for _ in layers
+            OuterProductMean(
+                d_msa, d_pair, d_hidden, master_weights=True, backend=backend
+            )
+            for _ in layers
         )
     )
     pwas = connector.on_meta(
         lambda: torch.nn.ModuleList(
             MSAPairWeightedAveraging(
-                d_msa, d_pair, heads, head_dim, p_drop=float(first.msa_dropout), master_weights=True, backend=backend
+                d_msa,
+                d_pair,
+                heads,
+                head_dim,
+                p_drop=float(first.msa_dropout),
+                master_weights=True,
+                backend=backend,
             )
             for _ in layers
         )
@@ -670,29 +710,50 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
     stats = {"engine": 0, "upstream": 0, "layers": len(layers)}
     originals = []
 
-    def make(layer, opm, pwa):  # noqa: ANN001, ANN202
+    def make(layer, opm, pwa):
         original = layer.forward
         originals.append((layer, original))
 
-        def forward(  # noqa: ANN202, PLR0913
-            z, m, token_mask, msa_mask, chunk_heads_pwa=False, chunk_size_transition_z=None,  # noqa: ANN001
-            chunk_size_transition_msa=None, chunk_size_outer_product=None, chunk_size_tri_attn=None,
+        def forward(
+            z,
+            m,
+            token_mask,
+            msa_mask,
+            chunk_heads_pwa=False,
+            chunk_size_transition_z=None,
+            chunk_size_transition_msa=None,
+            chunk_size_outer_product=None,
+            chunk_size_tri_attn=None,
             use_kernels=False,
         ):
-            def upstream():  # noqa: ANN202
+            def upstream():
                 stats["upstream"] += 1
                 return original(
-                    z, m, token_mask, msa_mask, chunk_heads_pwa, chunk_size_transition_z,
-                    chunk_size_transition_msa, chunk_size_outer_product, chunk_size_tri_attn, use_kernels=use_kernels,
+                    z,
+                    m,
+                    token_mask,
+                    msa_mask,
+                    chunk_heads_pwa,
+                    chunk_size_transition_z,
+                    chunk_size_transition_msa,
+                    chunk_size_outer_product,
+                    chunk_size_tri_attn,
+                    use_kernels=use_kernels,
                 )
 
-            limit = 1024 if torch.is_grad_enabled() else MSA_TOKENS  # the training backward of the pair kernel holds 1024
+            limit = (
+                1024 if torch.is_grad_enabled() else MSA_TOKENS
+            )  # the training backward of the pair kernel holds 1024
             if not z.is_cuda or z.shape[1] > limit:
                 return upstream()
             for part in (opm, pwa):
                 if part.training != layer.training:
                     part.train(layer.training)
-            key = torch.diagonal(token_mask, dim1=1, dim2=2) > 0 if token_mask.dim() == 3 else token_mask > 0
+            key = (
+                torch.diagonal(token_mask, dim1=1, dim2=2) > 0
+                if token_mask.dim() == 3
+                else token_mask > 0
+            )
             try:
                 mm = pwa(m.to(torch.bfloat16), z.to(torch.bfloat16), key).float()
                 if torch.is_grad_enabled():
@@ -702,7 +763,9 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
             except BackendUnsupported:  # nothing of the call was written to its inputs: upstream's layer runs it whole
                 return upstream()
             stats["engine"] += 1
-            zz = layer.pairformer_layer(zz, token_mask, chunk_size_tri_attn, use_kernels=use_kernels)
+            zz = layer.pairformer_layer(
+                zz, token_mask, chunk_size_tri_attn, use_kernels=use_kernels
+            )
             return zz, mm
 
         return forward
@@ -725,6 +788,7 @@ DIFFUSION = "diffusion"
 
 #: The names :func:`connect` takes.
 PARTS = (*connector.names(_PARTS), MSA, DIFFUSION)
+
 
 #: Config ``design.boltzgen.opt_in = ["diffusion"]`` (like ``runtime.off``) connects the diffusion part when ``parts`` is not given.
 #: Off by default: the engine's denoiser step keeps the residual stream in bf16 and BoltzGen's structures come out about
@@ -756,7 +820,7 @@ def connect(
     Yields ``{part: blocks moved}``. The module objects stay upstream's (their
     parameters, their place in the model): only the ``forward`` the trunk calls is the
     engine's, so upstream's embedder, MSA module, recycling and diffusion sampler are
-    untouched. ``"diffusion"`` (:data:`DIFFUSION`) is the sampler's denoiser step, 
+    untouched. ``"diffusion"`` (:data:`DIFFUSION`) is the sampler's denoiser step,
     :mod:`foldjet.design.boltzgen.step`: the three DiT stacks and the row ops between them (the number moved is its blocks; it is
     only served on the H100 backend, and a model whose decoder predicts residue types keeps upstream's step).
     """
@@ -779,14 +843,20 @@ def connect(
             )
         )
         chosen = backend_for_this_gpu() if backend == "auto" else backend
-        if MSA in wanted and chosen == "cuda" and list(getattr(getattr(model, "msa_module", None), "layers", ())):
+        if (
+            MSA in wanted
+            and chosen == "cuda"
+            and list(getattr(getattr(model, "msa_module", None), "layers", ()))
+        ):
             MSA_STATS.append(held.enter_context(connect_msa(model, backend=chosen)))
             moved[MSA] = len(list(model.msa_module.layers))
         if DIFFUSION in wanted:
-            from foldjet.design.boltzgen import step as boltzgen_step  # noqa: PLC0415
+            from foldjet.design.boltzgen import step as boltzgen_step
 
             if chosen == "cuda":
-                step = held.enter_context(boltzgen_step.connected_step(model, backend=chosen))
+                step = held.enter_context(
+                    boltzgen_step.connected_step(model, backend=chosen)
+                )
                 if step is not None:
                     moved[DIFFUSION] = step.blocks
         yield moved
@@ -881,7 +951,6 @@ def sync_packed_gradients(*_args: object) -> None:
             half.grad = None
 
 
-
 class _Layer(torch.nn.Module):
     """One upstream layer with its pair-bias projection, so :func:`connector.tie` sees both."""
 
@@ -945,8 +1014,8 @@ def engine_diffusion_transformer(
         for name in _DIT_PACKED["layer.transition.swish_gate.0.weight"]:
             owner, _, leaf = name.rpartition(".")
             holder = block.get_submodule(owner)
-            half = torch.nn.Parameter(holder._parameters[leaf].detach())  # noqa: SLF001
-            holder._parameters[leaf] = half  # noqa: SLF001
+            half = torch.nn.Parameter(holder._parameters[leaf].detach())
+            holder._parameters[leaf] = half
             halves.append(half)
         _PACKED.append((fused, tuple(halves)))
     return connector.real(stack, kind)
@@ -979,17 +1048,15 @@ def _absorbed_zero(projections: Sequence[torch.nn.Module]) -> torch.Tensor:
     return sum(p[0].bias.sum() for p in projections) * 0.0
 
 
-def _token_forward(stack, upstream, projections, *, compute_dtype):  # noqa: ANN001, ANN202
+def _token_forward(stack, upstream, projections, *, compute_dtype):
     """Upstream's ``DiffusionTransformer.forward(a, s, bias, mask, ..., multiplicity)``."""
     original = upstream.forward
 
-    def forward(  # noqa: ANN202
+    def forward(
         a, s, bias=None, mask=None, to_keys=None, multiplicity=1, use_uniform_bias=False
     ):
         if not _engaged(upstream) or to_keys is not None or use_uniform_bias:
-            return original(
-                a, s, bias, mask, to_keys, multiplicity, use_uniform_bias
-            )
+            return original(a, s, bias, mask, to_keys, multiplicity, use_uniform_bias)
         a = a + _absorbed_zero(projections)
         rows, length, width = a.shape
         batch = rows // multiplicity
@@ -997,14 +1064,21 @@ def _token_forward(stack, upstream, projections, *, compute_dtype):  # noqa: ANN
         cond = s.view(batch, multiplicity, length, -1).transpose(0, 1)
         keep = mask.view(batch, multiplicity, length)[:, 0] > 0
         kw = {} if compute_dtype is None else {"compute_dtype": compute_dtype}
-        if getattr(upstream, "activation_checkpointing", False) and torch.is_grad_enabled():
+        if (
+            getattr(upstream, "activation_checkpointing", False)
+            and torch.is_grad_enabled()
+        ):
             # boltzgen.yaml checkpoints the diffusion transformer: the engine blocks keep their
             # activations otherwise (69 GiB at multiplicity 32 against upstream's 37)
-            from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+            from torch.utils.checkpoint import checkpoint
 
             out = single
             for block in stack.blocks:
-                out = checkpoint(lambda x, b=block: b(x, cond, bias, keep, **kw), out, use_reentrant=False)
+                out = checkpoint(
+                    lambda x, b=block: b(x, cond, bias, keep, **kw),
+                    out,
+                    use_reentrant=False,
+                )
         else:
             out = stack(single, cond, bias, keep, **kw)
         return out.transpose(0, 1).reshape(rows, length, width)
@@ -1012,11 +1086,11 @@ def _token_forward(stack, upstream, projections, *, compute_dtype):  # noqa: ANN
     return forward
 
 
-def _atom_forward(stack, upstream, projections):  # noqa: ANN001, ANN202
+def _atom_forward(stack, upstream, projections):
     """Upstream's ``AtomTransformer.forward(q, c, bias, to_keys, mask, multiplicity)``."""
     original = upstream.forward
 
-    def forward(q, c, bias, to_keys, mask, multiplicity=1):  # noqa: ANN202
+    def forward(q, c, bias, to_keys, mask, multiplicity=1):
         if not _engaged(upstream):
             return original(q, c, bias, to_keys, mask, multiplicity)
         q = q + _absorbed_zero(projections)
@@ -1025,14 +1099,19 @@ def _atom_forward(stack, upstream, projections):  # noqa: ANN001, ANN202
         single = q.view(batch, multiplicity, atoms, width).transpose(0, 1)
         cond = c.view(batch, multiplicity, atoms, -1).transpose(0, 1)
         keep = mask.view(batch, multiplicity, atoms)[:, 0] > 0
-        if getattr(upstream.diffusion_transformer, "activation_checkpointing", False) and torch.is_grad_enabled():
+        if (
+            getattr(upstream.diffusion_transformer, "activation_checkpointing", False)
+            and torch.is_grad_enabled()
+        ):
             # upstream checkpoints every atom layer too (boltzgen.yaml): without it the engine's atom activations at
             # multiplicity 128 are the 4 GiB the large configuration's peak is above upstream's
-            from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+            from torch.utils.checkpoint import checkpoint
 
             out = single
             for block in stack.blocks:
-                out = checkpoint(lambda x, b=block: b(x, cond, bias, keep), out, use_reentrant=False)
+                out = checkpoint(
+                    lambda x, b=block: b(x, cond, bias, keep), out, use_reentrant=False
+                )
         else:
             out = stack(single, cond, bias, keep)
         return out.transpose(0, 1).reshape(rows, atoms, width)
@@ -1040,7 +1119,7 @@ def _atom_forward(stack, upstream, projections):  # noqa: ANN001, ANN202
     return forward
 
 
-def _conditioning_forward(upstream: torch.nn.Module, names: Sequence[str]):  # noqa: ANN202
+def _conditioning_forward(upstream: torch.nn.Module, names: Sequence[str]):
     """``DiffusionConditioning.forward`` leaving the pair biases to the engine blocks.
 
     Upstream projects the pair once per layer (``LayerNorm`` + ``Linear`` to the head
@@ -1049,22 +1128,22 @@ def _conditioning_forward(upstream: torch.nn.Module, names: Sequence[str]):  # n
     conditioning returns the *unprojected* pair for the stacks it was told about.
     """
     original = upstream.forward
-    inner = upstream._run_proj_list  # noqa: SLF001
+    inner = upstream._run_proj_list
 
-    def passthrough(x, name, *, use_kernels=True):  # noqa: ANN001, ANN202
+    def passthrough(x, name, *, use_kernels=True):
         if name in names:
             return x
         return inner(x, name, use_kernels=use_kernels)
 
-    def forward(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    def forward(*args, **kwargs):
         # not tied to grad mode: boltzgen.yaml checkpoints the conditioning, whose first forward runs under no_grad
         if not (upstream.training and not torch.compiler.is_compiling()):
             return original(*args, **kwargs)
-        upstream._run_proj_list = passthrough  # noqa: SLF001
+        upstream._run_proj_list = passthrough
         try:
             return original(*args, **kwargs)
         finally:
-            del upstream._run_proj_list  # noqa: SLF001
+            del upstream._run_proj_list
 
     return forward
 
@@ -1074,8 +1153,8 @@ def _training_parts(
 ) -> tuple[connector.Part, ...]:
     """The diffusion module's parts: three stacks and the conditioning that feeds them."""
 
-    def build(kind: str, path: tuple[str, ...]):  # noqa: ANN202
-        def make(module, backend="auto"):  # noqa: ANN001, ANN202
+    def build(kind: str, path: tuple[str, ...]):
+        def make(module, backend="auto"):
             projections = list(getattr(conditioning, _PROJECTIONS[kind]))
             inner = module if kind == "token" else module.diffusion_transformer
             return engine_diffusion_transformer(
@@ -1087,8 +1166,8 @@ def _training_parts(
 
         return make
 
-    def wrap(kind: str):  # noqa: ANN202
-        def make(stack, module, **_):  # noqa: ANN001, ANN003, ANN202
+    def wrap(kind: str):
+        def make(stack, module, **_):
             projections = list(getattr(conditioning, _PROJECTIONS[kind]))
             if kind == "token":
                 return _token_forward(
@@ -1107,13 +1186,23 @@ def _training_parts(
         ),
         connector.Part(
             "atom_encoder",
-            ("structure_module", "score_model", "atom_attention_encoder", "atom_encoder"),
+            (
+                "structure_module",
+                "score_model",
+                "atom_attention_encoder",
+                "atom_encoder",
+            ),
             build("atom_encoder", ()),
             wrap("atom_encoder"),
         ),
         connector.Part(
             "atom_decoder",
-            ("structure_module", "score_model", "atom_attention_decoder", "atom_decoder"),
+            (
+                "structure_module",
+                "score_model",
+                "atom_attention_decoder",
+                "atom_decoder",
+            ),
             build("atom_decoder", ()),
             wrap("atom_decoder"),
         ),
@@ -1125,7 +1214,7 @@ DIFFUSION_PARTS = ("token_dit", "atom_encoder", "atom_decoder")
 
 
 @contextlib.contextmanager
-def connect_training(  # noqa: C901
+def connect_training(
     model: torch.nn.Module,
     *,
     backend: str = "auto",
@@ -1180,9 +1269,7 @@ def connect_training(  # noqa: C901
                         model,
                         backend=backend,
                         parts=[
-                            part.name
-                            for part in _PARTS
-                            if _is_pairformer(model, part)
+                            part.name for part in _PARTS if _is_pairformer(model, part)
                         ],
                     )
                 )
@@ -1192,7 +1279,7 @@ def connect_training(  # noqa: C901
 
 def _is_pairformer(model: torch.nn.Module, part: connector.Part) -> bool:
     """Whether the module a trunk part names is a real Pairformer (not a Miniformer)."""
-    module = connector._walk(model, part.path, optional=True)  # noqa: SLF001
+    module = connector._walk(model, part.path, optional=True)
     layers = list(getattr(module, "layers", ()))
     return bool(layers) and hasattr(layers[0], "tri_att_start")
 
@@ -1230,8 +1317,11 @@ _PWA = connector.Leaves(
 
 
 @contextlib.contextmanager
-def connect_transitions(  # noqa: C901
-    model: torch.nn.Module, *, backend: str = "auto", skip_inside: Sequence[str] = ("MiniformerLayer", "MiniformerNoSeqLayer")
+def connect_transitions(
+    model: torch.nn.Module,
+    *,
+    backend: str = "auto",
+    skip_inside: Sequence[str] = ("MiniformerLayer", "MiniformerNoSeqLayer"),
 ) -> Iterator[dict[str, int]]:
     """Every square SwiGLU ``Transition`` of ``model`` (the MSA module's pair and MSA transitions, the diffusion
     conditioning's pair transitions, ...) on the engine's :class:`~foldjet_engine.modules.transition.Transition`.
@@ -1245,32 +1335,54 @@ def connect_transitions(  # noqa: C901
     a call the backend refuses runs upstream's.
     """
     from foldjet_engine.modules.transition import (
-        Transition as EngineTransition,  # noqa: PLC0415
+        Transition as EngineTransition,
     )
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
     stats = {"modules": 0, "engine": 0, "upstream": 0}
     leaves = connector.Leaves(
-        {"norm.weight": "ln_in.weight", "norm.bias": "ln_in.bias", "fc1.weight": "expand_a.weight",
-         "fc2.weight": "expand_b.weight", "fc3.weight": "squeeze.weight"}
+        {
+            "norm.weight": "ln_in.weight",
+            "norm.bias": "ln_in.bias",
+            "fc1.weight": "expand_a.weight",
+            "fc2.weight": "expand_b.weight",
+            "fc3.weight": "squeeze.weight",
+        }
     )
     inside: set[int] = set()
     for layer in model.modules():
         if type(layer).__name__ in skip_inside:
-            inside.update(id(m) for m in layer.modules() if type(m).__name__ == "Transition")
+            inside.update(
+                id(m) for m in layer.modules() if type(m).__name__ == "Transition"
+            )
     patched = []
     for module in model.modules():
-        if type(module).__name__ != "Transition" or id(module) in inside or not hasattr(module, "fc3"):
+        if (
+            type(module).__name__ != "Transition"
+            or id(module) in inside
+            or not hasattr(module, "fc3")
+        ):
             continue
         d_in, hidden = int(module.fc1.weight.shape[1]), int(module.fc1.weight.shape[0])
         if int(module.fc3.weight.shape[0]) != d_in or hidden % d_in:
             continue
-        engine = connector.on_meta(lambda d=d_in, n=hidden // d_in: EngineTransition(d, n, master_weights=True, backend=backend))
-        connector.tie([engine], [module], leaves, upstream_is="BoltzGen's transition", engine_is="transition", unit="transition")
+        engine = connector.on_meta(
+            lambda d=d_in, n=hidden // d_in: EngineTransition(
+                d, n, master_weights=True, backend=backend
+            )
+        )
+        connector.tie(
+            [engine],
+            [module],
+            leaves,
+            upstream_is="BoltzGen's transition",
+            engine_is="transition",
+            unit="transition",
+        )
         engine = connector.real(engine, "transition")
         original = module.forward
 
-        def forward(x, chunk_size=None, *, engine=engine, original=original):  # noqa: ANN001, ANN202
+        def forward(x, chunk_size=None, *, engine=engine, original=original):
             if x.is_cuda and chunk_size is None:
                 xf = x.float()
                 with torch.autocast("cuda", enabled=False):
@@ -1291,35 +1403,60 @@ def connect_transitions(  # noqa: C901
 
 
 @contextlib.contextmanager
-def connect_distance_encoder(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_distance_encoder(
+    model: torch.nn.Module, *, backend: str = "auto"
+) -> Iterator[dict[str, int]]:
     """Every ``DistanceTokenEncoder`` (the token-distance module's backbone-distance pair feature) on the engine's
-    :class:`~foldjet_engine.modules.token_distance.TokenDistanceEncoder`, tied to upstream's own parameters."""
+    :class:`~foldjet_engine.modules.token_distance.TokenDistanceEncoder`, tied to upstream's own parameters.
+    """
     from foldjet_engine.modules.token_distance import (
-        TokenDistanceEncoder,  # noqa: PLC0415
+        TokenDistanceEncoder,
     )
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
     stats = {"modules": 0, "engine": 0, "upstream": 0}
     leaves = connector.Leaves(
-        {"distance_token_bias_trans.norm.weight": "ln_in.weight", "distance_token_bias_trans.norm.bias": "ln_in.bias",
-         "distance_token_bias_trans.fc1.weight": "expand_a.weight", "distance_token_bias_trans.fc2.weight": "expand_b.weight",
-         "distance_token_bias_trans.fc3.weight": "squeeze.weight"}
+        {
+            "distance_token_bias_trans.norm.weight": "ln_in.weight",
+            "distance_token_bias_trans.norm.bias": "ln_in.bias",
+            "distance_token_bias_trans.fc1.weight": "expand_a.weight",
+            "distance_token_bias_trans.fc2.weight": "expand_b.weight",
+            "distance_token_bias_trans.fc3.weight": "squeeze.weight",
+        }
     )
     patched = []
     for module in model.modules():
         if type(module).__name__ != "DistanceTokenEncoder":
             continue
         trans = module.distance_token_bias_trans
-        d_in, hidden, d_out = int(trans.fc1.weight.shape[1]), int(trans.fc1.weight.shape[0]), int(trans.fc3.weight.shape[0])
+        d_in, hidden, d_out = (
+            int(trans.fc1.weight.shape[1]),
+            int(trans.fc1.weight.shape[0]),
+            int(trans.fc3.weight.shape[0]),
+        )
         n_gauss = int(module.distance_gaussian_smearing.offset.numel())
-        engine = TokenDistanceEncoder(d_in - n_gauss - 1, n_gauss, hidden, d_out, backend=backend)
+        engine = TokenDistanceEncoder(
+            d_in - n_gauss - 1, n_gauss, hidden, d_out, backend=backend
+        )
         engine = engine.to(trans.fc1.weight.device)
-        connector.tie([engine], [module], leaves, upstream_is="BoltzGen's distance token encoder", engine_is="distance encoder", unit="encoder")
+        connector.tie(
+            [engine],
+            [module],
+            leaves,
+            upstream_is="BoltzGen's distance token encoder",
+            engine_is="distance encoder",
+            unit="encoder",
+        )
         original = module.forward
 
-        def forward(relative_position_encoding, feats, *, engine=engine, original=original):  # noqa: ANN001, ANN202
-            B, N = relative_position_encoding.shape[:2]  # noqa: N806
-            r_repr = torch.bmm(feats["token_to_bb4_atoms"].float().view(B, N * 4, -1), feats["coords"].view(B, -1, 3))
+        def forward(
+            relative_position_encoding, feats, *, engine=engine, original=original
+        ):
+            B, N = relative_position_encoding.shape[:2]
+            r_repr = torch.bmm(
+                feats["token_to_bb4_atoms"].float().view(B, N * 4, -1),
+                feats["coords"].view(B, -1, 3),
+            )
             r_repr = r_repr.reshape(B, N, 4, 3).permute(0, 2, 1, 3)
             if engine.unsupported(r_repr, relative_position_encoding) is None:
                 stats["engine"] += 1
@@ -1340,30 +1477,32 @@ def connect_distance_encoder(model: torch.nn.Module, *, backend: str = "auto") -
 class _TensorBody(torch.nn.Module):
     """A stack's no-gradient forward on tensors only, for a CUDA graph: ``fn(body, *tensors)``; ``training`` follows ``owner``."""
 
-    def __init__(self, owner: torch.nn.Module, fn) -> None:  # noqa: ANN001
+    def __init__(self, owner: torch.nn.Module, fn) -> None:
         super().__init__()
         object.__setattr__(self, "_owner", owner)
         object.__setattr__(self, "_fn", fn)
         self.use_kernels = False
 
     @property
-    def training(self) -> bool:  # noqa: D102
+    def training(self) -> bool:
         return self._owner.training
 
     @training.setter
     def training(self, value: bool) -> None:
         pass
 
-    def forward(self, *tensors):  # noqa: ANN002, ANN202
+    def forward(self, *tensors):
         return self._fn(self, *tensors)
 
 
-def _tensor_graph(owner: torch.nn.Module, name: str, fn):  # noqa: ANN001, ANN202
+def _tensor_graph(owner: torch.nn.Module, name: str, fn):
     """``(body, runner)`` of ``owner``'s hoisted-tensor graph ``name`` (own stream, own pool: one graph per stack, never shared)."""
-    from foldjet.design.boltzgen.train import GraphedNoGrad  # noqa: PLC0415
+    from foldjet.design.boltzgen.train import GraphedNoGrad
 
     key = f"_fj_graph_{name}"
-    cached = getattr(owner, key, None)  # the graphs outlive one connection (a benchmark / a run connects once)
+    cached = getattr(
+        owner, key, None
+    )  # the graphs outlive one connection (a benchmark / a run connects once)
     if cached is None:
         body = _TensorBody(owner, fn)
         cached = (body, GraphedNoGrad(body, f"{name}_body"))
@@ -1372,7 +1511,9 @@ def _tensor_graph(owner: torch.nn.Module, name: str, fn):  # noqa: ANN001, ANN20
 
 
 @contextlib.contextmanager
-def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = False) -> Iterator[dict[str, int]]:  # noqa: C901, PLR0915
+def connect_hoisted(
+    model: torch.nn.Module, *, graph: Sequence[str] | bool = False
+) -> Iterator[dict[str, int]]:
     """Compute the recycle-invariant token-distance, template and MSA input features once per forward, not once per recycling pass.
 
     ``Boltz.forward`` hoists ``precompute_*`` out of the recycle loop only for inference (``hoist_recycles``); a training step
@@ -1384,7 +1525,9 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
     (own stream and memory pool) -- ``"template"``, ``"token_distance"``, ``"msa"``; ``True`` is all three.
     Yields ``{"token_distance": hits, "template": hits, "msa": hits}``.
     """
-    graphs = {"template", "token_distance", "msa"} if graph is True else set(graph or ())
+    graphs = (
+        {"template", "token_distance", "msa"} if graph is True else set(graph or ())
+    )
     stats = {"token_distance": 0, "template": 0, "msa": 0}
     runners: dict[str, Any] = {}
     patched = []
@@ -1395,16 +1538,37 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
         td_body = td_runner = None
         if "token_distance" in graphs:
             td_body, td_runner = _tensor_graph(
-                td, "token_distance",
-                lambda body, z, a_ij, pair_mask: original(z, None, pair_mask, None, use_kernels=body.use_kernels, precomputed_a_ij=a_ij),
+                td,
+                "token_distance",
+                lambda body, z, a_ij, pair_mask: original(
+                    z,
+                    None,
+                    pair_mask,
+                    None,
+                    use_kernels=body.use_kernels,
+                    precomputed_a_ij=a_ij,
+                ),
             )
             runners["token_distance"] = td_runner
 
-        def td_forward(z, feats, pair_mask, relative_position_encoding, use_kernels=False, precomputed_a_ij=None):  # noqa: ANN001, ANN202
-            if precomputed_a_ij is None and td.training and not torch.compiler.is_compiling():
+        def td_forward(
+            z,
+            feats,
+            pair_mask,
+            relative_position_encoding,
+            use_kernels=False,
+            precomputed_a_ij=None,
+        ):
+            if (
+                precomputed_a_ij is None
+                and td.training
+                and not torch.compiler.is_compiling()
+            ):
                 if memo.get("key") is not relative_position_encoding:
                     with torch.enable_grad():
-                        memo["a"] = td.precompute_distance_features(feats, relative_position_encoding)
+                        memo["a"] = td.precompute_distance_features(
+                            feats, relative_position_encoding
+                        )
                     memo["key"] = relative_position_encoding
                 else:
                     stats["token_distance"] += 1
@@ -1412,7 +1576,14 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
                 if td_runner is not None and not torch.is_grad_enabled():
                     td_body.use_kernels = use_kernels
                     return td_runner(z, precomputed_a_ij, pair_mask)
-            return original(z, feats, pair_mask, relative_position_encoding, use_kernels=use_kernels, precomputed_a_ij=precomputed_a_ij)
+            return original(
+                z,
+                feats,
+                pair_mask,
+                relative_position_encoding,
+                use_kernels=use_kernels,
+                precomputed_a_ij=precomputed_a_ij,
+            )
 
         td.forward = td_forward
         patched.append((td, original, memo))
@@ -1422,16 +1593,30 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
         memo_t: dict[str, Any] = {}
         tm_body = tm_runner = None
         if "template" in graphs:
-            def tm_fn(body, z, a_tij, pair_mask_exp, template_mask, num_templates):  # noqa: ANN001, ANN202
-                pre = {"empty": False, "B": template_mask.shape[0], "T": template_mask.shape[1], "a_tij": a_tij,
-                       "pair_mask": pair_mask_exp, "template_mask": template_mask, "num_templates": num_templates}
-                return original_t(z, None, None, use_kernels=body.use_kernels, precomputed=pre)
+
+            def tm_fn(body, z, a_tij, pair_mask_exp, template_mask, num_templates):
+                pre = {
+                    "empty": False,
+                    "B": template_mask.shape[0],
+                    "T": template_mask.shape[1],
+                    "a_tij": a_tij,
+                    "pair_mask": pair_mask_exp,
+                    "template_mask": template_mask,
+                    "num_templates": num_templates,
+                }
+                return original_t(
+                    z, None, None, use_kernels=body.use_kernels, precomputed=pre
+                )
 
             tm_body, tm_runner = _tensor_graph(tm, "template", tm_fn)
             runners["template"] = tm_runner
 
-        def tm_forward(z, feats, pair_mask, use_kernels=False, precomputed=None):  # noqa: ANN001, ANN202
-            if precomputed is None and tm.training and not torch.compiler.is_compiling():
+        def tm_forward(z, feats, pair_mask, use_kernels=False, precomputed=None):
+            if (
+                precomputed is None
+                and tm.training
+                and not torch.compiler.is_compiling()
+            ):
                 if memo_t.get("key") is not pair_mask:
                     with torch.enable_grad():
                         memo_t["p"] = tm.precompute_template_features(feats, pair_mask)
@@ -1439,10 +1624,22 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
                 else:
                     stats["template"] += 1
                 precomputed = memo_t["p"]
-                if tm_runner is not None and not torch.is_grad_enabled() and not precomputed["empty"]:
+                if (
+                    tm_runner is not None
+                    and not torch.is_grad_enabled()
+                    and not precomputed["empty"]
+                ):
                     tm_body.use_kernels = use_kernels
-                    return tm_runner(z, precomputed["a_tij"], precomputed["pair_mask"], precomputed["template_mask"], precomputed["num_templates"])
-            return original_t(z, feats, pair_mask, use_kernels=use_kernels, precomputed=precomputed)
+                    return tm_runner(
+                        z,
+                        precomputed["a_tij"],
+                        precomputed["pair_mask"],
+                        precomputed["template_mask"],
+                        precomputed["num_templates"],
+                    )
+            return original_t(
+                z, feats, pair_mask, use_kernels=use_kernels, precomputed=precomputed
+            )
 
         tm.forward = tm_forward
         patched.append((tm, original_t, memo_t))
@@ -1453,13 +1650,24 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
         ms_body = ms_runner = None
         if "msa" in graphs:
             ms_body, ms_runner = _tensor_graph(
-                ms, "msa",
-                lambda body, z, emb, m, token_mask, msa_mask: original_m(z, emb, None, use_kernels=body.use_kernels, precomputed=(m, token_mask, msa_mask)),
+                ms,
+                "msa",
+                lambda body, z, emb, m, token_mask, msa_mask: original_m(
+                    z,
+                    emb,
+                    None,
+                    use_kernels=body.use_kernels,
+                    precomputed=(m, token_mask, msa_mask),
+                ),
             )
             runners["msa"] = ms_runner
 
-        def ms_forward(z, emb, feats, use_kernels=False, precomputed=None):  # noqa: ANN001, ANN202
-            if precomputed is None and ms.training and not torch.compiler.is_compiling():
+        def ms_forward(z, emb, feats, use_kernels=False, precomputed=None):
+            if (
+                precomputed is None
+                and ms.training
+                and not torch.compiler.is_compiling()
+            ):
                 if memo_m.get("key") is not emb:
                     with torch.enable_grad():
                         memo_m["p"] = ms.precompute_msa_features(emb, feats)
@@ -1470,7 +1678,9 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
                 if ms_runner is not None and not torch.is_grad_enabled():
                     ms_body.use_kernels = use_kernels
                     return ms_runner(z, emb, *precomputed)
-            return original_m(z, emb, feats, use_kernels=use_kernels, precomputed=precomputed)
+            return original_m(
+                z, emb, feats, use_kernels=use_kernels, precomputed=precomputed
+            )
 
         ms.forward = ms_forward
         patched.append((ms, original_m, memo_m))
@@ -1478,14 +1688,19 @@ def connect_hoisted(model: torch.nn.Module, *, graph: Sequence[str] | bool = Fal
         yield stats
     finally:
         for name, runner in runners.items():
-            print(f"{name} graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} keys {len(runner.entries)} off: {runner.off[:200]}", flush=True)
+            print(
+                f"{name} graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} keys {len(runner.entries)} off: {runner.off[:200]}",
+                flush=True,
+            )
         for module, original_forward, held in patched:
             module.forward = original_forward
             held.clear()
 
 
 @contextlib.contextmanager
-def connect_embedder(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_embedder(
+    model: torch.nn.Module, *, backend: str = "auto"
+) -> Iterator[dict[str, int]]:
     """The input embedder's atom transformer (3 adaLN-attention blocks over the atom windows) on the engine's atom stack.
 
     ``InputEmbedder`` projects the atom pair once with ONE ``Sequential(LayerNorm, Linear(atom_z, depth * heads))`` and
@@ -1510,7 +1725,9 @@ def connect_embedder(model: torch.nn.Module, *, backend: str = "auto") -> Iterat
     halves, projections = [], []
     for layer in range(depth):
         part = torch.nn.Linear(atom_z, heads, bias=False, device="meta")
-        half = torch.nn.Parameter(linear.weight.detach()[layer * heads : (layer + 1) * heads])
+        half = torch.nn.Parameter(
+            linear.weight.detach()[layer * heads : (layer + 1) * heads]
+        )
         part.weight = half
         halves.append(half)
         projections.append(torch.nn.Sequential(norm, part))
@@ -1523,13 +1740,15 @@ def connect_embedder(model: torch.nn.Module, *, backend: str = "auto") -> Iterat
     original_proj = embedder.atom_enc_proj_z.forward
     atom_forward = _atom_forward(stack, transformer, projections)
 
-    def proj_forward(x):  # noqa: ANN001, ANN202
+    def proj_forward(x):
         return x if _engaged(transformer) else original_proj(x)
 
-    def transformer_forward(q, c, bias, to_keys, mask, multiplicity=1):  # noqa: ANN001, ANN202
+    def transformer_forward(q, c, bias, to_keys, mask, multiplicity=1):
         # the embedder runs inside the step's bf16 autocast; the engine blocks take fp32 activations outside it (TF32 kernels)
         with torch.autocast("cuda", enabled=False):
-            return atom_forward(q.float(), c.float(), bias.float(), to_keys, mask, multiplicity).to(q.dtype)
+            return atom_forward(
+                q.float(), c.float(), bias.float(), to_keys, mask, multiplicity
+            ).to(q.dtype)
 
     embedder.atom_enc_proj_z.forward = proj_forward
     transformer.forward = transformer_forward
@@ -1543,7 +1762,9 @@ def connect_embedder(model: torch.nn.Module, *, backend: str = "auto") -> Iterat
 
 
 @contextlib.contextmanager
-def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_msa_train(
+    model: torch.nn.Module, *, backend: str = "auto"
+) -> Iterator[dict[str, int]]:
     """The MSA module's pair-weighted averaging and outer product mean on the engine, for the duration.
 
     ``MSALayer`` is: pair-weighted averaging (``m += dropout * pwa(m, z)``), the MSA
@@ -1555,7 +1776,7 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
     ``forward`` is replaced; a call the kernels refuse (token count not a multiple of 128,
     odd MSA depth, a width they do not have) runs upstream's own.
     """
-    from foldjet_engine.modules.msa import (  # noqa: PLC0415
+    from foldjet_engine.modules.msa import (
         MSAPairWeightedAveraging,
         OuterProductMean,
     )
@@ -1572,39 +1793,77 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
 
     opms = connector.on_meta(
         lambda: torch.nn.ModuleList(
-            OuterProductMean(d_msa, d_pair, d_hidden, master_weights=True, backend=backend) for _ in layers
+            OuterProductMean(
+                d_msa, d_pair, d_hidden, master_weights=True, backend=backend
+            )
+            for _ in layers
         )
     )
     pwas = connector.on_meta(
         lambda: torch.nn.ModuleList(
             MSAPairWeightedAveraging(
-                d_msa, d_pair, heads, head_dim, p_drop=float(first.msa_dropout), master_weights=True, backend=backend
+                d_msa,
+                d_pair,
+                heads,
+                head_dim,
+                p_drop=float(first.msa_dropout),
+                master_weights=True,
+                backend=backend,
             )
             for _ in layers
         )
     )
-    connector.tie(opms, [layer.outer_product_mean for layer in layers], _OPM, upstream_is="BoltzGen's outer product mean", engine_is="outer product mean", unit="layer")
-    connector.tie(pwas, [layer.pair_weighted_averaging for layer in layers], _PWA, upstream_is="BoltzGen's pair weighted averaging", engine_is="pair weighted averaging", unit="layer")
+    connector.tie(
+        opms,
+        [layer.outer_product_mean for layer in layers],
+        _OPM,
+        upstream_is="BoltzGen's outer product mean",
+        engine_is="outer product mean",
+        unit="layer",
+    )
+    connector.tie(
+        pwas,
+        [layer.pair_weighted_averaging for layer in layers],
+        _PWA,
+        upstream_is="BoltzGen's pair weighted averaging",
+        engine_is="pair weighted averaging",
+        unit="layer",
+    )
     connector.real(opms, "outer product mean")
     connector.real(pwas, "pair weighted averaging")
     stats = {"engine": 0, "upstream": 0}
     originals = []
 
-    def make(layer, opm, pwa):  # noqa: ANN001, ANN202
+    def make(layer, opm, pwa):
         original = layer.forward
         originals.append((layer, original))
 
-        def forward(  # noqa: ANN202, PLR0913
-            z, m, token_mask, msa_mask, chunk_heads_pwa=False, chunk_size_transition_z=None,  # noqa: ANN001
-            chunk_size_transition_msa=None, chunk_size_outer_product=None, chunk_size_tri_attn=None,
+        def forward(
+            z,
+            m,
+            token_mask,
+            msa_mask,
+            chunk_heads_pwa=False,
+            chunk_size_transition_z=None,
+            chunk_size_transition_msa=None,
+            chunk_size_outer_product=None,
+            chunk_size_tri_attn=None,
             use_kernels=False,
         ):
             n_tok, depth = z.shape[1], m.shape[1]
             if not z.is_cuda or n_tok % 128 or depth % 2 or n_tok > 1024:
                 stats["upstream"] += 1
                 return original(
-                    z, m, token_mask, msa_mask, chunk_heads_pwa, chunk_size_transition_z,
-                    chunk_size_transition_msa, chunk_size_outer_product, chunk_size_tri_attn, use_kernels=use_kernels,
+                    z,
+                    m,
+                    token_mask,
+                    msa_mask,
+                    chunk_heads_pwa,
+                    chunk_size_transition_z,
+                    chunk_size_transition_msa,
+                    chunk_size_outer_product,
+                    chunk_size_tri_attn,
+                    use_kernels=use_kernels,
                 )
             stats["engine"] += 1
             for part in (opm, pwa):
@@ -1615,7 +1874,9 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
             m = m + layer.pair_weighted_averaging.norm_z.bias.sum() * 0.0
             m = m + layer.msa_transition(m, chunk_size_transition_msa)
             z = z + opm(m.to(torch.bfloat16), msa_mask > 0).float()
-            z = layer.pairformer_layer(z, token_mask, chunk_size_tri_attn, use_kernels=use_kernels)
+            z = layer.pairformer_layer(
+                z, token_mask, chunk_size_tri_attn, use_kernels=use_kernels
+            )
             return z, m
 
         return forward
@@ -1631,7 +1892,10 @@ def connect_msa(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[di
 
 @contextlib.contextmanager
 def connect_mini_triangular(
-    model: torch.nn.Module, *, backend: str = "auto", stats: dict[str, int] | None = None
+    model: torch.nn.Module,
+    *,
+    backend: str = "auto",
+    stats: dict[str, int] | None = None,
 ) -> Iterator[dict[str, int]]:
     """Every ``MiniTriangularUpdate`` of ``model`` (the Miniformer layers of the trunk, the MSA module
     and the token-distance stack) on the engine's :class:`~foldjet_engine.modules.mini_triangle.MiniTriangularUpdate`.
@@ -1640,14 +1904,18 @@ def connect_mini_triangular(
     / ``g_out``); they are upstream's own ``Parameter`` objects. A call the backend refuses runs upstream's.
     """
     from foldjet_engine.modules.mini_triangle import (
-        MiniTriangularUpdate,  # noqa: PLC0415
+        MiniTriangularUpdate,
     )
 
     leaves = {
-        "norm_in.weight": "ln_in.weight", "norm_in.bias": "ln_in.bias",
-        "p_in.weight": "to_p.weight", "g_in.weight": "to_g.weight",
-        "norm_out.weight": "ln_out.weight", "norm_out.bias": "ln_out.bias",
-        "p_out.weight": "to_out.weight", "g_out.weight": "to_out_gate.weight",
+        "norm_in.weight": "ln_in.weight",
+        "norm_in.bias": "ln_in.bias",
+        "p_in.weight": "to_p.weight",
+        "g_in.weight": "to_g.weight",
+        "norm_out.weight": "ln_out.weight",
+        "norm_out.bias": "ln_out.bias",
+        "p_out.weight": "to_out.weight",
+        "g_out.weight": "to_out_gate.weight",
     }
     backend = backend_for_this_gpu() if backend == "auto" else backend
     stats = {} if stats is None else stats
@@ -1664,10 +1932,10 @@ def connect_mini_triangular(
         owner = dict(engine.named_modules())
         for their_name, our_name in leaves.items():
             holder, _, leaf = our_name.rpartition(".")
-            owner[holder]._parameters[leaf] = theirs[their_name]  # noqa: SLF001
+            owner[holder]._parameters[leaf] = theirs[their_name]
         original = module.forward
 
-        def forward(x, mask, *, use_kernels=False, engine=engine, original=original):  # noqa: ANN001, ANN202
+        def forward(x, mask, *, use_kernels=False, engine=engine, original=original):
             if engine.unsupported(x, mask) is None:
                 stats["engine"] += 1
                 return engine(x, mask)
@@ -1685,8 +1953,12 @@ def connect_mini_triangular(
 
 
 @contextlib.contextmanager
-def connect_miniformer(  # noqa: C901, PLR0915
-    model: torch.nn.Module, *, backend: str = "auto", z_transition: bool = True, single_track: bool = True
+def connect_miniformer(
+    model: torch.nn.Module,
+    *,
+    backend: str = "auto",
+    z_transition: bool = True,
+    single_track: bool = True,
 ) -> Iterator[dict[str, int]]:
     """The whole Miniformer on the engine: every ``MiniformerLayer`` / ``MiniformerNoSeqLayer`` of ``model``.
 
@@ -1696,33 +1968,52 @@ def connect_miniformer(  # noqa: C901, PLR0915
     ``AttentionPairBias``, the same leaves as :data:`FULL_BLOCK`), tied to upstream's parameters. The row-wise
     dropout is upstream's own function. A piece the backend refuses runs upstream's statements.
     """
-    from boltzgen.model.layers.dropout import get_dropout_mask_rowise  # noqa: PLC0415
-    from foldjet_engine.modules.attention import AttentionPairBias  # noqa: PLC0415
-    from foldjet_engine.modules.transition import Transition  # noqa: PLC0415
+    from boltzgen.model.layers.dropout import get_dropout_mask_rowise
+    from foldjet_engine.modules.attention import AttentionPairBias
+    from foldjet_engine.modules.transition import Transition
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
     stats = {"layers": 0, "z_engine": 0, "s_engine": 0, "s_upstream": 0}
     patched = []
 
-    def tied(build, leaves, layer, name):  # noqa: ANN001, ANN202
+    def tied(build, leaves, layer, name):
         engine = connector.on_meta(build)
-        connector.tie([engine], [layer], leaves, upstream_is=f"BoltzGen's {name}", engine_is=name, unit=name)
+        connector.tie(
+            [engine],
+            [layer],
+            leaves,
+            upstream_is=f"BoltzGen's {name}",
+            engine_is=name,
+            unit=name,
+        )
         return connector.real(engine, name)
 
     transition = connector.Leaves(
-        {"norm.weight": "ln_in.weight", "norm.bias": "ln_in.bias", "fc1.weight": "expand_a.weight",
-         "fc2.weight": "expand_b.weight", "fc3.weight": "squeeze.weight"}
+        {
+            "norm.weight": "ln_in.weight",
+            "norm.bias": "ln_in.bias",
+            "fc1.weight": "expand_a.weight",
+            "fc2.weight": "expand_b.weight",
+            "fc3.weight": "squeeze.weight",
+        }
     )
     with connect_mini_triangular(model, backend=backend, stats=stats):
         for layer in model.modules():
             kind = type(layer).__name__
             if kind not in ("MiniformerLayer", "MiniformerNoSeqLayer"):
                 continue
-            if getattr(layer, "use_s_to_z", False) or getattr(layer, "post_layer_norm", False):
+            if getattr(layer, "use_s_to_z", False) or getattr(
+                layer, "post_layer_norm", False
+            ):
                 continue
             d_pair = int(layer.transition_z.fc1.weight.shape[1])
             z_up = layer.transition_z
-            z_eng = tied(lambda d=d_pair: Transition(d, 4, master_weights=True, backend=backend), transition, z_up, "pair transition")
+            z_eng = tied(
+                lambda d=d_pair: Transition(d, 4, master_weights=True, backend=backend),
+                transition,
+                z_up,
+                "pair transition",
+            )
             single = kind == "MiniformerLayer"
             if single:
                 d_s = int(layer.pre_norm_s.weight.shape[0])
@@ -1731,30 +2022,53 @@ def connect_miniformer(  # noqa: C901, PLR0915
                 class _Single(torch.nn.Module):
                     """upstream's single-track leaves as one module, so tie() sees them under the engine's names."""
 
-                    def __init__(self, norm, attention):  # noqa: ANN001
+                    def __init__(self, norm, attention):
                         super().__init__()
                         self.pre_norm_s, self.attention = norm, attention
 
                 attn_leaves = connector.Leaves(
-                    {k: v.removeprefix("single_attention.") for k, v in _SINGLE.items()}, absorbed=ABSORBED
+                    {
+                        k: v.removeprefix("single_attention.")
+                        for k, v in _SINGLE.items()
+                    },
+                    absorbed=ABSORBED,
                 )
                 s_up = _Single(layer.pre_norm_s, layer.attention)
                 a_eng = tied(
-                    lambda: AttentionPairBias(d_s, d_pair, heads, master_weights=True, backend=backend),
-                    attn_leaves, s_up, "single attention",
+                    lambda d_s=d_s, d_pair=d_pair, heads=heads: AttentionPairBias(
+                        d_s, d_pair, heads, master_weights=True, backend=backend
+                    ),
+                    attn_leaves,
+                    s_up,
+                    "single attention",
                 )
                 t_up = layer.transition_s
-                t_eng = tied(lambda: Transition(d_s, 4, master_weights=True, backend=backend), transition, t_up, "single transition")
+                t_eng = tied(
+                    lambda d_s=d_s: Transition(
+                        d_s, 4, master_weights=True, backend=backend
+                    ),
+                    transition,
+                    t_up,
+                    "single transition",
+                )
             original = layer.forward
             patched.append((layer, original))
 
-            def forward(  # noqa: ANN202, PLR0913
-                *args, layer=layer, z_eng=z_eng if True else None, single=single, original=original,  # noqa: ANN002
-                a_eng=a_eng if single else None, t_eng=t_eng if single else None, **kwargs,  # noqa: ANN003
+            def forward(
+                *args,
+                layer=layer,
+                z_eng=z_eng if True else None,
+                single=single,
+                original=original,
+                a_eng=a_eng if single else None,
+                t_eng=t_eng if single else None,
+                **kwargs,
             ):
                 if single:
                     s, z, mask, pair_mask = args[:4]
-                    use_kernels = kwargs.get("use_kernels", args[4] if len(args) > 4 else False)
+                    use_kernels = kwargs.get(
+                        "use_kernels", args[4] if len(args) > 4 else False
+                    )
                 else:
                     z, pair_mask = args[:2]
                     use_kernels = kwargs.get("use_kernels", False)
@@ -1766,7 +2080,11 @@ def connect_miniformer(  # noqa: C901, PLR0915
                     z = z + dropout * layer.triangular(z, mask=pair_mask)
                 else:
                     tri_out = layer.triangular(z, mask=pair_mask)
-                    z = z + (tri_out.float() if tri_out.dtype in (torch.float16, torch.bfloat16) else tri_out)
+                    z = z + (
+                        tri_out.float()
+                        if tri_out.dtype in (torch.float16, torch.bfloat16)
+                        else tri_out
+                    )
                 if z_transition and z_eng.unsupported(z.to(torch.bfloat16)) is None:
                     stats["z_engine"] += 1
                     # bf16 kernels (fp32 with TF32 off would run the IEEE chain); the fp32 residual stream keeps its own value, only the update is bf16
@@ -1780,14 +2098,22 @@ def connect_miniformer(  # noqa: C901, PLR0915
                     keep = mask > 0
                     if layer.training and torch.is_grad_enabled():
                         s = s + layer.attention.proj_z[0].bias.sum() * 0.0
-                    if single_track and a_eng.unsupported(s.float(), z, keep) is None and t_eng.unsupported(s.float()) is None:
+                    if (
+                        single_track
+                        and a_eng.unsupported(s.float(), z, keep) is None
+                        and t_eng.unsupported(s.float()) is None
+                    ):
                         stats["s_engine"] += 1
                         s = t_eng(a_eng(s.float(), z, keep))
                     else:
                         stats["s_upstream"] += 1
                         s_normed = layer.pre_norm_s(s.float())
                         s = s.float() + layer.attention(
-                            s=s_normed, z=z, mask=mask.float(), k_in=s_normed, use_kernels=use_kernels
+                            s=s_normed,
+                            z=z,
+                            mask=mask.float(),
+                            k_in=s_normed,
+                            use_kernels=use_kernels,
                         )
                         s = s + layer.transition_s(s)
                 return s, z
@@ -1801,7 +2127,9 @@ def connect_miniformer(  # noqa: C901, PLR0915
 
 
 @contextlib.contextmanager
-def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iterator[dict[str, int]]:
+def connect_layernorms(
+    model: torch.nn.Module, *, backend: str = "auto"
+) -> Iterator[dict[str, int]]:
     """Every fp32 ``nn.LayerNorm`` call of ``model`` on the engine's LayerNorm kernels, for the duration.
 
     The trunk's pair stack (Miniformer layers, the transitions, the token-distance and
@@ -1814,7 +2142,7 @@ def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iter
     non-CUDA input run torch's own.
     """
     from foldjet_engine.modules.norm import (
-        LayerNorm as EngineLayerNorm,  # noqa: PLC0415
+        LayerNorm as EngineLayerNorm,
     )
 
     backend = backend_for_this_gpu() if backend == "auto" else backend
@@ -1828,14 +2156,17 @@ def connect_layernorms(model: torch.nn.Module, *, backend: str = "auto") -> Iter
         ):
             continue
         engine = EngineLayerNorm(
-            module.normalized_shape, eps=module.eps, bias=module.bias is not None, backend=backend
+            module.normalized_shape,
+            eps=module.eps,
+            bias=module.bias is not None,
+            backend=backend,
         )
-        engine._parameters["weight"] = module.weight  # noqa: SLF001
+        engine._parameters["weight"] = module.weight
         if module.bias is not None:
-            engine._parameters["bias"] = module.bias  # noqa: SLF001
+            engine._parameters["bias"] = module.bias
         original = module.forward
 
-        def forward(x, engine=engine, original=original):  # noqa: ANN001, ANN202
+        def forward(x, engine=engine, original=original):
             if x.is_cuda and x.dtype == torch.float32:
                 stats["engine"] += 1
                 return engine(x)
@@ -1869,18 +2200,20 @@ def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
     pair count. A call this does not understand (other cutoffs, a ground truth that is not
     the same for every row of one structure, the ensemble case) runs upstream's own.
     """
-    import boltzgen.model.modules.diffusion as diffusion  # noqa: PLC0415
-    from foldjet_engine.modules.smooth_lddt import SmoothLddtLoss  # noqa: PLC0415
+    import boltzgen.model.modules.diffusion as diffusion
+    from foldjet_engine.modules.smooth_lddt import SmoothLddtLoss
 
-    module = SmoothLddtLoss(backend=backend_for_this_gpu() if backend == "auto" else backend)
+    module = SmoothLddtLoss(
+        backend=backend_for_this_gpu() if backend == "auto" else backend
+    )
     original = diffusion.smooth_lddt_loss
     calls = {"engine": 0, "upstream": 0}
 
-    def smooth_lddt_loss(  # noqa: ANN202, PLR0913
-        pred_coords,  # noqa: ANN001
-        true_coords,  # noqa: ANN001
-        is_nucleotide,  # noqa: ANN001
-        coords_mask,  # noqa: ANN001
+    def smooth_lddt_loss(
+        pred_coords,
+        true_coords,
+        is_nucleotide,
+        coords_mask,
         nucleic_acid_cutoff: float = 30.0,
         other_cutoff: float = 15.0,
         multiplicity: int = 1,
@@ -1901,11 +2234,18 @@ def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
         if not same:
             calls["upstream"] += 1
             return original(
-                pred_coords, true_coords, is_nucleotide, coords_mask,
-                nucleic_acid_cutoff, other_cutoff, multiplicity,
+                pred_coords,
+                true_coords,
+                is_nucleotide,
+                coords_mask,
+                nucleic_acid_cutoff,
+                other_cutoff,
+                multiplicity,
             )
         calls["engine"] += 1
-        pred = pred_coords.view(batch, multiplicity, atoms, 3).transpose(0, 1).contiguous()
+        pred = (
+            pred_coords.view(batch, multiplicity, atoms, 3).transpose(0, 1).contiguous()
+        )
         return module(
             pred,
             true_coords.view(batch, multiplicity, atoms, 3)[:, 0].contiguous(),
@@ -1920,7 +2260,7 @@ def connect_losses(*, backend: str = "auto") -> Iterator[dict[str, int]]:
         diffusion.smooth_lddt_loss = original
 
 
-def fast_ema(callback: Any) -> None:  # noqa: ANN401
+def fast_ema(callback: Any) -> None:
     """Upstream's ``EMA.apply_ema`` as two ``torch._foreach`` launches over every tensor.
 
     Upstream walks ``state_dict()`` in Python and launches ``sub / mul_ / sub_`` three
@@ -1934,16 +2274,17 @@ def fast_ema(callback: Any) -> None:  # noqa: ANN401
     def apply_ema(pl_module: torch.nn.Module) -> None:
         decay = callback.decay
         if callback.warm_start:
-            decay = min(decay, (1 + callback._cur_step) / (10 + callback._cur_step))  # noqa: SLF001
+            decay = min(decay, (1 + callback._cur_step) / (10 + callback._cur_step))
         if "lists" not in state:
             pairs = [
-                (callback._ema_weights[k], w)  # noqa: SLF001
+                (callback._ema_weights[k], w)
                 for k, w in pl_module.state_dict().items()
-                if w.dtype != torch.long and callback._ema_weights[k].dtype != torch.long  # noqa: SLF001
+                if w.dtype != torch.long
+                and callback._ema_weights[k].dtype != torch.long
             ]
             state["lists"] = ([e.data for e, _ in pairs], [w.data for _, w in pairs])
         ema, weights = state["lists"]
-        torch._foreach_lerp_(ema, weights, 1.0 - decay)  # noqa: SLF001
+        torch._foreach_lerp_(ema, weights, 1.0 - decay)
 
     callback.apply_ema = apply_ema
 
@@ -1954,10 +2295,12 @@ def fast_optimizer(optimizer: torch.optim.Optimizer) -> None:
     if not getattr(optimizer, "_fj_weights_changed_hook", False):
         # torch's fused optimizers write the parameters WITHOUT bumping ``_version``: the engine's weight packs and
         # casts are keyed on it, so tell it after every step (foldjet_engine.capture contract)
-        from foldjet_engine.kernels import _capture  # noqa: PLC0415
+        from foldjet_engine.kernels import _capture
 
-        optimizer.register_step_post_hook(lambda opt, *_a, **_k: _capture.weights_changed(opt))
-        optimizer._fj_weights_changed_hook = True  # noqa: SLF001
+        optimizer.register_step_post_hook(
+            lambda opt, *_a, **_k: _capture.weights_changed(opt)
+        )
+        optimizer._fj_weights_changed_hook = True
 
 
 def plain_optimizer(optimizer: torch.optim.Optimizer) -> None:
@@ -1973,7 +2316,11 @@ def _optimizer_mode(optimizer: torch.optim.Optimizer, *, fused: bool) -> None:
     for state in optimizer.state.values():
         if "step" in state:
             step = state["step"]
-            state["step"] = step.to(next(iter(optimizer.param_groups[0]["params"])).device if fused else "cpu")
+            state["step"] = step.to(
+                next(iter(optimizer.param_groups[0]["params"])).device
+                if fused
+                else "cpu"
+            )
 
 
 #: Items of the prediction dataset from which one loader worker pays for itself. **The
@@ -2017,7 +2364,7 @@ def _seed_workers(loader: Any) -> None:
     worker is seeded by ``derive(run seed, "loader", ordinal of this loader, worker id)``
     (:func:`foldjet.utils.seed.seed_all`), after upstream's own initialiser.
     """
-    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+    from foldjet.design import dataloader as _dl
 
     if not getattr(loader, "num_workers", 0):
         return
@@ -2079,17 +2426,17 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     ends up with a worker has its pinning turned off here: what these batches carry to
     the device is small, and a run that finishes is worth more than a pinned copy.
     """
-    from boltzgen.task.predict import data_from_yaml as upstream  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_yaml as upstream
 
     if workers == "upstream":
         yield
         return
-    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+    from foldjet.design import dataloader as _dl
 
     inner = upstream.FromYamlDataModule.predict_dataloader
     inner_yaml_transfer = upstream.FromYamlDataModule.transfer_batch_to_device
 
-    def predict_dataloader(self):  # noqa: ANN001, ANN202
+    def predict_dataloader(self):
         chosen = None
         if workers != "auto":
             chosen = int(workers)
@@ -2108,7 +2455,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             loader.prefetch_factor = PREFETCH
             # in the child only, as upstream's spawned worker does it: the mols it
             # sends back keep their properties
-            loader.worker_init_fn = upstream._spawn_rdkit_worker_init  # noqa: SLF001
+            loader.worker_init_fn = upstream._spawn_rdkit_worker_init
         _dl.configure_loader(loader, fork=True, unpinned=True)
         _seed_workers(loader)
         if torch.cuda.is_available() and len(loader) > 1:
@@ -2122,10 +2469,12 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             return _dl.SideStreamPrefetch(loader, move_yaml, device=device, maxsize=2)
         return loader
 
-    def transfer_yaml(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+    def transfer_yaml(self, batch, device, dataloader_idx=0):
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
             return batch
-        return moved_with_twins(inner_yaml_transfer, self, batch, device, dataloader_idx)
+        return moved_with_twins(
+            inner_yaml_transfer, self, batch, device, dataloader_idx
+        )
 
     # The later steps (inverse folding, the two refolds) read the designs back through
     # ``FromGeneratedDataModule``, whose loader is the same ``spawn`` (4.9 s a step, the
@@ -2133,18 +2482,22 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
     # in every one of those step configs, the same pinned-batch-next-to-a-capture crash
     # (``design_folding`` raised it at its 7th design of 30). The count is the step
     # config's own; only the start method and the pinning change.
-    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_generated as generated
 
     inner_generated = generated.FromGeneratedDataModule.predict_dataloader
     inner_gen_transfer = generated.FromGeneratedDataModule.transfer_batch_to_device
 
-    def predict_dataloader_generated(self):  # noqa: ANN001, ANN202
+    def predict_dataloader_generated(self):
         loader = inner_generated(self)
         n_items = len(getattr(self, "predict_set", ()))
-        if not getattr(loader, "num_workers", 0) and n_items >= WORKERS_FROM and getattr(self.cfg, "num_workers", 0) > 0:
+        if (
+            not getattr(loader, "num_workers", 0)
+            and n_items >= WORKERS_FROM
+            and getattr(self.cfg, "num_workers", 0) > 0
+        ):
             loader.num_workers = min(int(self.cfg.num_workers), 2)
             loader.prefetch_factor = PREFETCH
-            loader.worker_init_fn = generated._spawn_rdkit_worker_init  # noqa: SLF001
+            loader.worker_init_fn = generated._spawn_rdkit_worker_init
         _dl.configure_loader(loader, fork=True, unpinned=True)
         _seed_workers(loader)
         if not _IF_ACTIVE[0] and torch.cuda.is_available() and n_items > 1:
@@ -2158,7 +2511,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
             return _dl.SideStreamPrefetch(loader, move_gen, device=device, maxsize=2)
         return loader
 
-    def transfer_generated(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+    def transfer_generated(self, batch, device, dataloader_idx=0):
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
             return batch
         return moved_with_twins(inner_gen_transfer, self, batch, device, dataloader_idx)
@@ -2204,27 +2557,38 @@ def stat_first_triton_cache() -> Iterator[None]:
     is still made, by Triton's own code. The files read and written, and therefore every kernel, are the same.
     ``runtime.off=tritonstat``, or a ``TRITON_CACHE_MANAGER`` of the user's own, leaves Triton's.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     try:
-        from triton import knobs  # noqa: PLC0415
-        from triton.runtime import cache as triton_cache  # noqa: PLC0415
+        from triton import knobs
+        from triton.runtime import cache as triton_cache
     except ImportError:
         yield
         return
-    if switched_off("tritonstat") or os.environ.get("TRITON_CACHE_MANAGER") or knobs.cache.manager_class not in (None, triton_cache.FileCacheManager):
+    if (
+        switched_off("tritonstat")
+        or os.environ.get("TRITON_CACHE_MANAGER")
+        or knobs.cache.manager_class not in (None, triton_cache.FileCacheManager)
+    ):
         yield
         return
 
     class StatFirst(triton_cache.FileCacheManager):
-        def __init__(self, key: str, override: bool = False, dump: bool = False) -> None:  # noqa: FBT001, FBT002
+        def __init__(
+            self, key: str, override: bool = False, dump: bool = False
+        ) -> None:
             base = knobs.cache.dir
-            if override or dump or not base or not os.path.isdir(os.path.join(base, key)):  # noqa: PTH112, PTH118 -- Triton's own str paths
+            if (
+                override
+                or dump
+                or not base
+                or not os.path.isdir(os.path.join(base, key))
+            ):
                 super().__init__(key, override=override, dump=dump)
                 return
             self.key = key
-            self.cache_dir = os.path.join(base, key)  # noqa: PTH118
-            self.lock_path = os.path.join(self.cache_dir, "lock")  # noqa: PTH118
+            self.cache_dir = os.path.join(base, key)
+            self.lock_path = os.path.join(self.cache_dir, "lock")
 
     previous = knobs.cache.manager_class
     knobs.cache.manager_class = StatFirst
@@ -2251,8 +2615,8 @@ def warmed_imports(modules: Sequence[str] = WARM_IMPORTS) -> Iterator[None]:
     Only imports: nothing here touches CUDA, so there is no stream, no context and no
     capture to collide with, and an import that fails is left for the step to raise.
     """
-    import importlib  # noqa: PLC0415
-    import threading  # noqa: PLC0415
+    import importlib
+    import threading
 
     def warm() -> None:
         for name in modules:
@@ -2285,7 +2649,7 @@ def cached_artifacts() -> Iterator[None]:
     it, which is also what ``--force-download`` asks for. Nothing is resolved that would
     not have been: the same file, from the same cache, or the same download.
     """
-    import huggingface_hub  # noqa: PLC0415
+    import huggingface_hub
 
     inner = huggingface_hub.hf_hub_download
 
@@ -2350,7 +2714,7 @@ def _memoised_slotnames() -> None:
     ``pickle`` asks for a class's ``__slots__`` once per object; for builtin and extension
     classes (no ``__slotnames__`` can be set) the answer was recomputed every time.
     """
-    import copyreg  # noqa: PLC0415
+    import copyreg
 
     if getattr(copyreg._slotnames, "memoised", False):
         return
@@ -2377,17 +2741,18 @@ _TWINS_LOCK: list[Any] = []
 TWINS_CAP = 20000
 
 
-def _twins_lock() -> Any:  # noqa: ANN401
+def _twins_lock() -> Any:
     if not _TWINS_LOCK:
-        import threading  # noqa: PLC0415
+        import threading
 
         _TWINS_LOCK.append(threading.Lock())
     return _TWINS_LOCK[0]
 
 
-def moved_with_twins(move: Any, module: Any, batch: Any, *args: Any) -> Any:  # noqa: ANN401
+def moved_with_twins(move: Any, module: Any, batch: Any, *args: Any) -> Any:
     """``move(module, batch, *args)`` (upstream's ``transfer_batch_to_device``, which replaces the dict's values in place), the host
-    tensors it moved remembered as the twins of the device tensors it made."""
+    tensors it moved remembered as the twins of the device tensors it made.
+    """
     if not isinstance(batch, dict) or switched_off_twins():
         return move(module, batch, *args)
     host = dict(batch)
@@ -2400,9 +2765,14 @@ def moved_with_twins(move: Any, module: Any, batch: Any, *args: Any) -> Any:  # 
         for key, value in moved.items():
             before = host.get(key)
             if (
-                isinstance(value, torch.Tensor) and value.is_cuda and not value.is_inference()
-                and isinstance(before, torch.Tensor) and not before.is_cuda and before is not value
-                and before.dtype == value.dtype and before.shape == value.shape
+                isinstance(value, torch.Tensor)
+                and value.is_cuda
+                and not value.is_inference()
+                and isinstance(before, torch.Tensor)
+                and not before.is_cuda
+                and before is not value
+                and before.dtype == value.dtype
+                and before.shape == value.shape
             ):
                 pairs.append((id(value), (before, value, value._version)))
         if pairs:
@@ -2416,14 +2786,15 @@ def moved_with_twins(move: Any, module: Any, batch: Any, *args: Any) -> Any:  # 
 
 
 def switched_off_twins() -> bool:
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     return switched_off("hosttwins")
 
 
-def with_host_twins(value: Any) -> Any:  # noqa: ANN401
+def with_host_twins(value: Any) -> Any:
     """``value`` with each device tensor the step left untouched replaced by its host twin (on the step's thread, at the
-    hand-over: the version counters are read where the step's writes were issued)."""
+    hand-over: the version counters are read where the step's writes were issued).
+    """
     if not _TWINS:
         return value
     if isinstance(value, torch.Tensor):
@@ -2453,7 +2824,11 @@ def _host_copy_async(value: Any) -> Any:
 def _wrap_arrays(value: Any) -> Any:
     """Wrap already-synchronised CPU tensors as ``_Array`` for fast pickling."""
     if isinstance(value, torch.Tensor):
-        return value if value.dtype == torch.bfloat16 or value.requires_grad else _Array(value.numpy())
+        return (
+            value
+            if value.dtype == torch.bfloat16 or value.requires_grad
+            else _Array(value.numpy())
+        )
     if isinstance(value, dict):
         return {k: _wrap_arrays(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -2476,7 +2851,11 @@ def _host_copy(value: Any) -> Any:
     """``value`` with every tensor in it moved to the host (dicts, lists, tuples walked); NumPy-backed where it can be."""
     if isinstance(value, torch.Tensor):
         host = value.detach().cpu()
-        return host if host.dtype == torch.bfloat16 or host.requires_grad else _Array(host.numpy())
+        return (
+            host
+            if host.dtype == torch.bfloat16 or host.requires_grad
+            else _Array(host.numpy())
+        )
     if isinstance(value, dict):
         return {k: _host_copy(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -2488,7 +2867,7 @@ def _host_copy(value: Any) -> Any:
 _WRITE_LOOP = "for n in range(n_samples):"
 
 
-def _subset_writer(write: Any) -> Any:  # noqa: ANN401
+def _subset_writer(write: Any) -> Any:
     """``write`` (upstream's ``DesignWriter.write_on_batch_end``) recompiled from its own source to write only the samples
     in ``write.subset_box[0]`` (all when ``None``); ``write`` itself when its source is not the one this knows.
 
@@ -2497,10 +2876,10 @@ def _subset_writer(write: Any) -> Any:  # noqa: ANN401
     after the last sampler step. The file names depend on the sample's index in the batch, not on the loop, so each
     writer process takes the samples ``k, k+P, ...`` of the same batch and the files are the ones one process writes.
     """
-    import inspect  # noqa: PLC0415
-    import textwrap  # noqa: PLC0415
+    import inspect
+    import textwrap
 
-    from boltzgen.task.predict import writer as released  # noqa: PLC0415
+    from boltzgen.task.predict import writer as released
 
     try:
         text = textwrap.dedent(inspect.getsource(write))
@@ -2510,19 +2889,26 @@ def _subset_writer(write: Any) -> Any:  # noqa: ANN401
         return write
     box: list[Any] = [None]
 
-    def samples(count: int) -> Any:  # noqa: ANN401
+    def samples(count: int) -> Any:
         subset = box[0]
         return range(count) if subset is None else [i for i in subset if i < count]
 
     scope = dict(released.__dict__)
     scope["_foldjet_samples"] = samples
-    exec(compile(text.replace(_WRITE_LOOP, "for n in _foldjet_samples(n_samples):"), released.__file__, "exec"), scope)  # noqa: S102 -- upstream's own source, one loop bound swapped
+    exec(  # noqa: S102 -- upstream's own source, one loop bound swapped
+        compile(
+            text.replace(_WRITE_LOOP, "for n in _foldjet_samples(n_samples):"),
+            released.__file__,
+            "exec",
+        ),
+        scope,
+    )
     patched = scope[write.__name__]
     patched.subset_box = box
     return patched
 
 
-def _dump_arguments(path: str, arguments: Any) -> None:  # noqa: ANN401
+def _dump_arguments(path: str, arguments: Any) -> None:
     with open(path, "wb") as handle:
         pickle.dump(arguments, handle, protocol=pickle.HIGHEST_PROTOCOL)
 
@@ -2530,12 +2916,14 @@ def _dump_arguments(path: str, arguments: Any) -> None:  # noqa: ANN401
 _DUMP_POOL: list[Any] = []
 
 
-def _dump_pool() -> Any:  # noqa: ANN401
+def _dump_pool() -> Any:
     """Threads that pickle a hand-over's separate chunks side by side (made once)."""
     if not _DUMP_POOL:
-        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+        from concurrent.futures import ThreadPoolExecutor
 
-        _DUMP_POOL.append(ThreadPoolExecutor(max_workers=4, thread_name_prefix="foldjet-writer-dump"))
+        _DUMP_POOL.append(
+            ThreadPoolExecutor(max_workers=4, thread_name_prefix="foldjet-writer-dump")
+        )
     return _DUMP_POOL[0]
 
 
@@ -2543,9 +2931,11 @@ def _serve_writes(
     connection: Any, write: Any, writer: Any, trainer: Any, inherited: Any = ()
 ) -> None:
     """A writer process: run upstream's own ``write_on_batch_end`` on what arrives."""
-    import traceback  # noqa: PLC0415
+    import traceback
 
-    for end in inherited:  # the parent's ends: with them open here, a dead parent is never EOF
+    for end in (
+        inherited
+    ):  # the parent's ends: with them open here, a dead parent is never EOF
         end.close()
     torch.set_num_threads(1)
     while True:
@@ -2553,13 +2943,19 @@ def _serve_writes(
         if not payload:
             break
         try:
-            name, shared, samples = payload.partition(b"\0")  # a file in /dev/shm the parent wrote for this one batch
+            name, shared, samples = payload.partition(
+                b"\0"
+            )  # a file in /dev/shm the parent wrote for this one batch
             path = name.decode()
             with open(path, "rb") as handle:
                 arguments = pickle.load(handle)  # noqa: S301 -- our own parent's file
-            os.unlink(path)  # a split batch's file is one hard link a writer: its data goes with the last link
+            os.unlink(
+                path
+            )  # a split batch's file is one hard link a writer: its data goes with the last link
             if shared:
-                arguments["_subset"] = [int(k) for k in samples.decode().split(",") if k]
+                arguments["_subset"] = [
+                    int(k) for k in samples.decode().split(",") if k
+                ]
             if "_batch_group" in arguments:
                 for item_args in arguments["_batch_group"]:
                     write(writer, trainer, None, **item_args)
@@ -2587,7 +2983,7 @@ class _WriterProcesses:
     """
 
     def __init__(self, write: Any, writer: Any, trainer: Any, processes: int) -> None:
-        import multiprocessing  # noqa: PLC0415
+        import multiprocessing
 
         context = multiprocessing.get_context("fork")
         self.pipes: list[Any] = []
@@ -2655,16 +3051,16 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     step is still finished when its epoch is, and a writer that raised makes the command
     fail. ``processes`` of 0, or ``runtime.off=writers``, leaves upstream's.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if processes < 1 or switched_off("writers"):
         yield
         return
-    import itertools  # noqa: PLC0415
-    import threading  # noqa: PLC0415
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    import itertools
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
 
-    from boltzgen.task.predict import writer as released  # noqa: PLC0415
+    from boltzgen.task.predict import writer as released
 
     counter = itertools.count()
     handing: dict[int, list[Any]] = {}
@@ -2672,9 +3068,15 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     d2h_stream: list[Any] = []
     in_flight = threading.Semaphore(max(2, WRITER_BACKLOG * processes + 2))
 
-    def pool() -> ThreadPoolExecutor:  # one thread: the batches reach the writers in order
+    def pool() -> (
+        ThreadPoolExecutor
+    ):  # one thread: the batches reach the writers in order
         if not executor:
-            executor.append(ThreadPoolExecutor(max_workers=1, thread_name_prefix="foldjet-writer-handover"))
+            executor.append(
+                ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="foldjet-writer-handover"
+                )
+            )
         return executor[0]
 
     def _d2h() -> Any:
@@ -2686,7 +3088,7 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
     patched: list[tuple[type, str, Any]] = []
     burst = max(processes, BURST_WRITERS) if processes > 1 else processes
 
-    def width(writer: Any) -> int:  # noqa: ANN401
+    def width(writer: Any) -> int:
         """How many writer processes ``writer``'s batches are split over."""
         owner = owners.get(id(writer))
         return len(owner.pipes) if owner is not None else burst
@@ -2696,31 +3098,39 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
         worker_write = _subset_writer(write)
         epoch_end = cls.on_predict_epoch_end
 
-        def write_on_batch_end(  # noqa: ANN202, PLR0913
-            self,  # noqa: ANN001
-            trainer=None,  # noqa: ANN001
-            pl_module=None,  # noqa: ANN001
-            prediction=None,  # noqa: ANN001
-            batch_indices=None,  # noqa: ANN001
-            batch=None,  # noqa: ANN001
-            batch_idx=None,  # noqa: ANN001
-            dataloader_idx=0,  # noqa: ANN001
-            sample_id=None,  # noqa: ANN001
+        def write_on_batch_end(
+            self,
+            trainer=None,
+            pl_module=None,
+            prediction=None,
+            batch_indices=None,
+            batch=None,
+            batch_idx=None,
+            dataloader_idx=0,
+            sample_id=None,
         ):
-            is_group = isinstance(batch, dict) and "_group" in batch and isinstance(prediction, dict) and "_group" in prediction
+            is_group = (
+                isinstance(batch, dict)
+                and "_group" in batch
+                and isinstance(prediction, dict)
+                and "_group" in prediction
+            )
             if not is_group:
                 exception = prediction.get("exception", False)
                 if isinstance(exception, list):
                     exception = exception[0]
                 if exception:  # upstream counts it and returns: so do we, here
                     self.failed += 1
-                    return None
+                    return
             _memoised_slotnames()
             ev = None
             if torch.cuda.is_available():
                 ev = torch.cuda.Event()
                 ev.record()
-            prediction, batch = with_host_twins(prediction), with_host_twins(batch)  # what the step left alone: its host copy
+            prediction, batch = (
+                with_host_twins(prediction),
+                with_host_twins(batch),
+            )  # what the step left alone: its host copy
             in_flight.acquire()
 
             def hand_over() -> None:
@@ -2731,8 +3141,12 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                         if stream is not None and ev is not None:
                             with torch.cuda.stream(stream):
                                 stream.wait_event(ev)
-                                raw_preds = [_host_copy_async(p) for p in prediction["_group"]]
-                                raw_batches = [_host_copy_async(b) for b in batch["_group"]]
+                                raw_preds = [
+                                    _host_copy_async(p) for p in prediction["_group"]
+                                ]
+                                raw_batches = [
+                                    _host_copy_async(b) for b in batch["_group"]
+                                ]
                             stream.synchronize()
                             preds_h = [_wrap_arrays(p) for p in raw_preds]
                             batches_h = [_wrap_arrays(b) for b in raw_batches]
@@ -2746,19 +3160,22 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                             if exc:
                                 self.failed += 1
                                 continue
-                            items.append({
-                                "prediction": one_pred,
-                                "batch_indices": batch_indices,
-                                "batch": one_batch,
-                                "batch_idx": batch_idx,
-                                "dataloader_idx": dataloader_idx,
-                                "sample_id": sample_id,
-                            })
+                            items.append(
+                                {
+                                    "prediction": one_pred,
+                                    "batch_indices": batch_indices,
+                                    "batch": one_batch,
+                                    "batch_idx": batch_idx,
+                                    "dataloader_idx": dataloader_idx,
+                                    "sample_id": sample_id,
+                                }
+                            )
                         if not items:
                             return
                         n_chunks = min(width(self), len(items))
                         chunks: list[dict[str, Any]] = [
-                            {"_batch_group": items[k::n_chunks]} for k in range(n_chunks)
+                            {"_batch_group": items[k::n_chunks]}
+                            for k in range(n_chunks)
                         ]
                     else:
                         if stream is not None and ev is not None:
@@ -2783,10 +3200,27 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                             }
                         ]
                         coords = pred_h.get("coords")
-                        count = int((coords.array if isinstance(coords, _Array) else coords).shape[0]) if coords is not None else 0
-                        if hasattr(worker_write, "subset_box") and processes > 1 and count > 1:  # one design batch: the writers split its samples
+                        count = (
+                            int(
+                                (
+                                    coords.array
+                                    if isinstance(coords, _Array)
+                                    else coords
+                                ).shape[0]
+                            )
+                            if coords is not None
+                            else 0
+                        )
+                        if (
+                            hasattr(worker_write, "subset_box")
+                            and processes > 1
+                            and count > 1
+                        ):  # one design batch: the writers split its samples
                             parts = min(width(self), count)
-                            chunks = [{**chunks[0], "_subset": list(range(k, count, parts))} for k in range(parts)]
+                            chunks = [
+                                {**chunks[0], "_subset": list(range(k, count, parts))}
+                                for k in range(parts)
+                            ]
                     # on the hand-over thread: the host copy is already made, what is left is the
                     # file in /dev/shm (its large writes release the GIL) and the pipe
                     payloads: list[bytes] = []
@@ -2796,19 +3230,33 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                             # one design batch split over the writers: its arguments are pickled once (were: once a
                             # writer, ten times the batch), and each writer gets a hard link of the one file (its own to
                             # unlink) and its samples (the payload after a NUL)
-                            path = f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"
+                            path = (
+                                f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"  # noqa: S108 - POSIX shared memory, named per process
+                            )
                             paths_written.append(path)
-                            _dump_arguments(path, {k: v for k, v in chunks[0].items() if k != "_subset"})
+                            _dump_arguments(
+                                path,
+                                {k: v for k, v in chunks[0].items() if k != "_subset"},
+                            )
                             for k, arguments in enumerate(chunks):
                                 link = path if k == 0 else f"{path}.{k}"
                                 if k:
                                     os.link(path, link)
                                     paths_written.append(link)
-                                payloads.append(link.encode() + b"\0" + ",".join(map(str, arguments["_subset"])).encode())
+                                payloads.append(
+                                    link.encode()
+                                    + b"\0"
+                                    + ",".join(map(str, arguments["_subset"])).encode()
+                                )
                         else:
-                            paths = [f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}" for _ in chunks]
+                            paths = [
+                                f"/dev/shm/foldjet-writer-{os.getpid()}-{next(counter)}"  # noqa: S108 - POSIX shared memory, named per process
+                                for _ in chunks
+                            ]
                             paths_written.extend(paths)
-                            if len(chunks) > 1:  # separate chunks: pickled side by side (their large writes release the GIL)
+                            if (
+                                len(chunks) > 1
+                            ):  # separate chunks: pickled side by side (their large writes release the GIL)
                                 list(_dump_pool().map(_dump_arguments, paths, chunks))
                             else:
                                 _dump_arguments(paths[0], chunks[0])
@@ -2819,22 +3267,33 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
                                 os.unlink(path)
                         # the host copies made above, not the device tensors: this thread runs beside the loop, and a writer
                         # that reads device tensors here races the loop's graph captures (a design file was lost that way)
-                        for arguments in chunks[:1] if "_subset" in chunks[0] else chunks:  # split chunks hold one batch
-                            for one in _unwrap_arrays(arguments.get("_batch_group", [arguments])):
-                                write(self, trainer, None, **{k: v for k, v in one.items() if k != "_subset"})
+                        for arguments in (
+                            chunks[:1] if "_subset" in chunks[0] else chunks
+                        ):  # split chunks hold one batch
+                            for one in _unwrap_arrays(
+                                arguments.get("_batch_group", [arguments])
+                            ):
+                                write(
+                                    self,
+                                    trainer,
+                                    None,
+                                    **{k: v for k, v in one.items() if k != "_subset"},
+                                )
                         return
                     owner = owners.get(id(self))
                     if owner is None:
-                        owner = owners[id(self)] = _WriterProcesses(worker_write, self, trainer, burst)
+                        owner = owners[id(self)] = _WriterProcesses(
+                            worker_write, self, trainer, burst
+                        )
                     for payload in payloads:
                         owner.submit(payload)
                 finally:
                     in_flight.release()
 
             handing.setdefault(id(self), []).append(pool().submit(hand_over))
-            return None
+            return
 
-        def on_predict_epoch_end(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN001
+        def on_predict_epoch_end(self, *args: Any, **kwargs: Any) -> None:
             for future in handing.pop(id(self), []):
                 future.result()  # a failed hand-over raises here
             owner = owners.pop(id(self), None)
@@ -2844,16 +3303,25 @@ def background_writers(processes: int = WRITER_PROCS) -> Iterator[None]:
 
         start = getattr(cls, "on_predict_start", None)
 
-        def on_predict_start(self, trainer=None, *args: Any, **kwargs: Any) -> None:  # noqa: ANN001
+        def on_predict_start(self, trainer=None, *args: Any, **kwargs: Any) -> None:
             # the step's writers are forked here, before its first batch (the design step's sampler, the inverse-folding
             # step's loader are still to come): forking a CUDA process takes a moment (~30 ms a child), and at the first
             # batch it would be on the way from the batch's last kernel to its files. On this thread: a fork from another
             # one can meet a lock mid-change (``filelock`` refuses it); a refused fork leaves it to the first batch, as before
-            if processes > 1 and hasattr(worker_write, "subset_box") and id(self) not in owners:
+            if (
+                processes > 1
+                and hasattr(worker_write, "subset_box")
+                and id(self) not in owners
+            ):
                 try:
-                    owners[id(self)] = _WriterProcesses(worker_write, self, trainer, burst)
+                    owners[id(self)] = _WriterProcesses(
+                        worker_write, self, trainer, burst
+                    )
                 except RuntimeError as error:
-                    print(f"[writers] forked at the first batch instead: {error}", flush=True)
+                    print(
+                        f"[writers] forked at the first batch instead: {error}",
+                        flush=True,
+                    )
             if start is not None:
                 start(self, trainer, *args, **kwargs)
 
@@ -2931,18 +3399,26 @@ def _decode(model: Any, f: dict[str, Any]) -> torch.Tensor:
     return st["S"]
 
 
-def engine_mpnn(model: Any) -> Any:  # noqa: ANN401
+def engine_mpnn(model: Any) -> Any:
     """The engine's ``ProteinMPNN`` encoder over ``model``'s weights, built once and kept on the model (``False``: not compatible)."""
     cached = model.__dict__.get("_foldjet_engine_mpnn")
     if cached is None:
         cached = False
         if getattr(model, "model_type", None) in ("protein_mpnn", "soluble_mpnn", None):
             try:
-                from foldjet.design.mpnn_backend import mpnn_backend  # noqa: PLC0415
-                from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig  # noqa: PLC0415
-                from foldjet_engine.modules.mpnn.dauparas import load_dauparas_state_dict  # noqa: PLC0415
+                from foldjet_engine.modules.mpnn import (
+                    ProteinMPNN,
+                    ProteinMPNNConfig,
+                )
+                from foldjet_engine.modules.mpnn.dauparas import (
+                    load_dauparas_state_dict,
+                )
 
-                k_neighbors = int(getattr(getattr(model, "features", None), "top_k", 48))
+                from foldjet.design.mpnn_backend import mpnn_backend
+
+                k_neighbors = int(
+                    getattr(getattr(model, "features", None), "top_k", 48)
+                )
                 dev = next(model.parameters()).device
                 backend = mpnn_backend(dev)
                 eng = ProteinMPNN(
@@ -2962,13 +3438,19 @@ def engine_mpnn(model: Any) -> Any:  # noqa: ANN401
     return cached
 
 
-def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+def _engine_mpnn_encode(
+    model: Any, f: dict[str, Any]
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Run SolubleMPNN / ProteinMPNN encoding on ``foldjet_engine.modules.mpnn.ProteinMPNN`` when compatible."""
     cached = engine_mpnn(model)
     if cached:
         dev_type = f["X"].device.type
         out_dtype = f["X"].dtype
-        ac = torch.autocast("cuda", dtype=torch.bfloat16) if dev_type == "cuda" else contextlib.nullcontext()
+        ac = (
+            torch.autocast("cuda", dtype=torch.bfloat16)
+            if dev_type == "cuda"
+            else contextlib.nullcontext()
+        )
         with torch.inference_mode(False), torch.no_grad(), ac:
             enc = cached.encode_backbone(
                 f["X"].clone(),
@@ -2976,13 +3458,17 @@ def _engine_mpnn_encode(model: Any, f: dict[str, Any]) -> tuple[torch.Tensor, to
                 f["R_idx"].long().clone(),
                 f["chain_labels"].long().clone(),
             )
-        return enc.node_states.to(out_dtype), enc.edge_states.to(out_dtype), enc.neighbor_indices
+        return (
+            enc.node_states.to(out_dtype),
+            enc.edge_states.to(out_dtype),
+            enc.neighbor_indices,
+        )
     return model.encode(f)
 
 
 def _decode_state(model: Any, f: dict[str, Any]) -> dict[str, Any]:
     """Everything the position loop reads or fills (the encode and the decoding order)."""
-    from boltzgen._vendor.ligandmpnn.model_utils import (  # noqa: PLC0415
+    from boltzgen._vendor.ligandmpnn.model_utils import (
         _backward_attend_mask,
         cat_neighbors_nodes,
     )
@@ -2999,9 +3485,16 @@ def _decode_state(model: Any, f: dict[str, Any]) -> dict[str, Any]:
     h_S = torch.zeros_like(h_V)
     h_EX_encoder = cat_neighbors_nodes(torch.zeros_like(h_S), h_E, E_idx)
     return {
-        "S_true": S_true, "mask": mask, "bias": f["bias"], "chain_mask": chain_mask,
-        "temperature": f["temperature"], "decoding_order": decoding_order,
-        "E_idx": E_idx, "h_E": h_E, "mask_bw": mask_bw, "h_S": h_S,
+        "S_true": S_true,
+        "mask": mask,
+        "bias": f["bias"],
+        "chain_mask": chain_mask,
+        "temperature": f["temperature"],
+        "decoding_order": decoding_order,
+        "E_idx": E_idx,
+        "h_E": h_E,
+        "mask_bw": mask_bw,
+        "h_S": h_S,
         "S": 20 * torch.ones((B, L), dtype=torch.int64, device=S_true.device),
         "h_V_stack": [h_V] + [torch.zeros_like(h_V) for _ in model.decoder_layers],
         "h_EXV_encoder_fw": mask_fw * cat_neighbors_nodes(h_V, h_EX_encoder, E_idx),
@@ -3015,7 +3508,7 @@ def _decode_step(model: Any, st: dict[str, Any], t: torch.Tensor) -> None:
     No host synchronisation and no shape that depends on a value, so it can be captured.
     """
     from boltzgen._vendor.ligandmpnn.model_utils import (
-        cat_neighbors_nodes,  # noqa: PLC0415
+        cat_neighbors_nodes,
     )
 
     h_V_stack, h_S, S = st["h_V_stack"], st["h_S"], st["S"]
@@ -3036,7 +3529,9 @@ def _decode_step(model: Any, st: dict[str, Any], t: torch.Tensor) -> None:
     logits = model.W_out(h_V_stack[-1][rows, t])
     sampling_logits = (logits + bias_t).double()
     sampling_logits -= sampling_logits.amax(dim=-1, keepdim=True)
-    probs = torch.nn.functional.softmax(sampling_logits / st["temperature"], dim=-1).float()
+    probs = torch.nn.functional.softmax(
+        sampling_logits / st["temperature"], dim=-1
+    ).float()
     probs_sample = probs[:, :20] / torch.sum(probs[:, :20], dim=-1, keepdim=True)
     # a draw from probs_sample with the randomness handed in (per design, :func:`seeding.sample_gumbel`)
     S_t = torch.argmax(torch.log(probs_sample) + st["gumbel"][rows, t], dim=-1)
@@ -3086,9 +3581,15 @@ class _DecodeGraphs:
         return static["S"].clone()
 
     @staticmethod
-    def _capture(model: Any, st: dict[str, Any]) -> tuple[dict[str, Any], Any, torch.Tensor]:
+    def _capture(
+        model: Any, st: dict[str, Any]
+    ) -> tuple[dict[str, Any], Any, torch.Tensor]:
         static = {
-            k: ([x.clone() for x in v] if k == "h_V_stack" else (v if k == "temperature" else v.clone()))
+            k: (
+                [x.clone() for x in v]
+                if k == "h_V_stack"
+                else (v if k == "temperature" else v.clone())
+            )
             for k, v in st.items()
         }
         B = static["S"].shape[0]
@@ -3096,7 +3597,9 @@ class _DecodeGraphs:
 
         def body() -> None:
             for _ in range(IF_UNROLL):
-                t = static["decoding_order"].gather(1, counter.view(1, 1).expand(B, 1))[:, 0]
+                t = static["decoding_order"].gather(1, counter.view(1, 1).expand(B, 1))[
+                    :, 0
+                ]
                 _decode_step(model, static, t)
                 counter.add_(1)
 
@@ -3123,12 +3626,19 @@ def _gumbel(rows: list[int], length: int, device: Any) -> torch.Tensor:
     GIL), and the result goes to the device pinned and non-blocking: no wait for the replays queued
     in front of it.
     """
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    from concurrent.futures import ThreadPoolExecutor
 
     seed = seeding.derive(_run_seed(), "inverse_folding")
     parts = [rows[k::4] for k in range(4) if rows[k::4]]
     with ThreadPoolExecutor(max_workers=len(parts)) as pool:
-        drawn = list(pool.map(lambda r: seeding.sample_gumbel(seed, r, (length, 20), device="cpu", stream="decode"), parts))
+        drawn = list(
+            pool.map(
+                lambda r: seeding.sample_gumbel(
+                    seed, r, (length, 20), device="cpu", stream="decode"
+                ),
+                parts,
+            )
+        )
     out = torch.empty((len(rows), length, 20))
     for k, part in enumerate(drawn):
         out[k::4] = part
@@ -3136,7 +3646,10 @@ def _gumbel(rows: list[int], length: int, device: Any) -> torch.Tensor:
 
 
 def _grouped_sample(
-    model: Any, calls: list[dict[str, Any]], originals: Any, indices: list[int],
+    model: Any,
+    calls: list[dict[str, Any]],
+    originals: Any,
+    indices: list[int],
 ) -> list[torch.Tensor]:
     """Decode every call's backbone in one ``sample``, padded to the longest.
 
@@ -3147,12 +3660,13 @@ def _grouped_sample(
     sort first in the decoding order (``randn = 0``, ``chain_mask = 0``), where only
     fixed positions are anyway.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     top_k = int(model.features.top_k)
     results: list[torch.Tensor | None] = [None] * len(calls)
     batched = [
-        i for i, f in enumerate(calls)
+        i
+        for i, f in enumerate(calls)
         if f["S"].shape[1] > top_k and not f["symmetry_residues"][0]
     ]
     for i, f in enumerate(calls):
@@ -3166,19 +3680,27 @@ def _grouped_sample(
             length = -(-length // IF_BUCKET) * IF_BUCKET
             rows = [indices[i] for i in batched]
             rows += [rows[0]] * (IF_GROUP - len(rows))
-            fs = fs + [fs[0]] * (IF_GROUP - len(fs))  # a short last group: dummy rows, dropped below
+            fs = fs + [fs[0]] * (
+                IF_GROUP - len(fs)
+            )  # a short last group: dummy rows, dropped below
         if not graphed:
             rows = [indices[i] for i in batched]
         merged = {
             "X": torch.cat([_pad_to(f["X"], length, 0.0) for f in fs]),
             "S": torch.cat([_pad_to(f["S"], length, 20) for f in fs]),
             "mask": torch.cat([_pad_to(f["mask"], length, 0.0) for f in fs]),
-            "chain_mask": torch.cat([_pad_to(f["chain_mask"], length, 0.0) for f in fs]),
-            "chain_labels": torch.cat([_pad_to(f["chain_labels"], length, 0) for f in fs]),
+            "chain_mask": torch.cat(
+                [_pad_to(f["chain_mask"], length, 0.0) for f in fs]
+            ),
+            "chain_labels": torch.cat(
+                [_pad_to(f["chain_labels"], length, 0) for f in fs]
+            ),
             "R_idx": torch.cat([_pad_to(f["R_idx"], length, 0) for f in fs]),
             "bias": torch.cat([_pad_to(f["bias"], length, 0.0) for f in fs]),
             "randn": torch.cat([_pad_to(f["randn"], length, 0.0) for f in fs]),
-            "gumbel": _gumbel(rows, length, fs[0]["S"].device),  # no wait for the replays queued before it
+            "gumbel": _gumbel(
+                rows, length, fs[0]["S"].device
+            ),  # no wait for the replays queued before it
             "batch_size": 1,
             "temperature": fs[0]["temperature"],
             "symmetry_residues": [[]],
@@ -3189,8 +3711,11 @@ def _grouped_sample(
                 eager = _decode(model, merged)
             with seed_context(_IFCHECK_SEED):
                 graph = _GRAPHS.decode(model, merged)
-            print(f"IFCHECK graph == eager decode: {int(torch.equal(eager, graph))}, "
-                  f"identity {(eager == graph).float().mean().item():.4f}", flush=True)
+            print(
+                f"IFCHECK graph == eager decode: {int(torch.equal(eager, graph))}, "
+                f"identity {(eager == graph).float().mean().item():.4f}",
+                flush=True,
+            )
         sampled = _GRAPHS.decode(model, merged) if graphed else _decode(model, merged)
         for row, i in enumerate(batched):
             results[i] = sampled[row : row + 1, : fs[row]["S"].shape[1]]
@@ -3208,7 +3733,7 @@ class _Lane:
     """
 
     def __init__(self) -> None:
-        import threading  # noqa: PLC0415
+        import threading
 
         self.features: dict[str, Any] | None = None
         self.result: torch.Tensor | None = None
@@ -3290,14 +3815,14 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
     number of designs, and the run is reproducible under a seed (a backbone shorter than
     ``top_k`` or with symmetry takes upstream's own call and its global stream). A design is padded only with masked positions (see :func:`_grouped_sample`).
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if group < 2 or switched_off("ifbatch"):
         yield
         return
-    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
-    from boltzgen.task.predict import predict_solublempnn as released  # noqa: PLC0415
-    from boltzgen.task.predict import writer as written  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_generated as generated
+    from boltzgen.task.predict import predict_solublempnn as released
+    from boltzgen.task.predict import writer as written
 
     active = {"on": False}
     lane_pool: list[_Lane] = []
@@ -3309,7 +3834,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
     class Grouped:
         def __init__(self, loader: Any) -> None:
-            from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
+            from foldjet.design.boltzgen import lanes as stage_lanes
 
             self.loader = loader
             # a lane that takes designs from sampler sub-batches decodes one sub-batch at a time (the decode graph pads to IF_GROUP rows
@@ -3317,7 +3842,7 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
             self.size = stage_lanes.if_group(group)
 
         def __len__(self) -> int:
-            return -(-len(self.loader) // self.size)
+            return -(-len(self.loader) // self.size)  # noqa: PLE0303 - ceiling division of two non-negative integers
 
         def _groups(self) -> Iterator[dict[str, Any]]:
             held: list[Any] = []
@@ -3331,25 +3856,33 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 
         def __iter__(self) -> Iterator[dict[str, Any]]:
             """Groups, each already on the device via shared :class:`SideStreamPrefetch`."""
-            if get_config().design.boltzgen.if_prefetch < 1 or not torch.cuda.is_available():
+            if (
+                get_config().design.boltzgen.if_prefetch < 1
+                or not torch.cuda.is_available()
+            ):
                 yield from self._groups()
                 return
-            from foldjet.design import dataloader as _dl  # noqa: PLC0415
+            from foldjet.design import dataloader as _dl
 
             device = torch.device("cuda", torch.cuda.current_device())
 
             def move_group(g: dict[str, Any]) -> dict[str, Any]:
-                moved = {
-                    "_group": [moved_with_twins(inner_transfer, None, b, device) for b in g["_group"]],
+                return {
+                    "_group": [
+                        moved_with_twins(inner_transfer, None, b, device)
+                        for b in g["_group"]
+                    ],
                     "_on_device": True,
                 }
-                return moved
 
             yield from _dl.SideStreamPrefetch(
-                self._groups(), move_group, device=device, maxsize=get_config().design.boltzgen.if_prefetch
+                self._groups(),
+                move_group,
+                device=device,
+                maxsize=get_config().design.boltzgen.if_prefetch,
             )
 
-    def run_marked(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN001
+    def run_marked(self, *args: Any, **kwargs: Any) -> Any:
         _if_next[0] = 0
         active["on"] = True
         _IF_ACTIVE[0] = True
@@ -3359,38 +3892,56 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
             active["on"] = False
             _IF_ACTIVE[0] = False
 
-    def predict_dataloader(self):  # noqa: ANN001, ANN202
+    def predict_dataloader(self):
         loader = inner_loader(self)
-        if active["on"] and getattr(loader, "num_workers", 0) and IF_WORKERS > loader.num_workers:
+        if (
+            active["on"]
+            and getattr(loader, "num_workers", 0)
+            and loader.num_workers < IF_WORKERS
+        ):
             # the step config's one worker featurises a design in ~0.1 s, which is the
             # whole step once the decode and the writes are off the critical path
-            loader.num_workers = min(IF_WORKERS, max(1, len(loader.dataset)))  # one design a worker: a group is only ready when all of its designs are
+            loader.num_workers = min(
+                IF_WORKERS, max(1, len(loader.dataset))
+            )  # one design a worker: a group is only ready when all of its designs are
             loader.prefetch_factor = PREFETCH
         return Grouped(loader) if active["on"] else loader
 
-    def transfer(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+    def transfer(self, batch, device, dataloader_idx=0):
         if isinstance(batch, dict) and "_group" in batch:
             if batch.get("_on_device"):  # the loader's prefetch thread has done it
                 return batch
-            return {"_group": [moved_with_twins(inner_transfer, self, b, device, dataloader_idx) for b in batch["_group"]]}
+            return {
+                "_group": [
+                    moved_with_twins(inner_transfer, self, b, device, dataloader_idx)
+                    for b in batch["_group"]
+                ]
+            }
         return moved_with_twins(inner_transfer, self, batch, device, dataloader_idx)
 
-    def grouped_step(self, batch, batch_idx=0, dataloader_idx=0):  # noqa: ANN001, ANN202
+    def grouped_step(self, batch, batch_idx=0, dataloader_idx=0):
         if not (isinstance(batch, dict) and "_group" in batch):
             return predict_step(self, batch, batch_idx, dataloader_idx)
         decode = self.model.sample
 
-        from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
+        from foldjet.design.boltzgen import lanes as stage_lanes
 
         items = batch["_group"]
         base = _if_next[0]
-        where = {id(item): at for item, at in zip(items, stage_lanes.positions(items, base), strict=True)}
+        where = {
+            id(item): at
+            for item, at in zip(items, stage_lanes.positions(items, base), strict=True)
+        }
 
         def one(item: dict[str, Any], sampler: Any) -> Any:
             self.model.sample = sampler  # per-lane: the lane's own parking call
             # the decoding order's ``torch.randn`` (upstream draws it in ``predict_step`` from the device's stream) is the design's own
             if torch.cuda.is_available():
-                seeding.seed_cuda(seeding.derive(_run_seed(), "inverse_folding", "order", where[id(item)]))
+                seeding.seed_cuda(
+                    seeding.derive(
+                        _run_seed(), "inverse_folding", "order", where[id(item)]
+                    )
+                )
             return predict_step(self, item, batch_idx, dataloader_idx)
 
         # ``self.model.sample`` is one attribute; lanes run one at a time up to their
@@ -3406,8 +3957,14 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
             parked = [lane for lane in lanes if not lane.done.is_set()]
             if parked:
                 sampled = _grouped_sample(
-                    self.model, [lane.features for lane in parked], decode,
-                    [where[id(item)] for lane, item in zip(lanes, items, strict=True) if not lane.done.is_set()],
+                    self.model,
+                    [lane.features for lane in parked],
+                    decode,
+                    [
+                        where[id(item)]
+                        for lane, item in zip(lanes, items, strict=True)
+                        if not lane.done.is_set()
+                    ],
                 )
                 for lane, result in zip(parked, sampled, strict=True):
                     lane.resume(result)
@@ -3418,19 +3975,60 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
                 raise lane.error
         return {"_group": [lane.output for lane in lanes]}
 
-    def write_group(self, trainer=None, pl_module=None, prediction=None, batch_indices=None,  # noqa: ANN001, ANN202, PLR0913
-                    batch=None, batch_idx=None, dataloader_idx=0, sample_id=None):  # noqa: ANN001
+    def write_group(
+        self,
+        trainer=None,
+        pl_module=None,
+        prediction=None,
+        batch_indices=None,
+        batch=None,
+        batch_idx=None,
+        dataloader_idx=0,
+        sample_id=None,
+    ):
         if isinstance(batch, dict) and "_group" in batch:
             # When background_writers is active, hand the whole group through in one async D2H + /dev/shm batch.
-            if getattr(write, "__name__", "") == "write_on_batch_end" and getattr(write, "__module__", "") == __name__:
-                return write(self, trainer, pl_module, prediction=prediction, batch_indices=batch_indices,
-                             batch=batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)
-            for one_prediction, one_batch in zip(prediction["_group"], batch["_group"], strict=True):
-                write(self, trainer, pl_module, prediction=one_prediction, batch_indices=batch_indices,
-                      batch=one_batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)
+            if (
+                getattr(write, "__name__", "") == "write_on_batch_end"
+                and getattr(write, "__module__", "") == __name__
+            ):
+                return write(
+                    self,
+                    trainer,
+                    pl_module,
+                    prediction=prediction,
+                    batch_indices=batch_indices,
+                    batch=batch,
+                    batch_idx=batch_idx,
+                    dataloader_idx=dataloader_idx,
+                    sample_id=sample_id,
+                )
+            for one_prediction, one_batch in zip(
+                prediction["_group"], batch["_group"], strict=True
+            ):
+                write(
+                    self,
+                    trainer,
+                    pl_module,
+                    prediction=one_prediction,
+                    batch_indices=batch_indices,
+                    batch=one_batch,
+                    batch_idx=batch_idx,
+                    dataloader_idx=dataloader_idx,
+                    sample_id=sample_id,
+                )
             return None
-        return write(self, trainer, pl_module, prediction=prediction, batch_indices=batch_indices,
-                     batch=batch, batch_idx=batch_idx, dataloader_idx=dataloader_idx, sample_id=sample_id)
+        return write(
+            self,
+            trainer,
+            pl_module,
+            prediction=prediction,
+            batch_indices=batch_indices,
+            batch=batch,
+            batch_idx=batch_idx,
+            dataloader_idx=dataloader_idx,
+            sample_id=sample_id,
+        )
 
     task.run = run_marked
     generated.FromGeneratedDataModule.predict_dataloader = predict_dataloader
@@ -3454,8 +4052,13 @@ def batched_inverse_folding(group: int = IF_GROUP) -> Iterator[None]:
 ANALYSIS_PROCS = get_config().design.boltzgen.analysis_procs
 
 
-def _analysis_child(  # noqa: PLR0913
-    conn: Any, stop: Any, config_path: str, design_dir: str, index: int, count: int,
+def _analysis_child(
+    conn: Any,
+    stop: Any,
+    config_path: str,
+    design_dir: str,
+    index: int,
+    count: int,
 ) -> None:
     """One process of the early analysis: ``Analyze.compute_metrics`` on each design the refold has written.
 
@@ -3464,14 +4067,14 @@ def _analysis_child(  # noqa: PLR0913
     A design is taken once its ``design_folding`` archive exists (archives are written
     atomically, after the refold's cif). What it computed goes back to the parent.
     """
-    import time  # noqa: PLC0415
-    import zlib  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+    import time
+    import zlib
+    from pathlib import Path
 
-    import hydra  # noqa: PLC0415
-    import omegaconf  # noqa: PLC0415
-    import rdkit  # noqa: PLC0415
-    from boltzgen.data import const  # noqa: PLC0415
+    import hydra
+    import omegaconf
+    import rdkit
+    from boltzgen.data import const
 
     torch.set_num_threads(1)
     done: list[str] = []
@@ -3481,7 +4084,9 @@ def _analysis_child(  # noqa: PLR0913
         folded = Path(design_dir) / const.folding_design_dirname
         seen: set[str] = set()
         while True:
-            last = stop.is_set()  # read before listing: what the parent finished is all listed
+            last = (
+                stop.is_set()
+            )  # read before listing: what the parent finished is all listed
             for path in sorted(folded.glob("*.npz")):
                 name = path.stem
                 if name in seen or zlib.crc32(name.encode()) % count != index:
@@ -3498,26 +4103,35 @@ def _analysis_child(  # noqa: PLR0913
         conn.send(("error", repr(error)))
     finally:
         conn.close()
-        os._exit(0)  # a forked child that has sent its result: no interpreter teardown (the parent waits for the exit)
+        os._exit(
+            0
+        )  # a forked child that has sent its result: no interpreter teardown (the parent waits for the exit)
 
 
 #: the per-design metrics the analysis children computed, by refold directory
 _COVERED: dict[str, set[str]] = {}
 
 
-def start_analysis_watch(output: Any, processes: int = ANALYSIS_PROCS, design_dir: Any = None) -> Any:  # noqa: ANN401
+def start_analysis_watch(
+    output: Any, processes: int = ANALYSIS_PROCS, design_dir: Any = None
+) -> Any:
     """Fork the analysis children over a configured run's refold directory (for the stage-pipeline lanes): they take
-    each design as a lane refolds it, until :func:`finish_analysis_watch`. ``None`` when there is nothing to start."""
-    import multiprocessing  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+    each design as a lane refolds it, until :func:`finish_analysis_watch`. ``None`` when there is nothing to start.
+    """
+    import multiprocessing
+    from pathlib import Path
 
-    import omegaconf  # noqa: PLC0415
+    import omegaconf
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     config = Path(output) / "config" / "analysis.yaml"
     refold = Path(output) / "config" / "design_folding.yaml"
-    if processes < 1 or switched_off("earlyanalysis") or not (config.is_file() and refold.is_file()):
+    if (
+        processes < 1
+        or switched_off("earlyanalysis")
+        or not (config.is_file() and refold.is_file())
+    ):
         return None
     configured = str(omegaconf.OmegaConf.load(refold).data.design_dir)
     if design_dir is not None and Path(configured) != Path(design_dir):
@@ -3529,8 +4143,10 @@ def start_analysis_watch(output: Any, processes: int = ANALYSIS_PROCS, design_di
     for index in range(processes):
         parent, child = context.Pipe()
         process = context.Process(
-            target=_analysis_child, args=(child, stop, str(config), design_dir, index, processes),
-            name="foldjet-boltzgen-analysis", daemon=True,
+            target=_analysis_child,
+            args=(child, stop, str(config), design_dir, index, processes),
+            name="foldjet-boltzgen-analysis",
+            daemon=True,
         )
         process.start()
         child.close()
@@ -3539,7 +4155,7 @@ def start_analysis_watch(output: Any, processes: int = ANALYSIS_PROCS, design_di
     return design_dir, stop, pipes, children
 
 
-def finish_analysis_watch(watch: Any) -> None:  # noqa: ANN401
+def finish_analysis_watch(watch: Any) -> None:
     """Stop the children of :func:`start_analysis_watch` once every design is refolded and record what they computed."""
     if watch is None:
         return
@@ -3557,7 +4173,10 @@ def finish_analysis_watch(watch: Any) -> None:  # noqa: ANN401
         if process.is_alive():
             process.kill()
     _COVERED[design_dir] = names
-    print(f"[lane] analysis children computed the metrics of {len(names)} designs", flush=True)
+    print(
+        f"[lane] analysis children computed the metrics of {len(names)} designs",
+        flush=True,
+    )
 
 
 @contextlib.contextmanager
@@ -3574,28 +4193,32 @@ def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
     over the files is untouched) and runs upstream's own pass otherwise.
     ``runtime.off=earlyanalysis`` leaves upstream's.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if processes < 1 or switched_off("earlyanalysis"):
         yield
         return
-    import multiprocessing  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+    import multiprocessing
+    from pathlib import Path
 
-    from boltzgen.task.analyze import analyze as analysed  # noqa: PLC0415
-    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+    from boltzgen.task.analyze import analyze as analysed
+    from boltzgen.task.predict import predict as predicted
 
     run, distribute = predicted.Predict.run, analysed.Analyze.distribute_tasks
     covered = _COVERED
 
-    def predict_run(self, *args, **kwargs):  # noqa: ANN001, ANN202
-        from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+    def predict_run(self, *args, **kwargs):
+        from foldjet.design.boltzgen import lanes
 
-        if lanes.STATE is not None:  # a stage-pipeline lane: the command's process watches the whole directory
+        if (
+            lanes.STATE is not None
+        ):  # a stage-pipeline lane: the command's process watches the whole directory
             return run(self, *args, **kwargs)
         data = getattr(self, "data", None)
         paths = getattr(getattr(data, "predict_set", None), "generated_paths", None)
-        if not (getattr(getattr(data, "cfg", None), "return_designfolding", False) and paths):
+        if not (
+            getattr(getattr(data, "cfg", None), "return_designfolding", False) and paths
+        ):
             return run(self, *args, **kwargs)
         design_dir = Path(paths[0]).parent
         config = design_dir.parent / "config" / "analysis.yaml"
@@ -3609,7 +4232,8 @@ def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
             process = context.Process(
                 target=_analysis_child,
                 args=(child, stop, str(config), str(design_dir), index, processes),
-                name="foldjet-boltzgen-analysis", daemon=True,
+                name="foldjet-boltzgen-analysis",
+                daemon=True,
             )
             process.start()
             child.close()
@@ -3630,11 +4254,13 @@ def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
                     process.kill()
             covered[str(design_dir)] = names
 
-    def distribute_tasks(self):  # noqa: ANN001, ANN202
+    def distribute_tasks(self):
         names = covered.get(str(self.design_dir))
         stems = {Path(p).stem for p in self.data.predict_set.generated_paths}
         if names and stems <= names:
-            print(f"Computed metrics successfully for {len(stems)} out of {len(stems)} (during the refold).")
+            print(
+                f"Computed metrics successfully for {len(stems)} out of {len(stems)} (during the refold)."
+            )
             return None
         return distribute(self)
 
@@ -3645,6 +4271,7 @@ def early_analysis(processes: int = ANALYSIS_PROCS) -> Iterator[None]:
     finally:
         predicted.Predict.run = run
         analysed.Analyze.distribute_tasks = distribute
+
 
 #: The three places in ``AtomDiffusion._sample_fast_graph`` that draw from the global generator:
 #: the initial noise, and the chunk pre-draw (a loop of three ``randn`` + ``copy_`` launches per step,
@@ -3692,21 +4319,33 @@ class _SamplerNoise:
         first = position["call"] * multiplicity
         position["call"] += 1
         self.shape, self.multiplicity, self.device = shape, multiplicity, device
-        self.rows = [seeding.sample_generator(seed, first + j, device) for j in range(shape[0])]
+        self.rows = [
+            seeding.sample_generator(seed, first + j, device) for j in range(shape[0])
+        ]
         for hook in SAMPLER_HOOKS:
             hook()
 
     def initial(self) -> torch.Tensor:
-        return torch.stack([torch.randn(self.shape[1:], generator=g, device=self.device) for g in self.rows])
+        return torch.stack(
+            [
+                torch.randn(self.shape[1:], generator=g, device=self.device)
+                for g in self.rows
+            ]
+        )
 
-    def fill(self, count: int, aug: bool, q_buf: Any, tr_chunk: Any, noise_chunk: Any) -> None:  # noqa: FBT001
+    def fill(
+        self, count: int, aug: bool, q_buf: Any, tr_chunk: Any, noise_chunk: Any
+    ) -> None:
         atoms = self.shape[1] * 3
         for j, generator in enumerate(self.rows):
-            draw = torch.randn((count, 7 + atoms), generator=generator, device=self.device)
+            draw = torch.randn(
+                (count, 7 + atoms), generator=generator, device=self.device
+            )
             noise_chunk[:count, j] = draw[:, 7:].reshape(count, self.shape[1], 3)
             if aug and j < self.multiplicity:
                 q_buf[:count, j] = draw[:, :4]
                 tr_chunk[:count, j] = draw[:, 4:7].reshape(count, 1, 3)
+
 
 @contextlib.contextmanager
 def seeded_sampler_noise() -> Iterator[None]:
@@ -3717,13 +4356,13 @@ def seeded_sampler_noise() -> Iterator[None]:
     source with those three places swapped (:data:`_NOISE_SWAPS`); a release in which any of
     them is not found is left alone. ``runtime.off=batchednoise`` leaves upstream's.
     """
-    import inspect  # noqa: PLC0415
-    import textwrap  # noqa: PLC0415
+    import inspect
+    import textwrap
 
-    from boltzgen.model.modules import diffusion as released  # noqa: PLC0415
-    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+    from boltzgen.model.modules import diffusion as released
+    from boltzgen.task.predict import predict as predicted
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     cls = released.AtomDiffusion
     inner, run = cls._sample_fast_graph, predicted.Predict.run
@@ -3750,7 +4389,7 @@ def seeded_sampler_noise() -> Iterator[None]:
     exec(compile(text, released.__file__, "exec"), scope)  # noqa: S102 -- upstream's own source, three draws swapped
     patched = scope["_sample_fast_graph"]
 
-    def predict_run(self, *args, **kwargs):  # noqa: ANN001, ANN202
+    def predict_run(self, *args, **kwargs):
         _sampler_position["step"] += 1
         _sampler_position["call"] = 0
         return run(self, *args, **kwargs)
@@ -3763,7 +4402,6 @@ def seeded_sampler_noise() -> Iterator[None]:
         cls._sample_fast_graph = inner
         predicted.Predict.run = run
         _sampler_position.update(step=-1, call=0)
-
 
 
 @contextlib.contextmanager
@@ -3782,10 +4420,10 @@ def item_scoped_rng() -> Iterator[None]:
     are byte-equal.
     ``runtime.off=itemrng`` leaves the process-wide ordinal.
     """
-    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
-    from boltzgen.task.predict import data_from_yaml as yaml_data  # noqa: PLC0415
+    from boltzgen.task.predict import data_from_generated as generated
+    from boltzgen.task.predict import data_from_yaml as yaml_data
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("itemrng"):
         yield
@@ -3794,18 +4432,25 @@ def item_scoped_rng() -> Iterator[None]:
     for cls in (yaml_data.PredictionDataset, generated.FromGeneratedDataset):
         inner = cls.__getitem__
 
-        def getitem(self, idx, _inner=inner):  # noqa: ANN001, ANN202
-            import torch.utils.data as data  # noqa: PLC0415
+        def getitem(self, idx, _inner=inner):
+            import torch.utils.data as data
 
-            from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+            from foldjet.design.boltzgen import lanes
 
-            idx, scope = lanes.item_map(self, int(idx))  # a stage-pipeline lane's item -> the command's own item
+            idx, scope = lanes.item_map(
+                self, int(idx)
+            )  # a stage-pipeline lane's item -> the command's own item
             seed = seeding.derive(_run_seed(), "item", scope)
-            if data.get_worker_info() is not None:  # a worker's generators are its own: seed them for this item
+            if (
+                data.get_worker_info() is not None
+            ):  # a worker's generators are its own: seed them for this item
                 seeding.seed_all(seed)
                 with seeding.rng_scope("item", scope):
                     return _inner(self, idx)
-            with seeding.seed_context(seed), seeding.rng_scope("item", scope):  # the parent's streams are put back
+            with (
+                seeding.seed_context(seed),
+                seeding.rng_scope("item", scope),
+            ):  # the parent's streams are put back
                 return _inner(self, idx)
 
         patched.append((cls, inner))
@@ -3819,10 +4464,11 @@ def item_scoped_rng() -> Iterator[None]:
 
 def _step_checkpoints(output: Any, *, after_first: bool = False) -> list[str]:
     """The checkpoint files the steps of a configured run will load, in step order (from its ``steps.yaml``);
-    ``after_first``: only those no step before the second reads."""
-    import pathlib  # noqa: PLC0415
+    ``after_first``: only those no step before the second reads.
+    """
+    import pathlib
 
-    import yaml  # noqa: PLC0415
+    import yaml
 
     root = pathlib.Path(output)
     found: list[str] = []
@@ -3833,9 +4479,17 @@ def _step_checkpoints(output: Any, *, after_first: bool = False) -> list[str]:
             config = yaml.safe_load((root / step["config_file"]).read_text()) or {}
             listed = [config.get("checkpoint")]
             override = config.get("override") or {}
-            for entry in ((override.get("checkpoints") or {}).get("checkpoint_list") or []):
+            for entry in (override.get("checkpoints") or {}).get(
+                "checkpoint_list"
+            ) or []:
                 listed.append(((entry or {}).get("checkpoint") or {}).get("path"))
-            here = [str(p) for p in listed if p and str(p).endswith((".ckpt", ".pt")) and pathlib.Path(str(p)).is_file()]
+            here = [
+                str(p)
+                for p in listed
+                if p
+                and str(p).endswith((".ckpt", ".pt"))
+                and pathlib.Path(str(p)).is_file()
+            ]
             if after_first and index == 0:
                 firsts += here
             else:
@@ -3855,16 +4509,18 @@ def checkpoint_read_ahead() -> Iterator[None]:
     checkpoints are read here on a thread (plain reads: no GIL, no unpickling, nothing the model
     sees) during the earlier steps. ``runtime.off=readahead`` leaves it.
     """
-    from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
+    from boltzgen.cli import boltzgen as cli
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("readahead") or not hasattr(cli, "execute_command"):
         yield
         return
     execute = cli.execute_command
 
-    stage_on_card = "gpuckpt" in get_config().design.boltzgen.opt_in  # opt-in: no net gain measured (folding -1.3 s, design step +1-2 s)
+    stage_on_card = (
+        "gpuckpt" in get_config().design.boltzgen.opt_in
+    )  # opt-in: no net gain measured (folding -1.3 s, design step +1-2 s)
 
     def read_all(paths: list[str]) -> None:
         for path in paths:
@@ -3875,8 +4531,8 @@ def checkpoint_read_ahead() -> Iterator[None]:
                 while handle.read(16 << 20):
                     pass
 
-    def execute_command(args: Any) -> Any:  # noqa: ANN401
-        import threading  # noqa: PLC0415
+    def execute_command(args: Any) -> Any:
+        import threading
 
         paths = _step_checkpoints(args.output)
         if stage_on_card:  # the first step loads its own: it would wait for the thread, which is no faster than itself
@@ -3888,7 +4544,9 @@ def checkpoint_read_ahead() -> Iterator[None]:
             later = []
         paths = [*(p for p in paths if p not in later), *later]
         if paths:
-            threading.Thread(target=read_all, args=(paths,), daemon=True, name="foldjet-read-ahead").start()
+            threading.Thread(
+                target=read_all, args=(paths,), daemon=True, name="foldjet-read-ahead"
+            ).start()
         return execute(args)
 
     cli.execute_command = execute_command
@@ -3903,7 +4561,7 @@ class _StagedCheckpoint:
     """A checkpoint whose weights a thread is putting on the card (``ready`` is set when it is done, whatever came of it)."""
 
     def __init__(self) -> None:
-        import threading  # noqa: PLC0415
+        import threading
 
         self.ready = threading.Event()
         self.checkpoint: dict[str, Any] | None = None
@@ -3919,15 +4577,21 @@ def _stage_checkpoint(path: str) -> None:
     A step builds its model from ``torch.load(path, mmap=True)`` and then moves it to the card (1.0-1.4 s of host copies out of
     the mapping per step, the card idle); the consumer (:func:`_fast_infer_io`) gets this checkpoint with the weights already
     there, as a copy, and the model upstream builds from it (``Boltz._try_fast_meta_load`` follows the device of the weights)
-    never moves."""
+    never moves.
+    """
     entry = _STAGED.setdefault(path, _StagedCheckpoint())
     try:
-        raw = torch.serialization.load(path, map_location="cpu", mmap=True, weights_only=False)
+        raw = torch.serialization.load(
+            path, map_location="cpu", mmap=True, weights_only=False
+        )
         state = raw.get("state_dict") if isinstance(raw, dict) else None
         if isinstance(state, dict) and torch.cuda.is_available():
             stream = torch.cuda.Stream()
             with torch.cuda.stream(stream):
-                moved = {k: v.to("cuda") if isinstance(v, torch.Tensor) else v for k, v in state.items()}
+                moved = {
+                    k: v.to("cuda") if isinstance(v, torch.Tensor) else v
+                    for k, v in state.items()
+                }
             stream.synchronize()
             raw["state_dict"] = moved
             entry.checkpoint = raw
@@ -3939,8 +4603,9 @@ def _stage_checkpoint(path: str) -> None:
 
 def _staged_copy(path: str) -> dict[str, Any] | None:
     """The checkpoint :func:`_stage_checkpoint` put on the card for ``path`` as a fresh copy (weights cloned on the card; the
-    rest deep-copied, upstream edits it), waiting for a staging in progress; None when there is none."""
-    import copy  # noqa: PLC0415
+    rest deep-copied, upstream edits it), waiting for a staging in progress; None when there is none.
+    """
+    import copy
 
     entry = _STAGED.get(path)
     if entry is None:
@@ -3950,7 +4615,10 @@ def _staged_copy(path: str) -> dict[str, Any] | None:
     if raw is None:
         return None
     out = {k: copy.deepcopy(v) for k, v in raw.items() if k != "state_dict"}
-    out["state_dict"] = {k: v.clone() if isinstance(v, torch.Tensor) else v for k, v in raw["state_dict"].items()}
+    out["state_dict"] = {
+        k: v.clone() if isinstance(v, torch.Tensor) else v
+        for k, v in raw["state_dict"].items()
+    }
     return out
 
 
@@ -3963,9 +4631,9 @@ def _fast_infer_io() -> Iterator[None]:
     re-reading the canonical CCD molecule pickles from disk each time, and loads
     multi-GB checkpoints via ``torch.load(..., map_location="cpu")`` without ``mmap``.
     """
-    from boltzgen.data import mol as mol_mod  # noqa: PLC0415
-    from boltzgen.task.predict import data_from_generated as gen_mod  # noqa: PLC0415
-    from boltzgen.task.predict import data_from_yaml as yaml_mod  # noqa: PLC0415
+    from boltzgen.data import mol as mol_mod
+    from boltzgen.task.predict import data_from_generated as gen_mod
+    from boltzgen.task.predict import data_from_yaml as yaml_mod
 
     orig_canon = mol_mod.load_canonicals
     orig_gen_canon = getattr(gen_mod, "load_canonicals", None)
@@ -3973,7 +4641,7 @@ def _fast_infer_io() -> Iterator[None]:
     orig_load = torch.load
     canon_cache: dict[str, Any] = {}
 
-    def cached_canonicals(moldir: Any) -> Any:  # noqa: ANN401
+    def cached_canonicals(moldir: Any) -> Any:
         key = str(moldir)
         hit = canon_cache.get(key)
         if hit is None:
@@ -3981,7 +4649,7 @@ def _fast_infer_io() -> Iterator[None]:
             canon_cache[key] = hit
         return hit
 
-    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:
         if _STAGED and isinstance(f, (str, os.PathLike)):
             staged = _staged_copy(os.fspath(f))
             if staged is not None:
@@ -3989,7 +4657,7 @@ def _fast_infer_io() -> Iterator[None]:
         if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
             try:
                 return orig_load(f, *args, mmap=True, **kwargs)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
         return orig_load(f, *args, **kwargs)
 
@@ -4021,35 +4689,37 @@ def resident_models() -> Iterator[None]:
     moved at either end; the weights are the same tensors the whole command, which is what upstream's own cross-step model cache
     assumes. ``runtime.off=residentmodels`` leaves upstream's.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("residentmodels"):
         yield
         return
-    from pytorch_lightning.strategies import single_device, strategy  # noqa: PLC0415
+    from pytorch_lightning.strategies import single_device, strategy
 
     to_device = single_device.SingleDeviceStrategy.model_to_device
     teardown = strategy.Strategy.teardown
 
-    def model_to_device(self) -> None:  # noqa: ANN001
+    def model_to_device(self) -> None:
         module = self.model
         root = self.root_device
         if module is not None and all(p.device == root for p in module.parameters()):
             return
         to_device(self)
 
-    def kept_teardown(self) -> None:  # noqa: ANN001
+    def kept_teardown(self) -> None:
         module = self.lightning_module
-        on_card = module is not None and all(p.device.type == "cuda" for p in module.parameters())
+        on_card = module is not None and all(
+            p.device.type == "cuda" for p in module.parameters()
+        )
         if not on_card:
             teardown(self)
             return
-        strategy._optimizers_to_device(self.optimizers, torch.device("cpu"))  # noqa: SLF001
+        strategy._optimizers_to_device(self.optimizers, torch.device("cpu"))
         self.precision_plugin.teardown()
         # the accelerator's own teardown is the cuBLAS workspaces and ``torch.cuda.empty_cache()``: a ``cudaFree`` of every cached
         # block with the card waiting (0.4-0.5 s at the end of every step, measured); the next step reuses the cached blocks
         if hasattr(torch._C, "_cuda_clearCublasWorkspaces"):
-            torch._C._cuda_clearCublasWorkspaces()  # noqa: SLF001
+            torch._C._cuda_clearCublasWorkspaces()
         self.checkpoint_io.teardown()
 
     single_device.SingleDeviceStrategy.model_to_device = model_to_device
@@ -4079,12 +4749,12 @@ def connected_models(
     ``workers``: :func:`chosen_workers` for the prediction dataloader (default
     ``"auto"``), ``"upstream"`` to leave upstream's ``--num_workers`` alone.
     """
-    from foldjet.design.boltzgen import handoff as stage_handoff  # noqa: PLC0415
-    from foldjet.design.boltzgen import lanes as stage_lanes  # noqa: PLC0415
-    from foldjet.structure import compat  # noqa: PLC0415
+    from foldjet.design.boltzgen import handoff as stage_handoff
+    from foldjet.design.boltzgen import lanes as stage_lanes
+    from foldjet.structure import compat
 
     compat.install("boltzgen")
-    from boltzgen.model.models import boltz as released  # noqa: PLC0415
+    from boltzgen.model.models import boltz as released
 
     start = len(_PACKED)
     _RUN.clear()

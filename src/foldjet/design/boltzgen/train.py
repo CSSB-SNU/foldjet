@@ -10,14 +10,13 @@ blocks and their training kernels, training upstream's own parameters
 ``docs/guides/DESIGN_SEED.md``.
 """
 
-# ruff: noqa: PLC0415 - the upstream package and the engine are optional
-
 from __future__ import annotations
 
 import contextlib
+import itertools
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from foldjet.config import get_config
 
@@ -42,7 +41,7 @@ def config_path(config: str) -> Path:
     return Path(config)
 
 
-def configure(  # noqa: PLR0913
+def configure(
     config: str,
     *,
     data: Path,
@@ -52,7 +51,7 @@ def configure(  # noqa: PLR0913
     init: Path | None = None,
     overrides: Sequence[str] = (),
     smoke: bool = False,
-) -> Any:  # noqa: ANN401
+) -> Any:
     """Upstream's config for ``config`` with this run's paths, seed and step limit.
 
     ``data``: upstream's ``training_data`` directory (``targets/``, ``msa/``, ``mols/``).
@@ -66,6 +65,7 @@ def configure(  # noqa: PLR0913
     cfg = OmegaConf.load(config_path(config))
     data = Path(data).resolve()
     resources = Path(__import__("boltzgen").__file__).parent / "resources"
+
     def moved(value: object) -> str:
         """``./training_data/x`` of upstream's YAML -> ``data/x``."""
         return str(data / Path(str(value)).relative_to("training_data"))
@@ -110,8 +110,7 @@ def configure(  # noqa: PLR0913
     # capture_error_mode says). Measured on the small config: 0.211 s/batch without pinning, 0.208 with; ours is the default, an
     # override (data.pin_memory=true) puts it back.
     cfg.data.pin_memory = False
-    cfg = OmegaConf.merge(cfg, OmegaConf.from_dotlist(list(overrides)))
-    return cfg
+    return OmegaConf.merge(cfg, OmegaConf.from_dotlist(list(overrides)))
 
 
 def _callback_base() -> type:
@@ -122,7 +121,7 @@ def _callback_base() -> type:
     return Callback
 
 
-def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
+def step_timer(skip: int = 2) -> Any:
     """A Lightning callback: per micro-batch wall time and GPU-busy time of the loop.
 
     Wall: ``perf_counter`` at the end of every micro-batch (the loop's own cadence,
@@ -138,13 +137,15 @@ def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
             self.loss: list[Any] = []
             self._begin = None
 
-        def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
+        def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:
             import torch
 
             self._begin = torch.cuda.Event(enable_timing=True)
             self._begin.record()
 
-        def on_train_batch_end(self, trainer, module, outputs, batch, batch_idx) -> None:  # noqa: ANN001
+        def on_train_batch_end(
+            self, trainer, module, outputs, batch, batch_idx
+        ) -> None:
             import torch
 
             end = torch.cuda.Event(enable_timing=True)
@@ -163,7 +164,7 @@ def step_timer(skip: int = 2) -> Any:  # noqa: ANN401
             ends = self.ends[first:]
             kept = len(ends) - 1
             gpu = sum(a.elapsed_time(b) for a, b in self.events[first + 1 :]) / 1e3
-            times = [b - a for a, b in zip(ends[:-1], ends[1:], strict=True)]
+            times = [b - a for a, b in itertools.pairwise(ends)]
             return {
                 "micro_batches": len(self.ends),
                 "kept": kept,
@@ -185,7 +186,7 @@ _CONDITIONING = ("q", "c", "atom_enc_bias", "atom_dec_bias", "token_trans_bias")
 
 def _enabled(name: str) -> bool:
     """An optimisation that is on unless ``runtime.off`` names it (``design.boltzgen.opt_in`` keeps it on)."""
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     return name in get_config().design.boltzgen.opt_in or not switched_off(name)
 
@@ -202,24 +203,26 @@ class OwnedGrads:
     """
 
     def __init__(self) -> None:
-        self.buffers: dict[Any, Any] = {}  # parameter -> its buffer (the parameter's ``.grad`` unless it is half of a packed weight)
+        self.buffers: dict[
+            Any, Any
+        ] = {}  # parameter -> its buffer (the parameter's ``.grad`` unless it is half of a packed weight)
         self.views: dict[Any, Any] = {}
         self.attached: list[Any] = []
         self.packed: dict[Any, tuple[Any, int]] | None = None
 
     def _halves(self) -> dict[Any, tuple[Any, int]]:
         if self.packed is None:
-            from foldjet.design.boltzgen import core  # noqa: PLC0415
+            from foldjet.design.boltzgen import core
 
             self.packed = {}
-            for fused, halves in core._PACKED:  # noqa: SLF001
+            for fused, halves in core._PACKED:
                 row = 0
                 for half in halves:
                     self.packed[half] = (fused, row)
                     row += half.shape[0]
         return self.packed
 
-    def _own(self, p: Any) -> Any:  # noqa: ANN401
+    def _own(self, p: Any) -> Any:
         import torch
 
         buffer = self.buffers.get(p)
@@ -234,7 +237,7 @@ class OwnedGrads:
             p.grad = buffer
         return buffer
 
-    def buffer(self, p: Any) -> Any:  # noqa: ANN401
+    def buffer(self, p: Any) -> Any:
         """The tensor a graph accumulates ``p``'s gradient into (stable address)."""
         halves = self._halves()
         if p in halves:
@@ -243,18 +246,20 @@ class OwnedGrads:
             if view is None:
                 view = self._own(fused)[row : row + p.shape[0]]
                 if view.shape != p.shape or view.stride() != p.stride():
-                    raise RuntimeError("a packed half is not a row slice of its fused weight's buffer")
+                    raise RuntimeError(
+                        "a packed half is not a row slice of its fused weight's buffer"
+                    )
                 self.views[p] = view
             return view
         return self._own(p)
 
-    def attach(self, optimizer: Any) -> Any:  # noqa: ANN401
+    def attach(self, optimizer: Any) -> Any:
         """Zero the buffers in place after every ``optimizer.zero_grad`` (once per optimiser step). Returns the undo."""
         import torch
 
         original = optimizer.zero_grad
 
-        def zero_grad(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        def zero_grad(*args: Any, **kwargs: Any) -> None:
             original(*args, **kwargs)
             self.zero()
 
@@ -272,16 +277,19 @@ class OwnedGrads:
         import torch
 
         if self.buffers:
-            torch._foreach_zero_(list(self.buffers.values()))  # noqa: SLF001
+            torch._foreach_zero_(list(self.buffers.values()))
             for p, buffer in self.buffers.items():
                 p.grad = buffer
 
     def check(self) -> int:
         """Raise unless every owned parameter's ``.grad`` is still its buffer (a graph accumulates into the buffer, not into whatever
-        ``.grad`` became); returns the number of buffers."""
+        ``.grad`` became); returns the number of buffers.
+        """
         for p, buffer in self.buffers.items():
             if p.grad is None or p.grad.data_ptr() != buffer.data_ptr():
-                raise RuntimeError("an owned gradient buffer was replaced: a CUDA graph would accumulate into a stale tensor")
+                raise RuntimeError(
+                    "an owned gradient buffer was replaced: a CUDA graph would accumulate into a stale tensor"
+                )
         return len(self.buffers)
 
 
@@ -292,11 +300,11 @@ class _Recorder(dict):
         super().__init__(source)
         self.read: set[str] = set()
 
-    def __getitem__(self, key: str) -> Any:  # noqa: ANN401
+    def __getitem__(self, key: str) -> Any:
         self.read.add(key)
         return super().__getitem__(key)
 
-    def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
+    def get(self, key: str, default: Any = None) -> Any:
         if key in self:
             self.read.add(key)
         return super().get(key, default)
@@ -316,7 +324,7 @@ class GraphedStructure:
     eagerly, upstream's own.
     """
 
-    def __init__(self, module: Any, owned: "OwnedGrads") -> None:  # noqa: ANN401
+    def __init__(self, module: Any, owned: OwnedGrads) -> None:
         self.module = module
         self.owned = owned
         self.original = module.forward
@@ -332,7 +340,9 @@ class GraphedStructure:
         del feats
         return (multiplicity, tuple((tuple(a.shape), a.dtype) for a in args))
 
-    def __call__(self, s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity=1):  # noqa: ANN001, ANN202
+    def __call__(
+        self, s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity=1
+    ):
         import torch
 
         usable = (
@@ -343,7 +353,9 @@ class GraphedStructure:
         )
         if not usable:
             self.fallbacks += 1
-            return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+            return self.original(
+                s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity
+            )
         args = (s_inputs, s_trunk, *(diffusion_conditioning[k] for k in _CONDITIONING))
         key = self._key(args, feats, multiplicity)
         self.key_counts[key] = self.key_counts.get(key, 0) + 1
@@ -354,15 +366,26 @@ class GraphedStructure:
                 recorder = _Recorder(feats)
                 self.seen[key] = recorder
                 self.fallbacks += 1
-                return self.original(s_inputs, s_trunk, recorder, diffusion_conditioning, multiplicity)
-            entry = self._capture(key, args, feats, diffusion_conditioning, multiplicity)
+                return self.original(
+                    s_inputs, s_trunk, recorder, diffusion_conditioning, multiplicity
+                )
+            entry = self._capture(
+                key, args, feats, diffusion_conditioning, multiplicity
+            )
             if entry is None:
                 self.fallbacks += 1
-                return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+                return self.original(
+                    s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity
+                )
         body, static, names = entry
-        if any(feats[n].shape != b.shape or feats[n].dtype != b.dtype for n, b in static.items()):
+        if any(
+            feats[n].shape != b.shape or feats[n].dtype != b.dtype
+            for n, b in static.items()
+        ):
             self.fallbacks += 1
-            return self.original(s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity)
+            return self.original(
+                s_inputs, s_trunk, feats, diffusion_conditioning, multiplicity
+            )
         self.entries[key] = self.entries.pop(key)  # most recently used last
         for name, buffer in static.items():
             buffer.copy_(feats[name])
@@ -370,21 +393,27 @@ class GraphedStructure:
         self.replays += 1
         return dict(zip(names, outputs, strict=True))
 
-    def _capture(self, key, args, feats, diffusion_conditioning, multiplicity):  # noqa: ANN001, ANN202
+    def _capture(self, key, args, feats, diffusion_conditioning, multiplicity):
         import torch
 
         read = self.seen[key].read
-        static = {name: feats[name].clone() for name in sorted(read) if hasattr(feats[name], "shape")}
-        extras = {name: feats[name] for name in read if not hasattr(feats[name], "shape")}
+        static = {
+            name: feats[name].clone()
+            for name in sorted(read)
+            if hasattr(feats[name], "shape")
+        }
+        extras = {
+            name: feats[name] for name in read if not hasattr(feats[name], "shape")
+        }
         to_keys = diffusion_conditioning["to_keys"]
         original, names_out = self.original, []
 
         class Body(torch.nn.Module):
-            def __init__(self, net) -> None:  # noqa: ANN001
+            def __init__(self, net) -> None:
                 super().__init__()
                 self.net = net
 
-            def forward(self, s_inputs, s_trunk, *conditioning):  # noqa: ANN001, ANN202
+            def forward(self, s_inputs, s_trunk, *conditioning):
                 dc = dict(zip(_CONDITIONING, conditioning, strict=True))
                 dc["to_keys"] = to_keys
                 out = original(
@@ -399,14 +428,23 @@ class GraphedStructure:
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
-            if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
+            if hasattr(
+                torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"
+            ):
                 torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
-            from foldjet.models.execution import make_graphed_accumulating  # noqa: PLC0415
+            from foldjet.models.execution import (
+                make_graphed_accumulating,
+            )
 
             # one private pool per bucket (a graph pair's own pool): graphs sharing a pool share its free blocks, and a block the first graph's
             # cuBLAS workspace left behind was handed to the next capture as static buffers that the first graph's split-K GEMMs then overwrote
-            graphed = make_graphed_accumulating(body, sample, self.owned.buffer, num_warmup_iters=1 if self.captures else 3)
+            graphed = make_graphed_accumulating(
+                body,
+                sample,
+                self.owned.buffer,
+                num_warmup_iters=1 if self.captures else 3,
+            )
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             self.off = f"{type(exc).__name__}: {exc}"
             return None
@@ -414,13 +452,17 @@ class GraphedStructure:
         # keep up to 16 atom-bucket graphs without triggering LRU eviction / shape-churn fallback
         cap = max(MAX_GRAPHS, 16)
         while len(self.entries) >= cap:
-            self.entries.pop(next(iter(self.entries)))  # least recently used first (replays re-insert below)
+            self.entries.pop(
+                next(iter(self.entries))
+            )  # least recently used first (replays re-insert below)
             self.evictions = getattr(self, "evictions", 0) + 1
             __import__("gc").collect()
             torch.cuda.empty_cache()
         if getattr(self, "evictions", 0) > get_config().design.boltzgen.max_evict:
             # shapes keep changing: every capture costs a pool and a few steps, so the graph is worth less than its memory
-            self.off = f"shape churn: {self.captures} captures, {self.evictions} evictions"
+            self.off = (
+                f"shape churn: {self.captures} captures, {self.evictions} evictions"
+            )
             self.entries.clear()
             __import__("gc").collect()
             torch.cuda.empty_cache()
@@ -448,7 +490,7 @@ class GraphedNoGrad:
     A call with gradients enabled is upstream's own, untouched.
     """
 
-    def __init__(self, module: Any, name: str) -> None:  # noqa: ANN401
+    def __init__(self, module: Any, name: str) -> None:
         self.module, self.name = module, name
         self.original = module.forward
         self.entries: dict[tuple, Any] = {}
@@ -473,23 +515,50 @@ class GraphedNoGrad:
                 tensors.append((where, None, value))
                 shape.append((where, tuple(value.shape), value.dtype))
             elif isinstance(value, dict):
-                keep = self.reads.get(where) if self.reads else None  # once known, only the entries the module read name the graph
-                shape.append((where, "dict", tuple(sorted((k, tuple(v.shape) if torch.is_tensor(v) else None) for k, v in value.items() if keep is None or k in keep))))
+                keep = (
+                    self.reads.get(where) if self.reads else None
+                )  # once known, only the entries the module read name the graph
+                shape.append(
+                    (
+                        where,
+                        "dict",
+                        tuple(
+                            sorted(
+                                (k, tuple(v.shape) if torch.is_tensor(v) else None)
+                                for k, v in value.items()
+                                if keep is None or k in keep
+                            )
+                        ),
+                    )
+                )
             elif isinstance(value, (tuple, list)):
                 items = [v for v in value if torch.is_tensor(v)]
                 for i, v in enumerate(value):
                     if torch.is_tensor(v):
                         tensors.append((where, i, v))
-                shape.append((where, "seq", tuple(tuple(v.shape) if torch.is_tensor(v) else v for v in value)))
+                shape.append(
+                    (
+                        where,
+                        "seq",
+                        tuple(
+                            tuple(v.shape) if torch.is_tensor(v) else v for v in value
+                        ),
+                    )
+                )
                 del items
             else:
                 shape.append((where, repr(value)))
         return tensors, tuple(shape)
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
         import torch
 
-        if self.off or torch.is_grad_enabled() or torch.cuda.is_current_stream_capturing() or not self.module.training:
+        if (
+            self.off
+            or torch.is_grad_enabled()
+            or torch.cuda.is_current_stream_capturing()
+            or not self.module.training
+        ):
             self.fallbacks += 1
             return self.original(*args, **kwargs)
         _, shape = self._split(args, kwargs)
@@ -518,36 +587,48 @@ class GraphedNoGrad:
                 if recorders and not self.reads:
                     # from here on a graph is named by the entries the module read, not by every feature of the batch
                     # (the MSA depth / template count of an unrelated feature must not make a new graph)
-                    self.reads = {where: set(rec.read) for where, rec in recorders.items()}
-                    self.seen[(self._split(args, kwargs)[1], key[1], key[2])] = recorders
+                    self.reads = {
+                        where: set(rec.read) for where, rec in recorders.items()
+                    }
+                    self.seen[(self._split(args, kwargs)[1], key[1], key[2])] = (
+                        recorders
+                    )
                 return result
             entry = self._capture(key, args, kwargs)
             if entry is None:
                 self.fallbacks += 1
                 return self.original(*args, **kwargs)
-        graph, static_args, static_kwargs, bindings, out = entry
+        graph, _static_args, _static_kwargs, bindings, out = entry
         for source, target in bindings(args, kwargs):
             target.copy_(source)
         try:
             graph.replay()
         except Exception as exc:
-            raise RuntimeError(f"replay of the {self.name!r} recycle graph failed: {exc}") from exc
+            raise RuntimeError(
+                f"replay of the {self.name!r} recycle graph failed: {exc}"
+            ) from exc
         self.replays += 1
         return _clone_tree(out)
 
-    def _capture(self, key: tuple, args: tuple, kwargs: dict) -> Any:  # noqa: ANN401
+    def _capture(self, key: tuple, args: tuple, kwargs: dict) -> Any:
         import torch
 
         recorders = self.seen[key]
 
-        def static_of(where: Any, value: Any) -> Any:  # noqa: ANN401
+        def static_of(where: Any, value: Any) -> Any:
             if torch.is_tensor(value):
                 return value.clone()
             if isinstance(value, dict):
                 read = recorders[where].read
-                return {k: (v.clone() if torch.is_tensor(v) else v) for k, v in value.items() if k in read}
+                return {
+                    k: (v.clone() if torch.is_tensor(v) else v)
+                    for k, v in value.items()
+                    if k in read
+                }
             if isinstance(value, (tuple, list)):
-                return type(value)(v.clone() if torch.is_tensor(v) else v for v in value)
+                return type(value)(
+                    v.clone() if torch.is_tensor(v) else v for v in value
+                )
             return value
 
         static_args = [static_of(i, a) for i, a in enumerate(args)]
@@ -555,7 +636,11 @@ class GraphedNoGrad:
 
         def bindings(live_args: tuple, live_kwargs: dict) -> Iterator[tuple[Any, Any]]:
             for where, live in [*enumerate(live_args), *live_kwargs.items()]:
-                target = static_args[where] if isinstance(where, int) else static_kwargs[where]
+                target = (
+                    static_args[where]
+                    if isinstance(where, int)
+                    else static_kwargs[where]
+                )
                 if torch.is_tensor(live):
                     yield live, target
                 elif isinstance(live, dict):
@@ -578,17 +663,22 @@ class GraphedNoGrad:
                     self.stream = torch.cuda.Stream()
             torch.cuda.synchronize()
             self.stream.wait_stream(torch.cuda.current_stream())
-            from foldjet.design.training.graphs import ambient_autocast  # noqa: PLC0415
+            from foldjet.design.training.graphs import ambient_autocast
 
             ac = ambient_autocast()
-            from foldjet_engine.kernels import _capture  # noqa: PLC0415
+            from foldjet_engine.kernels import _capture
 
-            from foldjet.models.execution import capture_graph  # noqa: PLC0415
+            from foldjet.models.execution import capture_graph
 
             # the optimizer changes the weights between replays: a capture is never served the eager forms
             # (``mutable_weights``), it repacks the current weights at every replay
             warmups = 1 if self.captures else 3
-            with _capture.mutable_weights(), torch.cuda.stream(self.stream), torch.no_grad(), ac():
+            with (
+                _capture.mutable_weights(),
+                torch.cuda.stream(self.stream),
+                torch.no_grad(),
+                ac(),
+            ):
                 for _ in range(warmups):
                     self.original(*static_args, **static_kwargs)
             torch.cuda.current_stream().wait_stream(self.stream)
@@ -600,10 +690,18 @@ class GraphedNoGrad:
                 pool = GraphedNoGrad.shared_pool
             # own_cublas_workspace: a split-K GEMM of the graph reads torch's per-stream cuBLAS workspace; one shared with another graph is freed
             # (and its pages unmapped) when the next capture clears it, and this graph then writes into it (illegal address on replay)
-            with _capture.mutable_weights(), capture_graph(pool=pool, stream=self.stream) as graph, torch.no_grad(), ac():
+            with (
+                _capture.mutable_weights(),
+                capture_graph(pool=pool, stream=self.stream) as graph,
+                torch.no_grad(),
+                ac(),
+            ):
                 out = self.original(*static_args, **static_kwargs)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
-            self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
+            self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(
+                f"{f.name}:{f.lineno}"
+                for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:]
+            )
             return None
         self.captures += 1
         if len(self.entries) >= self.max_graphs:
@@ -623,7 +721,9 @@ class GraphedGradModule:
     that fails run the module's own forward (``off`` says why).
     """
 
-    def __init__(self, module: Any, name: str, *, tensors: int, owned: "OwnedGrads") -> None:  # noqa: ANN401
+    def __init__(
+        self, module: Any, name: str, *, tensors: int, owned: OwnedGrads
+    ) -> None:
         self.module, self.name, self.tensors, self.owned = module, name, tensors, owned
         self.original = module.forward
         self.entries: dict[tuple, Any] = {}
@@ -632,15 +732,24 @@ class GraphedGradModule:
         self.captures = self.replays = self.fallbacks = 0
         self._pool: Any = None
 
-    def __call__(self, *args: Any) -> Any:  # noqa: ANN401
+    def __call__(self, *args: Any) -> Any:
         import torch
 
-        usable = not self.off and self.module.training and torch.is_grad_enabled() and not torch.compiler.is_compiling()
+        usable = (
+            not self.off
+            and self.module.training
+            and torch.is_grad_enabled()
+            and not torch.compiler.is_compiling()
+        )
         if not usable or torch.cuda.is_current_stream_capturing():
             self.fallbacks += 1
             return self.original(*args)
         tensors, constants = args[: self.tensors], args[self.tensors :]
-        key = (tuple((tuple(t.shape), t.dtype, t.requires_grad) for t in tensors), constants, torch.is_autocast_enabled())
+        key = (
+            tuple((tuple(t.shape), t.dtype, t.requires_grad) for t in tensors),
+            constants,
+            torch.is_autocast_enabled(),
+        )
         entry = self.entries.get(key)
         if entry is None:
             if key not in self.seen:
@@ -654,14 +763,14 @@ class GraphedGradModule:
         self.replays += 1
         return entry(*tensors)
 
-    def _capture(self, key: tuple, tensors: tuple, constants: tuple) -> Any:  # noqa: ANN401
+    def _capture(self, key: tuple, tensors: tuple, constants: tuple) -> Any:
         import torch
-        from foldjet_engine.kernels import _capture  # noqa: PLC0415
+        from foldjet_engine.kernels import _capture
 
         original, owner = self.original, self.module
         # the backward must run outside autocast, as autograd's engine runs it eagerly (an engine backward matmul under an
         # ambient autocast came out bf16 and its kernel refused it); the forward re-enters the caller's autocast itself
-        from foldjet.design.training.graphs import ambient_autocast  # noqa: PLC0415
+        from foldjet.design.training.graphs import ambient_autocast
 
         ac = ambient_autocast()
 
@@ -670,32 +779,41 @@ class GraphedGradModule:
                 super().__init__()
                 self.net = owner
 
-            def forward(self, *ts):  # noqa: ANN002, ANN202
+            def forward(self, *ts):
                 with ac():
                     outs = original(*ts, *constants)
                 return tuple(outs)
 
         body = Body()
-        sample = tuple(t.detach().clone().requires_grad_(t.requires_grad) for t in tensors)
+        sample = tuple(
+            t.detach().clone().requires_grad_(t.requires_grad) for t in tensors
+        )
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
-            if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
+            if hasattr(
+                torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"
+            ):
                 torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
-            from foldjet.models.execution import make_graphed_accumulating  # noqa: PLC0415
+            from foldjet.models.execution import (
+                make_graphed_accumulating,
+            )
 
             with _capture.mutable_weights():
                 graphed = make_graphed_accumulating(body, sample, self.owned.buffer)
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
-            self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(f"{f.name}:{f.lineno}" for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:])
+            self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(
+                f"{f.name}:{f.lineno}"
+                for f in __import__("traceback").extract_tb(exc.__traceback__)[-4:]
+            )
             return None
         self.captures += 1
         self.entries[key] = graphed
         return graphed
 
 
-def _clone_tree(value: Any) -> Any:  # noqa: ANN401
+def _clone_tree(value: Any) -> Any:
     import torch
 
     if torch.is_tensor(value):
@@ -711,12 +829,21 @@ def _clone_tree(value: Any) -> Any:  # noqa: ANN401
 
 #: The trunk modules a recycling pass runs (``Boltz.forward``), in the order it runs them.
 # the pair stack, the MSA module and the token-distance stack are replayed (bit-equal to eager; 241 -> 221 ms per micro-step, small cfg H100); the template graph made the step slower. A graph owns its cuBLAS workspace (own_cublas_workspace): the earlier "unspecified launch failure" was a split-K GEMM writing into a workspace another capture had freed
-TRUNK_MODULES = ("pairformer_module", "msa_module", "token_distance_module", "template_module")
-DEFAULT_GRAPHS = ("pairformer_module",)  # the MSA, token-distance and template stacks are replayed by connect_hoisted's tensor-body graphs; wrapping them twice crashed (illegal memory access)
+TRUNK_MODULES = (
+    "pairformer_module",
+    "msa_module",
+    "token_distance_module",
+    "template_module",
+)
+DEFAULT_GRAPHS = (
+    "pairformer_module",
+)  # the MSA, token-distance and template stacks are replayed by connect_hoisted's tensor-body graphs; wrapping them twice crashed (illegal memory access)
 
 
 @contextlib.contextmanager
-def graph_recycles(model: Any, names: Sequence[str] = DEFAULT_GRAPHS) -> Iterator[dict[str, GraphedNoGrad]]:  # noqa: ANN401
+def graph_recycles(
+    model: Any, names: Sequence[str] = DEFAULT_GRAPHS
+) -> Iterator[dict[str, GraphedNoGrad]]:
     """Replay the trunk modules' no-gradient (recycling) passes from CUDA graphs."""
     runners: dict[str, GraphedNoGrad] = {}
     try:
@@ -733,7 +860,7 @@ def graph_recycles(model: Any, names: Sequence[str] = DEFAULT_GRAPHS) -> Iterato
 
 
 @contextlib.contextmanager
-def graph_structure(model: Any, owned: OwnedGrads) -> Iterator[GraphedStructure]:  # noqa: ANN401
+def graph_structure(model: Any, owned: OwnedGrads) -> Iterator[GraphedStructure]:
     """Replay ``model.structure_module``'s training forward / backward from a CUDA graph."""
     module = model.structure_module
     runner = GraphedStructure(module, owned)
@@ -742,8 +869,28 @@ def graph_structure(model: Any, owned: OwnedGrads) -> Iterator[GraphedStructure]
         yield runner
     finally:
         module.forward = runner.original
-        print("structure graph keys (count, shapes of s_inputs/s_trunk):", sorted(((c, k[0], [s[0][1:2] + s[0][-1:] if len(s[0]) < 3 else s[0][1:] for s in k[1][2:]]) for k, c in runner.key_counts.items()), reverse=True)[:12], flush=True)
-        print(f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}", flush=True)
+        print(
+            "structure graph keys (count, shapes of s_inputs/s_trunk):",
+            sorted(
+                (
+                    (
+                        c,
+                        k[0],
+                        [
+                            s[0][1:2] + s[0][-1:] if len(s[0]) < 3 else s[0][1:]
+                            for s in k[1][2:]
+                        ],
+                    )
+                    for k, c in runner.key_counts.items()
+                ),
+                reverse=True,
+            )[:12],
+            flush=True,
+        )
+        print(
+            f"structure graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} evictions {getattr(runner, 'evictions', 0)} off: {runner.off[:200]}",
+            flush=True,
+        )
 
 
 #: Atom-count bucket of a training batch (0: off). Upstream pads each sample's atoms to ``max_atoms`` (or, past it, to a
@@ -765,7 +912,11 @@ def bucket_atoms(batch: dict, multiple: int) -> int:
     if target == n:
         return n
     for key, value in list(batch.items()):
-        if not torch.is_tensor(value) or value.dim() < 2 or any(s in key for s in ("msa", "deletion", "paired", "profile")):
+        if (
+            not torch.is_tensor(value)
+            or value.dim() < 2
+            or any(s in key for s in ("msa", "deletion", "paired", "profile"))
+        ):
             continue
         for dim in range(1, value.dim()):
             if value.shape[dim] == n:
@@ -776,7 +927,15 @@ def bucket_atoms(batch: dict, multiple: int) -> int:
     return target
 
 
-def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, state: dict, fast: bool = False) -> Any:  # noqa: ANN401, PLR0913
+def _connect_callback(
+    *,
+    engine: bool,
+    graph: bool,
+    backend: str,
+    dtype: str,
+    state: dict,
+    fast: bool = False,
+) -> Any:
     """A callback that connects the engine / the graph once Lightning has put the model on the device."""
     import torch
 
@@ -787,7 +946,7 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
             super().__init__()
             self.stack = contextlib.ExitStack()
 
-        def on_fit_start(self, trainer, module) -> None:  # noqa: ANN001
+        def on_fit_start(self, trainer, module) -> None:
             state["owned"] = OwnedGrads()
             if engine:
                 state["moved"] = self.stack.enter_context(
@@ -797,63 +956,106 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                         compute_dtype=torch.bfloat16 if dtype == "bf16" else None,
                     )
                 )
-                from foldjet.design.training import loop  # noqa: PLC0415
+                from foldjet.design.training import loop
 
-                loop.announce("boltzgen", {"diffusion module": backend}, detail=f"training; engine parts {state['moved']}")
+                loop.announce(
+                    "boltzgen",
+                    {"diffusion module": backend},
+                    detail=f"training; engine parts {state['moved']}",
+                )
             if engine and fast:
                 # the rest of the step: the MSA module's OPM / pair-weighted averaging, the pair stack's LayerNorms,
                 # smooth-LDDT, the recycling passes from CUDA graphs
                 skip: frozenset[str] = frozenset()
                 if hasattr(module, "msa_module") and "msa" not in skip:
-                    state["msa"] = self.stack.enter_context(boltzgen.connect_msa(module, backend=backend))
+                    state["msa"] = self.stack.enter_context(
+                        boltzgen.connect_msa_train(module, backend=backend)
+                    )
                 if "mini" not in skip:
-                    state["mini"] = self.stack.enter_context(boltzgen.connect_miniformer(module, backend=backend))
+                    state["mini"] = self.stack.enter_context(
+                        boltzgen.connect_miniformer(module, backend=backend)
+                    )
                 if "transitions" not in skip:
-                    state["transitions"] = self.stack.enter_context(boltzgen.connect_transitions(module))
+                    state["transitions"] = self.stack.enter_context(
+                        boltzgen.connect_transitions(module)
+                    )
                 if "distance" not in skip:
-                    state["distance"] = self.stack.enter_context(boltzgen.connect_distance_encoder(module))
+                    state["distance"] = self.stack.enter_context(
+                        boltzgen.connect_distance_encoder(module)
+                    )
                 if "ln" not in skip:
-                    state["layernorm"] = self.stack.enter_context(boltzgen.connect_layernorms(module, backend=backend))
+                    state["layernorm"] = self.stack.enter_context(
+                        boltzgen.connect_layernorms(module, backend=backend)
+                    )
                 if "embedder" not in skip:
-                    state["embedder"] = self.stack.enter_context(boltzgen.connect_embedder(module, backend=backend))
+                    state["embedder"] = self.stack.enter_context(
+                        boltzgen.connect_embedder(module, backend=backend)
+                    )
                 if "hoist" not in skip:
-                    state["hoist"] = self.stack.enter_context(boltzgen.connect_hoisted(module, graph=() if "graph" in skip else True))
+                    state["hoist"] = self.stack.enter_context(
+                        boltzgen.connect_hoisted(
+                            module, graph=() if "graph" in skip else True
+                        )
+                    )
                 if "syncfree" not in skip and _enabled("syncfree"):
-                    from foldjet.design.boltzgen import syncfree  # noqa: PLC0415
+                    from foldjet.design.boltzgen import syncfree
 
-                    state["syncfree"] = self.stack.enter_context(syncfree.syncfree_training())
+                    state["syncfree"] = self.stack.enter_context(
+                        syncfree.syncfree_training()
+                    )
                 if "loss" not in skip:
-                    state["loss"] = self.stack.enter_context(boltzgen.connect_losses(backend=backend))
-            from foldjet.design.boltzgen import micrograph  # noqa: PLC0415
+                    state["loss"] = self.stack.enter_context(
+                        boltzgen.connect_losses(backend=backend)
+                    )
+            from foldjet.design.boltzgen import micrograph
 
-            micro = graph and engine and fast and _enabled("micrograph") and micrograph.unsupported(module) is None
+            micro = (
+                graph
+                and engine
+                and fast
+                and _enabled("micrograph")
+                and micrograph.unsupported(module) is None
+            )
             if engine and fast and "graph" not in skip and not micro:
-                state["recycle_graphs"] = self.stack.enter_context(graph_recycles(module))
-                state["trunk_grad_graph"] = self.stack.enter_context(graph_trunk_grad(module, state["owned"]))
+                state["recycle_graphs"] = self.stack.enter_context(
+                    graph_recycles(module)
+                )
+                state["trunk_grad_graph"] = self.stack.enter_context(
+                    graph_trunk_grad(module, state["owned"])
+                )
             if micro:
                 # the whole micro-batch (forward, loss, backward, gradient accumulation) is one graph per shape: no stack graphs inside it
                 state["micro"] = self.stack.enter_context(
                     micrograph.graph_microbatch(
                         module,
                         state["owned"],
-                        accumulate=int(getattr(trainer, "accumulate_grad_batches", 1) or 1),
+                        accumulate=int(
+                            getattr(trainer, "accumulate_grad_batches", 1) or 1
+                        ),
                         shared_pool=_enabled("micro_sharedpool"),
                         ignore=micrograph.ignored(module),
                         split=_enabled("micro_split"),
                         canon_dtypes=_enabled("micro_dtype"),
-                        prewarm_atoms=() if not BUCKET_ATOMS or not _enabled("micro_prewarm") else tuple(range(1536, 4097, BUCKET_ATOMS)),
+                        prewarm_atoms=()
+                        if not BUCKET_ATOMS or not _enabled("micro_prewarm")
+                        else tuple(range(1536, 4097, BUCKET_ATOMS)),
                         # the loss connection reads its first ``CHECKED_CALLS`` calls back on the host: no capture before they are made
-                        ready=lambda: sum((state.get("loss") or {"n": 1 << 30}).values()) >= boltzgen.core.CHECKED_CALLS,
+                        ready=lambda: (
+                            sum((state.get("loss") or {"n": 1 << 30}).values())
+                            >= boltzgen.core.CHECKED_CALLS
+                        ),
                     )
                 )
             elif graph:
-                state["graph"] = self.stack.enter_context(graph_structure(module, state["owned"]))
+                state["graph"] = self.stack.enter_context(
+                    graph_structure(module, state["owned"])
+                )
 
-        def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:  # noqa: ANN001
+        def on_train_batch_start(self, trainer, module, batch, batch_idx) -> None:
             if graph and BUCKET_ATOMS and not batch.pop("_fj_bucketed", False):
                 bucket_atoms(batch, BUCKET_ATOMS)
 
-        def on_train_start(self, trainer, module) -> None:  # noqa: ANN001
+        def on_train_start(self, trainer, module) -> None:
             if graph or state.get("trunk_grad_graph"):
                 # the graphs accumulate their parameters' gradients inside their backward graphs, into buffers that never move
                 self.stack.callback(state["owned"].attach(trainer.optimizers[0]))
@@ -864,21 +1066,21 @@ def _connect_callback(*, engine: bool, graph: bool, backend: str, dtype: str, st
                     if type(callback).__name__ == "EMA":
                         boltzgen.fast_ema(callback)
 
-        def on_before_optimizer_step(self, trainer, module, optimizer) -> None:  # noqa: ANN001, ARG002
+        def on_before_optimizer_step(self, trainer, module, optimizer) -> None:
             if state["owned"].buffers:
                 state["owned_checked"] = state["owned"].check()
 
-        def on_after_backward(self, trainer, module) -> None:  # noqa: ANN001
+        def on_after_backward(self, trainer, module) -> None:
             if engine:
                 boltzgen.sync_packed_gradients()
 
-        def teardown(self, trainer, module, stage) -> None:  # noqa: ANN001
+        def teardown(self, trainer, module, stage) -> None:
             self.stack.close()
 
     return Connect()
 
 
-def instantiate(cfg: Any) -> Any:  # noqa: ANN401
+def instantiate(cfg: Any) -> Any:
     """``hydra.utils.instantiate(cfg)`` as upstream's ``main.py`` does it.
 
     OmegaConf (2.3 here) refuses ``DatasetConfig.filters: list[DynamicFilter]`` when it wraps
@@ -894,7 +1096,7 @@ def instantiate(cfg: Any) -> Any:  # noqa: ANN401
     fields["filters"].type = "Optional[list]"
     annotations = upstream.DatasetConfig.__annotations__
     old = annotations["filters"]
-    annotations["filters"] = Optional[list]
+    annotations["filters"] = list | None
     try:
         return hydra.utils.instantiate(cfg)
     finally:
@@ -914,32 +1116,46 @@ class _ThreadedTruncnorm:
     parameters of the small model. Here the uniforms are drawn exactly as ``rv_continuous.rvs`` draws them (one ``uniform(size=n)`` call on
     the distribution's random state) and ``_ppf`` runs on chunks of them in a thread pool: ``_ppf`` is elementwise and the NumPy / SciPy
     ufuncs release the GIL, so every value is the one the serial call gives (``tests/design/test_boltzgen_truncnorm_init.py``). Any other
-    call (a ``random_state`` argument, array shape parameters, a small size) is the real ``rvs``."""
+    call (a ``random_state`` argument, array shape parameters, a small size) is the real ``rvs``.
+    """
 
-    def __init__(self, real: Any, workers: int, pool: Any = None) -> None:  # noqa: ANN401
+    def __init__(self, real: Any, workers: int, pool: Any = None) -> None:
         self._real, self._workers, self._pool = real, workers, pool
 
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+    def __getattr__(self, name: str) -> Any:
         return getattr(self._real, name)
 
-    def rvs(self, *args: Any, **kwds: Any) -> Any:  # noqa: ANN401
-        import concurrent.futures  # noqa: PLC0415
+    def rvs(self, *args: Any, **kwds: Any) -> Any:
+        import concurrent.futures
 
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
 
         real = self._real
         size = kwds.get("size")
-        if args or "random_state" in kwds or not isinstance(size, int) or size < 2 * TRUNCNORM_CHUNK or self._workers < 2:  # noqa: PLR2004
+        if (
+            args
+            or "random_state" in kwds
+            or not isinstance(size, int)
+            or size < 2 * TRUNCNORM_CHUNK
+            or self._workers < 2
+        ):
             return real.rvs(*args, **kwds)
-        shape_args, loc, scale, size = real._parse_args_rvs(**kwds)  # noqa: SLF001
-        if any(np.ndim(x) for x in (*shape_args, loc, scale)) or not np.all(real._argcheck(*shape_args)) or scale < 0 or scale == 0:  # noqa: SLF001
+        shape_args, loc, scale, size = real._parse_args_rvs(**kwds)
+        if (
+            any(np.ndim(x) for x in (*shape_args, loc, scale))
+            or not np.all(real._argcheck(*shape_args))
+            or scale < 0
+            or scale == 0
+        ):
             return real.rvs(*args, **kwds)
-        uniform = real._random_state.uniform(size=size)  # noqa: SLF001 - rv_continuous._rvs: the only draw of the call
+        uniform = real._random_state.uniform(size=size)
         flat = uniform.reshape(-1)
         out = np.empty_like(flat)
 
         def quantiles(lo: int) -> None:
-            out[lo : lo + TRUNCNORM_CHUNK] = real._ppf(flat[lo : lo + TRUNCNORM_CHUNK], *shape_args)  # noqa: SLF001
+            out[lo : lo + TRUNCNORM_CHUNK] = real._ppf(
+                flat[lo : lo + TRUNCNORM_CHUNK], *shape_args
+            )
 
         if self._pool is not None:
             list(self._pool.map(quantiles, range(0, flat.size, TRUNCNORM_CHUNK)))
@@ -952,8 +1168,8 @@ class _ThreadedTruncnorm:
 @contextlib.contextmanager
 def _threaded_trunc_normal_init() -> Iterator[None]:
     """Upstream's ``trunc_normal_init_`` draws through :class:`_ThreadedTruncnorm` for the duration (model construction)."""
-    import concurrent.futures  # noqa: PLC0415
-    import os  # noqa: PLC0415
+    import concurrent.futures
+    import os
 
     from boltzgen.model.layers import initialize
 
@@ -976,7 +1192,7 @@ def _fast_boltz_norms() -> Iterator[None]:
     orig_grad = Boltz.gradient_norm
     orig_param = Boltz.parameter_norm
 
-    def _should_log_norms(self) -> bool:  # noqa: ANN001
+    def _should_log_norms(self) -> bool:
         trainer = getattr(self, "_trainer", None)
         if trainer is None:
             return True
@@ -985,7 +1201,7 @@ def _fast_boltz_norms() -> Iterator[None]:
         conn = getattr(trainer, "_logger_connector", None)
         return True if conn is None else bool(conn.should_update_logs)
 
-    def gradient_norm(self, module):  # noqa: ANN001, ANN202
+    def gradient_norm(self, module):
         if not _should_log_norms(self):
             return torch.zeros((), device=self.device)
         grads = [
@@ -995,16 +1211,16 @@ def _fast_boltz_norms() -> Iterator[None]:
         ]
         if not grads:
             return torch.zeros((), device=self.device)
-        norms = torch._foreach_norm(grads)  # noqa: SLF001
+        norms = torch._foreach_norm(grads)
         return torch.stack(norms).square().sum().sqrt()
 
-    def parameter_norm(self, module):  # noqa: ANN001, ANN202
+    def parameter_norm(self, module):
         if not _should_log_norms(self):
             return torch.zeros((), device=self.device)
         params = [p.detach() for p in module.parameters() if p.requires_grad]
         if not params:
             return torch.zeros((), device=self.device)
-        norms = torch._foreach_norm(params)  # noqa: SLF001
+        norms = torch._foreach_norm(params)
         return torch.stack(norms).square().sum().sqrt()
 
     Boltz.gradient_norm = gradient_norm
@@ -1034,9 +1250,9 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
     import copy
     import functools
     import math
+
     import numpy as np
     import torch
-
     from boltzgen.data import data as bg_data
     from boltzgen.data.feature import featurizer as bg_feat
     from boltzgen.data.tokenize import tokenizer as bg_tok
@@ -1051,7 +1267,9 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
     orig_cra = bg_utils.center_random_augmentation
     orig_feat_cra = getattr(bg_feat, "center_random_augmentation", None)
 
-    def fast_compute_frame(n: np.ndarray, ca: np.ndarray, c: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def fast_compute_frame(
+        n: np.ndarray, ca: np.ndarray, c: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         v1x = float(c[0] - ca[0])
         v1y = float(c[1] - ca[1])
         v1z = float(c[2] - ca[2])
@@ -1069,7 +1287,9 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
         e3x = e1y * e2z - e1z * e2y
         e3y = e1z * e2x - e1x * e2z
         e3z = e1x * e2y - e1y * e2x
-        rot = np.array(((e1x, e2x, e3x), (e1y, e2y, e3y), (e1z, e2z, e3z)), dtype=np.float64)
+        rot = np.array(
+            ((e1x, e2x, e3x), (e1y, e2y, e3y), (e1z, e2z, e3z)), dtype=np.float64
+        )
         return rot, ca
 
     @functools.lru_cache(maxsize=4096)
@@ -1085,7 +1305,7 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
     _MAX_TOK_CACHE = 256
     _struct_keys: dict[int, tuple[str, str]] = {}
 
-    def tagged_load_structure(record, struct_dir):  # noqa: ANN001, ANN202
+    def tagged_load_structure(record, struct_dir):
         s = orig_load_struct(record, struct_dir)
         _struct_keys[id(s)] = (str(struct_dir), str(record.id))
         if len(_struct_keys) > 512:
@@ -1093,7 +1313,7 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
             _struct_keys[id(s)] = (str(struct_dir), str(record.id))
         return s
 
-    def cached_tokenize(self, data, *args, **kwargs):  # noqa: ANN001, ANN202
+    def cached_tokenize(self, data, *args, **kwargs):
         skey = _struct_keys.get(id(data))
         if skey is not None and not args:
             inv = bool(kwargs.get("inverse_fold", False))
@@ -1110,8 +1330,14 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
         return orig_tokenize(self, data, *args, **kwargs)
 
     def fast_center_random_augmentation(
-        atom_coords, atom_mask, s_trans=1.0, augmentation=True, centering=True, return_second_coords=False, second_coords=None
-    ):  # noqa: ANN001, ANN202, PLR0913
+        atom_coords,
+        atom_mask,
+        s_trans=1.0,
+        augmentation=True,
+        centering=True,
+        return_second_coords=False,
+        second_coords=None,
+    ):
         # Fast path for the hot CPU per-residue conformer loop: shape [1, N, 3]
         if (
             not return_second_coords
@@ -1131,11 +1357,31 @@ def _fast_boltzgen_cpu_pipeline() -> Iterator[None]:
             q = q / q.norm().clamp(min=1e-12)
             r, i, j, k = q[0], q[1], q[2], q[3]
             two_s = 2.0
-            rot = torch.stack((
-                torch.stack((1 - two_s * (j * j + k * k), two_s * (i * j - k * r), two_s * (i * k + j * r))),
-                torch.stack((two_s * (i * j + k * r), 1 - two_s * (i * i + k * k), two_s * (j * k - i * r))),
-                torch.stack((two_s * (i * k - j * r), two_s * (j * k + i * r), 1 - two_s * (i * i + j * j))),
-            ))
+            rot = torch.stack(
+                (
+                    torch.stack(
+                        (
+                            1 - two_s * (j * j + k * k),
+                            two_s * (i * j - k * r),
+                            two_s * (i * k + j * r),
+                        )
+                    ),
+                    torch.stack(
+                        (
+                            two_s * (i * j + k * r),
+                            1 - two_s * (i * i + k * k),
+                            two_s * (j * k - i * r),
+                        )
+                    ),
+                    torch.stack(
+                        (
+                            two_s * (i * k - j * r),
+                            two_s * (j * k + i * r),
+                            1 - two_s * (i * i + j * j),
+                        )
+                    ),
+                )
+            )
             out = centered @ rot.T
             if s_trans != 0:
                 out = out + torch.randn(1, 3, dtype=coords.dtype) * s_trans
@@ -1180,12 +1426,11 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
     from boltzgen.task.train.data import TrainingDataModule
 
     from foldjet.design import dataloader as _dl
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
 
     orig_loader = TrainingDataModule.train_dataloader
     orig_transfer = TrainingDataModule.transfer_batch_to_device
 
-    def train_dataloader(self):  # noqa: ANN001, ANN202
+    def train_dataloader(self):
         loader = orig_loader(self)
         _dl.configure_loader(loader, fork=True, unpinned=True, prefetch_factor=4)
         if not torch.cuda.is_available():
@@ -1201,9 +1446,15 @@ def _fast_training_loader(*, graph: bool) -> Iterator[None]:
             moved["_fj_on_device"] = True
             return moved
 
-        return _dl.SideStreamPrefetch(loader, move_and_bucket, device=device, maxsize=2, threaded=_enabled("h2d_thread"))
+        return _dl.SideStreamPrefetch(
+            loader,
+            move_and_bucket,
+            device=device,
+            maxsize=2,
+            threaded=_enabled("h2d_thread"),
+        )
 
-    def transfer_batch_to_device(self, batch, device, dataloader_idx=0):  # noqa: ANN001, ANN202
+    def transfer_batch_to_device(self, batch, device, dataloader_idx=0):
         if isinstance(batch, dict) and batch.pop("_fj_on_device", False):
             return batch
         return orig_transfer(self, batch, device, dataloader_idx)
@@ -1229,9 +1480,10 @@ def _non_expandable_allocator() -> Iterator[None]:
     to standard caching segments eliminates the VMM thrashing.
     """
     import os
+
     import torch
 
-    setter = getattr(torch._C, "_accelerator_setAllocatorSettings", None)  # noqa: SLF001
+    setter = getattr(torch._C, "_accelerator_setAllocatorSettings", None)
     prev_env = os.environ.get("PYTORCH_CUDA_ALLOC_CONF")
     changed = False
     if prev_env is None or "expandable_segments:True" in prev_env:
@@ -1253,8 +1505,8 @@ def _non_expandable_allocator() -> Iterator[None]:
                         setter(prev_env)
 
 
-def train(  # noqa: PLR0913
-    cfg: Any,  # noqa: ANN401
+def train(
+    cfg: Any,
     *,
     engine: bool = True,
     graph: bool = True,
@@ -1267,8 +1519,8 @@ def train(  # noqa: PLR0913
     """Run upstream's ``Training`` task for ``cfg``; returns what the step timer saw."""
     import torch
 
-    from foldjet.design import dataloader as _dl  # noqa: PLC0415
-    from foldjet.utils import seed as _seed  # noqa: PLC0415
+    from foldjet.design import dataloader as _dl
+    from foldjet.utils import seed as _seed
 
     with contextlib.ExitStack() as outer:
         if graph:
@@ -1277,7 +1529,7 @@ def train(  # noqa: PLR0913
         state: dict[str, Any] = {}
         with contextlib.ExitStack() as lean:
             if fast and _enabled("lean_imports"):
-                from foldjet.design import lean_imports  # noqa: PLC0415
+                from foldjet.design import lean_imports
 
                 # torchmetrics (imported with Lightning, by the first callback) binds names of ``transformers`` for its text metrics, which
                 # loads transformers' model registry; BoltzGen training never calls them (upstream BoltzGen does not import transformers)
@@ -1288,10 +1540,19 @@ def train(  # noqa: PLR0913
             callbacks = [timer]
             if engine or graph:
                 callbacks.append(
-                    _connect_callback(engine=engine, graph=graph, backend=backend, dtype=dtype, state=state, fast=fast)
+                    _connect_callback(
+                        engine=engine,
+                        graph=graph,
+                        backend=backend,
+                        dtype=dtype,
+                        state=state,
+                        fast=fast,
+                    )
                 )
             if fast and _enabled("threaded_init"):
-                lean.enter_context(_threaded_trunc_normal_init())  # the model is built here (hydra instantiates the task's ``model``)
+                lean.enter_context(
+                    _threaded_trunc_normal_init()
+                )  # the model is built here (hydra instantiates the task's ``model``)
             task = instantiate(cfg)
         trainer = dict(task.trainer or {})
         trainer["callbacks"] = [*(trainer.get("callbacks") or []), *callbacks]
@@ -1321,7 +1582,12 @@ def train(  # noqa: PLR0913
         moved=state.get("moved"),
         micro=None if state.get("micro") is None else state["micro"].stats(),
         recycle_graphs={
-            k: {"captures": v.captures, "replays": v.replays, "eager": v.fallbacks, "off": v.off}
+            k: {
+                "captures": v.captures,
+                "replays": v.replays,
+                "eager": v.fallbacks,
+                "off": v.off,
+            }
             for k, v in (state.get("recycle_graphs") or {}).items()
         },
         msa=state.get("msa"),
@@ -1334,9 +1600,12 @@ def train(  # noqa: PLR0913
 
 
 @contextlib.contextmanager
-def graph_trunk_grad(model: Any, owned: OwnedGrads, names: Sequence[str] = ("pairformer_module",)) -> Iterator[dict[str, GraphedGradModule]]:  # noqa: ANN401
+def graph_trunk_grad(
+    model: Any, owned: OwnedGrads, names: Sequence[str] = ("pairformer_module",)
+) -> Iterator[dict[str, GraphedGradModule]]:
     """The differentiated pass of the trunk modules ``names`` (forward + backward) from CUDA graphs; no-gradient calls go to
-    whatever ``forward`` the module had (its recycle graph)."""
+    whatever ``forward`` the module had (its recycle graph).
+    """
     import torch
 
     runners: dict[str, GraphedGradModule] = {}
@@ -1353,7 +1622,16 @@ def graph_trunk_grad(model: Any, owned: OwnedGrads, names: Sequence[str] = ("pai
             runners[name] = runner
             previous = module.forward
 
-            def forward(s, z, mask, pair_mask, use_kernels=False, *, runner=runner, previous=previous):  # noqa: ANN001, ANN202
+            def forward(
+                s,
+                z,
+                mask,
+                pair_mask,
+                use_kernels=False,
+                *,
+                runner=runner,
+                previous=previous,
+            ):
                 if torch.is_grad_enabled():
                     return runner(s, z, mask, pair_mask, use_kernels)
                 return previous(s, z, mask, pair_mask, use_kernels=use_kernels)
@@ -1363,6 +1641,9 @@ def graph_trunk_grad(model: Any, owned: OwnedGrads, names: Sequence[str] = ("pai
         yield runners
     finally:
         for name, runner in runners.items():
-            print(f"{name} grad graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} off: {runner.off[:300]}", flush=True)
+            print(
+                f"{name} grad graph: captures {runner.captures} replays {runner.replays} eager {runner.fallbacks} off: {runner.off[:300]}",
+                flush=True,
+            )
         for module, previous in restore:
             module.forward = previous

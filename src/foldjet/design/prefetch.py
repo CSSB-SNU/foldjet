@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-__all__ = ["Prefetch", "prefetch", "read_backbone", "start", "read_ahead"]
+__all__ = ["Prefetch", "ReadError", "Readahead", "prefetch", "read_backbone", "start"]
 
 _CHUNK = 16 << 20
 
@@ -40,7 +40,7 @@ class Prefetch:
         buf = bytearray(_CHUNK)
         for path in self.paths:
             try:
-                with open(path, "rb", buffering=0) as handle:  # noqa: PTH123
+                with open(path, "rb", buffering=0) as handle:
                     while True:
                         got = handle.readinto(buf)
                         if not got:
@@ -156,9 +156,10 @@ _PIPE_BYTES = 4 << 20
 def _pipe_bytes() -> int:
     """The pipe size to ask for: :data:`_PIPE_BYTES`, but never above what the kernel allows an
     unprivileged process (``fs.pipe-max-size``, 1 MB by default; asking for more fails and
-    leaves the 64 KB pipe, where a helper blocks on every structure)."""
+    leaves the 64 KB pipe, where a helper blocks on every structure).
+    """
     try:
-        with open("/proc/sys/fs/pipe-max-size") as limit:  # noqa: PTH123
+        with open("/proc/sys/fs/pipe-max-size") as limit:
             return min(_PIPE_BYTES, int(limit.read()))
     except (OSError, ValueError):
         return 1 << 20
@@ -222,7 +223,9 @@ class Readahead:
                 with contextlib.suppress(OSError, AttributeError, ImportError):
                     import fcntl
 
-                    fcntl.fcntl(write_end, getattr(fcntl, "F_SETPIPE_SZ", 1031), _pipe_bytes())
+                    fcntl.fcntl(
+                        write_end, getattr(fcntl, "F_SETPIPE_SZ", 1031), _pipe_bytes()
+                    )
                 pid = os.fork()
                 if pid == 0:  # a helper: read its share, send, leave
                     self._helper(w, workers, read_end, write_end)
@@ -251,7 +254,9 @@ class Readahead:
     def _read(self, index: int) -> Structure:
         structure = read_backbone(self.paths[index])
         if self._prepare is not None:
-            self._prepare(index, structure)  # per-backbone host work done in the helper, not the parent
+            self._prepare(
+                index, structure
+            )  # per-backbone host work done in the helper, not the parent
         return structure
 
     @staticmethod
@@ -271,7 +276,7 @@ class Readahead:
 
     def __iter__(self) -> Iterator[tuple[int, Structure | ReadError]]:
         try:
-            for index, path in enumerate(self.paths):
+            for index, _path in enumerate(self.paths):
                 message = None
                 if self._pipes:
                     message = _receive(self._pipes[index % len(self._pipes)])

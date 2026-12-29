@@ -314,14 +314,27 @@ def test_every_registered_family_resolves_its_checkpoint():
     blobs sit under `openfold3/` -- so `openfold3-preview2` named the right
     file in a directory that does not exist. Naming the file was checked;
     finding it was not, and the gap only showed up as a failed Slurm job.
+
+    Either filename counts, as `weights verify` counts them: `weights` converts
+    the upstream blob and publishes the miniworld file beside it, and may keep
+    only that one, so demanding the blob fails on a machine whose weights are
+    in order. A model with no directory at all is simply not downloaded here.
     """
     from foldjet.models import registered_models
-    from foldjet.models.checkpoints import DEFAULT_FILES, resolve
+    from foldjet.models.checkpoints import DEFAULT_FILES, NATIVE_FILES, resolve
+
+    def found(name: str, filename: str | None) -> bool:
+        try:
+            resolve(name, filename)
+        except FileNotFoundError:
+            return False
+        return True
 
     missing = []
     for name in sorted(registered_models()):
-        try:
-            resolve(name, DEFAULT_FILES[name])
-        except FileNotFoundError as error:
-            missing.append(f"{name}: {str(error).splitlines()[0]}")
+        if not found(name, None):
+            continue
+        files = [f for f in (DEFAULT_FILES[name], NATIVE_FILES.get(name)) if f]
+        if not any(found(name, f) for f in files):
+            missing.append(f"{name}: {resolve(name)} holds none of {files}")
     assert not missing, "\n".join(missing)

@@ -16,7 +16,6 @@ EXEMPT_FILES = {
     "env.py": "bootstrap environment variable registry",
     "config.py": "reads FOLDJET_CONFIG and FOLDJET_HOME during config bootstrap",
     "paths.py": "reads FOLDJET_HOME fallback when paths.home is unset",
-    "_envcompat.py": "copies pre-rename FOLDFORGE_* to FOLDJET_* at import time",
     "models/config/runtime.py": "rejects removed FOLDJET_* environment variables",
     "structure/_bg_site/sitecustomize.py": "spawned-child bootstrap before import",
 }
@@ -40,8 +39,7 @@ def _find_direct_env_reads(path: Path) -> list[tuple[int, str]]:
                 and node.func.value.attr == "environ"
             )
             is_getenv_call = (
-                isinstance(node.func, ast.Attribute)
-                and node.func.attr == "getenv"
+                isinstance(node.func, ast.Attribute) and node.func.attr == "getenv"
             )
             if (
                 (is_environ_call or is_getenv_call)
@@ -137,14 +135,24 @@ NOT_CONFIG = {
 def _declared() -> set[str]:
     from foldjet.models.config.runtime import REMOVED_ENVIRONMENT
 
-    return set(env.FLAGS) | set(config.REMOVED_ENVIRONMENT) | set(config.REMOVED_ENVIRONMENT_PREFIXES) | set(REMOVED_ENVIRONMENT) | set(NOT_CONFIG)
+    return (
+        set(env.FLAGS)
+        | set(config.REMOVED_ENVIRONMENT)
+        | set(config.REMOVED_ENVIRONMENT_PREFIXES)
+        | set(REMOVED_ENVIRONMENT)
+        | set(NOT_CONFIG)
+    )
 
 
 def test_docs_and_docstrings_name_only_declared_env_vars():
     import re
 
     root = SRC_ROOT.parents[1]
-    files = [*SRC_ROOT.rglob("*.py"), *(root / "docs").rglob("*.md"), root / "README.md"]
+    files = [
+        *SRC_ROOT.rglob("*.py"),
+        *(root / "docs").rglob("*.md"),
+        root / "README.md",
+    ]
     pattern = re.compile(r"\bFOLDJET_[A-Z0-9_]+")
     declared = _declared()
     bad = []
@@ -157,7 +165,10 @@ def test_docs_and_docstrings_name_only_declared_env_vars():
                 for name in pattern.findall(line)
                 if name not in declared
             ]
-    assert not bad, "undeclared FOLDJET_* names (add to foldjet.config.REMOVED_ENVIRONMENT or fix the text):\n" + "\n".join(bad)
+    assert not bad, (
+        "undeclared FOLDJET_* names (add to foldjet.config.REMOVED_ENVIRONMENT or fix the text):\n"
+        + "\n".join(bad)
+    )
 
 
 def test_every_removed_env_var_names_a_real_config_field():
@@ -171,7 +182,9 @@ def test_every_removed_env_var_names_a_real_config_field():
     assert "design.static_models" in config.REMOVED_ENVIRONMENT_PREFIXES.values()
 
 
-def test_a_removed_env_var_that_is_still_set_raises_naming_the_field(tmp_path, monkeypatch):
+def test_a_removed_env_var_that_is_still_set_raises_naming_the_field(
+    tmp_path, monkeypatch
+):
     toml_file = tmp_path / "c.toml"
     toml_file.write_text("[design.boltzgen]\nwriters = 5\n", encoding="utf-8")
     assert config.load_config(toml_file).design.boltzgen.writers == 5

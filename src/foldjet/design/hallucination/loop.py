@@ -54,14 +54,13 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from foldjet.design.hallucination._nvtx import phase
-from foldjet.design.hallucination.optim import make_optimiser
-from foldjet.utils import seed as seed_module
 from foldjet.design.hallucination.losses import (
     Layout,
     binder_losses,
     offset_from_residue_index,
     weighted_total,
 )
+from foldjet.design.hallucination.optim import make_optimiser
 from foldjet.design.hallucination.optimiser import (
     apgm_input,
     apgm_next,
@@ -73,6 +72,7 @@ from foldjet.design.hallucination.spec import (
     Stage,
     StepValues,
 )
+from foldjet.utils import seed as seed_module
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -408,9 +408,7 @@ class Hallucination:
         self.bias = sequence_bias(binder_len, spec, device=device, dtype=dtype)
         # one private stream for the whole trajectory (initial draw, model sampling,
         # mutations): nothing else that draws from NumPy's global generator moves it
-        self.rng = (
-            seed_module.legacy_random_state(seed)
-        )
+        self.rng = seed_module.legacy_random_state(seed)
         self.params = initial_sequence(
             binder_len, spec, rng=self.rng, bias=self.bias, device=device, dtype=dtype
         )
@@ -436,7 +434,9 @@ class Hallucination:
         self.protocol = protocol
         self.copies = 1 if protocol is None else int(protocol.copies)
         self.chain_lengths = (
-            (self.target_len, binder_len) if protocol is None else tuple(protocol.chain_lengths)
+            (self.target_len, binder_len)
+            if protocol is None
+            else tuple(protocol.chain_lengths)
         )
         #: Which rows of a prediction are the designed sequence (of the first copy).
         self.design_slice = (
@@ -476,9 +476,7 @@ class Hallucination:
         stream as ``seed=`` does the constructor's.
         """
         self.flush()
-        self.rng = (
-            seed_module.legacy_random_state(seed)
-        )
+        self.rng = seed_module.legacy_random_state(seed)
         fresh = initial_sequence(
             self.binder_len,
             self.spec,
@@ -565,7 +563,7 @@ class Hallucination:
 
     def grad_scope(self) -> Any:
         """Hold the predictor's dropout across forward and backward (see ``dropout_scope``)."""
-        import contextlib  # noqa: PLC0415
+        import contextlib
 
         scope = getattr(self.model, "dropout_scope", None)
         if self.dropout and scope is not None:
@@ -577,7 +575,9 @@ class Hallucination:
     ) -> dict[str, Tensor]:
         """Compute every loss term for one forward pass."""
         if self.protocol is not None:
-            from foldjet.design.hallucination.colabdesign import protocol_losses  # noqa: PLC0415
+            from foldjet.design.hallucination.colabdesign import (
+                protocol_losses,
+            )
 
             return protocol_losses(
                 output,
@@ -779,7 +779,8 @@ class Hallucination:
     def best_plddt(self, *, rounded: bool = True) -> float:
         """Return the binder pLDDT of the best step, rounded as BindCraft rounds it.
 
-        ``rounded=False`` is the value BindCraft2's filters compare."""
+        ``rounded=False`` is the value BindCraft2's filters compare.
+        """
         self.flush()
         best = self.best or self.last
         if not best or best.get("plddt") is None:
@@ -799,7 +800,8 @@ class Hallucination:
         """The checks BindCraft2's ``min_plddt_<name>`` / ``min_iptm_<name>`` fail.
 
         Read on the best step, unrounded and with ``>=``, as upstream's
-        ``evaluate_design_filters`` does; a stage with no entry has none."""
+        ``evaluate_design_filters`` does; a stage with no entry has none.
+        """
         want = self.spec.stage_checks.get(name)
         if want is None:
             return []
@@ -857,14 +859,20 @@ class Hallucination:
         if protocol is None or protocol.fix_rows is None:
             return seq
         rows, onehot = protocol.fix_rows, protocol.fix_onehot
-        return {k: torch.index_copy(v, 0, rows, onehot.to(v.dtype)) for k, v in seq.items()}
+        return {
+            k: torch.index_copy(v, 0, rows, onehot.to(v.dtype)) for k, v in seq.items()
+        }
 
     def _models_this_stage(self) -> int:
         """How many parameter sets one step averages (a stage may ask for more than one)."""
         return min(self.num_models, self.model_count)
 
     def _descend(
-        self, params: Tensor, seq: Mapping[str, Tensor], values: StepValues, models: Sequence[int]
+        self,
+        params: Tensor,
+        seq: Mapping[str, Tensor],
+        values: StepValues,
+        models: Sequence[int],
     ) -> tuple[Predicted, dict[str, Tensor], Tensor, Tensor]:
         """One forward and backward per parameter set, averaged (ColabDesign's ``run``).
 
@@ -889,7 +897,9 @@ class Hallucination:
             grads.append(grad)
         if len(models) == 1:
             return outputs[0], all_losses[0], totals[0], grads[0]
-        losses = {k: torch.stack([d[k] for d in all_losses]).mean(0) for k in all_losses[0]}
+        losses = {
+            k: torch.stack([d[k] for d in all_losses]).mean(0) for k in all_losses[0]
+        }
         return (
             _average_outputs(outputs),
             losses,
@@ -1007,26 +1017,42 @@ class Hallucination:
         """
         if self.protocol is None or not self.graphs:
             return 0
-        run_dropout, run_models, run_recycles = self.dropout, self.num_models, self.num_recycles
+        run_dropout, run_models, run_recycles = (
+            self.dropout,
+            self.num_models,
+            self.num_recycles,
+        )
         made = 0
         try:
             for stage in stages:
                 if stage.kind != "gradient":
                     continue
                 self.dropout = bool(self.spec.stage_dropout and stage.dropout)
-                self.num_models = run_models if stage.num_models is None else stage.num_models
+                self.num_models = (
+                    run_models if stage.num_models is None else stage.num_models
+                )
                 for i in range(stage.iters):
-                    self.num_recycles = round(run_recycles * (i + 1) / stage.iters) if stage.ramp_recycles else run_recycles
+                    self.num_recycles = (
+                        round(run_recycles * (i + 1) / stage.iters)
+                        if stage.ramp_recycles
+                        else run_recycles
+                    )
                     key = self._graph_key()
                     if key in self.graphs or self._needs_eager(stage):
                         continue
                     self._capture_keeping_streams(stage, stage.values(i), key)
                     made += 1
         finally:
-            self.dropout, self.num_models, self.num_recycles = run_dropout, run_models, run_recycles
+            self.dropout, self.num_models, self.num_recycles = (
+                run_dropout,
+                run_models,
+                run_recycles,
+            )
         return made
 
-    def _capture_keeping_streams(self, stage: Stage, values: StepValues, key: tuple[Any, ...]) -> None:
+    def _capture_keeping_streams(
+        self, stage: Stage, values: StepValues, key: tuple[Any, ...]
+    ) -> None:
         """One lazy-style capture (one eager warm-up step) that leaves every random stream where it was; the debt is recorded."""
         device = self.params.device
         cuda_state = seed_module.cuda_rng_state(device)
@@ -1049,7 +1075,10 @@ class Hallucination:
         finally:
             del self.model_numbers  # the class method again
         moved = seed_module.cuda_rng_offset(device) - offset
-        if not _same_numpy_state(numpy_state, seed_module.numpy_global_state()) and self.rng is not np.random.mtrand._rand:  # noqa: SLF001
+        if (
+            not _same_numpy_state(numpy_state, seed_module.numpy_global_state())
+            and self.rng is not np.random.mtrand._rand
+        ):
             msg = "a graph capture drew from NumPy's global stream: not reproducible ahead of time"
             raise RuntimeError(msg)
         if not seed_module.torch_cpu_state_unchanged(torch_cpu):
@@ -1080,11 +1109,18 @@ class Hallucination:
         :mod:`foldjet.design.hallucination.graph` for what has to be true of the
         predictor for a capture to succeed, and for what a refusal tells you.
         """
-        from foldjet.design.hallucination.graph import capture_step  # noqa: PLC0415
+        from foldjet.design.hallucination.graph import capture_step
 
         saved = None
         if self.optimiser is not None:
-            saved = [t.clone() for t in (self.optimiser.count, self.optimiser.first, self.optimiser.second)]
+            saved = [
+                t.clone()
+                for t in (
+                    self.optimiser.count,
+                    self.optimiser.first,
+                    self.optimiser.second,
+                )
+            ]
         try:
             captured = capture_step(self, stage, values, **kwargs)
         finally:
@@ -1092,7 +1128,11 @@ class Hallucination:
                 # the warm-up steps are not steps of the trajectory: put the state back
                 with torch.no_grad():
                     for tensor, value in zip(
-                        (self.optimiser.count, self.optimiser.first, self.optimiser.second),
+                        (
+                            self.optimiser.count,
+                            self.optimiser.first,
+                            self.optimiser.second,
+                        ),
                         saved,
                         strict=True,
                     ):
@@ -1128,7 +1168,7 @@ class Hallucination:
                 return
             for i in range(stage.iters):
                 if stage.ramp_recycles:
-                    # ColabDesign: round(0 + (num_recycles - 0) * (i + 1) / iters)
+                    # ColabDesign: round(0 + (num_recycles - 0) * (i + 1) / iters)  # noqa: ERA001 - what ColabDesign computes here, for comparison
                     self.num_recycles = round(run_recycles * (i + 1) / stage.iters)
                 self.gradient_step(stage, stage.values(i), defer=True)
                 yield
@@ -1138,7 +1178,9 @@ class Hallucination:
             self.flush()
             # upstream keeps the last step's logits (before that step's update)
             logits = self.last["params"] * self.alpha + self.bias
-            self.pssm_logits = self.hold_fixed({"logits": logits})["logits"].detach().clone()
+            self.pssm_logits = (
+                self.hold_fixed({"logits": logits})["logits"].detach().clone()
+            )
         with phase("stage.flush"):
             self.flush()
             if stage.resume_best:
@@ -1182,7 +1224,7 @@ class Hallucination:
 
     def capture_predict(self) -> Any:
         """Capture :meth:`predict` at this shape once a gradient capture exists."""
-        from foldjet.design.hallucination.graph import CapturedPredict  # noqa: PLC0415
+        from foldjet.design.hallucination.graph import CapturedPredict
 
         sibling = next(
             c for c in self.graphs.values() if c.params.shape == self.params.shape
@@ -1266,7 +1308,11 @@ class Hallucination:
         if self._bias_host is None:
             self._bias_host = self.bias.detach().cpu().numpy()
         bias = self._bias_host
-        pssm = None if self.pssm_logits is None or not use_pssm else self.pssm_logits.cpu().numpy()
+        pssm = (
+            None
+            if self.pssm_logits is None or not use_pssm
+            else self.pssm_logits.cpu().numpy()
+        )
         fixed = self.protocol.fix_rows if self.protocol is not None else None
         if fixed is not None:
             rows = fixed.cpu().numpy()
@@ -1298,8 +1344,10 @@ class Hallucination:
         for it in range(stage.iters):
             models = self.model_numbers()
             index_np = index.cpu().numpy()
-            # ColabDesign: int(tries + (e_tries - tries) * (i + 1) / iters)
-            tries_now = int(stage.tries + (last - stage.tries) * ((it + 1) / stage.iters))
+            # ColabDesign: int(tries + (e_tries - tries) * (i + 1) / iters)  # noqa: ERA001 - what ColabDesign computes here, for comparison
+            tries_now = int(
+                stage.tries + (last - stage.tries) * ((it + 1) / stage.iters)
+            )
             candidates = [
                 torch.as_tensor(
                     self.mutate(index_np, plddt, use_pssm=stage.pssm),
@@ -1337,7 +1385,7 @@ class Hallucination:
         ``gate_predictions`` -- and that structure is the trajectory's: the next gate
         (``mutate``, then ``final``) reads it.
         """
-        from foldjet.design.hallucination import bindcraft2 as bc2  # noqa: PLC0415
+        from foldjet.design.hallucination import bindcraft2 as bc2
 
         values = stage.values(0)
         best: dict[str, Any] | None = None
@@ -1532,21 +1580,23 @@ def _average_outputs(outputs: Sequence[Predicted]) -> Predicted:
     Floating-point heads (confidences, logits) are averaged; the coordinates, the atom
     mask and anything that is not a floating-point tensor are the first model's.
     """
-    import dataclasses  # noqa: PLC0415
+    import dataclasses
 
     first = outputs[0]
     if not dataclasses.is_dataclass(first):
         return first
     keep = {"positions", "atom_mask"}
     changes: dict[str, Any] = {}
-    for field in dataclasses.fields(first):
-        value = getattr(first, field.name)
-        if field.name in keep or not (isinstance(value, Tensor) and value.is_floating_point()):
+    for fld in dataclasses.fields(first):
+        value = getattr(first, fld.name)
+        if fld.name in keep or not (
+            isinstance(value, Tensor) and value.is_floating_point()
+        ):
             continue
-        changes[field.name] = torch.stack([getattr(o, field.name) for o in outputs]).mean(0)
+        changes[fld.name] = torch.stack([getattr(o, fld.name) for o in outputs]).mean(0)
     return dataclasses.replace(first, **changes)
 
 
-def _same_numpy_state(a: Any, b: Any) -> bool:  # noqa: ANN401
+def _same_numpy_state(a: Any, b: Any) -> bool:
     """Whether two ``np.random.get_state()`` tuples are the same state."""
     return bool(a[0] == b[0] and np.array_equal(a[1], b[1]) and a[2:] == b[2:])

@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from foldjet.design.connector import round_up
+from foldjet.design.inputs import backbone_seed
 from foldjet.design.prefetch import ReadError, read_backbone
 from foldjet.design.sequence.core import (
     counted_positions,
@@ -50,7 +52,9 @@ if TYPE_CHECKING:
 
 #: Residues a slot holds (a longer backbone goes the ordinary way).
 ROWS = 1024
-_MESSAGE = struct.Struct("<qqqq")  # index, slot, status, extra (text length for an error)
+_MESSAGE = struct.Struct(
+    "<qqqq"
+)  # index, slot, status, extra (text length for an error)
 _OK, _ERROR, _LONG = 0, 1, 2
 
 
@@ -111,15 +115,25 @@ class Arena:
         for name, (dtype, shape) in spec.items():
             offsets[name] = total
             total += -(-int(np.prod(shape)) * np.dtype(dtype).itemsize // 64) * 64
-        self._mapping = mmap.mmap(-1, total)  # shared with every helper forked afterwards
+        self._mapping = mmap.mmap(
+            -1, total
+        )  # shared with every helper forked afterwards
         self.fields = {
-            name: np.frombuffer(self._mapping, dtype, int(np.prod(shape)), offsets[name]).reshape(shape)
+            name: np.frombuffer(
+                self._mapping, dtype, int(np.prod(shape)), offsets[name]
+            ).reshape(shape)
             for name, (dtype, shape) in spec.items()
         }
 
 
-def _fill(  # noqa: PLR0913
-    arena: Arena, slot: int, structure: Structure, name: str, *, seed: int, chains: tuple[str, ...]
+def _fill(
+    arena: Arena,
+    slot: int,
+    structure: Structure,
+    name: str,
+    *,
+    seed: int,
+    chains: tuple[str, ...],
 ) -> int:
     """Write one backbone into ``slot``; returns its padded length (0: too long for a slot)."""
     counted = counted_positions(structure, chains)
@@ -161,7 +175,7 @@ class FastReader:
     or thread exists (the helpers are forked).
     """
 
-    def __init__(  # noqa: PLR0913
+    def __init__(
         self,
         paths: Sequence[str | Path],
         names: Sequence[str],
@@ -204,10 +218,14 @@ class FastReader:
                 try:
                     structure = read_backbone(self.paths[index])
                 except Exception as error:  # noqa: BLE001  (reported per file)
-                    self._tell(write_end, index, -1, _ERROR, f"{type(error).__name__}: {error}")
+                    self._tell(
+                        write_end, index, -1, _ERROR, f"{type(error).__name__}: {error}"
+                    )
                     continue
                 slot = -1
-                while slot < 0:  # any free slot of this helper's pool (a held one must not block the rest)
+                while (
+                    slot < 0
+                ):  # any free slot of this helper's pool (a held one must not block the rest)
                     for step in range(len(mine)):
                         candidate = mine[(turn + step) % len(mine)]
                         if not flag[candidate]:
@@ -216,7 +234,14 @@ class FastReader:
                     else:
                         time.sleep(5e-5)
                 try:
-                    rows = _fill(self.arena, slot, structure, name, seed=self._seed, chains=self._chains)
+                    rows = _fill(
+                        self.arena,
+                        slot,
+                        structure,
+                        name,
+                        seed=self._seed,
+                        chains=self._chains,
+                    )
                 except (ValueError, RuntimeError) as error:
                     self._tell(write_end, index, -1, _ERROR, str(error))
                     continue
@@ -295,16 +320,33 @@ class FastReader:
 def gather(arena: Arena, slots: Sequence[int], rows: int) -> dict[str, torch.Tensor]:
     """The staged (pinned) tensors of a group: the rows of ``slots``, each cut to ``rows`` residues."""
     out: dict[str, torch.Tensor] = {}
-    names = ["backbone", "residue_mask", "residue_index", "chain_index", "tokens", "counted"]
+    names = [
+        "backbone",
+        "residue_mask",
+        "residue_index",
+        "chain_index",
+        "tokens",
+        "counted",
+    ]
     if arena.ligand_count:
         names += ["ligand_coordinates", "ligand_types", "ligand_mask"]
     for name in (*names, "order"):
         source = arena.fields[name]
         trailing = source.shape[2:] if name != "order" else ()
-        shape = (len(slots), arena.orders, rows) if name == "order" else (len(slots), rows, *trailing)
-        pinned = torch.empty(shape, dtype=torch.from_numpy(np.zeros(1, source.dtype)).dtype, pin_memory=torch.cuda.is_available())
+        shape = (
+            (len(slots), arena.orders, rows)
+            if name == "order"
+            else (len(slots), rows, *trailing)
+        )
+        pinned = torch.empty(
+            shape,
+            dtype=torch.from_numpy(np.zeros(1, source.dtype)).dtype,
+            pin_memory=torch.cuda.is_available(),
+        )
         target = pinned.numpy()
         for j, slot in enumerate(slots):
-            target[j] = source[slot, :, :rows] if name == "order" else source[slot, :rows]
+            target[j] = (
+                source[slot, :, :rows] if name == "order" else source[slot, :rows]
+            )
         out[name] = pinned
     return out
