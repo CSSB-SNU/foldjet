@@ -155,6 +155,11 @@ def parser() -> argparse.ArgumentParser:
         default=900.0,
         help="seconds the GPU thread waits for one featurisation before it featurises in-process",
     )
+    p.add_argument(
+        "--ccd-db",
+        default=None,
+        help="CCD database for AF3 JSON inputs (a YAML spec declares its own)",
+    )
     p.add_argument("--loader-threads", type=int, default=2)
     p.add_argument("--writers", type=int, default=2)
     p.add_argument(
@@ -717,7 +722,17 @@ def main(argv: list[str] | None = None) -> None:
                                 wait_loader = time.time() - tl
                                 ts = time.time()
                                 trunk = stack.enter_context(
-                                    model.run_trunk(inputs, seed=s)
+                                    model.run_trunk(
+                                        inputs,
+                                        seed=s,
+                                        # a YAML spec names its own database, and
+                                        # plan_prediction refuses a second one
+                                        ccd_db=(
+                                            args.ccd_db
+                                            if inputs.target is None
+                                            else None
+                                        ),
+                                    )
                                 )
                                 recs.append(
                                     ((s, sd), trunk, time.time() - ts, wait_loader)

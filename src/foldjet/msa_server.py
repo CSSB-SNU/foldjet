@@ -178,6 +178,13 @@ def search(
     return unpaired, [blocks.get(_FIRST_ID + i, "") for i in range(len(sequences))]
 
 
+#: `fold`, `fold-batch` and `add_msas` refuse a YAML spec in the same words
+NO_MSA_SERVER_FOR_YAML = (
+    "--msa-server works with FASTA / AF3 JSON inputs, not YAML specs (a YAML input "
+    "names its MSA files itself)"
+)
+
+
 def _payload(inputs: Any) -> dict[str, Any]:
     if isinstance(inputs, dict):
         return deepcopy(inputs)
@@ -190,8 +197,7 @@ def _payload(inputs: Any) -> dict[str, Any]:
                 if isinstance(body, dict) and body.get(key):
                     body[key] = str((inputs.parent / body[key]).resolve())
         return data
-    message = "--msa-server works with FASTA, JSON or sequence inputs, not YAML specs"
-    raise InputError(message)
+    raise InputError(NO_MSA_SERVER_FOR_YAML)
 
 
 def _key(sequence: str) -> str:

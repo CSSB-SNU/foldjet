@@ -182,7 +182,8 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--download/--no-download",
     default=True,
-    help="Fetch missing weights on first use (default: on).",
+    help="Fetch the missing weights and chemical component database (CCD) on "
+    "first use (default: on).",
 )
 @click.option(
     "--name",

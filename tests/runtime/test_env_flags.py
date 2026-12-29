@@ -128,6 +128,9 @@ NOT_CONFIG = {
     "FOLDJET_ENGINE_FP8": "the engine's own FP8 switch (foldjet_engine.fp8); the batch worker only asks the engine",
     "FOLDJET_RFD4_WEIGHTS": "tests: RFD4 weights fixture path",
     "FOLDJET_RFD4_DATA": "tests: RFD4 data fixture path",
+    "FOLDJET_ENGINE_NO_DOWNLOAD": "the engine's own kernel-download switch, read as it reads it (`foldjet gpu`)",
+    "FOLDJET_ENGINE_NO_KERNEL_DOWNLOAD": "the engine's own kernel-download switch (its older name)",
+    "FOLDJET_ENGINE_KERNEL_CACHE": "where the engine unpacks its prebuilt kernels (README, CLUSTER.md)",
 }
 
 

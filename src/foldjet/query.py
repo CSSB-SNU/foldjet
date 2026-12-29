@@ -61,6 +61,9 @@ class Query:
     source: dict[str, Any] | Path
     name: str
     kind: str  # "fasta" | "sequence" | "json" | "yaml"
+    #: the directory an AF3 JSON's own relative MSA / template paths are read from,
+    #: kept when ``--name`` turns the file into the payload it holds
+    base_dir: Path | None = None
 
     @property
     def is_yaml(self) -> bool:

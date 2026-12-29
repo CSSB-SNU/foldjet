@@ -4,6 +4,33 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
 
 ## [Unreleased]
 
+- Usability, sixth round (options that are honoured where they are offered):
+  - `fold-batch --ccd-db` / `predict_batch(ccd_db=)` is folded with, not only checked against: the workers take `--ccd-db` and
+    fold AF3 JSON inputs against that database (a YAML spec still names its own). It used to be dropped between the check and the
+    fold, so a batch either folded against the default database or -- where the option stopped that database being fetched -- lost
+    every worker to "CCD database not found" and ended as `no worker left (respawn limit)`.
+  - `foldjet.predict_batch` fetches the weights and the CCD database before it starts the workers, which load with the download
+    off, as `foldjet fold-batch` does for them; `download=False` refuses with the message `foldjet fold --no-download` gives.
+    The first Python batch on a fresh machine used to end as `no worker left (respawn limit)`, with the actionable line in each
+    worker's own log.
+  - `foldjet scaling` answers a mistake with one line instead of a traceback: the model name is checked as `fold`'s is (a typo gets
+    the closest names and `foldjet models`), and an AF3 JSON input, an `execution.scope: model` configuration or a bad `--save`
+    arrive as errors, not as `ValueError` through `app.main`.
+  - `foldjet scaling --samples` leaves a YAML spec's own `n_diffusion_samples` alone, as every other entry point does; it is no
+    longer defaulted to 5 and applied over the file (`scaling` takes YAML specs only, so this hit every run of it).
+  - `foldjet fold --device cuda:9` stops before the weights are downloaded and names the indices the machine has, as
+    `fold-batch --gpus` already did, instead of printing no GPU line and failing afterwards with `CUDA device index 9 is unavailable`.
+  - `foldjet fold SPEC.yaml --msa-server` is refused before the weights, as `fold-batch` refuses it; the refusal lives in one place
+    (`foldjet.msa_server.NO_MSA_SERVER_FOR_YAML`) and all three paths say it in the same words.
+  - `--name` names the output files of an AF3 JSON or YAML input too, not only their directory: a JSON input is folded as the payload
+    it holds (its own relative MSA and template paths keep their directory) and a spec's `spec.name` follows, so `--name trypsin` no
+    longer writes `3ptb-smiles-seed0.cif` into `trypsin/`. The hidden `--spec` / `--input` forms honour it as well.
+  - `fold-batch --seeds` takes `1-4` ranges, as `foldjet scaling --seeds` does (a bare number stays the one seed it was here); a range
+    that counts down or names more than 10000 seeds is one line.
+  - `fold-batch` reaches the fold options that decide what the model computes: `--mode`, `--ref-conformers` and
+    `--download/--no-download` (the guide promised the last one), instead of only through a hand-written `--config`.
+  - `fold --no-download` says that it holds back the chemical component database as well as the weights, which is what it does.
+
 - Usability, second round (one sample count, seeds, and mistakes reported before downloads):
   - **Breaking for Python callers and `fold-batch`:** five structures are sampled wherever no count is given -- `foldjet fold`, `foldjet fold-batch`,
     `foldjet.predict`, `Predictor.__call__` and `sample_diffusion` alike (`foldjet.api.DEFAULT_SAMPLES`), where the Python API and

@@ -131,7 +131,7 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
     spec: str | Path,
     *,
     seeds: list[int],
-    samples: int,
+    samples: int | None = None,
     out: str | Path,
     config: Any = None,
     checkpoint: str | Path | None = None,
@@ -140,7 +140,11 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
     rank_workers: int | None = None,
     quiet: bool = False,
 ) -> ScalingResult:
-    """Fold ``spec`` once per seed, ``samples`` samples a seed; see the module doc."""
+    """Fold ``spec`` once per seed, ``samples`` samples a seed.
+
+    Without ``samples`` the spec keeps its own ``n_diffusion_samples``, as
+    ``foldjet fold`` leaves it; see the module doc.
+    """
     global _PLAN  # noqa: PLW0603 - inherited by the forked feature processes
 
     import torch
@@ -192,6 +196,8 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
             "(an AF3 JSON input has no resolved input to featurise ahead)"
         )
         raise ValueError(message)
+    if samples is None:  # no --samples: the spec's own count, as fold leaves it
+        samples = request.samples
     # every seed's trunk gets the read, validated, MSA-capped Input itself: no file
     # is read again per seed
     inputs = limit_msa(request.resolved_input, request.msa_depth)
@@ -505,10 +511,10 @@ def parse_seed_list(text: str) -> list[int]:
 def _command() -> Any:
     import rich_click as click
 
-    from foldjet.models.io.options import DEFAULT_SAMPLES  # torch-free, for --help
+    from foldjet.models.io.options import ModelChoice  # torch-free, for --help
 
     @click.command("scaling")
-    @click.argument("model")
+    @click.argument("model", type=ModelChoice(), metavar="MODEL")
     @click.argument("spec", type=click.Path(exists=True, dir_okay=False))
     @click.option(
         "--seeds",
@@ -518,9 +524,8 @@ def _command() -> Any:
     @click.option(
         "--samples",
         type=click.IntRange(min=1),
-        default=DEFAULT_SAMPLES,
-        show_default=True,
-        help="Samples a seed.",
+        default=None,
+        help="Samples a seed (default: the spec's own n_diffusion_samples).",
     )
     @click.option(
         "--out",
@@ -565,18 +570,21 @@ def _command() -> Any:
             seeds = parse_seed_list(kw["seeds"])
         except ValueError as error:
             raise click.ClickException(str(error)) from error
-        run_scaling(
-            kw["model"],
-            kw["spec"],
-            seeds=seeds,
-            samples=kw["samples"],
-            out=kw["out"],
-            config=kw["config"],
-            checkpoint=kw["checkpoint"],
-            save=kw["save"],
-            feature_workers=kw["feature_workers"],
-            rank_workers=kw["rank_workers"],
-        )
+        try:
+            run_scaling(
+                kw["model"],
+                kw["spec"],
+                seeds=seeds,
+                samples=kw["samples"],
+                out=kw["out"],
+                config=kw["config"],
+                checkpoint=kw["checkpoint"],
+                save=kw["save"],
+                feature_workers=kw["feature_workers"],
+                rank_workers=kw["rank_workers"],
+            )
+        except (OSError, ValueError) as error:  # one line, not a traceback
+            raise click.ClickException(str(error)) from error
 
     return scaling
 

@@ -1,9 +1,10 @@
 # Python API
 
 Load a model and its inputs independently. Inference requires CUDA, the model's
-checkpoint and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold). `load_model` and `predict`
+checkpoint and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold). `load_model`, `predict` and `predict_batch`
 download whichever is missing on first use, as the CLI does; pass `download=False` (or an explicit `checkpoint`)
-to turn that off. They never run an MSA or template search.
+to turn that off (`predict_batch` fetches them in the calling process, because its workers load with the
+download off: without that a first batch died with every worker's reason in its own log). They never run an MSA or template search.
 
 ```python
 import foldjet as ff

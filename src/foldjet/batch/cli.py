@@ -12,10 +12,42 @@ import yaml
 
 from foldjet.models.io.options import ModelChoice
 from foldjet.modules.engine.backends import BACKENDS
+from foldjet.msa_server import NO_MSA_SERVER_FOR_YAML as _NO_MSA_SERVER_FOR_YAML
+
+#: seeds one ``--seeds`` range may name (every one folds every input)
+_MAX_RANGE = 10_000
+
+
+def _parts(text: str) -> list[str]:
+    """``--seeds`` by comma, with ``a-b`` written out as the seeds it names.
+
+    ``foldjet scaling --seeds`` takes the same ranges; a bare number keeps the
+    meaning it has here (that one seed), where in ``scaling`` it is a count.
+    """
+    out: list[str] = []
+    for raw in text.split(","):
+        part = raw.strip()
+        low, dash, high = part.partition("-")
+        if dash and low.strip().isdigit() and high.strip().isdigit():
+            first, last = int(low), int(high)
+            if last < first:
+                message = f"--seeds {text!r}: the range {part!r} counts down."
+                raise click.ClickException(message)
+            if last - first + 1 > _MAX_RANGE:
+                message = (
+                    f"--seeds {text!r}: the range {part!r} names "
+                    f"{last - first + 1} seeds, more than the {_MAX_RANGE} this "
+                    "command folds in one run."
+                )
+                raise click.ClickException(message)
+            out += [str(s) for s in range(first, last + 1)]
+        else:
+            out.append(part)
+    return out
 
 
 def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
-    """Parse ``--seeds``: ``1,2`` or ``trunk:diffusion`` pairs, checked here.
+    """Parse ``--seeds``: ``1,2``, ``1-4`` ranges or ``trunk:diffusion`` pairs.
 
     The worker checks the values too, but only once the weights are there, and a
     typo would arrive as a traceback: every seed is validated as ``--seed`` is, and
@@ -27,7 +59,7 @@ def _ints(text: str | None) -> list[int | tuple[int, int]] | None:
         return None
     out: list[int | tuple[int, int]] = []
     trunks: set[int] = set()
-    for part in text.split(","):
+    for part in _parts(text):
         trunk, _, diffusion = part.strip().partition(":")
         try:
             pair = (
@@ -111,12 +143,6 @@ def _warn_unfolded_seeds(
         err=True,
     )
 
-
-#: Why a YAML spec and ``--msa-server`` do not go together (it names its own MSAs).
-_NO_MSA_SERVER_FOR_YAML = (
-    "--msa-server works with FASTA / AF3 JSON inputs, not YAML specs (a YAML input "
-    "names its MSA files itself)"
-)
 
 
 @dataclass(frozen=True)
@@ -350,7 +376,7 @@ def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four check
 )
 @click.option(
     "--seeds",
-    help="Trunk seeds, each run as --seed s (e.g. 1,2,3), or trunk:diffusion pairs. Default: the config's seeds, once.",
+    help="Trunk seeds, each run as --seed s (e.g. 1,2,3 or 1-4), or trunk:diffusion pairs. Default: the config's seeds, once.",
 )
 @click.option(
     "--samples",
@@ -457,6 +483,23 @@ def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four check
     type=click.Path(path_type=Path),
     help="CCD database for AF3 JSON inputs (YAML inputs declare their own).",
 )
+@click.option(
+    "--mode",
+    type=click.Choice(("fast", "exact")),
+    help="As in `foldjet fold`: model conventions (default: fast).",
+)
+@click.option(
+    "--ref-conformers",
+    type=click.Choice(("ccd", "rdkit")),
+    help="As in `foldjet fold`: reference conformers, CCD coordinates or the "
+    "RDKit ones a release ships (OpenDDE) (default: ccd).",
+)
+@click.option(
+    "--download/--no-download",
+    default=True,
+    help="Fetch the missing weights and chemical component database (CCD) on "
+    "first use (default: on).",
+)
 def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
     """Predict many inputs with one model on one or more GPUs.
 
@@ -472,7 +515,7 @@ def fold_batch_command(model: str, inputs: tuple[Path, ...], **options: Any) -> 
 
 def _fold_batch(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
     """Run `fold-batch`: checks first, then the weights, then the scheduler."""
-    from foldjet.models.inference import provision
+    from foldjet.models.inference import provision, require_weights
 
     try:
         # only what the run is checked with: a failure inside the scheduler, hours
@@ -483,7 +526,10 @@ def _fold_batch(model: str, inputs: tuple[Path, ...], **options: Any) -> int:
         # traceback (a pydantic ValidationError is a ValueError)
         raise click.ClickException(str(error)) from error
     if options["checkpoint"] is None:
-        provision(model, weights=True, ccd=False)
+        if options["download"]:
+            provision(model, weights=True, ccd=False)
+        else:
+            require_weights(model)  # say which weights are missing, and how to get them
     return _run(model, files, config, seeds, options)
 
 
@@ -509,6 +555,8 @@ def _checked(
         config=options["config"],
         checkpoint=options["checkpoint"],
         ccd_db=options["ccd_db"],
+        mode=options["mode"],
+        ref_conformers=options["ref_conformers"],
         backend=options["backend"],
         precision=options["precision"],
         recycles=options["recycles"],
@@ -527,7 +575,8 @@ def _checked(
     _check_gpus(options["gpus"])  # stop before any download: no CUDA, no such GPU
     # the small CCD database first: the input checks below look CCD codes up in it,
     # and a mistake in an input is then reported before the multi-GB weights
-    provision(model, weights=False, ccd=options["ccd_db"] is None)
+    if options["download"]:
+        provision(model, weights=False, ccd=options["ccd_db"] is None)
     _check_inputs(
         model,
         files,
@@ -562,6 +611,7 @@ def _run(
         mps=options["mps"],
         overlap=not options["no_overlap"],
         quiet=not options["verbose"],
+        download=options["download"],
         ccd_db=options["ccd_db"],
         msa_server=options["msa_server"],
     )

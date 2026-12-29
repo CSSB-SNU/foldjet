@@ -230,14 +230,41 @@ def settle_seed(arguments: FoldArguments, payload: dict | None) -> None:
 
 
 def _named(query: Query, name: str | None) -> Query:
-    """Apply ``--name``: output directory and file names (bare sequence: query)."""
+    """Apply ``--name`` to the output directory and to the files inside it.
+
+    A FASTA or a bare sequence is already a payload, so the name goes straight in.
+    An AF3 JSON file is read here and handed on as that payload (its own relative
+    MSA and template paths keep their directory, as ``base_dir``), and a YAML spec
+    is loaded and renamed, because both name their files after the input's own
+    ``name`` / ``spec.name``, not after the output directory.
+    """
     if name is None:
         return query
     name = target_name(name)
     source = query.source
+    base_dir = query.base_dir
     if isinstance(source, dict):
         source = {**source, "name": name}
-    return Query(source, name, query.kind)
+    elif query.kind == "json":
+        import json
+
+        base_dir = Path(source).parent
+        source = {**json.loads(Path(source).read_text()), "name": name}
+    elif query.kind == "yaml":
+        source = _respec(source, name)
+    return Query(source, name, query.kind, base_dir)
+
+
+def _respec(source: object, name: str) -> object:
+    """Set a YAML spec's ``spec.name`` to ``--name``, so its files follow it too."""
+    from dataclasses import replace
+
+    target = load(source) if isinstance(source, (str, Path)) else source
+    spec = target.spec
+    return replace(
+        target,
+        spec=spec.__class__.model_validate({**spec.model_dump(), "name": name}),
+    )
 
 
 def _query(arguments: FoldArguments) -> Query:
@@ -247,11 +274,11 @@ def _query(arguments: FoldArguments) -> Query:
     if arguments.spec is not None:
         target = load(arguments.spec)
         name = target_name(target.spec.name or Path(arguments.spec).stem)
-        return Query(target, name, "yaml")
+        return _named(Query(target, name, "yaml"), arguments.name)
     if arguments.input is None:
         message = "Give one input: a FASTA, JSON or YAML file, or a sequence"
         raise ValueError(message)
-    return read_query(arguments.input)
+    return _named(read_query(arguments.input), arguments.name)
 
 
 def _say(message: str) -> None:
@@ -329,6 +356,14 @@ def check_gpu(device: str | None) -> str | None:
         suffix = device.rpartition(":")[2] if ":" in device else "0"
         index = int(suffix) if suffix.isdigit() else -1
         gpu = next((g for g in report.gpus if g.index == index), None)
+        named_cuda = device.partition(":")[0] in ("cuda", "")
+        if gpu is None and named_cuda:  # stop here, not after the weights
+            known = ", ".join(str(g.index) for g in report.gpus) or "none"
+            message = (
+                f"--device {device} is not a GPU this machine has "
+                f"(it has {known})."
+            )
+            raise click.ClickException(message)
     if gpu is not None:
         _say(
             f"GPU: cuda:{gpu.index} {gpu.name} ({gpu.arch}, {gpu.free_gb:.0f} GB "
@@ -383,11 +418,17 @@ def _needs_default_ccd(arguments: FoldArguments, query: Query) -> bool:
         return False
     if not query.is_yaml:
         return True
-    if not isinstance(query.source, (str, Path)):
-        return False  # an already loaded input names its own database
     import yaml
 
     from foldjet.data.ccd import default_path
+
+    if not isinstance(query.source, (str, Path)):
+        # an already loaded input (--spec, or a YAML renamed by --name) carries the
+        # database its spec resolved to: the default one is still fetched
+        named = getattr(getattr(query.source, "spec", None), "ccd_db", None)
+        return named is not None and (
+            Path(named).expanduser().resolve() == default_path().expanduser().resolve()
+        )
 
     try:
         named = (yaml.safe_load(Path(query.source).read_text()) or {}).get("ccd_db")
@@ -516,6 +557,11 @@ def execute(arguments: FoldArguments) -> int:
     check_option_files(arguments)
     config = resolve_cli_config(arguments)
     query = _query(arguments)
+    if arguments.msa_server and query.kind == "yaml":
+        # the refusal lives in add_msas, which runs after the weights; say it here
+        from foldjet.msa_server import NO_MSA_SERVER_FOR_YAML
+
+        raise click.ClickException(NO_MSA_SERVER_FOR_YAML)
     payload = validate_chemistry(query)
     settle_seed(arguments, payload)
     output = run_directory(arguments.out, model=arguments.model, name=query.name)
@@ -548,6 +594,9 @@ def execute(arguments: FoldArguments) -> int:
         samples=arguments.samples,  # None: the YAML spec's own count, else five
         seed_given=_seed_given(arguments) is not None or config_sets_seed(arguments),
         ccd_db=arguments.ccd_db,
+        # a renamed AF3 JSON travels as its payload: its own MSA and template paths
+        # are still read from the file's directory
+        base_dir=query.base_dir,
         download=False,  # provisioned above, or turned off with --no-download
         engine_cache_dir=arguments.engine_cache_dir,
         verbose=True,

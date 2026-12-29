@@ -72,7 +72,8 @@ residues, MSA + templates). The JSON run records differ only in run metadata: th
 
 ## Seeds and samples
 
-- `--seeds 1,2,3` / `seeds=[1, 2, 3]`: one run per seed, each as `foldjet fold --seed s` (trunk seed = diffusion seed). `1:7` (CLI) or
+- `--seeds 1,2,3` / `seeds=[1, 2, 3]`: one run per seed, each as `foldjet fold --seed s` (trunk seed = diffusion seed). `1-4` is the
+  range 1, 2, 3, 4, as in `foldjet scaling --seeds` (a bare number here is that one seed, where `scaling` reads it as a count). `1:7` (CLI) or
   `(1, 7)` (Python) sets the two seeds apart; that run's directory is `seed-1_7`. Default: the configuration's two seeds, once
   (`trunk_seed`, `diffusion_seed`, both 0 by default), as `foldjet fold` without `--seed`.
 - `--samples N`: diffusion samples per seed for every input, as `foldjet fold --samples`; default a YAML spec's own count, and five
@@ -90,6 +91,8 @@ input on one GPU, without the parent / worker split, the scheduler, resume marke
 foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out runs/5i28-scaling     # seeds 1..100; also "1-100" or "7,42,99"
 ```
 
+`--samples` is the count of `foldjet fold --samples`: without it a spec keeps its own `n_diffusion_samples`.
+
 - The input is read, validated and MSA-capped once; forked feature processes featurise the next seeds (only the reference conformers and
   the seed differ) while the GPU folds. Each seed runs its own trunk (its MSA rows drawn by that seed); diffusion seed = trunk seed.
 - A decode thread ranks and writes a seed while the GPU runs the next one; the samples' mmCIF text and ranking terms are computed on a
@@ -102,8 +105,9 @@ foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out runs/5i28-sca
 
 ## Speed
 
-The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--recycles`, `--steps`, `--msa-depth`,
-`--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`). CUDA graphs and size buckets are on by
+The configuration is the one of `foldjet fold` (`--config`, `--backend`, `--precision`, `--mode`, `--ref-conformers`, `--recycles`,
+`--steps`, `--msa-depth`, `--compile/--no-compile`, `--cuda-graph/--no-cuda-graph`, `--execution-scope`, `--max-graphs`), and so are
+`--ccd-db` (the database the AF3 JSON inputs are folded against) and `--download/--no-download`. CUDA graphs and size buckets are on by
 default (`docs/examples/inference/graph-buckets-bf16.yaml` spells them out): a target's graphs are captured for its size bucket and
 replayed for every other target of that bucket, and the scheduler runs the targets bucket by bucket. `execution.scope: model` is not
 available (the batch runs the trunk and the sampler as separate stages), and `execution.benchmark_repeats` is set to 0 (timing repeats

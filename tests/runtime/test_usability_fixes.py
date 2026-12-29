@@ -782,12 +782,35 @@ def test_scaling_seeds_are_checked_where_they_are_typed():
             parse_seed_list(bad)
 
 
-def test_scaling_takes_the_shared_sample_default():
-    from foldjet.api import DEFAULT_SAMPLES
-    from foldjet.scaling import _command
+def test_scaling_leaves_the_sample_count_to_the_spec_as_fold_does():
+    """`scaling` takes YAML specs only, and used to override their own
+    `n_diffusion_samples` with a literal 5 while every other entry point kept it."""
+    import inspect
+
+    from foldjet.scaling import _command, run_scaling
 
     samples = next(p for p in _command().params if "--samples" in p.opts)
-    assert samples.default == DEFAULT_SAMPLES
+    assert samples.default is None
+    assert inspect.signature(run_scaling).parameters["samples"].default is None
+
+
+def test_scaling_names_a_model_as_fold_does(tmp_path):
+    """A typo in the model reaches `foldjet models`, not a traceback."""
+    from click.testing import CliRunner
+
+    from foldjet.models.io.options import ModelChoice
+    from foldjet.scaling import scaling_command
+
+    model = next(p for p in scaling_command.params if p.name == "model")
+    assert isinstance(model.type, ModelChoice)
+    spec = _spec(tmp_path / "spec.yaml", "")
+    result = CliRunner().invoke(
+        scaling_command,
+        ["openfold-3", str(spec), "--seeds", "1", "--out", str(tmp_path / "o")],
+    )
+    assert result.exit_code != 0
+    assert "Unknown model 'openfold-3'" in result.output
+    assert "foldjet models" in result.output
 
 
 def test_fold_batch_refuses_an_unknown_ccd_code_before_the_weights(
@@ -878,3 +901,172 @@ def test_a_list_of_ranges_is_held_in_memory_as_a_whole(tmp_path):
     with pytest.raises(ValueError, match="more than the 100000"):
         parse_seed_list("1-99999,100000-199997")
     assert len(parse_seed_list("1-50000,100000-149999")) == 100_000
+
+
+def test_a_seed_range_folds_in_a_batch_too(tmp_path, monkeypatch):
+    """`--seeds 1-4` meant "seed must be an integer" in `fold-batch` while
+    `foldjet scaling` read it as a range; both now name the same seeds."""
+    from foldjet.batch.cli import _ints
+
+    assert _ints("1-4") == [1, 2, 3, 4]
+    assert _ints("1-2,7,9:10") == [1, 2, 7, (9, 10)]
+    with pytest.raises(click.ClickException, match="counts down"):
+        _ints("4-1")
+    with pytest.raises(click.ClickException, match="more than the 10000"):
+        _ints("1-20000")
+    with pytest.raises(click.ClickException, match="may appear once"):
+        _ints("1-3,2")
+
+
+def test_a_batch_honours_the_ccd_database_it_was_given(tmp_path, monkeypatch):
+    """`--ccd-db` was checked against, then dropped: every worker folded against the
+    default database (or died asking for one that was deliberately not fetched)."""
+    payload = dict(foldjet.protein("AG"), modelSeeds=[0])
+    (tmp_path / "in.json").write_text(json.dumps(payload))
+    _result, _calls, ran = _batch_run(
+        tmp_path,
+        monkeypatch,
+        str(tmp_path / "in.json"),
+        "--ccd-db",
+        str(tmp_path),
+        ccd=set(),
+    )
+    assert ran
+    assert ran[0]["ccd_db"] == tmp_path
+
+
+def test_the_batch_worker_takes_the_ccd_database_as_an_option():
+    """The parent passes `--ccd-db`; the worker has to have somewhere to put it."""
+    from foldjet.batch.worker import parser
+
+    options = {
+        name
+        for action in parser()._actions  # the parser's own options
+        for name in action.option_strings
+    }
+    assert "--ccd-db" in options
+
+
+def test_a_python_batch_provisions_what_its_workers_load_without(tmp_path, monkeypatch):
+    """The workers load with download=False; `predict_batch` never provisioned, so a
+    first batch died as "no worker left (respawn limit)" with the reason in a log."""
+    from foldjet import batch as batch_pkg
+    from foldjet.batch import runner
+    from foldjet.models import inference
+
+    calls: list[tuple[str, bool, bool]] = []
+    monkeypatch.setattr(
+        inference,
+        "provision",
+        lambda model, *, weights, ccd: calls.append((model, weights, ccd)),
+    )
+    monkeypatch.setattr(runner, "run", lambda *_a, **_k: {})  # the scheduler's summary
+    monkeypatch.setattr(runner, "pending", lambda names, _out: list(names))
+    (tmp_path / "out").mkdir()
+    payload = dict(foldjet.protein("AG"), modelSeeds=[0])
+    (tmp_path / "in.json").write_text(json.dumps(payload))
+    monkeypatch.setattr(
+        batch_pkg, "plan_batch", lambda *_a, **_k: [{"t": "in", "p": "x", "n": 1}]
+    )
+    batch_pkg.predict_batch(
+        tmp_path / "in.json", tmp_path / "out", model="boltz2", seeds=[1]
+    )
+    assert calls == [("boltz2", True, True)]
+
+
+def test_a_device_the_machine_does_not_have_stops_before_the_weights(monkeypatch):
+    """`--device cuda:9` printed no GPU line, downloaded the weights, then failed
+    with "CUDA device index 9 is unavailable", naming no index that does exist."""
+    from foldjet import gpu
+    from foldjet.models.inference import check_gpu
+
+    cards = [
+        SimpleNamespace(index=0, name="H100", arch="sm90", free_gb=80.0),
+        SimpleNamespace(index=1, name="H100", arch="sm90", free_gb=80.0),
+    ]
+    report = SimpleNamespace(
+        problem=None,
+        gpus=cards,
+        best=lambda: cards[0],
+        kernels=lambda _gpu: "sm90 CUDA kernels",
+    )
+    monkeypatch.setattr(gpu, "detect", lambda **_k: report)
+    monkeypatch.setattr(gpu, "warn_if_untested", lambda *_a: None)
+    with pytest.raises(click.ClickException) as raised:
+        check_gpu("cuda:9")
+    assert "it has 0, 1" in str(raised.value)
+    assert check_gpu("cuda:1") == "cuda:1"
+
+
+def test_fold_refuses_msa_server_for_a_spec_before_the_weights(tmp_path, monkeypatch):
+    """`foldjet fold spec.yaml --msa-server` used to download the weights first and
+    refuse inside `add_msas`; `fold-batch` refused the same input straight away."""
+    from click.testing import CliRunner
+
+    from foldjet.cli import app
+    from foldjet.models import inference
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        inference,
+        "provision",
+        lambda model, *, weights, ccd: calls.append((model, weights, ccd)),
+    )
+    monkeypatch.setattr(inference, "check_gpu", lambda device: device)
+    spec = _spec(tmp_path / "spec.yaml", "")
+    result = CliRunner().invoke(
+        app,
+        ["fold", "boltz2", str(spec), "--msa-server", "--out", str(tmp_path / "o")],
+    )
+    assert result.exit_code != 0
+    assert "not YAML specs" in result.output
+    assert calls == []  # nothing was fetched
+
+
+def test_a_name_renames_the_files_of_a_json_input_too(tmp_path):
+    """`--name` moved the output directory but left every file named after the
+    input, because a JSON input names its files from its own `name` field."""
+    from foldjet.models.inference import _named
+    from foldjet.query import read_query
+
+    path = _json_input(tmp_path / "3ptb-smiles.json", "3ptb-smiles", [0])
+    named = _named(read_query(path), "trypsin")
+    assert named.name == "trypsin"
+    assert isinstance(named.source, dict)
+    assert named.source["name"] == "trypsin"
+    assert named.base_dir == tmp_path  # its own MSA / template paths still resolve
+    assert read_query(path).source == path.resolve()  # untouched without --name
+
+
+def test_a_name_renames_the_files_of_a_spec_too(tmp_path):
+    """The same for a YAML spec, whose files follow `spec.name`."""
+    from foldjet.models.inference import _named
+    from foldjet.query import read_query
+
+    spec = _spec(tmp_path / "spec.yaml", "")
+    named = _named(read_query(spec), "trypsin")
+    assert named.name == "trypsin"
+    assert named.source.spec.name == "trypsin"
+
+
+def test_fold_batch_reaches_the_options_that_change_the_model(tmp_path, monkeypatch):
+    """--mode / --ref-conformers decide the conventions a release is run under; the
+    batch could only get at them by hand-writing a --config."""
+    options = {
+        name
+        for p in fold_batch_command.params
+        for name in (*p.opts, *p.secondary_opts)  # --no-download is a secondary opt
+    }
+    assert {"--mode", "--ref-conformers", "--no-download"} <= options
+    payload = dict(foldjet.protein("AG"), modelSeeds=[0])
+    (tmp_path / "in.json").write_text(json.dumps(payload))
+    _result, _calls, ran = _batch_run(
+        tmp_path,
+        monkeypatch,
+        str(tmp_path / "in.json"),
+        "--mode",
+        "exact",
+        ccd=set(),
+    )
+    assert ran
+    assert ran[0]["config"].mode == "exact"

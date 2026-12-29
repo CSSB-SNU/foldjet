@@ -231,6 +231,27 @@ def _seeds_arg(seeds: Iterable[int | tuple[int, int]] | None) -> tuple[list[str]
     return ["--seeds", ",".join(parts)], len(parts)
 
 
+def _provision_for_workers(
+    model: str,
+    checkpoint: str | Path | None,
+    ccd_db: str | Path | None,
+    *,
+    download: bool,
+) -> None:
+    """Fetch what the workers load without: they run with the download off.
+
+    Without this a first batch lost every worker to a missing weight or CCD
+    database, with the one actionable line in each worker's own log and
+    ``no worker left (respawn limit)`` as the only thing the caller saw.
+    """
+    from foldjet.models.inference import provision, require_weights
+
+    if download:
+        provision(model, weights=checkpoint is None, ccd=ccd_db is None)
+    elif checkpoint is None:
+        require_weights(model)
+
+
 def predict_batch(
     inputs: str | Path | Iterable[str | Path],
     out: str | Path,
@@ -254,6 +275,7 @@ def predict_batch(
     ccd_db: str | Path | None = None,
     worker_args: Iterable[str] = (),
     msa_server: bool = False,
+    download: bool = True,
     quiet: bool = False,
 ) -> BatchResult:
     """Predict every input with one model on one or more GPUs; resumable (finished targets are skipped).
@@ -266,7 +288,8 @@ def predict_batch(
     sampler run: faster on small targets, but other (equally valid) samples than one by one. ``small_concurrency`` > 1 runs that many workers
     per GPU on targets <= ``small_max_tokens`` tokens, under CUDA MPS (``mps``). ``overlap=False`` waits for every seed on the GPU thread.
     ``msa_server=True`` fetches MSAs from the ColabFold server for FASTA / JSON inputs without one (as ``foldjet fold --msa-server``; the
-    sequences leave the machine; see `add_msa_server_msas`).
+    sequences leave the machine; see `add_msa_server_msas`). The weights and the CCD database are fetched once here, for every worker
+    (``download=False``: missing weights stop the batch instead, as ``foldjet fold-batch --no-download`` does).
     """
     from foldjet.api import resolve_config
     from foldjet.batch import runner, schedule
@@ -288,6 +311,7 @@ def predict_batch(
         execution = resolved.execution.model_copy(update={"benchmark_repeats": 0})
         resolved = resolved.model_copy(update={"execution": execution})
     items = plan_batch(files, runs=runs, model=model, ccd_db=ccd_db, cost_tsv=cost_tsv)
+    _provision_for_workers(model, checkpoint, ccd_db, download=download)
     names = [it["t"] for it in items]
     todo = set(runner.pending(names, out))
     skipped = tuple(n for n in names if n not in todo)
@@ -307,6 +331,8 @@ def predict_batch(
         args += ["--samples", str(int(samples))]
     if checkpoint is not None:
         args += ["--checkpoint", str(Path(checkpoint).expanduser().resolve())]
+    if ccd_db is not None:  # AF3 JSON inputs fold against it too, not only the sizing
+        args += ["--ccd-db", str(Path(ccd_db).expanduser().resolve())]
     if not overlap:
         args += ["--no-overlap"]
     args += list(worker_args)
