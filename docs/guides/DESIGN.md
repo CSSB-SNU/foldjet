@@ -1802,7 +1802,7 @@ losses, so every step is a forward **and a backward** through Boltz-1's trunk. I
 are detached, so what the gradient actually crosses is the 48-block trunk and, unless `disconnect_pairformer` is set, the
 4-block confidence stack. That is the hot path, and it is the engine's own block.
 
-`foldjet.design.boltzdesign.connect` puts those stacks on `foldjet_engine.modules.pairformer.Pairformer`:
+`foldjet.design.hallucination.boltzdesign.connect` puts those stacks on `foldjet_engine.modules.pairformer.Pairformer`:
 
 | part | blocks | where |
 |---|---|---|
@@ -2643,7 +2643,7 @@ and the confidence head (4.4 %) are all no-grad.
 
 ESMFold2's trunk block, `PairUpdateBlock`, is a **pair-only Pairformer block with no triangle attention and no single
 track**: `tri_mul_out`, `tri_mul_in`, `pair_transition`, each owning its residual (`DropoutResidual(0.0)` at inference).
-That is `PairformerBlock(use_triangle_attention=False, d_single=0)`, and `foldjet.design.ef2inv.connect` puts upstream's
+That is `PairformerBlock(use_triangle_attention=False, d_single=0)`, and `foldjet.design.hallucination.ef2inv.connect` puts upstream's
 stacks on `foldjet_engine.modules.pairformer.Pairformer`:
 
 | part | blocks | where |
@@ -3592,7 +3592,7 @@ BindCraft's design step is the one the section above measured and left upstream'
 AlphaFold2 under JAX inside a single `jit(value_and_grad(...))` program, with no way to call an engine kernel from
 inside it. The answer to that is not a connector but a reimplementation -- AlphaFold2-Multimer in PyTorch over the
 released v3 parameters, with BindCraft's protocol on top of `torch.autograd`. That protocol is
-`foldjet.design.hallucination` over its `bindcraft` spec row, plus `foldjet.design.bindcraft` for what is BindCraft's
+`foldjet.design.hallucination` over its `bindcraft` spec row, plus `foldjet.design.hallucination.bindcraft` for what is BindCraft's
 alone (its `settings_advanced` reader, its four-stage schedule and its end-of-trajectory verdict); the network itself is
 `foldjet.design.af2`.
 
@@ -3684,13 +3684,13 @@ one thing the loop could not say.
 **The one function each** is a predictor: the loop hands `[L, spec.width]` and asks for
 a `foldjet.design.readout.Prediction`.
 
-* `foldjet.design.ef2inv.predictor(model)` -- pad the design by `(2, 11)` onto
+* `foldjet.design.hallucination.ef2inv.predictor(model)` -- pad the design by `(2, 11)` onto
   ESMFold2's 33-token vocabulary and read `distogram_logits`. The padding is the
   cookbook's own (`binder_design.py` l.676), and it is only a padding because columns
   2..22 of `PROTEIN_RESIDUE_TO_RES_TYPE` are ALA, ARG, ASN, ASP, CYS, GLN, ... --
   alphabetical by three-letter code, which **is** AlphaFold's `restypes` order. So the
   `ef2inv` row's `[L, 20]` over `AA_ALPHABET` is already in the model's own order.
-* `foldjet.design.boltzdesign.predictor(model, binder_rows=...)` -- assign
+* `foldjet.design.hallucination.boltzdesign.predictor(model, binder_rows=...)` -- assign
   `batch['res_type']`, refresh the single MSA row and the binder's profile from it
   (detached, `boltzdesign_utils` l.794-798: a feature of the predictor, not of the
   descent), and call `Boltz1.get_distogram`. No blend and no mask: the `boltzdesign1`
@@ -3710,7 +3710,7 @@ not a loss term, and no weighting of one makes it one: `norm(a) + w * norm(b)` i
 backward. It is also not a reason for a second loop, since everything around it is the
 same procedure -- so `Hallucination` takes `extra_gradients`, a callable returning
 `(weight, gradient)` pairs, `None` for the two programs that have none, and
-`foldjet.design.ef2inv.pseudo_perplexity_gradient` for the one that has one.
+`foldjet.design.hallucination.ef2inv.pseudo_perplexity_gradient` for the one that has one.
 
 Two differences that are **not** blockers and are worth recording as such.
 BoltzDesign1 zeroes its gradient on the non-binder rows and on the fourteen

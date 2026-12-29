@@ -49,7 +49,7 @@ Harness `~/kw-u3train/equiv/equiv.py`: loss trace (all columns except timing), s
 
 Steady util / speed (same job, alternating base and refactored tree, `tools/design_measure/window.py smi`): AP-novo 200 steps, 34.4-35.4 ms/step both, steady 100.0 / 99.8 % vs 100.0 / 100.0 %; PXDesign 60 steps, 70.3-70.7 ms/step both (steady 94.6 / 90.8 % base vs 90.9 / 96.0 % after, a 4 s window of a loader-bound smoke: the spread is run noise, the base itself is below 98 %: open item, not caused here).
 
-Tests (changed modules only, FINAL code, `tests/design/`): `test_training_shared` (+3 new tests: deterministic switch, `Ema` both paths, `checkpoint.load`), `test_apnovo_train`, `test_apnovo_train_race`, `test_pxdesign_train`, `test_rfd4_optim`, `test_rfd4_train`, `test_rfd4_ae_train`, `test_rfd4_data`, `test_cli_v2`, `test_boltzgen_recycle_graph_workspace`: 58 passed, 12 skipped (upstream packages / engine kernels not in that environment), 0 failed.
+Tests (changed modules only, FINAL code, `tests/design/`): `test_training_shared` (+3 new tests: deterministic switch, `Ema` both paths, `checkpoint.load`), `test_apnovo_train`, `test_apnovo_train_race`, `test_pxdesign_train`, `test_rfd4_optim`, `test_rfd4_train`, `test_rfd4_ae_train`, `test_rfd4_data`, `test_design_cli` (then `test_cli_v2`), `test_boltzgen_recycle_graph_workspace`: 58 passed, 12 skipped (upstream packages / engine kernels not in that environment), 0 failed.
 
 ### How to add a trainer
 
